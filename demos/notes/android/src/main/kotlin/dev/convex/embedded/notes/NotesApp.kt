@@ -4,12 +4,12 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
 import dev.convex.android.ConvexClient
 import dev.convex.android.Float64
@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonElement
 
 class NotesActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent { NotesScreen(app) }
         drill(intent)
@@ -43,23 +44,6 @@ class NotesActivity : ComponentActivity() {
 /** The process's one client and model: an activity recreated on rotation finds them as they were. */
 class NotesApplication : android.app.Application() {
     val app by lazy { AppModel(ConvexClient(BuildConfig.DEPLOYMENT_URL)) }
-}
-
-/** The Expo demo's palette (`demos/notes/native/src/theme.ts`). */
-object Theme {
-    val background = Color(0xff1e1c1a)
-    val surface = Color(0xff2a2825)
-    val raised = Color(0xff3c3a37)
-    val errorBackground = Color(0xff6b211f)
-    val primary = Color.White
-    val secondary = Color(0xffb9b1aa)
-    val tertiary = Color(0xff97908a)
-    val errorText = Color(0xffffcac1)
-    val border = Color(163, 156, 148).copy(alpha = 0.3f)
-    val accent = Color(63, 82, 149)
-    val progress = Color(0xff63a8f8)
-    val warning = Color(0xffe6e2a8)
-    val success = Color(0xffb4ec92)
 }
 
 /** The app's one composition root: the client, the list and search, and each opened note. */

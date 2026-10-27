@@ -48,11 +48,15 @@ convexEmbedded {
 
 dependencies {
     implementation("dev.convex:android:0.0.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("androidx.compose.ui:ui:1.10.6")
-    implementation("androidx.compose.foundation:foundation:1.10.6")
-    implementation("androidx.compose.material3:material3:1.4.0")
-    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    // Material 3 Expressive (its theme, flexible app bars, floating toolbar and segmented list
+    // items) is internal or absent in 1.4.0, the BOM's material3; 1.5 is in beta.
+    implementation("androidx.compose.material3:material3:1.5.0-beta02")
+    implementation("androidx.compose.material3.adaptive:adaptive-layout:1.3.0")
 }

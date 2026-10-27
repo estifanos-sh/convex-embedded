@@ -1,8 +1,10 @@
 package dev.convex.embedded.notes
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -11,155 +13,231 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Article
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.CloudUpload
-import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material.icons.outlined.SyncProblem
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExpandedFullScreenSearchBar
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumExtendedFloatingActionButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SearchBar
+import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SearchBarValue
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.layout.AnimatedPane
+import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffold
+import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldDefaults
+import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
+import androidx.compose.material3.adaptive.layout.MutableThreePaneScaffoldState
+import androidx.compose.material3.adaptive.layout.PaneScaffoldDirective
+import androidx.compose.material3.adaptive.layout.ThreePaneScaffoldDestinationItem
+import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
+import androidx.compose.material3.adaptive.layout.calculateThreePaneScaffoldValue
+import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/** The app: the documents list, and the note on top of the navigation stack over it. */
+/**
+ * The app: the documents list and the note on top of the navigation stack, side by side where the
+ * window is wide enough for two panes, else the note over the list.
+ */
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun NotesScreen(app: AppModel) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Theme.primary,
-            background = Theme.background,
-            surface = Theme.background,
-            onSurface = Theme.primary,
-            onBackground = Theme.primary,
-            surfaceContainerLow = Theme.surface,
-            surfaceContainer = Theme.surface,
-            surfaceContainerHigh = Theme.raised,
-        ),
-    ) {
+    NotesTheme {
         val top = app.path.lastOrNull()
-        BackHandler(enabled = top != null) { app.back() }
-        // The note is keyed by its id, so a note leaving the stack is never opened again to draw
-        // its exit.
-        if (top == null) DocumentsScreen(app) else androidx.compose.runtime.key(top) { NoteScreen(app.note(top), app) }
+        // Focusing the shown pane would focus the list's search field at launch, and a focused
+        // search bar expands over the list with the keyboard up.
+        val directive = calculatePaneScaffoldDirective(currentWindowAdaptiveInfo()).let {
+            PaneScaffoldDirective(
+                it.maxHorizontalPartitions,
+                it.horizontalPartitionSpacerSize,
+                it.maxVerticalPartitions,
+                it.verticalPartitionSpacerSize,
+                it.defaultPanePreferredWidth,
+                it.defaultPanePreferredHeight,
+                it.excludedBounds,
+                shouldAutoFocusCurrentDestination = false,
+            )
+        }
+        val strategies = ListDetailPaneScaffoldDefaults.adaptStrategies()
+        val panes = { id: String? ->
+            val role = if (id == null) ListDetailPaneScaffoldRole.List else ListDetailPaneScaffoldRole.Detail
+            calculateThreePaneScaffoldValue(directive.maxHorizontalPartitions, strategies, ThreePaneScaffoldDestinationItem(role, id))
+        }
+        val shown = panes(top)
+        val scaffold = remember { MutableThreePaneScaffoldState(shown) }
+        LaunchedEffect(shown) { scaffold.animateTo(shown) }
+        // The navigation stack is the model's, which launch drills push to as well, so the
+        // scaffold follows it, and the back gesture seeks toward the pane under the top one as
+        // `ThreePaneScaffoldPredictiveBackHandler` does for a navigator of its own.
+        PredictiveBackHandler(enabled = top != null) { events ->
+            val under = panes(app.path.getOrNull(app.path.lastIndex - 1))
+            try {
+                events.collect { event ->
+                    scaffold.seekTo(BACK_EASING.transform(event.progress) * BACK_RATIO, under, isPredictiveBackInProgress = true)
+                }
+                app.back()
+            } catch (cancelled: CancellationException) {
+                withContext(NonCancellable) { scaffold.animateTo(shown) }
+                throw cancelled
+            }
+        }
+        val single = directive.maxHorizontalPartitions == 1
+        ListDetailPaneScaffold(
+            directive = directive,
+            scaffoldState = scaffold,
+            listPane = {
+                AnimatedPane {
+                    DocumentsScreen(app, selected = top.takeUnless { single }) { id ->
+                        if (single) {
+                            app.open(id)
+                        } else if (id != top) {
+                            app.clearPath()
+                            app.open(id)
+                        }
+                    }
+                }
+            },
+            detailPane = {
+                AnimatedPane {
+                    if (top == null) {
+                        Placeholder("Pick a document", "Its title and body open here, editable offline.")
+                    } else {
+                        // Keyed by its id, so a note leaving the stack is never opened again to
+                        // draw its exit.
+                        key(top) { NoteScreen(app.note(top), app, inPane = !single) }
+                    }
+                }
+            },
+        )
     }
 }
+
+private val BACK_EASING = CubicBezierEasing(0.1f, 0.1f, 0f, 1f)
+private const val BACK_RATIO = 0.1f
 
 /**
  * The documents list: the pinned documents, then every document a page at a time, newest first;
  * a search of the titles; a button that creates a document and opens it.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DocumentsScreen(app: AppModel) {
+private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val list = rememberLazyListState()
+    val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 } }
+    // Segmented list items are surface-colored and stand out on a container, as Material 3
+    // Expressive lays them out.
+    val container = MaterialTheme.colorScheme.surfaceContainer
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        containerColor = Theme.background,
+        containerColor = container,
         topBar = {
-            LargeTopAppBar(
-                title = { Text("Notes", fontWeight = FontWeight.Bold) },
+            LargeFlexibleTopAppBar(
+                title = { Text("Notes") },
+                subtitle = { Text("On this device, synced with Convex") },
                 actions = {
                     StatusPill(app.connection.link, saving = false, failure = null)
                     Spacer(Modifier.size(12.dp))
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Theme.background,
-                    scrolledContainerColor = Theme.background,
-                    titleContentColor = Theme.primary,
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = container, scrolledContainerColor = container),
                 scrollBehavior = scroll,
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
+            MediumExtendedFloatingActionButton(
+                text = { Text("New note") },
+                icon = {
+                    if (app.creating) {
+                        LoadingIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    } else {
+                        Icon(painterResource(R.drawable.ic_edit_note), contentDescription = null)
+                    }
+                },
                 onClick = { scope.launch { app.create() } },
-                containerColor = Theme.accent,
-                contentColor = Color.White,
+                expanded = atTop,
                 modifier = Modifier.semantics { contentDescription = "Create document" },
-            ) {
-                if (app.creating) {
-                    CircularProgressIndicator(Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Outlined.EditNote, contentDescription = null)
-                }
-            }
+            )
         },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            SearchField(app.search, app::searchChanged)
+        // Edge to edge: the list scrolls under the navigation bar, padded clear of it at its end.
+        Column(Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
+            Search(app, selected, open)
             val pages = app.found ?: app.list
             val shown = when {
                 pages.status == Pages.Status.LoadingFirstPage -> if (pages.failure == null) Shown.Loading else Shown.Failed
@@ -169,18 +247,10 @@ private fun DocumentsScreen(app: AppModel) {
             // The list stays in place under every state, so the title it scrolls never leaves and
             // returns when the first answer lands.
             Box(Modifier.fillMaxSize()) {
-                DocumentList(app, pages)
+                DocumentList(app, pages, selected, open, list)
                 Crossfade(shown, label = "documents") { state ->
                     when (state) {
-                        Shown.Loading -> Column(
-                            Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            CircularProgressIndicator(color = Theme.accent)
-                            Spacer(Modifier.height(12.dp))
-                            Text("Opening the embedded store…", fontSize = 15.sp, color = Theme.secondary)
-                        }
+                        Shown.Loading -> Loading("Opening the embedded store…")
                         Shown.Failed -> Placeholder("Couldn’t open documents", pages.failure.orEmpty(), error = true)
                         Shown.Empty ->
                             if (app.found != null) {
@@ -202,145 +272,202 @@ private fun DocumentsScreen(app: AppModel) {
 
 private enum class Shown { Loading, Failed, Empty, Rows }
 
+/**
+ * The title search: a bar over the list that expands to a full-screen search of what it found;
+ * collapsed, it keeps its words and the list below shows what they found.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SearchField(search: String, changed: (String) -> Unit) {
-    TextField(
-        value = search,
-        onValueChange = changed,
-        placeholder = { Text("Search documents") },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-        trailingIcon = {
-            if (search.isNotEmpty()) {
-                IconButton(onClick = { changed("") }) { Icon(Icons.Default.Close, contentDescription = "Clear search") }
+private fun Search(app: AppModel, selected: String?, open: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val bar = rememberSearchBarState()
+    val words = rememberTextFieldState(app.search)
+    // The words the field last gave the model: a search the model holds that differs from them
+    // came from elsewhere (a launch drill), and only that one is written into the field, so a
+    // keystroke never meets an older search on its way.
+    var sent by remember { mutableStateOf(app.search) }
+    LaunchedEffect(words) {
+        snapshotFlow { words.text.toString() }.collect {
+            sent = it
+            if (it != app.search) app.searchChanged(it)
+        }
+    }
+    LaunchedEffect(app.search) {
+        if (app.search != sent) {
+            sent = app.search
+            words.setTextAndPlaceCursorAtEnd(app.search)
+        }
+        if (app.search.isNotEmpty() && bar.currentValue == SearchBarValue.Collapsed) bar.animateToExpanded()
+    }
+    val field = @Composable {
+        SearchBarDefaults.InputField(
+            textFieldState = words,
+            searchBarState = bar,
+            onSearch = { scope.launch { bar.animateToCollapsed() } },
+            placeholder = { Text("Search documents") },
+            leadingIcon = {
+                if (bar.currentValue == SearchBarValue.Expanded) {
+                    IconButton(onClick = { scope.launch { bar.animateToCollapsed() } }) {
+                        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Close search")
+                    }
+                } else {
+                    Icon(painterResource(R.drawable.ic_search), contentDescription = null)
+                }
+            },
+            trailingIcon = {
+                if (words.text.isNotEmpty()) {
+                    IconButton(onClick = { words.clearText() }) {
+                        Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search")
+                    }
+                }
+            },
+        )
+    }
+    SearchBar(state = bar, inputField = field, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+    ExpandedFullScreenSearchBar(state = bar, inputField = field) {
+        Box(Modifier.fillMaxSize()) {
+            val chosen = { id: String ->
+                scope.launch { bar.animateToCollapsed() }
+                open(id)
             }
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(10.dp),
-        colors = TextFieldDefaults.colors(
-            focusedContainerColor = Theme.surface,
-            unfocusedContainerColor = Theme.surface,
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-            focusedTextColor = Theme.primary,
-            unfocusedTextColor = Theme.primary,
-            focusedPlaceholderColor = Theme.tertiary,
-            unfocusedPlaceholderColor = Theme.tertiary,
-            focusedLeadingIconColor = Theme.tertiary,
-            unfocusedLeadingIconColor = Theme.tertiary,
-            cursorColor = Theme.primary,
-        ),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-    )
+            DocumentList(app, app.found ?: app.list, selected, chosen, rememberLazyListState())
+            if (app.found != null && app.rows.isEmpty()) Placeholder("No matching documents", "Try a different title.")
+        }
+    }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DocumentList(app: AppModel, pages: Pages<Summary>) {
+private fun DocumentList(app: AppModel, pages: Pages<Summary>, selected: String?, open: (String) -> Unit, state: LazyListState) {
     val scope = rememberCoroutineScope()
     val pinned = app.pinnedIds
     val rows = app.rows
-    LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
+    val held = if (app.found == null) rows.count { it.id in pinned } else 0
+    LazyColumn(
+        state = state,
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            bottom = 112.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+        ),
+        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+    ) {
         app.failure?.let { failure ->
-            item { Banner(failure, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) { app.failure = null } }
+            item { Banner(failure, Modifier.padding(vertical = 4.dp)) { app.failure = null } }
         }
         item {
-            PerfReadout(app.perf, listOf(Perf.Kind.List, Perf.Kind.Search, Perf.Kind.Update), Modifier.padding(horizontal = 16.dp))
+            PerfReadout(app.perf, listOf(Perf.Kind.List, Perf.Kind.Search, Perf.Kind.Update), Modifier.padding(vertical = 4.dp))
         }
-        if (pinned.isNotEmpty() && app.found == null) {
-            item {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.PushPin, contentDescription = null, tint = Theme.tertiary, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("${pinned.size} pinned on this device", fontSize = 12.sp, color = Theme.tertiary)
-                }
-            }
+        if (held > 0) {
+            item { Header(R.drawable.ic_push_pin_fill1, "$held pinned on this device") }
         }
         itemsIndexed(rows, key = { _, document -> document.id }) { index, document ->
-            val held = document.id in pinned
+            if (index == held && held > 0) Header(null, "All documents")
+            val shapes = if (index < held) {
+                ListItemDefaults.segmentedShapes(index, held)
+            } else {
+                ListItemDefaults.segmentedShapes(index - held, rows.size - held)
+            }
+            val isPinned = document.id in pinned
             SwipeRow(
-                pinned = held,
+                pinned = isPinned,
+                shape = shapes.shape,
                 delete = { scope.launch { app.delete(document.id) } },
                 pin = { scope.launch { app.togglePin(document.id) } },
+                modifier = Modifier.animateItem(),
             ) {
-                DocumentRow(document, held, open = { app.open(document.id) }, pin = { scope.launch { app.togglePin(document.id) } })
+                SegmentedListItem(
+                    selected = document.id == selected,
+                    onClick = { open(document.id) },
+                    shapes = shapes,
+                    leadingContent = { Icon(painterResource(R.drawable.ic_article), contentDescription = null) },
+                    supportingContent = { Text(UPDATED.format(Date(document.updatedAt.toLong()))) },
+                    trailingContent = { PinToggle(isPinned) { scope.launch { app.togglePin(document.id) } } },
+                ) {
+                    Text(document.title.ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (index == rows.lastIndex) LaunchedEffect(document.id) { pages.loadMore() }
         }
         if (pages.status == Pages.Status.LoadingMore) {
             item {
                 Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Theme.accent, modifier = Modifier.size(24.dp))
+                    LoadingIndicator(Modifier.size(36.dp))
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Header(@DrawableRes icon: Int?, label: String) {
+    val tone = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.padding(start = 8.dp, top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        icon?.let {
+            Icon(painterResource(it), contentDescription = null, tint = tone, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.size(6.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelLarge, color = tone)
+    }
+}
+
+@Composable
+private fun PinToggle(pinned: Boolean, toggle: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    IconToggleButton(
+        checked = pinned,
+        onCheckedChange = {
+            haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+            toggle()
+        },
+    ) {
+        Icon(
+            painterResource(if (pinned) R.drawable.ic_star_fill1 else R.drawable.ic_star),
+            contentDescription = if (pinned) "Unpin document" else "Pin document",
+        )
     }
 }
 
 /** A row's swipes: toward the start deletes the document, toward the end pins or unpins it. */
 @Composable
-private fun SwipeRow(pinned: Boolean, delete: () -> Unit, pin: () -> Unit, content: @Composable () -> Unit) {
+private fun SwipeRow(pinned: Boolean, shape: Shape, delete: () -> Unit, pin: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     val state = rememberSwipeToDismissBoxState()
+    LaunchedEffect(state) {
+        snapshotFlow { state.targetValue }.collect {
+            if (it != SwipeToDismissBoxValue.Settled) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+        }
+    }
     SwipeToDismissBox(
         state = state,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = modifier,
         onDismiss = { value ->
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
             if (value == SwipeToDismissBoxValue.EndToStart) delete() else pin()
             scope.launch { state.reset() }
         },
         backgroundContent = {
             val toStart = state.dismissDirection == SwipeToDismissBoxValue.EndToStart
+            val colors = MaterialTheme.colorScheme
             Box(
-                Modifier.fillMaxSize().background(
-                    if (toStart) Color(0xffb3261e) else Theme.accent,
-                    RoundedCornerShape(10.dp),
-                ).padding(horizontal = 20.dp),
+                Modifier.fillMaxSize().clip(shape)
+                    .background(if (toStart) colors.errorContainer else colors.tertiaryContainer)
+                    .padding(horizontal = 20.dp),
                 contentAlignment = if (toStart) Alignment.CenterEnd else Alignment.CenterStart,
             ) {
                 if (toStart) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.White)
+                    Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete", tint = colors.onErrorContainer)
                 } else {
-                    Text(if (pinned) "Unpin" else "Pin", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_push_pin_fill1), contentDescription = null, tint = colors.onTertiaryContainer)
+                        Spacer(Modifier.size(8.dp))
+                        Text(if (pinned) "Unpin" else "Pin", color = colors.onTertiaryContainer, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         },
     ) { content() }
-}
-
-@Composable
-private fun DocumentRow(document: Summary, pinned: Boolean, open: () -> Unit, pin: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 62.dp)
-            .background(Theme.surface, RoundedCornerShape(10.dp))
-            .border(BorderStroke(1.dp, Theme.border), RoundedCornerShape(10.dp))
-            .clickable(onClickLabel = "Opens this document", onClick = open)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.AutoMirrored.Outlined.Article, contentDescription = null, tint = Theme.tertiary)
-        Spacer(Modifier.size(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                document.title.ifEmpty { "Untitled" },
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Theme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(UPDATED.format(Date(document.updatedAt.toLong())), fontSize = 12.sp, color = Theme.tertiary)
-        }
-        IconButton(onClick = pin) {
-            Icon(
-                if (pinned) Icons.Default.Star else Icons.Outlined.StarOutline,
-                contentDescription = if (pinned) "Unpin document" else "Pin document",
-                tint = if (pinned) Theme.primary else Theme.tertiary,
-            )
-        }
-        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = Theme.tertiary)
-    }
 }
 
 private val UPDATED = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
@@ -365,32 +492,41 @@ fun StatusPill(link: Connection.Link, saving: Boolean, failure: String?, retry: 
         withFrameNanos {}
         shown = target
     }
-    Box(
-        Modifier
-            .background(Theme.surface, CircleShape)
-            .border(BorderStroke(1.dp, Theme.border), CircleShape)
-            .clickable(enabled = failure != null) { retry?.invoke() }
-            .heightIn(min = 30.dp)
-            .padding(horizontal = 12.dp)
+    Surface(
+        onClick = { retry?.invoke() },
+        enabled = failure != null,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.heightIn(min = 32.dp)
             .semantics { contentDescription = failure?.let { "${shown.label}: $it" } ?: shown.label },
-        contentAlignment = Alignment.Center,
     ) {
-        // Every phase laid out unseen keeps the pill as wide as its widest label, so a change of
-        // phase never moves the bar around it.
-        Phase.entries.forEach { PhaseContent(it, Modifier.alpha(0f).clearAndSetSemantics {}, pulsing = false) }
-        AnimatedContent(shown, transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(350)) }, label = "phase") {
-            PhaseContent(it)
+        Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            // Every phase laid out unseen keeps the pill as wide as its widest label, so a change
+            // of phase never moves the bar around it.
+            Phase.entries.forEach { PhaseContent(it, Modifier.alpha(0f).clearAndSetSemantics {}, pulsing = false) }
+            AnimatedContent(shown, transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(350)) }, label = "phase") {
+                PhaseContent(it)
+            }
         }
     }
 }
 
-enum class Phase(val label: String, val icon: ImageVector, val tone: Color) {
-    Connecting("Connecting", Icons.Outlined.Cloud, Theme.progress),
-    Synced("Synced", Icons.Outlined.CloudDone, Theme.success),
-    Offline("Saved offline", Icons.Outlined.CloudOff, Theme.warning),
-    Saving("Saving", Icons.Outlined.CloudUpload, Theme.progress),
-    Retry("Retry", Icons.Outlined.SyncProblem, Theme.errorText),
+enum class Phase(val label: String, @param:DrawableRes val icon: Int) {
+    Connecting("Connecting", R.drawable.ic_cloud),
+    Synced("Synced", R.drawable.ic_cloud_done),
+    Offline("Saved offline", R.drawable.ic_cloud_off),
+    Saving("Saving", R.drawable.ic_cloud_upload),
+    Retry("Retry", R.drawable.ic_sync_problem),
 }
+
+@Composable
+private fun Phase.tone(): Color =
+    when (this) {
+        Phase.Connecting, Phase.Saving -> MaterialTheme.colorScheme.primary
+        Phase.Synced -> Tones.synced
+        Phase.Offline -> Tones.offline
+        Phase.Retry -> MaterialTheme.colorScheme.error
+    }
 
 @Composable
 private fun PhaseContent(phase: Phase, modifier: Modifier = Modifier, pulsing: Boolean = true) {
@@ -400,28 +536,22 @@ private fun PhaseContent(phase: Phase, modifier: Modifier = Modifier, pulsing: B
     } else {
         1f
     }
-    Row(modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(phase.icon, contentDescription = null, tint = phase.tone, modifier = Modifier.size(16.dp).alpha(pulse))
-        Spacer(Modifier.size(5.dp))
-        Text(phase.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.secondary)
+    Row(modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(phase.icon), contentDescription = null, tint = phase.tone(), modifier = Modifier.size(18.dp).alpha(pulse))
+        Spacer(Modifier.size(6.dp))
+        Text(phase.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 fun Banner(message: String, modifier: Modifier = Modifier, dismiss: () -> Unit) {
-    Row(
-        modifier.fillMaxWidth().background(Theme.errorBackground, RoundedCornerShape(8.dp)).padding(12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(Icons.Default.Warning, contentDescription = null, tint = Theme.errorText, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.size(8.dp))
-        SelectionContainer(Modifier.weight(1f)) { Text(message, fontSize = 13.sp, color = Theme.errorText) }
-        Icon(
-            Icons.Default.Close,
-            contentDescription = "Dismiss",
-            tint = Theme.errorText,
-            modifier = Modifier.size(18.dp).clickable(onClick = dismiss),
-        )
+    Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.large, modifier = modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_warning), contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(12.dp))
+            SelectionContainer(Modifier.weight(1f)) { Text(message, style = MaterialTheme.typography.bodyMedium) }
+            IconButton(onClick = dismiss) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Dismiss") }
+        }
     }
 }
 
@@ -429,25 +559,31 @@ fun Banner(message: String, modifier: Modifier = Modifier, dismiss: () -> Unit) 
 fun Placeholder(title: String, message: String, error: Boolean = false, action: Pair<String, () -> Unit>? = null) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 340.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Theme.primary, textAlign = TextAlign.Center)
+            Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
             Spacer(Modifier.height(12.dp))
             SelectionContainer {
-                Text(message, fontSize = 15.sp, color = if (error) Theme.errorText else Theme.secondary, textAlign = TextAlign.Center)
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
             action?.let { (label, run) ->
-                Spacer(Modifier.height(20.dp))
-                Box(
-                    Modifier
-                        .heightIn(min = 46.dp)
-                        .background(Theme.accent, RoundedCornerShape(8.dp))
-                        .clickable(onClick = run)
-                        .padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(label, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                }
+                Spacer(Modifier.height(24.dp))
+                Button(onClick = run) { Text(label) }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun Loading(label: String) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        LoadingIndicator()
+        Spacer(Modifier.height(12.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -461,9 +597,9 @@ fun PerfReadout(perf: Perf, kinds: List<Perf.Kind>, modifier: Modifier = Modifie
     }
     Text(
         shown.joinToString("  ·  "),
-        fontSize = 11.sp,
+        style = MaterialTheme.typography.labelSmall,
         fontFamily = FontFamily.Monospace,
-        color = Theme.success.copy(alpha = 0.8f),
+        color = Tones.synced,
         minLines = 2,
         maxLines = 2,
         modifier = modifier.fillMaxWidth().semantics { contentDescription = "Local store latency" },
@@ -471,4 +607,3 @@ fun PerfReadout(perf: Perf, kinds: List<Perf.Kind>, modifier: Modifier = Modifie
 }
 
 private fun ms(value: Double): String = if (value < 10) "%.1f ms".format(value) else "%.0f ms".format(value)
-
