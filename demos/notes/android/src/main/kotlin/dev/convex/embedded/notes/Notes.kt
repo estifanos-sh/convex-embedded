@@ -79,6 +79,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -376,7 +377,7 @@ fun StatusPill(link: Connection.Link, saving: Boolean, failure: String?, retry: 
     ) {
         // Every phase laid out unseen keeps the pill as wide as its widest label, so a change of
         // phase never moves the bar around it.
-        Phase.entries.forEach { PhaseContent(it, Modifier.alpha(0f)) }
+        Phase.entries.forEach { PhaseContent(it, Modifier.alpha(0f).clearAndSetSemantics {}, pulsing = false) }
         AnimatedContent(shown, transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(350)) }, label = "phase") {
             PhaseContent(it)
         }
@@ -392,8 +393,8 @@ enum class Phase(val label: String, val icon: ImageVector, val tone: Color) {
 }
 
 @Composable
-private fun PhaseContent(phase: Phase, modifier: Modifier = Modifier) {
-    val pulse = if (phase == Phase.Connecting) {
+private fun PhaseContent(phase: Phase, modifier: Modifier = Modifier, pulsing: Boolean = true) {
+    val pulse = if (pulsing && phase == Phase.Connecting) {
         rememberInfiniteTransition(label = "pulse")
             .animateFloat(1f, 0.35f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "pulse").value
     } else {
