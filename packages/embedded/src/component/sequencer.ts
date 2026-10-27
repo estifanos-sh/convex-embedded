@@ -47,7 +47,7 @@ import { placeValidator, Rendered } from "./sequenced/rendered";
 import { Reads } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
-import { Search, searchValidator, settlementValidator } from "./sequenced/search";
+import { handlesValidator, Search, searchValidator, settlementValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
 import { Store } from "./sequenced/store";
@@ -287,6 +287,8 @@ export const enqueue = mutation({
       v.object({ table: v.string(), id: v.string(), ordinal: v.number(), lineage: v.string() }),
     ),
     stood: stoodValidator,
+    /** The app's search versions functions, which every placement of a searched text calls. */
+    handles: v.optional(handlesValidator),
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
@@ -363,10 +365,16 @@ export const enqueue = mutation({
     });
     const jobs =
       args.wake && compiled.queued.length > 0
-        ? [ctx.scheduler.runAfter(0, internal.sequencer.wake, {})]
+        ? [
+            ctx.scheduler.runAfter(
+              0,
+              internal.sequencer.wake,
+              args.handles === undefined ? {} : { handles: args.handles },
+            ),
+          ]
         : [];
     const [entries] = await Promise.all([Promise.all(queue), ...jobs]);
-    const batch = new Batch(ctx);
+    const batch = new Batch(ctx, args.handles);
     for (const [at, queued] of compiled.queued.entries()) {
       const entry = entries[at];
       if (entry !== undefined && started.has(queued.field)) await batch.start(queued.field, entry);
@@ -416,14 +424,15 @@ export const begin = mutation({
     writer: v.bytes(),
     identity: v.optional(v.string()),
     pins: v.array(pinValidator),
+    handles: v.optional(handlesValidator),
   },
   returns: v.array(pinAnswerValidator),
-  handler: async (ctx, { writer, identity, pins }) => {
+  handler: async (ctx, { writer, identity, pins, handles }) => {
     await Stamp.admit(ctx);
     const hex = new Writer(Bytes.of(writer)).hex;
     await Replicas.row(ctx.db, hex);
     if (pins.length === 0) return [];
-    return await Pins.apply(ctx, await Secret.find(ctx.db), hex, identity, pins);
+    return await Pins.apply(ctx, await Secret.find(ctx.db), hex, identity, pins, handles);
   },
 });
 
@@ -515,15 +524,20 @@ export const collect = internalMutation({
  * meter allows at a time, the pins first.
  */
 export const unpin = mutation({
-  args: { replicaId: v.string() },
+  args: { replicaId: v.string(), handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx, { replicaId }) => {
+  handler: async (ctx, { replicaId, handles }) => {
     await Stamp.admit(ctx);
     const writer = Writer.replica(replicaId).hex;
     const meter = new Meter(ctx);
     const more =
-      (await Pins.release(ctx, writer, meter)) || (await Snapshots.release(ctx, writer, meter));
-    if (more) await ctx.scheduler.runAfter(0, api.sequencer.unpin, { replicaId });
+      (await Pins.release(ctx, writer, meter, handles)) ||
+      (await Snapshots.release(ctx, writer, meter, handles));
+    if (more)
+      await ctx.scheduler.runAfter(0, api.sequencer.unpin, {
+        replicaId,
+        ...(handles === undefined ? {} : { handles }),
+      });
     return null;
   },
 });
@@ -582,9 +596,10 @@ export const write = mutation({
         search: v.optional(searchValidator),
       }),
     ),
+    handles: v.optional(handlesValidator),
   },
   returns: v.null(),
-  handler: async (ctx, { writes }) => {
+  handler: async (ctx, { writes, handles }) => {
     await Stamp.admit(ctx);
     const fields = new Writes(ctx.db);
     const placed: string[] = [];
@@ -599,6 +614,7 @@ export const write = mutation({
         read ?? Base.empty(kind),
         written,
         read === undefined,
+        handles,
       );
       if (wrote) placed.push(field);
     }
@@ -625,48 +641,64 @@ export const named = query({
 // in batches, started by a push's wake and stopped, resumed and relayed under a term.
 
 /**
- * A push's wake: start the sequencer driver unless it runs. A wake that finds the driver running
- * writes nothing, and a transaction that writes nothing never conflicts (convex-backend
- * `committer.rs`, `is_readonly`), so it meets no stop, resume or job change; the driver reads every
- * queue before it stops, so a record queued while it ran is placed by it.
+ * A push's wake: start the sequencer driver unless it runs with the push's search handles. A wake
+ * that finds it so writes nothing, and a transaction that writes nothing never conflicts
+ * (convex-backend `committer.rs`, `is_readonly`), so it meets no stop, resume or job change; the
+ * driver reads every queue before it stops, so a record queued while it ran is placed by it. A
+ * driver running with other handles, a deploy's before it, may name functions the app no longer
+ * has: the wake starts the next term with its own, and the older term's stop, resume and relay
+ * are void.
  */
 export const wake = internalMutation({
-  args: {},
+  args: { handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx) => {
+  handler: async (ctx, { handles }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
     const driver = await ctx.db.query("sequencers").first();
     if (driver === null) return null;
-    if (driver.running) {
+    const same =
+      driver.handles?.version === handles?.version && driver.handles?.retire === handles?.retire;
+    if (driver.running && same) {
       // A driver whose job is gone (it failed, or was canceled) runs nothing: start another.
       const job = driver.job === undefined ? null : await ctx.db.system.get(driver.job);
       if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress")
         return null;
     }
     const term = driver.term + 1;
-    const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, { term });
-    await ctx.db.patch(driver._id, { running: true, job, term });
+    const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, {
+      term,
+      ...(handles === undefined ? {} : { handles }),
+    });
+    await ctx.db.replace(driver._id, {
+      running: true,
+      job,
+      term,
+      ...(handles === undefined ? {} : { handles }),
+    });
     return null;
   },
 });
 
 export const drive = internalAction({
-  args: { term: v.number() },
+  args: { term: v.number(), handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx, { term }) => {
-    await new Driver(ctx, term).run();
+  handler: async (ctx, { term, handles }) => {
+    await new Driver(ctx, term, handles).run();
     return null;
   },
 });
 
 /** Hand the driver's term to a fresh `drive`, recording its job so a wake can tell it lives. */
 export const relay = internalMutation({
-  args: { term: v.number() },
+  args: { term: v.number(), handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx, { term }) => {
+  handler: async (ctx, { term, handles }) => {
     const driver = await ctx.db.query("sequencers").first();
     if (driver === null || driver.term !== term) return null;
-    const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, { term });
+    const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, {
+      term,
+      ...(handles === undefined ? {} : { handles }),
+    });
     await ctx.db.patch(driver._id, { job });
     return null;
   },
@@ -737,12 +769,12 @@ export const resume = internalMutation({
 
 /** One batch of a field's sequencer chain, for its `drive` action. */
 export const sequence = internalMutation({
-  args: { field: v.string(), ids: v.array(v.id("queue")) },
+  args: { field: v.string(), ids: v.array(v.id("queue")), handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx, { field, ids }) => {
+  handler: async (ctx, { field, ids, handles }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Batch(ctx).place(field, ids);
-    await new Detached(ctx).wake(field);
+    await new Batch(ctx, handles).place(field, ids);
+    await new Detached(ctx, handles).wake(field);
     return null;
   },
 });
@@ -1069,12 +1101,13 @@ export const close = mutation({
   args: {
     identity: v.optional(v.string()),
     holds: v.array(v.object({ hold: v.string(), cap: v.optional(v.string()) })),
+    handles: v.optional(handlesValidator),
   },
   returns: v.array(v.union(v.null(), Fieldwise.refusedValidator)),
-  handler: async (ctx, { identity, holds }) => {
+  handler: async (ctx, { identity, holds, handles }) => {
     await Stamp.admit(ctx);
     const snapshots = new Snapshots(ctx.db);
-    const detached = new Detached(ctx);
+    const detached = new Detached(ctx, handles);
     const released: string[] = [];
     const closed = await Fieldwise.each(ctx, holds, async (args) => {
       const hold = await snapshots.held({ ...args, identity });
@@ -1094,11 +1127,11 @@ export const close = mutation({
  * documents are collected by its own pass (`Detached`) once nothing needs them.
  */
 export const detach = mutation({
-  args: { rows: deletedValidator },
+  args: { rows: deletedValidator, handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx, { rows }) => {
+  handler: async (ctx, { rows, handles }) => {
     await Stamp.admit(ctx);
-    await new Detached(ctx).rows(rows);
+    await new Detached(ctx, handles).rows(rows);
     return null;
   },
 });
@@ -1111,12 +1144,13 @@ export const detach = mutation({
 export const version = mutation({
   args: {
     rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+    handles: v.optional(handlesValidator),
   },
   returns: v.null(),
-  handler: async (ctx, { rows }) => {
+  handler: async (ctx, { rows, handles }) => {
     await Stamp.admit(ctx);
     const base = new Base(ctx.db, undefined);
-    const search = new Search(ctx);
+    const search = new Search(ctx, handles);
     for (const { table, rowId, fields } of rows) {
       const heads = await new Fields(ctx.db).named(table, rowId);
       for (const field of fields) {
@@ -1137,11 +1171,11 @@ export const version = mutation({
  * which wakes the pass of a deleted row's field waiting for it.
  */
 export const retire = internalMutation({
-  args: { duty: v.id("searchDuties") },
+  args: { duty: v.id("searchDuties"), handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx, { duty }) => {
-    const detached = await new Search(ctx).retire(duty);
-    if (detached !== undefined) await new Detached(ctx).wake(detached);
+  handler: async (ctx, { duty, handles }) => {
+    const detached = await new Search(ctx, handles).retire(duty);
+    if (detached !== undefined) await new Detached(ctx, handles).wake(detached);
     return null;
   },
 });
@@ -1212,11 +1246,11 @@ export const searched = query({
 
 /** One slice of a detached field's collection (`Detached`). */
 export const reap = internalMutation({
-  args: { field: v.string() },
+  args: { field: v.string(), handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx, { field }) => {
+  handler: async (ctx, { field, handles }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Detached(ctx).step(field);
+    await new Detached(ctx, handles).step(field);
     return null;
   },
 });

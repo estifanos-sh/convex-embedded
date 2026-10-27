@@ -4,6 +4,7 @@ import { Capabilities } from "./capabilities";
 import { Detached } from "./detached";
 import type { Head } from "./fields";
 import { Retention } from "./retention";
+import type { Handles } from "./search";
 
 /**
  * The snapshot holds a device pages through (docs/laws/pages.md), each under its own capability:
@@ -61,13 +62,14 @@ export class Snapshots {
     ctx: MutationCtx,
     writer: string,
     meter: Meter,
+    handles: Handles | undefined,
   ): Promise<boolean> {
     const room = await meter.room(Number.POSITIVE_INFINITY);
     const held = await ctx.db
       .query("snapshots")
       .withIndex("by_writer_and_field", (q) => q.eq("writer", writer))
       .take(room);
-    const detached = new Detached(ctx);
+    const detached = new Detached(ctx, handles);
     await Promise.all(
       held.map(async (hold) => {
         await ctx.db.delete(hold._id);

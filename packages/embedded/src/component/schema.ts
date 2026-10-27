@@ -11,7 +11,7 @@ import {
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { headFields } from "./sequenced/head";
-import { searchValidator } from "./sequenced/search";
+import { handlesValidator, searchValidator } from "./sequenced/search";
 import { memberBucketValidator, storedPageValidator } from "./pages";
 import {
   revisionCodeValidator,
@@ -244,6 +244,11 @@ export default defineSchema({
     term: v.number(),
     /** The job driving now, whose state tells a wake whether the driver still runs. */
     job: v.optional(v.id("_scheduled_functions")),
+    /**
+     * The search handles the term drives with, which a wake compares with its own and never
+     * calls: the term's batches call those their `drive` was handed.
+     */
+    handles: v.optional(handlesValidator),
   }),
   /** Records waiting for the sequencer, in arrival order. */
   queue: defineTable({
@@ -289,7 +294,11 @@ export default defineSchema({
    * below. Only the sweep writes it once it stands, so a floor move meets no slice.
    */
   sweeps: defineTable({ field: v.string(), floor: v.number() }).index("by_field", ["field"]),
-  detached: defineTable({ field: v.string(), running: v.boolean() }).index("by_field", ["field"]),
+  detached: defineTable({
+    field: v.string(),
+    running: v.boolean(),
+    job: v.optional(v.id("_scheduled_functions")),
+  }).index("by_field", ["field"]),
   /**
    * A searched text's marks (docs/laws/search.md, Hosted versions): one a version, immutable, the
    * facts settlement reads in place of the version's text: the snapshot its writer read, and the id

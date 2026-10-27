@@ -16,6 +16,7 @@ import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
 import { Branch } from "./branch";
 import { Fields, type Head } from "./fields";
+import type { Handles } from "./search";
 import { Ids } from "./ids";
 import { Store } from "./store";
 import { Standing } from "./standing";
@@ -115,7 +116,13 @@ export class Hosted {
    * nothing. A `fresh` field, one this transaction started, has no admission row to read. Answers
    * whether it placed a record.
    */
-  async write(ctx: MutationCtx, read: Based, written: Value, fresh: boolean): Promise<boolean> {
+  async write(
+    ctx: MutationCtx,
+    read: Based,
+    written: Value,
+    fresh: boolean,
+    handles: Handles | undefined,
+  ): Promise<boolean> {
     // A field this transaction started has no head its read could hand over.
     const id = read.head === undefined ? null : ctx.db.normalizeId("heads", read.head._id);
     const doc =
@@ -131,7 +138,14 @@ export class Hosted {
     if (read.text !== undefined) {
       // A text compiles where it is placed, on the head itself: the hosted read loads its value
       // alone, never its order.
-      const minted = await new Batch(ctx).compiled(doc, this.writer, counter, clock, read, written);
+      const minted = await new Batch(ctx, handles).compiled(
+        doc,
+        this.writer,
+        counter,
+        clock,
+        read,
+        written,
+      );
       if (minted === undefined) return false;
       await this.#admit(ctx.db, admission, counter, clock + minted);
       return true;
@@ -144,7 +158,7 @@ export class Hosted {
     Compile.logged(false, edits, changes);
     if (edits.length === 0) return false;
     await this.#admit(ctx.db, admission, counter, mint.clock);
-    await new Batch(ctx).hosted(
+    await new Batch(ctx, handles).hosted(
       doc,
       {
         field: this.field,

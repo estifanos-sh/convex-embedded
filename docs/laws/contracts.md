@@ -95,8 +95,15 @@ carrying every write they had not sent ("The outbox"). Precisely:
   pages, members and redemptions; uploads; every pass's marker; and the joins. It keeps what no
   contract shapes: each row's lineage (`insertions`, `mints`, `minters`, and the lineage rows of
   `rendered`), the revisions, the deployment's secret, the row-sync epoch and the driver's row. Of
-  the app's tables it writes only a searched text's copy, emptied through the handle its head held,
-  as the placement that empties the text writes it. The stamp names the slice scheduled (`job`),
+  the app's tables it writes only a searched text's copy, emptied through the `retire` handle the
+  device's `reset` call made, which each slice hands the next ("Search", Handles), never one the
+  state it clears names: a release that moves or removes the app's search functions still
+  resets. A slice whose handle names no function (a deploy moved it after the call that scheduled
+  the slice) fails refused `EMBEDDED_DEFINITION`, writing nothing, so the reset reads `stalled`
+  and the device's next `reset` schedules a slice with its own handles; it never runs a slice
+  again by itself. An app whose schema no longer searches a collaborative text hands none: the
+  slices delete the marks and leave the versions in `embeddedSearch_<table>`, which no index the
+  schema declares reads, the application's own rows to delete. The stamp names the slice scheduled (`job`),
   which is how a stalled reset is told apart.
 - Until it ends, every component call that reads or writes that state (a hosted read or write, a
   page, a hold, a push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` with

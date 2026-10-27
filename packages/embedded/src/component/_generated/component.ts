@@ -31,7 +31,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "current" | "resetting" | "stalled" | "stale",
         Name
       >;
-      reset: FunctionReference<"mutation", "internal", {}, null, Name>;
+      reset: FunctionReference<
+        "mutation",
+        "internal",
+        { handles?: { retire: string; version: string } },
+        null,
+        Name
+      >;
     };
     protocol: {
       bind: FunctionReference<
@@ -568,7 +574,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       remove: FunctionReference<
         "mutation",
         "internal",
-        { identity?: string; replicaId: string },
+        {
+          handles?: { retire: string; version: string };
+          identity?: string;
+          replicaId: string;
+        },
         null,
         Name
       >;
@@ -669,13 +679,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 prior: number;
                 roots?: ArrayBuffer;
                 rowId?: string;
-                search?: {
-                  field: string;
-                  id: string;
-                  retire: string;
-                  table: string;
-                  version: string;
-                };
+                search?: { field: string; id: string; table: string };
                 seq: number;
                 swept?: number;
                 table?: string;
@@ -707,6 +711,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          handles?: { retire: string; version: string };
           identity?: string;
           pins: Array<{
             capability?: { cap: string; seq: number };
@@ -725,7 +730,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       close: FunctionReference<
         "mutation",
         "internal",
-        { holds: Array<{ cap?: string; hold: string }>; identity?: string },
+        {
+          handles?: { retire: string; version: string };
+          holds: Array<{ cap?: string; hold: string }>;
+          identity?: string;
+        },
         Array<null | { refused: { data: any; message: string } }>,
         Name
       >;
@@ -733,16 +742,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          handles?: { retire: string; version: string };
           rows: Array<{
             fields: Array<string>;
             rowId: string;
-            search?: Array<{
-              field: string;
-              id: string;
-              retire: string;
-              table: string;
-              version: string;
-            }>;
+            search?: Array<{ field: string; id: string; table: string }>;
             table: string;
           }>;
         },
@@ -767,6 +771,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           };
+          handles?: { retire: string; version: string };
           identity?: string;
           inserted: Array<{
             id: string;
@@ -817,13 +822,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 prior: number;
                 roots?: ArrayBuffer;
                 rowId?: string;
-                search?: {
-                  field: string;
-                  id: string;
-                  retire: string;
-                  table: string;
-                  version: string;
-                };
+                search?: { field: string; id: string; table: string };
                 seq: number;
                 swept?: number;
                 table?: string;
@@ -845,13 +844,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             kind?: any;
             place: { field: string; rowId: string; table: string };
-            search?: {
-              field: string;
-              id: string;
-              retire: string;
-              table: string;
-              version: string;
-            };
+            search?: { field: string; id: string; table: string };
             written: any;
           }>;
         },
@@ -945,13 +938,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 prior: number;
                 roots?: ArrayBuffer;
                 rowId?: string;
-                search?: {
-                  field: string;
-                  id: string;
-                  retire: string;
-                  table: string;
-                  version: string;
-                };
+                search?: { field: string; id: string; table: string };
                 seq: number;
                 swept?: number;
                 table?: string;
@@ -1118,13 +1105,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     prior: number;
                     roots?: ArrayBuffer;
                     rowId?: string;
-                    search?: {
-                      field: string;
-                      id: string;
-                      retire: string;
-                      table: string;
-                      version: string;
-                    };
+                    search?: { field: string; id: string; table: string };
                     seq: number;
                     swept?: number;
                     table?: string;
@@ -1296,7 +1277,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       unpin: FunctionReference<
         "mutation",
         "internal",
-        { replicaId: string },
+        { handles?: { retire: string; version: string }; replicaId: string },
         null,
         Name
       >;
@@ -1304,6 +1285,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          handles?: { retire: string; version: string };
           rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
         },
         null,
@@ -1313,6 +1295,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          handles?: { retire: string; version: string };
           writes: Array<{
             base?: {
               base: number;
@@ -1334,13 +1317,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 prior: number;
                 roots?: ArrayBuffer;
                 rowId?: string;
-                search?: {
-                  field: string;
-                  id: string;
-                  retire: string;
-                  table: string;
-                  version: string;
-                };
+                search?: { field: string; id: string; table: string };
                 seq: number;
                 swept?: number;
                 table?: string;
@@ -1362,13 +1339,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             kind?: any;
             place: { field: string; rowId: string; table: string };
-            search?: {
-              field: string;
-              id: string;
-              retire: string;
-              table: string;
-              version: string;
-            };
+            search?: { field: string; id: string; table: string };
             written: any;
           }>;
         },

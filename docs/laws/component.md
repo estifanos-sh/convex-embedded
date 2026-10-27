@@ -82,10 +82,11 @@ searched text's versions (`embeddedSearch_<table>`, "Search", Hosted versions).
   a search ranks, which a mutation's search reads on a stale view; `convex/embedded.ts` exports
   them beside the endpoints (`embedded:version`, `embedded:retire`, `embedded:hits`), and the
   bundler refuses a schema whose search index names a collaborative text when it does not; the
-  push or hosted write that starts the field hands their handles (`createFunctionHandle`) and the
-  row and field to the head (`heads.search`), and every placement that moves the text (a
-  sequencer batch, or a hosted write's in its own transaction) calls `version` with the text it
-  placed, in that transaction (`runMutation`). The app row holds no text of the field: the hosted
+  push or hosted write that starts the field hands the row and field to the head
+  (`heads.search`), and every placement that moves the text (a sequencer batch, or a hosted
+  write's in its own transaction) calls `version` with the text it placed, in that transaction
+  (`runMutation`), through the handles its caller was handed ("Search", Handles): the component
+  keeps no handle. The app row holds no text of the field: the hosted
   schema declares a searched text as it declares every collaborative field, and the table's
   `searchIndex` naming it is declared on `embeddedSearch_<table>` alone, where the deployment's
   search reads it ("Search", rule R). No run of a mutation writes text there: a hosted search

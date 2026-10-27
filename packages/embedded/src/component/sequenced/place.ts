@@ -25,7 +25,7 @@ import { Texts } from "./texts";
 import { Collect } from "../../sequence/v2/collect";
 import { Drops, Walk } from "./drops";
 import { Named } from "./named";
-import { Search } from "./search";
+import { type Handles, Search } from "./search";
 import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
 import { Tops } from "./tops";
@@ -44,7 +44,10 @@ interface Placed {
  * Head's edits are placed as its writer's own (the Head law), minted under its Head writer.
  */
 export class Place {
-  constructor(private readonly ctx: MutationCtx) {}
+  constructor(
+    private readonly ctx: MutationCtx,
+    private readonly handles: Handles | undefined,
+  ) {}
 
   /** One batch of queued records `waiting`, at most what the meter leaves room for. */
   async batch(
@@ -304,7 +307,7 @@ export class Place {
     });
     if (doc.search !== undefined) {
       await head.view(roots);
-      await new Search(this.ctx).place(doc, await head.read((read) => read.render()));
+      await new Search(this.ctx, this.handles).place(doc, await head.read((read) => read.render()));
     }
   }
 }

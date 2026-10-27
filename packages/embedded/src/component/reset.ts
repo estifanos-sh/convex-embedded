@@ -1,7 +1,7 @@
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { internal } from "./_generated/api";
 import { Meter } from "./meter";
-import { Search } from "./sequenced/search";
+import { type Handles, Search } from "./sequenced/search";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 
 /**
@@ -58,10 +58,15 @@ type Cleared = (typeof CLEARED)[number];
  * next, until no table it clears holds a row. A slice that stops inside a table leaves the rest for
  * the next to find by the same read, so no cursor is kept, and a release that lands while it runs
  * changes nothing but the contract its last slice stamps. The stamp names the slice scheduled
- * (`job`), so a call that finds that slice failed schedules another.
+ * (`job`), so a call that finds that slice failed schedules another. Each slice deletes a searched
+ * text's versions through the `handles` the call that scheduled it was handed (docs/laws/search.md,
+ * Handles), never through any the state it clears names.
  */
 export class Reset {
-  constructor(private readonly ctx: MutationCtx) {}
+  constructor(
+    private readonly ctx: MutationCtx,
+    private readonly handles: Handles | undefined,
+  ) {}
 
   /** Whether no table the reset clears holds a row: one read of each. */
   static async empty(this: void, db: QueryCtx["db"]): Promise<boolean> {
@@ -70,10 +75,14 @@ export class Reset {
   }
 
   /** Schedules the next slice, naming it on the stamp. */
-  static async start(this: void, ctx: MutationCtx): Promise<void> {
+  static async start(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
     const row = await ctx.db.query("contracts").first();
     if (row === null) return;
-    const job = await ctx.scheduler.runAfter(0, internal.contracts.step, {});
+    const job = await ctx.scheduler.runAfter(
+      0,
+      internal.contracts.step,
+      handles === undefined ? {} : { handles },
+    );
     await ctx.db.patch("contracts", row._id, { job });
   }
 
@@ -89,8 +98,8 @@ export class Reset {
   }
 
   /** Schedules a slice again when the reset has stalled. */
-  static async revive(this: void, ctx: MutationCtx): Promise<void> {
-    if (await Reset.stalled(ctx.db)) await Reset.start(ctx);
+  static async revive(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
+    if (await Reset.stalled(ctx.db)) await Reset.start(ctx, handles);
   }
 
   /**
@@ -103,14 +112,14 @@ export class Reset {
     const row = await ctx.db.query("contracts").first();
     if (row === null || !row.resetting) return;
     const meter = new Meter(ctx);
-    const search = new Search(ctx);
+    const search = new Search(ctx, this.handles);
     for (const table of CLEARED)
       for await (const doc of Reset.#query(ctx.db, table)) {
-        if (await meter.spent()) return await Reset.start(ctx);
+        if (await meter.spent()) return await Reset.start(ctx, this.handles);
         // A head's or a settlement's versions go with the field's marks; a mark left once both
         // are gone names a version already deleted.
         if ("search" in doc && doc.search !== undefined && "field" in doc) {
-          if (!(await meter.reserve(Meter.CALL))) return await Reset.start(ctx);
+          if (!(await meter.reserve(Meter.CALL))) return await Reset.start(ctx, this.handles);
           await search.clear(doc.field, doc.search);
         }
         await ctx.db.delete(table, doc._id);

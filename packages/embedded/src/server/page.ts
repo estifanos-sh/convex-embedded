@@ -411,7 +411,10 @@ export class Page {
     const { rows } = this.installation.component;
     if (request.kind === "remove") {
       const { epoch: _any, ...replica } = scope;
-      await ctx.runMutation(rows.remove, replica);
+      await ctx.runMutation(rows.remove, {
+        ...replica,
+        ...(await this.installation.search.handed()),
+      });
       return { pages: [] };
     }
     const epoch = await ctx.runQuery(rows.epoch, {});

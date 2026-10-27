@@ -5,6 +5,7 @@ import type { MutationCtx, QueryCtx } from "../server";
 import { Capabilities, type CapabilityCode, capabilityValidator } from "./capabilities";
 import { Detached } from "./detached";
 import { Retention } from "./retention";
+import type { Handles } from "./search";
 
 /**
  * One field's pin as a replica's push carries it: the seq every record its device may still push
@@ -102,6 +103,7 @@ export class Pins {
     writer: string,
     identity: string | undefined,
     pins: readonly Pin[],
+    handles: Handles | undefined,
   ): Promise<PinAnswer[]> {
     const db = ctx.db;
     const meter = new Meter(ctx);
@@ -117,7 +119,7 @@ export class Pins {
       if (seq === undefined) {
         if (held !== null) {
           await db.delete(held._id);
-          await new Detached(ctx).wake(field);
+          await new Detached(ctx, handles).wake(field);
           released.push(field);
         }
         answers.push(null);
@@ -163,13 +165,14 @@ export class Pins {
     ctx: MutationCtx,
     writer: string,
     meter: Meter,
+    handles: Handles | undefined,
   ): Promise<boolean> {
     const room = await meter.room(Number.POSITIVE_INFINITY);
     const held = await ctx.db
       .query("pins")
       .withIndex("by_writer_and_field", (q) => q.eq("writer", writer))
       .take(room);
-    const detached = new Detached(ctx);
+    const detached = new Detached(ctx, handles);
     await Promise.all(
       held.map(async (pin) => {
         await ctx.db.delete(pin._id);

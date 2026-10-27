@@ -169,7 +169,10 @@ export class Push {
             return await this.close(ctx, request);
           case "reset":
             currentRuntime(request.runtime);
-            await ctx.runMutation(this.installation.component.contracts.reset, {});
+            await ctx.runMutation(
+              this.installation.component.contracts.reset,
+              await this.installation.search.handed(),
+            );
             return null;
         }
       },
@@ -377,7 +380,11 @@ export class Push {
         ? await this.#begin(ctx, writer, request, meter, caller)
         : [];
     if (pinned === undefined && guard) return { answers: [], pinned: [] };
-    if (reclaimed !== undefined) await ctx.runMutation(component.sequencer.unpin, { replicaId });
+    if (reclaimed !== undefined)
+      await ctx.runMutation(component.sequencer.unpin, {
+        replicaId,
+        ...(await this.installation.search.handed()),
+      });
     return { answers, pinned: pinned ?? [] };
   }
 
@@ -454,7 +461,7 @@ export class Push {
     if (!(await Push.#halves(meter))) return undefined;
     return await ctx.runMutation(
       this.installation.component.sequencer.begin,
-      { writer, pins: request.pins, ...caller },
+      { writer, pins: request.pins, ...caller, ...(await this.installation.search.handed()) },
       { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
     );
   }
@@ -694,6 +701,7 @@ export class Push {
     const closed = await ctx.runMutation(this.installation.component.sequencer.close, {
       holds: request.holds,
       ...(identity === undefined ? {} : { identity }),
+      ...(await this.installation.search.handed()),
     });
     return { closed };
   }

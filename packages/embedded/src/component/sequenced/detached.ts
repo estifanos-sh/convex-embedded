@@ -5,7 +5,7 @@ import { Meter } from "../meter";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Hosted } from "./hosted";
 import { Lineage } from "./lineage";
-import { Search, searchValidator } from "./search";
+import { type Handles, Search, searchValidator } from "./search";
 
 /** The rows a mutation deleted, each with the collaborative fields its table declares. */
 export const deletedValidator = v.array(
@@ -47,18 +47,23 @@ type Held =
  * settlement of its search versions may still run, with nothing scheduled, until the event that
  * ends the last of them wakes it: a pin released, a hold closed, a batch placed, a `retire` run. A revision holds its row's values, never a field's documents, and a restore
  * writes them over a row that stands, so no revision holds a field back. The marker (`detached`)
- * names the field until its last slice, and says whether a step is scheduled (`running`), so two
- * wakes schedule one step.
+ * names the field until its last slice, and says whether a step is scheduled (`running`) and
+ * which (`job`), so two wakes schedule one step, and a wake after a step that failed schedules
+ * another. A searched text's versions are deleted through the `handles` of the app call that
+ * scheduled the step.
  */
 export class Detached {
-  constructor(private readonly ctx: MutationCtx) {}
+  constructor(
+    private readonly ctx: MutationCtx,
+    private readonly handles: Handles | undefined,
+  ) {}
 
   /** Detach every collaborative field of `rows`, which the calling mutation deleted. */
   async rows(rows: Infer<typeof deletedValidator>) {
     const lineages = await new Lineage(this.ctx.db).of(
       rows.map(({ table, rowId }) => ({ table, id: rowId })),
     );
-    const search = new Search(this.ctx);
+    const search = new Search(this.ctx, this.handles);
     for (const [at, { table, rowId, fields, search: searched }] of rows.entries()) {
       const lineage = lineages[at] ?? rowId;
       const owed = new Set<string>();
@@ -73,9 +78,12 @@ export class Detached {
   /** Schedule a step of `field`'s pass, if it is detached and none is scheduled. */
   async wake(field: string): Promise<void> {
     const marker = await this.#marker(field);
-    if (marker === null || marker.running) return;
-    await this.ctx.db.patch(marker._id, { running: true });
-    await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, { field });
+    if (marker === null) return;
+    if (marker.running) {
+      const job = marker.job === undefined ? null : await this.ctx.db.system.get(marker.job);
+      if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress") return;
+    }
+    await this.ctx.db.patch(marker._id, { running: true, job: await this.#schedule(field) });
   }
 
   /** One slice of `field`'s pass, or none while something still needs the field. */
@@ -90,7 +98,7 @@ export class Detached {
       .query("heads")
       .withIndex("by_field", (q) => q.eq("field", field))
       .unique();
-    if (!(await new Search(this.ctx).collect(field, head?.search))) {
+    if (!(await new Search(this.ctx, this.handles).collect(field, head?.search))) {
       await this.ctx.db.patch(marker._id, { running: false });
       return;
     }
@@ -99,7 +107,7 @@ export class Detached {
       for (;;) {
         const room = await meter.room(Number.POSITIVE_INFINITY);
         if (room === 0) {
-          await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, { field });
+          await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
           return;
         }
         const held = await range(room);
@@ -140,8 +148,19 @@ export class Detached {
         .first(),
     ]);
     if (head === null && rendered === null) return;
-    await this.ctx.db.insert("detached", { field, running: !waiting });
-    if (!waiting) await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, { field });
+    await this.ctx.db.insert(
+      "detached",
+      waiting
+        ? { field, running: false }
+        : { field, running: true, job: await this.#schedule(field) },
+    );
+  }
+
+  async #schedule(field: string) {
+    return await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, {
+      field,
+      ...(this.handles === undefined ? {} : { handles: this.handles }),
+    });
   }
 
   async #marker(field: string) {

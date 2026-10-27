@@ -381,7 +381,7 @@ export class Simulation {
           const record = held === null ? null : await ctx.db.get(held.record);
           if (held !== null && record !== null) waiting.push({ record, entry: held._id });
         }
-        await new Place(ctx).batch(doc, waiting);
+        await new Place(ctx, undefined).batch(doc, waiting);
       });
       this.batches += 1;
       this.batch.add(placed.spent);

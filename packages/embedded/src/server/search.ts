@@ -15,8 +15,8 @@ import type { Written } from "./writes";
  * Where a searched collaborative text's versions go (docs/laws/search.md, Hosted versions): the
  * internal functions `convex/embedded.ts` exports (`Versions`), and the row and field they write.
  * The component writes a version through `version` in each placement that moves the text, and
- * deletes them through `retire`, so a field takes the handles when it starts, and a row's delete
- * hands them to the settlement it owes.
+ * deletes them through `retire`, by handles each app call that may reach them hands it
+ * (docs/laws/search.md, Handles): a field's head keeps only its row and field.
  */
 export class SearchCopy {
   static readonly #VERSION = makeFunctionReference<"mutation">("embedded:version");
@@ -103,18 +103,23 @@ export class SearchCopy {
   }
 
   /** The versions of a field `written` starts, when a search index names it. */
-  async of({ table, rowId, field, base }: Written) {
+  of({ table, rowId, field, base }: Written) {
     const starts = base === undefined || base.token === "";
     if (!starts || this.installation.searched.get(table)?.has(field) !== true) return undefined;
-    return await this.row(table, rowId, field);
+    return { table, id: rowId, field };
   }
 
-  /** Where the versions of searched text `field` of row `id` of `table` go. */
-  async row(table: string, id: string, field: string) {
+  /**
+   * The handles a component call that may write or delete versions takes, as its `handles`
+   * argument: none where the schema searches no collaborative text, whose app then exports no
+   * `version` or `retire` the bundler requires. Made once a module context, in this deployment.
+   */
+  async handed(): Promise<{ handles?: { version: string; retire: string } }> {
+    if (![...this.installation.searched.values()].some((fields) => fields.size > 0)) return {};
     this.#handles ??= Promise.all([
       createFunctionHandle(SearchCopy.#VERSION),
       createFunctionHandle(SearchCopy.#RETIRE),
     ]).then(([version, retire]) => ({ version, retire }));
-    return { ...(await this.#handles), table, id, field };
+    return { handles: await this.#handles };
   }
 }

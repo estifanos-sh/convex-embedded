@@ -10,7 +10,9 @@ at the head, each merged on its writer's branch, writes one immutable log page, 
 state and its head row once for the batch, and deletes the replica records below a release point
 its records carried ("App tables and the component"). The driver stops only by clearing its row under its
 term, then lists once more, and resumes for a record queued before its stop; a record queued after
-it wakes a fresh driver. A push's first read-ahead reads on its snapshot, so a batch meets a push
+it wakes a fresh driver. Its batches call the search handles its wake was handed ("Search",
+Handles): a wake whose handles are not the running term's starts the next term, and a term a batch
+of which is refused `EMBEDDED_DEFINITION` stops at once, for the next push's wake. A push's first read-ahead reads on its snapshot, so a batch meets a push
 only by moving a floor past the oldest version a record's `B` stands on, or under a later read-ahead
 segment or `ahead`, which read in the push's transaction what the call's own records wrote.
 The bounds the driver and its answers keep are declared protocol bounds (`LIMITS`:
@@ -78,7 +80,8 @@ field its row's deletion detached is deleted by a pass of its own, its head firs
 that finds a field by its head reads it as gone from the first slice, then its floor and sweep,
 log, `placements`, versions, standing tracks, fold cursors and their spaces, id index, retirement
 entries and pages, rendered rope, and its hosted writer's admission row. A searched text's
-versions go first, while the head names where they are ("Search", Hosted versions, Adoption):
+versions go first, while the head names where they are, through the handles of the call that
+scheduled the slice ("Search", Hosted versions, Handles, Adoption):
 every settlement its row owes runs, by its job or adopted once its job ended, and every version its
 remaining marks name is deleted with the marks. Such a field's pass begins when the job of the
 settlement its deletion owes, if any, has ended, which wakes it, so the two never run at once; it

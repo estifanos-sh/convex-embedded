@@ -1,5 +1,5 @@
 import type { FunctionHandle } from "convex/server";
-import { type CommitTsPlaceholder, type Infer, v } from "convex/values";
+import { type CommitTsPlaceholder, ConvexError, type Infer, v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
 import { internal } from "../_generated/api";
@@ -7,18 +7,25 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
 
 /**
- * Where a searched text's versions go (docs/laws/search.md, Hosted versions): the handles of the
- * app's internal mutations (`embedded:version` and `embedded:retire`, `server/versions.ts`), and
- * the row and field they write.
+ * Where a searched text's versions go (docs/laws/search.md, Hosted versions): the row and field
+ * they copy, in the app's `embeddedSearch_<table>`.
  */
 export const searchValidator = v.object({
-  version: v.string(),
-  retire: v.string(),
   table: v.string(),
   id: v.string(),
   field: v.string(),
 });
 export type Searched = Infer<typeof searchValidator>;
+
+/**
+ * The handles of the app's internal mutations that write and delete versions (`embedded:version`
+ * and `embedded:retire`, `server/versions.ts`), as the app call that reaches the component makes
+ * them: a handle names a function of the deployment that made it, so none is kept past the call,
+ * or past the jobs it schedules (docs/laws/search.md, Handles). Absent where the app's schema
+ * searches no collaborative text.
+ */
+export const handlesValidator = v.object({ version: v.string(), retire: v.string() });
+export type Handles = Infer<typeof handlesValidator>;
 
 type Mark = Doc<"searchMarks">;
 
@@ -36,11 +43,15 @@ type Settlement = Infer<typeof settlementValidator>;
 /**
  * A searched text's versions and marks (docs/laws/search.md, Hosted versions). A component writes
  * no app table, so each version is written and deleted through the app's mutations, by the
- * handles its head or its duty holds; `runMutation` runs them in the caller's transaction. Every
+ * `handles` its caller was handed; `runMutation` runs them in the caller's transaction. Without
+ * them no version is written, and a deleted one stays in the app's table, its mark gone. Every
  * rule reads marks, never a version's text.
  */
 export class Search {
-  constructor(private readonly ctx: MutationCtx) {}
+  constructor(
+    private readonly ctx: MutationCtx,
+    private readonly handles: Handles | undefined,
+  ) {}
 
   /**
    * The author's version (V): the text `doc`'s placement placed, and the row's filters as this
@@ -289,7 +300,10 @@ export class Search {
       gone,
       search,
     });
-    const job = await this.ctx.scheduler.runAfter(0, internal.sequencer.retire, { duty });
+    const job = await this.ctx.scheduler.runAfter(0, internal.sequencer.retire, {
+      duty,
+      ...(this.handles === undefined ? {} : { handles: this.handles }),
+    });
     await db.patch("searchDuties", duty, { job });
   }
 
@@ -335,8 +349,9 @@ export class Search {
     text: string,
     { drop, replace }: { drop?: string; replace?: string },
   ) {
-    const { version, table, id, field } = search;
-    const written: unknown = await this.ctx.runMutation(Search.#handle(version), {
+    if (this.handles === undefined) return null;
+    const { table, id, field } = search;
+    const written = await this.#call(this.handles.version, {
       table,
       id,
       field,
@@ -347,15 +362,26 @@ export class Search {
     return typeof written === "string" ? written : null;
   }
 
-  async #retire(search: Searched, versions: string[]): Promise<void> {
-    const { retire, table } = search;
-    await this.ctx.runMutation(Search.#handle(retire), { table, versions });
+  async #retire({ table }: Searched, versions: string[]): Promise<void> {
+    if (this.handles !== undefined) await this.#call(this.handles.retire, { table, versions });
   }
 
-  static #handle(this: void, handle: string): FunctionHandle<"mutation"> {
+  /**
+   * An app mutation run by `handle`, which its caller made in this deployment: one that names no
+   * function is the app's definition missing what its schema needs, refused typed.
+   */
+  async #call(handle: string, args: Record<string, unknown>): Promise<unknown> {
     if (!Search.#mutation(handle))
       throw new EmbeddedInvariantError(`sequencer: ${handle} names no function`);
-    return handle;
+    try {
+      return await this.ctx.runMutation(handle, args);
+    } catch (error) {
+      if (error instanceof ConvexError) throw error;
+      throw new ConvexError({
+        code: "EMBEDDED_DEFINITION",
+        message: `sequencer: the search versions function ${handle} failed: ${String(error)}`,
+      });
+    }
   }
 
   static #mutation(this: void, handle: string): handle is FunctionHandle<"mutation"> {

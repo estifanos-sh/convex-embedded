@@ -32,7 +32,6 @@ import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
-import { SearchCopy } from "./search";
 import { Transport } from "./transport";
 import { Writes, type Written } from "./writes";
 
@@ -135,7 +134,10 @@ export class Mutation {
       const writes = await new Writes(run.capture, run.source, this.installation).list();
       await run.close();
       if (writes.length > 0)
-        await ctx.runMutation(component.sequencer.write, { writes: await this.#queued(writes) });
+        await ctx.runMutation(component.sequencer.write, {
+          writes: this.#queued(writes),
+          ...(await this.installation.search.handed()),
+        });
       await this.#version(ctx, run.capture);
       await this.#detach(ctx, run.capture);
       return result;
@@ -231,7 +233,7 @@ export class Mutation {
       // included, so no row from there is released while it may be resent.
       released: Math.min(...replay.pending, record.since),
       wake: replay.wake,
-      writes: await this.#queued(writes),
+      writes: this.#queued(writes),
       effects: {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
         schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
@@ -242,6 +244,7 @@ export class Mutation {
         localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
       ),
       stood: replay.stood,
+      ...(await this.installation.search.handed()),
     });
     await this.#version(ctx, capture);
     await this.#detach(ctx, capture);
@@ -255,12 +258,11 @@ export class Mutation {
    * Each written field as the component queues it; a field it starts that a search index names
    * with where its sequencer writes the text's copy.
    */
-  async #queued(writes: readonly Written[]) {
-    const copies = new SearchCopy(this.installation);
+  #queued(writes: readonly Written[]) {
     const queued = [];
     for (const written of writes) {
       const { table, rowId, field, ref, kind, base } = written;
-      const search = await copies.of(written);
+      const search = this.installation.search.of(written);
       queued.push({
         field: ref,
         ...(kind === undefined ? {} : { kind }),
@@ -285,7 +287,11 @@ export class Mutation {
       const fields = [...(searched.get(table) ?? [])];
       if (fields.length > 0) rows.push({ table, rowId, fields });
     }
-    if (rows.length > 0) await ctx.runMutation(component.sequencer.version, { rows });
+    if (rows.length > 0)
+      await ctx.runMutation(component.sequencer.version, {
+        rows,
+        ...(await this.installation.search.handed()),
+      });
   }
 
   /**
@@ -294,14 +300,19 @@ export class Mutation {
    */
   async #detach(ctx: Ctx, capture: Capture): Promise<void> {
     const { component, searched } = this.installation;
-    const copies = new SearchCopy(this.installation);
     const rows = [];
     for (const row of await capture.deleted()) {
-      const search = [];
-      for (const field of searched.get(row.table) ?? [])
-        search.push(await copies.row(row.table, row.rowId, field));
+      const search = [...(searched.get(row.table) ?? [])].map((field) => ({
+        table: row.table,
+        id: row.rowId,
+        field,
+      }));
       rows.push({ ...row, ...(search.length === 0 ? {} : { search }) });
     }
-    if (rows.length > 0) await ctx.runMutation(component.sequencer.detach, { rows });
+    if (rows.length > 0)
+      await ctx.runMutation(component.sequencer.detach, {
+        rows,
+        ...(await this.installation.search.handed()),
+      });
   }
 }

@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { Reset } from "./reset";
+import { handlesValidator } from "./sequenced/search";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 
@@ -28,21 +29,21 @@ export const read = query({
  * identity read answers `resetting` calls it, and waits for that read to answer again.
  */
 export const reset = mutation({
-  args: {},
+  args: { handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx) => {
-    await Stamp.begin(ctx);
-    await Reset.revive(ctx);
+  handler: async (ctx, { handles }) => {
+    await Stamp.begin(ctx, handles);
+    await Reset.revive(ctx, handles);
     return null;
   },
 });
 
 /** One slice of the reset (`Reset`). */
 export const step = internalMutation({
-  args: {},
+  args: { handles: v.optional(handlesValidator) },
   returns: v.null(),
-  handler: async (ctx) => {
-    await new Reset(ctx).step();
+  handler: async (ctx, { handles }) => {
+    await new Reset(ctx, handles).step();
     return null;
   },
 });

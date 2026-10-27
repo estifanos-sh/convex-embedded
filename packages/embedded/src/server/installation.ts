@@ -62,6 +62,8 @@ export class Installation {
   readonly manifest: Placements | undefined;
   readonly #schema: EmbeddedSchema;
   #derived: Derived | undefined;
+  /** Where its searched texts' versions go, with the handles it makes once a module context. */
+  readonly search: SearchCopy = new SearchCopy(this);
 
   constructor({
     component,

@@ -1,8 +1,11 @@
 import type { GenericActionCtx } from "convex/server";
+import { ConvexError } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { internal } from "../_generated/api";
+import { record } from "../../lib/record";
 import type { DataModel, Id } from "../server";
+import type { Handles } from "./search";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
 
@@ -19,7 +22,9 @@ export type Listing = { field: string; ids: Id<"queue">[] }[];
  * batch runs and the list is empty, the driver stops and lists once more: a record a push queued
  * before the stop is in that list, and the driver resumes unless a wake already started another;
  * one queued after it wakes a fresh driver. No chain mutation reads a queue's range, so none meets
- * a push. An action drives it rather than mutations rescheduling themselves: a scheduled mutation
+ * a push. Its batches call the search handles the wake that started it was handed; a batch refused
+ * `EMBEDDED_DEFINITION` met one the app no longer has (a deploy moved it), so the driver stops at
+ * once rather than run it again, and the next push's wake starts a term with its own. An action drives it rather than mutations rescheduling themselves: a scheduled mutation
  * due a few milliseconds ahead can leave the scheduler idle for five seconds (measured), and a
  * batch's optimistic concurrency retries run in the action's own call.
  */
@@ -32,10 +37,12 @@ export class Driver {
   readonly #failed = new Set<string>();
   #started = 0;
   #known: Listing = [];
+  #refused = false;
 
   constructor(
     private readonly ctx: GenericActionCtx<DataModel>,
     private readonly term: number,
+    private readonly handles: Handles | undefined,
   ) {}
 
   #limit(field: string): number {
@@ -50,24 +57,32 @@ export class Driver {
     this.#placing.set(field, batch);
     this.#running.set(
       field,
-      this.ctx.runMutation(internal.sequencer.sequence, { field, ids: batch }).then(
-        () => {
-          this.#limits.set(field, Math.min(LIMITS.sequencerBatch, limit * 2));
-          this.#running.delete(field);
-          this.#placing.delete(field);
-        },
-        (error: unknown) => {
-          // A batch that failed placed nothing: it lost its optimistic concurrency retries, or
-          // ran past Convex's time limit. Its field runs again half as large, so a batch that
-          // cannot fit shrinks to one record, and no other field waits on it. Dying here would
-          // leave the driver marked running with nothing driving it.
-          console.error(`sequencer: a batch of ${field} failed; running a smaller one`, error);
-          this.#limits.set(field, Math.max(1, Math.floor(limit / 2)));
-          this.#failed.add(field);
-          this.#running.delete(field);
-          this.#placing.delete(field);
-        },
-      ),
+      this.ctx
+        .runMutation(internal.sequencer.sequence, {
+          field,
+          ids: batch,
+          ...(this.handles === undefined ? {} : { handles: this.handles }),
+        })
+        .then(
+          () => {
+            this.#limits.set(field, Math.min(LIMITS.sequencerBatch, limit * 2));
+            this.#running.delete(field);
+            this.#placing.delete(field);
+          },
+          (error: unknown) => {
+            // A batch that failed placed nothing: it lost its optimistic concurrency retries, or
+            // ran past Convex's time limit. Its field runs again half as large, so a batch that
+            // cannot fit shrinks to one record, and no other field waits on it. Dying here would
+            // leave the driver marked running with nothing driving it.
+            console.error(`sequencer: a batch of ${field} failed; running a smaller one`, error);
+            if (error instanceof ConvexError && record(error.data)?.code === "EMBEDDED_DEFINITION")
+              this.#refused = true;
+            this.#limits.set(field, Math.max(1, Math.floor(limit / 2)));
+            this.#failed.add(field);
+            this.#running.delete(field);
+            this.#placing.delete(field);
+          },
+        ),
     );
   }
 
@@ -89,6 +104,11 @@ export class Driver {
     while (this.#started < LIMITS.sequencerRelay) {
       if (this.#running.size > 0) {
         await Promise.race(this.#running.values());
+        if (this.#refused) {
+          await Promise.all(this.#running.values());
+          await ctx.runMutation(internal.sequencer.stop, { term });
+          return;
+        }
         // A field whose list was full when its batch began takes it as it is.
         for (const { field, ids } of this.#known)
           if (
@@ -117,6 +137,13 @@ export class Driver {
       }
     }
     await Promise.all(this.#running.values());
-    await ctx.runMutation(internal.sequencer.relay, { term });
+    if (this.#refused) {
+      await ctx.runMutation(internal.sequencer.stop, { term });
+      return;
+    }
+    await ctx.runMutation(internal.sequencer.relay, {
+      term,
+      ...(this.handles === undefined ? {} : { handles: this.handles }),
+    });
   }
 }

@@ -15,6 +15,7 @@ import { Composite } from "./composite";
 import { Place } from "./place";
 import { Texts } from "./texts";
 import { Release } from "./release";
+import type { Handles } from "./search";
 import { Writes } from "./writes";
 
 /**
@@ -26,7 +27,10 @@ import { Writes } from "./writes";
  * place stays queued for the next batch.
  */
 export class Batch {
-  constructor(private readonly ctx: MutationCtx) {}
+  constructor(
+    private readonly ctx: MutationCtx,
+    private readonly handles: Handles | undefined,
+  ) {}
 
   async place(field: string, ids: readonly Id<"queue">[]): Promise<void> {
     const ctx = this.ctx;
@@ -46,7 +50,7 @@ export class Batch {
         throw new EmbeddedInvariantError("sequencer: a queued record");
       return { record, entry: entry._id };
     });
-    if (Batch.text(doc)) await new Place(ctx).batch(doc, waiting);
+    if (Batch.text(doc)) await new Place(ctx, this.handles).batch(doc, waiting);
     else await Composite.place(ctx, doc, Batch.#kind(doc), waiting, false);
     const meter = new Meter(ctx);
     const release = new Release(ctx.db);
@@ -85,7 +89,7 @@ export class Batch {
    * push, a pin or a batch's collection writes.
    */
   async hosted(doc: Head, record: Placing, pages?: ReadonlyMap<string, Page>): Promise<void> {
-    if (Batch.text(doc)) await new Place(this.ctx).hosted(doc, record);
+    if (Batch.text(doc)) await new Place(this.ctx, this.handles).hosted(doc, record);
     else await Composite.place(this.ctx, doc, Batch.#kind(doc), [{ record }], true, pages);
   }
 
@@ -101,7 +105,14 @@ export class Batch {
     read: Based,
     written: Value,
   ): Promise<number | undefined> {
-    return await new Place(this.ctx).compiled(doc, writer, counter, clock, read, written);
+    return await new Place(this.ctx, this.handles).compiled(
+      doc,
+      writer,
+      counter,
+      clock,
+      read,
+      written,
+    );
   }
 
   /** Whether the field is a text, which the v2 engine places (`Place`). */

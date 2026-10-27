@@ -151,8 +151,27 @@ commit timestamp (`v.commitTs()`). Beside each version the component keeps its *
 (`searchMarks`, by field and `ts`): `snap`, the snapshot its writer read (`getSnapshotTs()`),
 whose every commit it holds, and the version's id. Every rule below reads marks, never
 another version's text. `convex/embedded.ts` exports, from `defineEmbedded`, the two internal
-mutations the component reaches the table through, by the handles a field's head keeps:
-`embedded:version` writes one, and `embedded:retire` deletes versions.
+mutations the component reaches the table through, by the handles each call hands it (Handles
+below): `embedded:version` writes one, and `embedded:retire` deletes versions.
+
+- **Handles.** A function handle names a function of the deployment that made it, and the
+  application is free to move or delete the function in its next deploy, so the component keeps
+  none: a head and a settlement keep only the row and field (`table`, `id`, `field`). Every app
+  call that may reach a version (a push's `enqueue` and `begin`, a hosted `write`, `version`,
+  `detach`, a snapshot `close`, `unpin`, a replica's `remove`, `contracts.reset`) hands the
+  component the handles its own module context made (`SearchCopy.handed`), and the component
+  hands them on, as arguments, to each job it schedules on that call's behalf: the sequencer's
+  `wake`, `drive`, `sequence` and `relay`, a settlement's `retire`, a deleted row's `reap`, the
+  reset's `step`, the next `unpin`. Only a job scheduled before a deploy can hold a handle the
+  deploy moved; its call is refused `EMBEDDED_DEFINITION`, writing nothing, and never run again
+  by itself: a `retire` so ended is adopted ("Adoption"); a `reap` so ended is scheduled again by
+  the next wake of its pass, which reads the job (`detached.job`); a sequencer term so refused
+  stops, and the next push's `wake` starts a term with its own handles, as does any wake whose
+  handles are not the running term's (`sequencers.handles`, kept only to compare); a reset slice
+  reads `stalled` ("Contracts", Reset). A schema that searches no collaborative text hands none,
+  and the bundler then requires no `version` or `retire`: a placement writes no version, and a
+  settlement or collection deletes marks only, leaving the versions they named to the
+  application, read by no index its schema declares.
 
 - **V (who writes a version).** Every placement that moves the text (a sequencer batch, a hosted
   write's placement in its mutation, the placement a push makes when it starts the field) is the

@@ -51,7 +51,8 @@ storage, replication and settlement codes, three name who is at fault:
 - `EMBEDDED_INVARIANT`: an engine or binding assumption broke; no caller can reach it, and its
   message names what broke. It is a bug to report, never a condition to handle.
 - `EMBEDDED_DEFINITION`: a schema or function definition the runtime cannot use, or an
-  application the bundler cannot build.
+  application the bundler cannot build; on the deployment, a component job whose search handle
+  names a function the deployed application no longer has ("Search", Handles).
 
 `EMBEDDED_FIELD_PENDING` names a collaborative field whose row the device holds while it holds
 only the field's manifest, because no page the device holds discloses it ("Disclosure"): a query
