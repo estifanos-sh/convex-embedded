@@ -1,5 +1,6 @@
-//! The write law (docs/laws/fields.md): the edits a written value authors against its base, per
-//! kind, for the device's record and the deployment's compile alike, so model A compares bytes.
+//! The write law (docs/spec/fields/kinds.md, Diff): the edits a written value authors against its
+//! base, per kind, for the device's record and the deployment's compile alike, so model A compares
+//! bytes.
 //!
 //! - text: the common prefix and suffix trimmed, the window between one delete and one insert;
 //! - rich text: the text's edits, then per key the runs whose written mark differs from what the

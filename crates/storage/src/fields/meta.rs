@@ -9,8 +9,9 @@ use crate::types::push::Image;
 /// One of this replica's records as one field it writes keeps it, under its own key: the seq it
 /// stands on, its floor, its first clock and its write in the v2 record form (`edits`, ids
 /// standing on that seq and the records before it), and the after-image it was authored with once
-/// a step moved what its after-image is read from (docs/laws/settlement.md, Archive). A placed
-/// record is kept while a later pending record's after-image folds it.
+/// a step moved what its after-image is read from
+/// (docs/spec/storage/fields/checkpoints.md, `AfterImage`). A placed record is kept while a later
+/// pending record's after-image folds it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Pending {
     pub(crate) base: u64,

@@ -3,17 +3,17 @@
  * one, a tree's one per parent node) is an order tree of placements and a view tree of the items
  * they render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖ tree(children)`
  * for a tree node. A placement is keyed by its item's id (a first placement) or by the id its move
- * minted (docs/laws/fields.md), a moved item's placements chained in placement order (`next`) from
+ * minted ({@link Resolved}), a moved item's placements chained in placement order (`next`) from
  * its first, which names its newest (`latest`). A retraction tags its placements lazily
  * (`retractTag`); a tree node's flag is its newest placement's, and a descendant is retracted only
  * when a law reads it.
  *
- * The sequencer's laws run once a record's edits have placed: a moved item keeps its newest placement
- * alone, and at the head alone an item placed again after it was retracted is taken out, an item a
- * retraction named that a concurrent move placed elsewhere is taken out there, and a tree move that
- * closes a cycle is put back where it stood (the cycle law). A `B`'s fold is a view, placed at seqs
- * past `FOLD`, which keeps what those head laws repair: their reads walk a subtree, which no entry
- * applied to a fold in place could repeat ({@link Fold}).
+ * The sequencer's laws run once a record's edits have placed: a moved item keeps its newest
+ * placement alone, and at the head alone an item placed again after it was retracted is taken out,
+ * an item a retraction named that a concurrent move placed elsewhere is taken out there, and a tree
+ * move that closes a cycle is put back where it stood (the cycle law). A `B`'s fold is a view,
+ * placed at seqs past `FOLD`, which keeps what those head laws repair: their reads walk a subtree,
+ * which no entry applied to a fold in place could repeat ({@link Fold}).
  * `crates/sequence/src/v2/list.rs` is the same.
  */
 import type { Value } from "convex/values";
@@ -45,6 +45,8 @@ import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import type { Lists, Placed, Placing, Roots } from "./text";
 import { type Hashes, type Leaf, Row, View } from "./view";
+import type { Drop as DropLaw, Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.md";
+import type { Resolved } from "../../../../../docs/spec/fields/merge.md";
 import type { Fold, Placements, Retracted } from "../../../../../docs/spec/fields/conflicts.md";
 
 /** Where a moved item stood at the head before its move: its list and the item before it there. */
@@ -645,8 +647,8 @@ export class List {
   }
 
   /**
-   * Take placement `key` out under `tag` when it renders: a move's source, a superseded placement or
-   * a retracted item's.
+   * Take placement `key` out under `tag` when it renders: a move's source, a superseded placement
+   * or a retracted item's.
    */
   #unplace(key: Id, retract: boolean, fixup: boolean, tag: Tag): Placed | undefined {
     const [parent, spot] = this.#spot(key);
@@ -749,8 +751,8 @@ export class List {
 
   /**
    * Whether the item placed at `key`, which the record's `B` rendered there and another entry took
-   * out since, renders now at a placement no record of `writer` made: its placements after `key` are
-   * the moves that took it, none of them the writer's own.
+   * out since, renders now at a placement no record of `writer` made: its placements after `key`
+   * are the moves that took it, none of them the writer's own.
    */
   #elsewhere(key: Id, writer: Writer): boolean {
     let [, last] = this.#spot(key);
@@ -1006,7 +1008,7 @@ export class List {
     return [];
   }
 
-  /** A canonical placement: right after `left`, as its newest child. */
+  /** A canonical placement: right after `left`, as its newest child ({@link PurgeLaw}). */
   #put(
     parent: Id | undefined,
     left: Id | undefined,
@@ -1046,7 +1048,7 @@ export class List {
       const order = this.#sibling(parent).order;
       order.insertAfter(cursor, run);
       // The left is the run's parent, which any branch reads as its left origin, so its `named`
-      // rises to the placement, as the sequencer's raise did (docs/laws/retention.md).
+      // rises to the placement, as the sequencer's raise did.
       if (named !== undefined) order.tag(named, named + 1, new Lazy(undefined, undefined, tag.seq));
       this.#file(key, len, parent);
       if (content.kind === "item") {
@@ -1071,8 +1073,8 @@ export class List {
   }
 
   /**
-   * Every item whose leaf a root rebuilds: the stale ones, and in a tree every node above one, whose
-   * leaf holds its children's tree.
+   * Every item whose leaf a root rebuilds: the stale ones, and in a tree every node above one,
+   * whose leaf holds its children's tree.
    */
   stale(): Id[] {
     const out = this.#stale.values();
@@ -1186,7 +1188,7 @@ export class List {
 
   /**
    * Drop placements `first..first + len` at head seq `seq`, each stretch of them one sibling list
-   * holds together on its own (docs/laws/retention.md).
+   * holds together on its own ({@link DropLaw}).
    */
   dropIds(first: Id, len: number, seq: number): void {
     const order = this.#sibling(this.holder(first)).order;
@@ -1258,7 +1260,7 @@ export class List {
 
   /**
    * Purge, in every sibling list history holds, each dropped run no record standing at or past
-   * `pin` can read (docs/laws/retention.md), but an item's first placement that names its newest
+   * `pin` can read ({@link PurgeLaw}), but an item's first placement that names its newest
    * while that stands; a list it leaves holding nothing leaves history.
    */
   collect(pin: number): boolean {
@@ -1327,9 +1329,9 @@ export class List {
    * a plain list's values stay in its leaves; its pages are `inline`'s while its directory entry
    * holds them. Given its overrides and marks as the store
    * kept them (`lists`), a list's trees whose pages are rows are read only where a walk steps
-   * (`Order.open`, `View.open`; a plain list's view whole, for the values its leaves hold), `locator` placing the
-   * ids no loaded leaf holds, from the pages `nodes` holds read already; else they are read whole
-   * and the overrides and marks read off its runs.
+   * (`Order.open`, `View.open`; a plain list's view whole, for the values its leaves hold),
+   * `locator` placing the ids no loaded leaf holds, from the pages `nodes` holds read already; else
+   * they are read whole and the overrides and marks read off its runs.
    */
   restore(
     parent: Id | undefined,

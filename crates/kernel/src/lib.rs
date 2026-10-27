@@ -122,7 +122,8 @@ pub struct Core {
     tally: Tally,
     /// The token the session's provider last handed it, which a run's request metadata names.
     session_token: Option<String>,
-    /// The answers of the read call in hand, kept empty between calls so each call reuses their room.
+    /// The answers of the read call in hand, kept empty between calls so each call reuses their
+    /// room.
     answers: Vec<binding::ReadAnswer>,
     /// A maintenance failure that came beside effects the turn owed, reported by the first turn
     /// that releases none.
@@ -1446,7 +1447,7 @@ impl Core {
 
     /// The store instance ended under the core, by a failed durable sync or a panic in a store job:
     /// it stops as a close does, every call taken from now on refused `EMBEDDED_STORE_ENDED`, and
-    /// once it has stopped the core reopens the same path (docs/laws/settlement.md).
+    /// once it has stopped the core reopens the same path (docs/spec/storage/end.md, Reopen).
     fn end_instance(&mut self) {
         self.reopening = true;
         self.phase = Phase::Stopping;
@@ -1461,7 +1462,8 @@ impl Core {
     /// reopened store resolves what the ended one could not report against what it made durable.
     /// The replication client's operations and its Convex session carry over, so no id the host
     /// still holds is numbered again, a mutation the ended driver left goes again under its request
-    /// id, and the reconnect clock does not start afresh. A reopen that fails leaves the store ended.
+    /// id, and the reconnect clock does not start afresh. A reopen that fails leaves the store
+    /// ended.
     fn reopen(&mut self, now: Time) {
         self.reopening = false;
         let entropy = self.entropy.read();
@@ -1482,7 +1484,7 @@ impl Core {
             }
         };
         // The outbox carries the settlements the ended instance's watches held: each is released
-        // once the watch the reopened core restores publishes (docs/laws/settlement.md).
+        // once the watch the reopened core restores publishes (docs/spec/storage/end.md, Watches).
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.watches.follow(&self.watches);
         std::mem::swap(&mut fresh.client, &mut self.client);

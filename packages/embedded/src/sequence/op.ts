@@ -12,6 +12,11 @@ import { Writer as Bytes } from "../lib/writer";
 import { type Id, WRITER, Writer } from "./id";
 import { Writers } from "./v2/codec";
 import { Edit as Resolved, Op as Canonical } from "./v2/ops";
+import type {
+  Failure as FailureLaw,
+  Resolved as ResolvedLaw,
+  Rooted,
+} from "../../../../docs/spec/fields/merge.md";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
 import type { Verdict } from "../../../../docs/spec/mutations/admission.md";
 
@@ -85,8 +90,8 @@ export interface Write {
 
 /**
  * A field's edits, `0x00 count v2edit*` or `0x01 view[32] count edit*`. A text's are resolved
- * identities (docs/laws/fields.md), standing on `base` and the writer's in-flight records, with no
- * view: equal ids on another `B` are the same write (docs/laws/fields.md, Merge). Every kind's
+ * identities ({@link ResolvedLaw}), standing on `base` and the writer's in-flight records, with no
+ * view: equal ids on another `B` are the same write ({@link Rooted}). Every kind's
  * edits are resolved; the positional form, with the root of the view its device authored them on,
  * is decoded but no device authors it (only the store's samples and the wire fixtures write it).
  */
@@ -110,7 +115,7 @@ export interface Record {
 
 /**
  * Why the sequencer refused a record it placed as a Head that writes nothing
- * (docs/laws/fields.md, Refusal), as the record's revision names it: the deployment's error
+ * ({@link FailureLaw}), as the record's revision names it: the deployment's error
  * (`EMBEDDED_REJECTED`, with the `ConvexError` data it threw), or Convex's limit
  * (`EMBEDDED_INADMISSIBLE` `limitExceeded`).
  */
@@ -524,9 +529,9 @@ export function decodeRecord(bytes: Uint8Array): Record {
 /**
  * A Head entry's record as its log row keeps it beside the entry and the feed answers it
  * (`heads[].own`): the base it was authored on, the first clock it minted, its positional edits,
- * its repairs in their own encoding (`count fix*`, `component/sequenced/owns.ts`; none is `[0]`), and
- * a text's edits in the v2 record form. Its writer's branch places it under the record's Head writer,
- * as its own.
+ * its repairs in their own encoding (`count fix*`, `component/sequenced/owns.ts`; none is `[0]`),
+ * and a text's edits in the v2 record form. Its writer's branch places it under the record's Head
+ * writer, as its own.
  */
 export interface HeadRecord {
   readonly base: number;

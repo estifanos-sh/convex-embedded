@@ -12,6 +12,7 @@ import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
 import { changeValidator } from "../component/model";
 import type { Replayed } from "../../../../docs/spec/files/storage.md";
 import type { Claim } from "../../../../docs/spec/mutations/admission.md";
+import type { Run } from "../../../../docs/spec/mutations/replay.md";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -25,7 +26,7 @@ export const runtimeRequestValidator = v.object({
 });
 
 /**
- * One record of a device's batch (docs/laws/settlement.md): the replicated mutation its device ran
+ * One record of a device's batch ({@link Run}): the replicated mutation its device ran
  * and its arguments (hosted ids), the record's bytes (its counter, its first clock and each
  * collaborative field it wrote, by `fieldRef`, with the seq it stood on and its edits), and what
  * the run did besides that the deployment's run must match or answer, its stored files among them

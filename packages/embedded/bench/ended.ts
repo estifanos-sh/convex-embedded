@@ -9,6 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Events } from "../../../docs/spec/storage/end.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -24,7 +25,7 @@ type Outcome =
   | { kind: "hung" };
 
 /**
- * The `ended` product check: docs/laws/settlement.md, a store's core ends only by an event, and
+ * The `ended` product check: {@link Events}, and
  * every wait on it ends when that event arrives (Principle 3) with a typed code (Principle 8). One
  * Node device holds `WATCHES` watches of the deployment's rows, each answered, and then every turn
  * of its store thread's host loop throws (the bench's `fault.ts`, which shipped code never

@@ -6,6 +6,7 @@ import { Capabilities, type CapabilityCode, capabilityValidator } from "./capabi
 import { Detached } from "./detached";
 import { Retention } from "./retention";
 import type { Handles } from "./search";
+import type { Carried, Follow } from "../../../../../docs/spec/fields/pins.md";
 
 /**
  * One field's pin as a replica's push carries it: the seq every record its device may still push
@@ -46,7 +47,7 @@ export const pinAnswerValidator = v.union(
 export type PinAnswer = Infer<typeof pinAnswerValidator>;
 
 /**
- * Each replica's pin of each field its device holds (`pins`, docs/laws/retention.md): the lowest
+ * Each replica's pin of each field its device holds (`pins`, {@link Carried}): the lowest
  * floor among the device's unresolved records of the field, or the seq it holds the field at when
  * it has none. A field's floor never passes the lowest live pin, so a record still on a device,
  * offline or behind a slow push, stands on a base the field keeps. A pin moves only up, by its
@@ -71,7 +72,7 @@ export class Pins {
    * Pin each field of `writes` at the seq its write stands on, where `writer` holds no pin of it:
    * the fields a merged or Head'ed record writes, which its answer's `follow` hands the device to
    * follow until the record resolves, so a field its run detached keeps the record's entry until
-   * its device reads it (docs/laws/retention.md). The device takes the pin up with the answer.
+   * its device reads it ({@link Follow}). The device takes the pin up with the answer.
    */
   static async follow(
     this: void,

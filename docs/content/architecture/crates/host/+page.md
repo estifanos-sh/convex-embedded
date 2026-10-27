@@ -110,7 +110,7 @@ late transfer) is refused as closed rather than reaching another store.
 - **Every wait ends on its event**: the loop waits on its inbox or the core's wake and never
   polls; it checks its inbox before every continuation (Shape, `docs/laws/shape.md`; Settlement and
   durability).
-- **Inbound frames are bounded by the driver taking them** (Settlement and durability).
+- **Inbound frames are bounded by the driver taking them** (Frames, `docs/spec/sync/frames.md`).
 - **Time and entropy enter here**, never in the core (Shape).
 - **Placing a pack is single-flight and verifies each file once** (Engine, "Pack").
 - **A panic ends the pass** it happened in, and the store answers `EMBEDDED_INVARIANT` from then on.

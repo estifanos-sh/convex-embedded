@@ -1,9 +1,10 @@
 //! Scheduled jobs: `[schedules][identity][job]` → the job, `[by created][identity][created time]
-//! [job]` → empty, and `[by state][identity][state][due time][job]` → empty, so the earliest pending due time is the first entry of its state. A
-//! job of a device-only function is also indexed under `[local by state]`, so a device that
-//! replicates finds the jobs it runs without passing the deployment's. A finished job is in no
-//! state index: `[by expiry][identity][expiry time][job]` → empty holds it until Convex's
-//! retention ends (`docs/laws/retention.md`, "Scheduled jobs").
+//! [job]` → empty, and `[by state][identity][state][due time][job]` → empty, so the earliest
+//! pending due time is the first entry of its state. A job of a device-only function is also
+//! indexed under `[local by state]`, so a device that replicates finds the jobs it runs without
+//! passing the deployment's. A finished job is in no state index: `[by expiry][identity][expiry
+//! time][job]` → empty holds it until Convex's retention ends
+//! (docs/spec/mutations/scheduler.md, Queue).
 
 use super::fronts::Queue;
 use super::record::{Record, Values};
@@ -185,8 +186,8 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Moves the job from `expected` to `state` at `now_ms`, failed with `error`, answering the job as written, or
-    /// `None` when it is not in `expected`.
+    /// Moves the job from `expected` to `state` at `now_ms`, failed with `error`, answering the job
+    /// as written, or `None` when it is not in `expected`.
     pub(crate) fn schedule_transition(
         &mut self,
         identity: &str,

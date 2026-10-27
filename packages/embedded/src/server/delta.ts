@@ -1,10 +1,11 @@
 import { hostedError } from "../lib/error";
 import { Value } from "../client/value";
+import type { Delta as DeltaLaw } from "../../../../docs/spec/mutations/nested.md";
 
 /**
- * A collaborative value as an edit of the `B` it was written over (docs/laws/settlement.md, nested
- * calls): a text or list as the run between its unchanged ends, an object as its changed fields, and
- * anything else whole, so a join holds what a write changed rather than the value it left.
+ * A collaborative value as an edit of the `B` it was written over ({@link DeltaLaw}): a text or
+ * list as the run between its unchanged ends, an object as its changed fields, and anything else
+ * whole, so a join holds what a write changed rather than the value it left.
  */
 export type Delta =
   | { readonly set: unknown }

@@ -5,9 +5,10 @@ import type { Head } from "./fields";
 import { Floors } from "./floors";
 import { Pins } from "./pins";
 import { Sweeps } from "./sweeps";
+import type { Stands } from "../../../../../docs/spec/fields/floor.md";
 
 /**
- * What a text keeps (docs/laws/retention.md): the newest version at or below its floor, the
+ * What a text keeps ({@link Stands}): the newest version at or below its floor, the
  * floor being the lowest pin, open snapshot and queued record's base, everything past it, and the
  * fold cursors standing at or past the floor. A row the version at `r` replaced is read by no
  * version past `r`, so the rows retired at or below the version the floor stands on, which their

@@ -14,6 +14,7 @@ import { Codec } from "./codec";
 import type { OrderPage } from "./order";
 import type { ViewPage } from "./view";
 import type { Pages as PagesLaw } from "../../../../../docs/spec/storage/component/versions.md";
+import type { Retained } from "../../../../../docs/spec/fields/floor.md";
 
 /**
  * A page's tree: a container's order, its view, a rich text's mark view, a field's directory, or a
@@ -231,7 +232,7 @@ export class Memory implements Nodes {
 
   /**
    * Delete the rows retired at or below `floor`, which no version a reader may still hold reads
-   * (docs/laws/retention.md: collection below the oldest retained version).
+   * ({@link Retained}).
    */
   collect(floor: number): void {
     this.#retired = this.#retired.filter(([key, until]) => {

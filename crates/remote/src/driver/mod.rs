@@ -1,4 +1,4 @@
-//! The replication driver as a state machine (docs/laws/settlement.md, "Replication"): every wait
+//! The replication driver as a state machine (docs/spec/sync/driver.md): every wait
 //! is a named state its input ends, and every call does bounded work and returns. A host hands it
 //! [`Input`]s and performs the [`Effect`]s it answers with; the driver touches no socket, holds no
 //! timer, and waits on nothing but the store (`Store`, `store.rs`).
@@ -66,8 +66,8 @@ use uploads::Uploads;
 const SETTLED_BATCH: usize = 256;
 
 /// The pull subscription a client publishes: the query `fn(args)` the server re-runs to
-/// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so the
-/// client publishes exact query descriptors rather than a client-computed range.
+/// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so
+/// the client publishes exact query descriptors rather than a client-computed range.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSubscription {
     /// The `FunctionReference` path of the app query the server re-runs for this subscription.
@@ -353,8 +353,9 @@ pub struct RemoteDriver {
     settled_waiting: bool,
     scope_written: bool,
     ended: Option<Result<(), RemoteExit>>,
-    /// The host's close calls, answered once no POST is unanswered (docs/laws/settlement.md,
-    /// close): the driver has ended, and settles each answer that comes as its upload's receipt.
+    /// The host's close calls, answered once no POST is unanswered
+    /// (docs/spec/sync/driver.md, Post): the driver has ended, and settles each answer that comes
+    /// as its upload's receipt.
     closing: Vec<u64>,
 }
 

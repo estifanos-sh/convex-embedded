@@ -9,6 +9,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Settled } from "../../../docs/spec/queries/watches.md";
+import type { Scope } from "../../../docs/spec/sync/status.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const window = makeFunctionReference<"query">("watch:window");
@@ -179,7 +180,7 @@ export class RereadCheck {
   }
 
   /**
-   * docs/laws/settlement.md (connection status): a watch released closes its page, and
+   * {@link Scope}: a watch released closes its page, and
    * replication must not read `online` and `idle` before that close is answered, or a host
    * closing or reloading on `idle` leaves the page held. Counted: the closes sent and answered,
    * the idle states reported while a close was on the wire (`early`, red when any), and those

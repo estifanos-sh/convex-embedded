@@ -1,6 +1,7 @@
 import type { Id as Ident } from "../../sequence/id";
 import type { Edit } from "../../sequence/v2/ops";
 import type { Id, MutationCtx } from "../server";
+import type { Named as NamedLaw } from "../../../../../docs/spec/fields/drops.md";
 
 /** An id a queued text record names: its writer, in hex, and clock. */
 export interface Name {
@@ -9,9 +10,10 @@ export interface Name {
 }
 
 /**
- * The ids queued text records name (docs/laws/retention.md): a tombstone an unresolved record names
- * as its left origin or a range's end is never dropped. Each is a `queueNames` row beside its queue row, so they
- * leave with it when it is placed, and a batch reads them only for the runs it would drop.
+ * The ids queued text records name ({@link NamedLaw}): a tombstone an unresolved record names
+ * as its left origin or a range's end is never dropped. Each is a `queueNames` row beside its queue
+ * row, so they leave with it when it is placed, and a batch reads them only for the runs it would
+ * drop.
  */
 export class Named {
   /** The ids a text record's `edits` name, each once. */

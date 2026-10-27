@@ -2,9 +2,12 @@ import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/deferred";
+import type { Cancel } from "../../../../../docs/spec/mutations/scheduler.md";
 
-// The `hosted schedule` gate (`crates/bench/src/scale/device.rs`): a replicated mutation that
-// schedules a hosted one, and one that cancels it (docs/laws/settlement.md, Scheduled functions).
+/**
+ * The `hosted schedule` gate (`crates/bench/src/scale/device.rs`): a replicated mutation that
+ * schedules a hosted one, and one that cancels it ({@link Cancel}).
+ */
 
 const ping = makeFunctionReference<"mutation", { run: string }>("deferredJobs:ping");
 const misnamed = makeFunctionReference<"mutation", { run: string }>("deferredJobs:pong");

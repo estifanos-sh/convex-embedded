@@ -52,8 +52,7 @@ the same shape to a whole mutation:
 The comparison is not of version numbers or stored bytes but of decisions: the deployment's run
 of the application's own handler is the judge. That is why the rule needs no new API. An
 application writes ordinary Convex mutations, and whatever its handler checks (an owner, a lock, a
-limit) is checked again where the write lands (Settlement and durability, `docs/laws/settlement.md`:
-"Plain fields are plain Convex").
+limit) is checked again where the write lands (Replay, `docs/spec/mutations/replay.md`, Truth).
 
 How the comparison reads depends on the kind of field.
 
@@ -61,31 +60,31 @@ How the comparison reads depends on the kind of field.
 the same handler on what the deployment holds; that run is the truth. The deployment's run writes
 what it writes and the device takes the result over its optimistic row. For plain fields the later
 sync wins unless the handler reads and decides; a handler that throws settles `EMBEDDED_REJECTED`
-and writes nothing (Settlement and durability, `docs/laws/settlement.md`). So for a plain field the
+and writes nothing (Replay, `docs/spec/mutations/replay.md`, Throw). So for a plain field the
 compare is the application's to state, in its handler, exactly as it would be for a client of
 Convex that had been offline.
 
 **Collaborative fields.** A collaborative field's write is not its value but the change from the
-value the mutation found, its base, which the engine computes by diffing (Fields,
-`docs/laws/fields.md`, the write law). The device's record carries those edits and the seq `S` they
+value the mutation found, its base, which the engine computes by diffing (Kinds,
+`docs/spec/fields/kinds.md`, Diff). The device's record carries those edits and the seq `S` they
 stand on. On the deployment, the replay's reads of that field answer the base as the device read it,
 while its plain reads answer the deployment's current state; the field's change is then compiled
-against that same base (Fields, `docs/laws/fields.md`, "Base"). Then:
+against that same base (Merge, `docs/spec/fields/merge.md`, Reads). Then:
 
 - **Merge.** If the run's compile of every field the record writes is the record's edits byte for
   byte, and the run writes no field the record does not carry, the record's edits become canonical
-  as authored, merged with every other writer's entries since `S` (Fields, "Merge").
+  as authored, merged with every other writer's entries since `S` (Merge, `docs/spec/fields/merge.md`, "Merged").
 - **Head.** Otherwise the run's writes stand: they are placed as an entry of the deployment's
   making, and the device archives the version it showed as a `rejected` revision once that entry
-  lands (Fields, "Head").
+  lands (Merge, "Head").
 - **None.** A run that writes nothing the field does not already hold settles `none`: its plain
-  writes apply, and the device archives the same way (Fields, "Head"; Admission,
+  writes apply, and the device archives the same way (Merge, "Head"; Admission,
   `docs/spec/mutations/admission.md`, "Empty").
 
 So the expectation being compared is the device's decision about the field, made from a base that is
 held fixed. Changes other writers made to the field since `S` do not fail the comparison; they merge,
 because an edit names the identities it touches and those identities mean the same thing on any
-state (Fields, "Merge"; Conflicts, `docs/spec/fields/conflicts.md`). What fails it is the handler
+state (Merge, "Merged"; Conflicts, `docs/spec/fields/conflicts.md`). What fails it is the handler
 deciding differently because something it read outside the field (a plain field, another row, the caller's
 identity) is different now.
 
@@ -102,8 +101,7 @@ order the deployment received them; A's phone receives `"Shopping"` through its 
 two Convex clients calling `rename` would get. An application that wants the first rename to win
 says so in its handler, for example by passing the title it started from and throwing a
 `ConvexError` when the row no longer holds it. B's replay then throws, settles `EMBEDDED_REJECTED`,
-writes nothing on the deployment, and B keeps its `"Shopping"` as a `rejected` revision (Settlement
-and durability, "Plain fields are plain Convex" and "Archive"). That handler is a compare-and-swap
+writes nothing on the deployment, and B keeps its `"Shopping"` as a `rejected` revision (Replay, `docs/spec/mutations/replay.md`, "Truth"; Revisions, "Archive"). That handler is a compare-and-swap
 written by the application, as an `If-Match` header is.
 
 **Both edit the body (a collaborative field).** A appends `"milk"`, B prepends `"eggs"`. Each phone
@@ -117,11 +115,11 @@ phones end with `"eggs … milk"`, and no revision is made.
 to 3. B's replay reads `count` as 3 on the deployment and writes `"4. eggs"`. The compile differs
 from B's edits, so the record Heads: the deployment's `"4. eggs"` lands as its own entry, merged with A's
 changes, and B keeps the body it showed, with `"3. eggs"`, as a `rejected` revision
-with no code (Fields, "Head"; Settlement and durability, "Archive", "Origin").
+with no code (Merge, "Head"; Revisions, `docs/spec/mutations/revisions.md`, "Archive", "Origin").
 
 **The handler refuses.** If A had meanwhile set `locked: true` and `appendItem` throws on a locked
 note, B's replay throws: `EMBEDDED_REJECTED`, nothing written on the deployment, B's version kept as a
-`rejected` revision carrying the `ConvexError` data (Settlement and durability, "Archive", "Origin",
+`rejected` revision carrying the `ConvexError` data (Revisions, "Archive", "Origin",
 "Denial").
 
 ## What is kept
@@ -131,11 +129,10 @@ partial, or retried forever (Principle 5). The device keeps one revision per row
 touched: the row's whole after-image as the device showed it, with origin `rejected` and the write's
 `mutationId`. A refused write's revision also names its `code` (`EMBEDDED_REJECTED`,
 `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`) and `data`; a Head or `none` names neither
-(Settlement and durability, "Archive" and "Origin"). A refused write is never stored on the
+(Revisions, "Archive" and "Origin"). A refused write is never stored on the
 deployment, which would then hold what it denied: its revision lives on its device alone, named
-`archive:` and 32 hex digits by the write and the row (Settlement and durability, "Denial";
-`crates/storage/src/types/rev.rs`). A revision is kept until the application removes it (Settlement
-and durability, "Retention").
+`archive:` and 32 hex digits by the write and the row (Revisions, "Denial";
+`crates/storage/src/types/rev.rs`). A revision is kept until the application removes it (Revisions, "Kept").
 
 ## What a developer sees
 
@@ -146,8 +143,7 @@ and durability, "Retention").
   the refusal's ([functions](/guide/functions), [guarantees](/features/guarantees)).
 - The application's own replicated queries read the kept versions with the `list` and `get`
   helpers of `revisions(table)`, offline and reactively, and a mutation can `restore` one, which
-  is itself a write decided by the same rule ([revisions](/features/revisions); Settlement and
-  durability, "Restore", "Helpers").
+  is itself a write decided by the same rule ([revisions](/features/revisions); Revisions, "Restore", "Helpers").
 - The codes are in the [error reference](/reference/errors).
 
 ## Prior art
@@ -189,7 +185,7 @@ name identities rather than positions.
 ordinary Convex transaction: its reads are recorded, it commits if none of them changed, and a
 conflict re-runs it, which is safe because mutations are deterministic. A device's replay supplies
 the same time and seed the device ran with, so the deployment's run is the same function of what it
-reads (Settlement and durability; [functions](/guide/functions)).
+reads (Nested, `docs/spec/mutations/nested.md`, "Random"; [functions](/guide/functions)).
 
 **Bayou and Coda.** These are the closest ancestors. Bayou let mobile clients see tentative writes at
 once and attached to each write an application-supplied dependency check (a query and its expected

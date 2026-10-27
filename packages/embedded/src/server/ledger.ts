@@ -1,4 +1,5 @@
 import type { JoinHead, JoinRow, JoinValue } from "../component/joins";
+import type { Ledger as LedgerLaw } from "../../../../docs/spec/mutations/nested.md";
 
 /** A row a run wrote, by table and id. */
 interface Touched {
@@ -36,7 +37,7 @@ export interface Held {
 const key = (table: string, id: string): string => `${table}\u0000${id}`;
 
 /**
- * What a replicated mutation's run wrote through its capture (docs/laws/settlement.md): each row
+ * What a replicated mutation's run wrote through its capture ({@link LedgerLaw}): each row
  * it wrote, whether it inserted it (and in which order) and wrote it plainly, and each
  * collaborative value it wrote last, a row it inserted taking its values as seeds. A run whose
  * nested calls joined it holds here the rows it wrote since its last nested call, and the values

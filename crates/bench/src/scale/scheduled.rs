@@ -1,5 +1,5 @@
 //! `schedule <pack> [dir]`: a replicated mutation that schedules a hosted one
-//! (docs/laws/settlement.md, Scheduled functions), over the bench application's pack
+//! (docs/spec/mutations/scheduler.md, Once), over the bench application's pack
 //! (`bench/linear/convex/deferred.ts`), against a deployment the gate plays as `embedded:push`
 //! answers a record.
 //!

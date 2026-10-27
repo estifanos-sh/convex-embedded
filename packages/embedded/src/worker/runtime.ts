@@ -8,6 +8,8 @@ import type { StoreSchema } from "../storage/types";
 import { Once } from "../lib/once";
 import type { WorkerFrame } from "./protocol";
 import { WorkerRemote } from "./remote";
+import type { Turn } from "../../../../docs/spec/storage/end.md";
+import type { Written } from "../../../../docs/spec/storage/opfs.md";
 
 /** What the application's bundle gives the runtime: its functions and its schema. */
 export interface WorkerBundle {
@@ -66,7 +68,7 @@ export class Worker {
 
   /**
    * Calls `abandon` once the store's core ends under its host, on every host alike: a turn threw,
-   * or the browser module trapped (`docs/laws/settlement.md`).
+   * or the browser module trapped ({@link Turn}).
    */
   supervise(abandon: (error: Error) => void): void {
     this.store.host.ended(abandon);
@@ -116,7 +118,7 @@ export class Worker {
   /**
    * Abandons the store and lets go of what the host holds beside it now, in this task: the files'
    * handles close before anything after it runs. Every acknowledged commit is already in its file
-   * (docs/laws/settlement.md), so nothing is lost without the store's close.
+   * ({@link Written}), so nothing is lost without the store's close.
    */
   drop(): void {
     this.abandon();

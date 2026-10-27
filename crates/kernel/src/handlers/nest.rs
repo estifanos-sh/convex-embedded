@@ -3,7 +3,8 @@
 //! port's `nest` and `unnest`, which check its arguments and its result as the core checks a
 //! run's; a mutation that throws rolls back what it wrote, and with it the record edits, effects
 //! and revision checkpoints it staged, so a replicated caller's record holds exactly what its
-//! nested calls left, as the deployment's replay joins them (`docs/laws/settlement.md`).
+//! nested calls left, as the deployment's replay joins them
+//! (docs/spec/mutations/nested.md, Staged).
 
 use runtime::Kind;
 use value::{Object, Value};

@@ -11,12 +11,12 @@
  * (`rich`) types the same trace into a rich text and marks a span after every third transaction, by
  * one rule both ports share (`Race.marking`), so the marks are held to the same digests. With
  * `reclaims`, the device about to type every `reclaims`-th transaction is reclaimed first
- * (docs/laws/retention.md): it takes a fresh writer, which its records in flight move to, and the
+ * ({@link Aliases}): it takes a fresh writer, which its records in flight move to, and the
  * head (and its shadow) and the device give the fresh writer the old one's frame, so a device
  * reclaimed again chains its writers.
  *
  * A record's seq is its commit ordinal, and a drop takes none: it carries the ordinal of the commit
- * it rides with and applies after it (docs/laws/retention.md), so the device whose commit it is
+ * it rides with and applies after it ({@link Ordinal}), so the device whose commit it is
  * learns both together. The checks of ARCHITECTURE.md §5: a cuts pass runs a commit behind every
  * device, so every record sampled at a base is known before the cut at that base: at each cut a
  * shadow folding the interval since the last cut from its pages is compared with the pass's own
@@ -49,6 +49,8 @@ import { Values } from "../../src/sequence/values";
 import { Hashes } from "../../src/sequence/v2/view";
 import { Collector, type Dropped } from "./collect";
 import { Shadow } from "./lazy";
+import type { Ordinal } from "../../../../docs/spec/fields/drops.md";
+import type { Aliases } from "../../../../docs/spec/sync/reclaim.md";
 
 /** When a replay reads the head's root: after every placement, at batch ends (`BATCHES`), or only at the end. */
 type Roots = "every" | "batches" | "end";

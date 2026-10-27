@@ -65,7 +65,7 @@ refuse each other rather than misread each other.
   storage and host contract identities digest the declaration and the compiled surfaces, so a
   change rotates them (`docs/spec/sync/contracts.md`).
 - **A panic crosses as nothing.** A store call runs as a store job: a panic ends the instance and
-  answers `EMBEDDED_INVARIANT` (Settlement and durability, `docs/laws/settlement.md`).
+  answers `EMBEDDED_INVARIANT` (End, `docs/spec/storage/end.md`, Panic).
 - **Every failure is typed.** A `Failure` carries the lexicon code and refusal of the `StorageError`
   or `RemoteError` it came from (`docs/spec/errors/names.md`, Failure).
 

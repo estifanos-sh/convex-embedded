@@ -52,8 +52,8 @@ What decides a conflict is not this machinery but Convex. A collaborative field 
 plain value with `ctx.db.patch`; the engine computes the edits between the value the handler read
 and the value it wrote, and the deployment replays the same mutation. If the deployment's run
 produces the same edits, the record merges; if not, the deployment's run stands, as plain Convex
-would have it, and the device keeps what it showed as a `rejected` revision (Fields,
-`docs/laws/fields.md`, "Merge", "Head").
+would have it, and the device keeps what it showed as a `rejected` revision (Merge,
+`docs/spec/fields/merge.md`, Merged, Head).
 
 ## Where it sits
 
@@ -107,12 +107,12 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
 - **Positions**: placement from the left origin; two writes into one gap ordered by sequence;
   placement never reads a later item's origins (Conflicts, "Gap", "Commutes").
 - **Branches, placements, marks, keyed slots**: Conflicts (`docs/spec/fields/conflicts.md`).
-- **The write law and model A**: Fields (`docs/laws/fields.md`, "Merge", "Head"). A record past the
+- **The write law and model A**: Kinds and Merge (`docs/spec/fields/kinds.md`, `docs/spec/fields/merge.md`). A record past the
   protocol's command bound is refused `limitExceeded` and writes nothing.
 - **Ids and widths**: Ids (`docs/spec/fields/ids.md`, "Owner", "Widths"),
   Fields limits (`docs/spec/runtime/limits/fields.md`).
 - **Claim**: Admission (`docs/spec/mutations/admission.md`, "Claim").
-- **Drops, purges, expiry and reclaim aliases**: Retention and recovery (`docs/laws/retention.md`).
+- **Drops, purges, expiry and reclaim aliases**: `docs/spec/fields/drops.md`, `docs/spec/sync/reclaim.md`.
 
 ## Where the cost lives
 

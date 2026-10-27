@@ -6,6 +6,7 @@ import { EmbeddedError } from "../lib/error";
 import type { RemoteTransportHost, RemoteTransportIngress } from "../storage/types";
 import type { RemoteInit, WorkerFrame } from "./protocol";
 import type { Performers, Worker } from "./runtime";
+import type { Derived } from "../../../../docs/spec/sync/status.md";
 
 /** The driver reading this socket's frames has ended, so nothing reads them any more. */
 
@@ -25,8 +26,7 @@ export type RemoteSocketState =
  * The worker's side of hosted replication: the socket the core's client runs over, and the relay
  * of what the core reports to every page. The core owns the session itself: it attaches, pulls,
  * starts again after a failure, judges which page's provider it takes its tokens from, stops once
- * no page replicates, and derives the one status the pages show (docs/laws/settlement.md,
- * Replication).
+ * no page replicates, and derives the one status the pages show ({@link Derived}).
  */
 export class WorkerRemote {
   socket: RemoteSocketState = { kind: "idle" };

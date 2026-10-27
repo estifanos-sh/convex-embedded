@@ -30,7 +30,8 @@
 //!   of the device's writes, another writer's, the device's pushes (merged, and as Heads its run
 //!   wrote otherwise), its feed, refusals and `Clock` answers. None may be apart.
 //! - `reclaim wait`: the value a list of texts renders before a reclaim and after it, opened cold
-//!   with the item its moved record edits waiting in the directory (docs/laws/retention.md).
+//!   with the item its moved record edits waiting in the directory
+//!   (docs/spec/sync/reclaim.md, Directory).
 //! - `retire wait <list of texts | tree>`: the kept overlay, read whole after each of 48 answers
 //!   that edit an item's text or a tree's sibling list waiting in the directory on both versions
 //!   while each answer's checkpoint retires their rows: a fold of the pending records again, and
@@ -894,11 +895,11 @@ fn texted(value: &Value, text: &str) -> Value {
     Value::Array(vec![Value::Object(item)])
 }
 
-/// A reclaim reaches a list item waiting in the directory (docs/laws/retention.md): the device
-/// authors `a`, settled, then `aX` and `aYX`, the first of them settled, so the item's text holds
-/// no history and waits once the store opens again; the reclaim then moves `aYX`, whose `B` is
-/// below `X`, to the fresh writer, which must still read `X` as its own run. The value rendered
-/// before the reclaim and after it, opened cold, must be one.
+/// A reclaim reaches a list item waiting in the directory (docs/spec/sync/reclaim.md, Directory):
+/// the device authors `a`, settled, then `aX` and `aYX`, the first of them settled, so the item's
+/// text holds no history and waits once the store opens again; the reclaim then moves `aYX`, whose
+/// `B` is below `X`, to the fresh writer, which must still read `X` as its own run. The value
+/// rendered before the reclaim and after it, opened cold, must be one.
 fn reclaim_wait(dir: &Path) -> Result<bool, StorageError> {
     let kind = Kind::List(Box::new(Kind::Map(vec![
         ("n".to_owned(), Kind::Count),
@@ -1054,13 +1055,14 @@ fn retire_edit(
 }
 
 /// A container waiting in the directory on both versions while the canonical one checkpoints
-/// (docs/spec/storage/fields/overlay.md, Waiting; docs/laws/retention.md): a list of texts of eight items, each 3,000
-/// characters, or a tree of four roots of 200 children each, held canonical; the device's records
-/// pending in one text or sibling list, never sent; then another writer's edits of that container
-/// and of one no record touches, each answered alone, so each answer opens both versions with
-/// every item or sibling list waiting, and the canonical version checkpoints and retires their
-/// pages while the kept overlay names them. After each answer the overlay the store keeps, read
-/// whole, must be a fold of the pending records again, and no row it reads may be gone.
+/// (docs/spec/storage/fields/overlay.md, Waiting; docs/spec/storage/fields/checkpoints.md, Weight):
+/// a list of texts of eight items, each 3,000 characters, or a tree of four roots of 200 children
+/// each, held canonical; the device's records pending in one text or sibling list, never sent; then
+/// another writer's edits of that container and of one no record touches, each answered alone, so
+/// each answer opens both versions with every item or sibling list waiting, and the canonical
+/// version checkpoints and retires their pages while the kept overlay names them. After each answer
+/// the overlay the store keeps, read whole, must be a fold of the pending records again, and no row
+/// it reads may be gone.
 fn retire_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
     let name = if tree { "tree" } else { "list of texts" };
     let mut bench = retire_seeded(dir, tree)?;

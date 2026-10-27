@@ -9,6 +9,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { StoreRefused } from "../../../docs/spec/queries/watches.md";
+import type { States } from "../../../docs/spec/sync/status.md";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const set = makeFunctionReference<"mutation">("refused:set");
@@ -33,7 +34,7 @@ type Row = { n: number; body: string };
  * 3. `change`: the deployment rewrites another row's body, a real change of the page: exactly one
  *    whole re-read, refused again and reported no second time.
  * 4. `fixed`: disarmed, the deployment rewrites the first row's body again: one whole re-read, and
- *    the page answers, with the change made while it was refused.
+ *    the page answers, with the change made while it was refused ({@link States}).
  */
 export class RefusedCheck {
   constructor(private readonly setting: Setting) {}
@@ -130,7 +131,7 @@ export class RefusedCheck {
     await hosted.mutation(set, { run, n: 1, body: "changed" });
     await changed;
     // The re-read refused again holds the store's diagnostic until the next turn, so replication
-    // reads `error` once it is done (docs/laws/settlement.md), never `idle`.
+    // reads `error` once it is done, never `idle`.
     await device.replication((state) => state.status === "error");
     const readsAfterChange = reads;
     const errorsAfterChange = errors.length;

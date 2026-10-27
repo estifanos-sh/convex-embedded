@@ -17,6 +17,9 @@ import { Texts } from "./texts";
 import { Release } from "./release";
 import type { Handles } from "./search";
 import { Writes } from "./writes";
+import type { Seeded } from "../../../../../docs/spec/fields/base.md";
+import type { Write } from "../../../../../docs/spec/fields/hosted.md";
+import type { Unplaceable } from "../../../../../docs/spec/fields/merge.md";
 
 /**
  * One batch of a field's sequencer chain: place the queued records `ids` at the head, in arrival
@@ -39,7 +42,7 @@ export class Batch {
   /**
    * Refuse the queued record `id`, whose batch of one failed, throwing `data` when it threw a
    * `ConvexError` (`Driver`): placed as a Head of its Head writer that writes nothing and names
-   * the failure (docs/laws/fields.md, Refusal), as one whose placement alone crosses a Convex limit
+   * the failure ({@link Unplaceable}), as one whose placement alone crosses a Convex limit
    * is, so it leaves the queue, its device archives it `EMBEDDED_REJECTED`, and the field's value
    * is what it was.
    */
@@ -81,7 +84,7 @@ export class Batch {
 
   /**
    * Place the queued write `entry` of a field its push started, in the push's transaction, as a
-   * batch of its own would (docs/laws/fields.md). A push without the room a placement step keeps
+   * batch of its own would ({@link Seeded}). A push without the room a placement step keeps
    * back is refused `limitExceeded`, as any record past a limit, so the placement never refuses
    * the write for room the push spent: a fresh field's placement loads nothing past that.
    */
@@ -101,11 +104,11 @@ export class Batch {
   });
 
   /**
-   * Place a hosted write's `record` at the head in its mutation's own transaction (docs/laws/fields.md,
-   * Hosted), with no queue entry or record row. It collects below the floor only when it
-   * writes a new base of the copy, so every other hosted write reads and writes only what moves
-   * the field's value (its head row, tree and rendered value) and its own admission row: nothing a
-   * push, a pin or a batch's collection writes.
+   * Place a hosted write's `record` at the head in its mutation's own transaction ({@link Write}),
+   * with no queue entry or record row. It collects below the floor only when it writes a new base
+   * of the copy, so every other hosted write reads and writes only what moves the field's value
+   * (its head row, tree and rendered value) and its own admission row: nothing a push, a pin or a
+   * batch's collection writes.
    */
   async hosted(doc: Head, record: Placing, pages?: ReadonlyMap<string, Page>): Promise<void> {
     if (Batch.text(doc)) await new Place(this.ctx, this.handles).hosted(doc, record);

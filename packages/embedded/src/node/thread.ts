@@ -20,6 +20,7 @@ import {
 } from "../worker/protocol";
 import { Worker, type Performers, type WorkerPage } from "../worker/runtime";
 import type { Application } from "./application";
+import type { Worker as WorkerLaw } from "../../../../docs/spec/runtime/thread.md";
 
 /** What a Node or Bun host gives the thread that runs its store. */
 export interface ThreadHost {
@@ -45,9 +46,9 @@ type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 type Install = Extract<WorkerRequest, { op: "install" }>;
 
 /**
- * Where the thread is: waiting for the main thread's `init`; opening its store (the first open, or a
- * reset), with requests held until it serves; serving
- * them through its leader; failed to open, refusing them with that failure; or closed.
+ * Where the thread is: waiting for the main thread's `init`; opening its store (the first open, or
+ * a reset), with requests held until it serves; serving them through its leader; failed to open,
+ * refusing them with that failure; or closed.
  */
 type ThreadState =
   | { kind: "waiting" }
@@ -59,10 +60,11 @@ type ThreadState =
 /**
  * The worker thread a Node or Bun client runs its store in: the device's whole runtime, its
  * handlers, its store reads and writes and its replication, off the application's main thread,
- * which reaches it only through its port (docs/laws/settlement.md). It serves one runner, the
+ * which reaches it only through its port ({@link WorkerLaw}). It serves one runner, the
  * main thread's, through one leader of the store's term, the browser worker's serving layer, and
- * holds every watch the main thread asked for, so a reset hands the next leader each one. It ends only on the main thread's `close`, answered once the store closed; its loop then
- * empties and the thread exits.
+ * holds every watch the main thread asked for, so a reset hands the next leader each one. It ends
+ * only on the main thread's `close`, answered once the store closed; its loop then empties and the
+ * thread exits.
  */
 export class Thread {
   state: ThreadState = { kind: "waiting" };

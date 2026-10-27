@@ -10,7 +10,7 @@ use super::mutation::{CommitResult, Digest};
 pub struct RemotePending {
     pub mutations: usize,
     /// One while a record its push answered merged awaits its entries through the feed, which
-    /// holds the replica's next batch (docs/laws/settlement.md), else none.
+    /// holds the replica's next batch (docs/spec/sync/status.md, Settlements), else none.
     pub settlements: usize,
     pub uploads: usize,
 }
@@ -116,8 +116,9 @@ pub struct ResultRow {
     pub row_id: String,
 }
 
-/// One collaborative value a retained result names by reference (docs/spec/fields/feeds.md,
-/// References): at `path` in its skeleton goes the value at `at` in `field` at `seq`.
+/// One collaborative value a retained result names by reference
+/// (docs/spec/fields/feeds.md, References): at `path` in its skeleton goes the value at `at` in
+/// `field` at `seq`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultField {
     pub path: String,
@@ -529,8 +530,9 @@ pub struct RemotePageWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
     /// The retained-result cache key this page durably rewrote, or `None` when the page
-    /// carried no result or hit the zero-write fast path. Surfaces the membership-free result change
-    /// so the tick can re-emit a watch whose reconstruction changed with no member/projection row.
+    /// carried no result or hit the zero-write fast path. Surfaces the membership-free result
+    /// change so the tick can re-emit a watch whose reconstruction changed with no
+    /// member/projection row.
     pub result_changed: Option<String>,
     /// The page named live a row this replica holds as deleted by the deployment: an answer read
     /// before that delete, so it wrote nothing and the page is read again.
@@ -789,7 +791,8 @@ impl AuthoritativeRow {
             .unwrap_or(0.0)
     }
 
-    // Persisted logical clocks are bit-identical when they are the same clock, so a total order fits.
+    // Persisted logical clocks are bit-identical when they are the same clock, so a total order
+    // fits.
     pub(crate) fn order(&self, existing: Option<&RowHead>) -> RecordOrder {
         let Some(existing) = existing else {
             return RecordOrder::Adopt;

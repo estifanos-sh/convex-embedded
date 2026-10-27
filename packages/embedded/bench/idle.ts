@@ -10,6 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Ack } from "../../../docs/spec/sync/pages.md";
+import type { Idle } from "../../../docs/spec/sync/status.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -22,7 +23,7 @@ type Json = Record<string, unknown>;
 type Session = { session: { hasInflightRequests: boolean } };
 
 /**
- * The `idle` product check: docs/laws/settlement.md (connection status), replication `online` is
+ * The `idle` product check: {@link Idle}, replication `online` is
  * `idle` only while nothing is queued, in flight or owed, and it gets there on its own events
  * (Principle 3).
  *
@@ -33,8 +34,9 @@ type Session = { session: { hasInflightRequests: boolean } };
  *    find the change's `ack` sent and answered and no request of the session in flight.
  *
  * Counted: the replication states the empty store reported until it went idle; per change, the
- * `ack`s sent and answered when `idle` resolved, whether the change's `ack` had gone, and whether the session still had a request in
- * flight then. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard.
+ * `ack`s sent and answered when `idle` resolved, whether the change's `ack` had gone, and whether
+ * the session still had a request in flight then. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS`
+ * as a hang guard.
  */
 export class IdleCheck {
   constructor(private readonly setting: Setting) {}

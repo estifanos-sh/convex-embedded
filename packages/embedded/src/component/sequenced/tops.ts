@@ -8,6 +8,8 @@ import type { MutationCtx, QueryCtx } from "../server";
 import type { stoodValidator } from "./answers";
 import { Bytes } from "./bytes";
 import { Segments } from "./segments";
+import type { Floored } from "../../../../../docs/spec/fields/base.md";
+import type { Settle } from "../../../../../docs/spec/fields/floor.md";
 import type { Immutable } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**
@@ -42,7 +44,7 @@ export class Tops {
    * Read, in the caller's transaction, the version each `B` of `stood` stands on at its oldest: the
    * newest at or below its `needs`, or the oldest held. Every version such a `B` reads is at or
    * past it, and a floor deletes versions oldest first, so only a floor passing it changes the `B`
-   * (docs/laws/retention.md); a batch adds versions past its head only. A read-ahead read on a
+   * ({@link Settle}); a batch adds versions past its head only. A read-ahead read on a
    * snapshot, which conflicts with nothing, so still retries its push then, and on nothing else.
    */
   static async stood(this: void, db: QueryCtx["db"], stood: Infer<typeof stoodValidator>) {
@@ -109,14 +111,14 @@ export class Tops {
     return read;
   }
 
-  /** A text's newest version at or below `seq`: its seq and tops. */
+  /** A text's newest version at or below `seq`: its seq and tops ({@link Floored}). */
   async at(seq: number): Promise<{
     readonly seq: number;
     readonly roots: Tops2;
     readonly rich: boolean;
   }> {
     // A seq below the floor (a record whose device's pin never landed) is read at the oldest
-    // version kept, where it resolves to what the field still holds (docs/laws/retention.md).
+    // version kept, where it resolves to what the field still holds.
     const row = await this.row(seq);
     if (row.roots === undefined)
       throw new EmbeddedInvariantError(`sequencer: ${this.field}'s version is no text's`);

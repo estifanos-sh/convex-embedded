@@ -10,6 +10,7 @@ import {
 import { Edit, type Op } from "../../sequence/v2/ops";
 import { Bytes } from "./bytes";
 import type { Placing, Row } from "./fields";
+import type { Drop } from "../../../../../docs/spec/fields/drops.md";
 
 /**
  * A text record's edits as its log row keeps them: each insert's text held once, in the entry's
@@ -79,7 +80,7 @@ export class Rows {
 
   /**
    * The deployment's entry at `seq` of `ops`, the drops the floor allows
-   * (docs/laws/retention.md).
+   * ({@link Drop}).
    */
   static dropped(this: void, seq: number, ops: readonly Op[]): Row {
     const writer = Writer.deployment();

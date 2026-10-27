@@ -12,9 +12,10 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
+import type { Restore } from "../../../docs/spec/mutations/revisions.md";
 
 /**
- * The `revisions` product check: the recovery laws (docs/laws/settlement.md) on three
+ * The `revisions` product check: {@link Restore} on three
  * devices, each a process of its own on the addon, against the private backend `run.ts
  * --venue backend` deployed the bench's application to. One note holds a text as long as the
  * scale names and a list of five items (`linear/convex/history.ts`).

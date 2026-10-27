@@ -9,11 +9,12 @@ import {
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.md";
+import type { Transport as ReplayTransport } from "../../../../docs/spec/mutations/replay.md";
 
 /**
- * Where a replicated function's transport lives ({@link TransportLaw}, docs/laws/settlement.md): the
- * internal function the bundler generates for it, which runs the same handler and answers what the
- * device's protocol needs beside its result. A query's carries a page's run and a nested query
+ * Where a replicated function's transport lives ({@link TransportLaw}, {@link ReplayTransport}):
+ * the internal function the bundler generates for it, which runs the same handler and answers what
+ * the device's protocol needs beside its result. A query's carries a page's run and a nested query
  * inside one; a mutation's carries a device's record and a nested call inside another replicated
  * mutation's run. So the application's own function registers exactly the arguments and return
  * value it declared.
@@ -21,7 +22,8 @@ import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages
 export class Transport {
   /**
    * The directory, beside the application's schema, holding one generated module a module of
-   * replicated functions: `embeddedTransport/<module>` exports the transport of each under its name.
+   * replicated functions: `embeddedTransport/<module>` exports the transport of each under its
+   * name.
    */
   static readonly MODULE = "embeddedTransport";
   /** The property of a deployment's replicated function holding its transport's registration. */

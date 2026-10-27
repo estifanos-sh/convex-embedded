@@ -24,7 +24,7 @@ What `crates/lsm` keeps from that lineage, and where it says so:
 
 - **The memtable contract and version pinning of LevelDB.** One writer, readers on any thread
   holding a lock only to clone one `Arc`; a read pins an immutable version (memtables plus segment list) by cloning one
-  `Arc`, as LevelDB pins its version (`memtable.rs`; Settlement and durability). The memtable is
+  `Arc`, as LevelDB pins its version (`memtable.rs`; Segments, `docs/spec/storage/segments.md`, "Pin"). The memtable is
   a skip list, Pugh's structure, in an arena of chunks that never move, written without `unsafe`.
 - **LevelDB's and RocksDB's compaction discipline**: maintenance holds its own lock and takes the
   commit lock only to publish, so a commit waits on a publish at most and a read on neither lock.
@@ -126,8 +126,7 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
 
 ## Invariants
 
-The Settlement and durability law (`docs/laws/settlement.md`, its paragraph on maintenance and its
-power-cut table) governs this crate:
+Maintenance, Segments and Durability (`docs/spec/storage/maintenance.md`, `docs/spec/storage/segments.md`, `docs/spec/storage/durability.md`) govern this crate:
 
 - Maintenance is counted, never timed; at most one step is outstanding.
 - Only `flush`, `close` or a durable commit syncs the log; maintenance only orders.

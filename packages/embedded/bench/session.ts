@@ -15,6 +15,8 @@ import type { Release } from "../../../docs/spec/sync/pages.md";
 import type { Landing } from "../../../docs/spec/fields/disclosure.md";
 import type { Cold as ColdRule } from "../../../docs/spec/runtime/shell.md";
 import type { Handoff as HandoffRule } from "../../../docs/spec/runtime/tabs.md";
+import type { Held } from "../../../docs/spec/storage/opfs.md";
+import type { Released } from "../../../docs/spec/sync/driver.md";
 
 /** The notes demo as the session drives it: its deployment, its build, and the hop's port. */
 export interface Demo {
@@ -76,7 +78,7 @@ const FILLER = 100;
 /**
  * What a page may log and still be green: the browser's own line when a socket's connection
  * ends, which no page code threw, and WebKit's typed `StoreHeldError` when a store worker ended
- * without departing, which the next call opens again (docs/laws/settlement.md, OPFS durability).
+ * without departing, which the next call opens again ({@link Held}).
  */
 const EXPECTED =
   /^console: (WebSocket connection to '[^']*' failed|Failed to load resource|ConvexEmbeddedStoreHeldError)/;
@@ -100,7 +102,7 @@ const BURST = 40;
  *    another, title edits of two more, a plain `updatedAt` patch of a fifth, a new document, and
  *    a burst of `BURST` documents made by the page's own button, each titled through its input.
  * 4. `return`: the network returns with the hop holding the first dial's upgrade unanswered,
- *    which `connectionState()` must read unconnected, then carrying it through (settlement.md);
+ *    which `connectionState()` must read unconnected, then carrying it through ({@link Released});
  *    while the device syncs its offline writes, a plain Convex client edits the titles of two of
  *    the same documents, likes the first and patches the fifth's `updatedAt`, and the page types
  *    into the title of each burst document: a field the device holds only as a manifest is

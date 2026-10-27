@@ -1,5 +1,5 @@
 /**
- * Collection (docs/laws/retention.md): a drop takes tombstones out of every view at its seq, a
+ * Collection ({@link DropLaw}): a drop takes tombstones out of every view at its seq, a
  * purge takes a dropped run's bytes out once nothing retained or placed later can read it, and
  * expiry clears a writer's overrides and own-authored-delete marks once its pin reaches them. Which
  * runs qualify is the caller's rule (the `named` watermark, and no override carrying or naming the
@@ -11,6 +11,7 @@ import type { Id, Writer } from "../id";
 import type { Order } from "./order";
 import { Lazy } from "./summary";
 import type { Text } from "./text";
+import type { Drop as DropLaw } from "../../../../../docs/spec/fields/drops.md";
 
 export class Collect {
   /**

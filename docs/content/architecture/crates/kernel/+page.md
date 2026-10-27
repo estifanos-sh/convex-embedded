@@ -115,7 +115,7 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.md`, Departure).
 - **A call runs only against an admitted identity** (Partitions,
   `docs/spec/sync/auth/partitions.md`, "Answered", "Exclusive").
 - **A store instance that ends is reopened on its path**, and the journal asks it again
-  (Settlement and durability).
+  (End, `docs/spec/storage/end.md`, "Reopen").
 - **A close waits for every upload POST's receipt** (Files, "Durable").
 - **One term leads a scope**, its fence above every term its workers heard, and a carried
   request's fate is decided once, by the leader's core (Tabs).

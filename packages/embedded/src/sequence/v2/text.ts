@@ -45,6 +45,8 @@ import type { Key, Locator, Nodes, Page, Position } from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import { type Hashes, type Item, type Leaf, View } from "./view";
+import type { Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.md";
+import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.md";
 import type { Expiry, Positions } from "../../../../../docs/spec/fields/conflicts.md";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -579,7 +581,7 @@ export class Text {
     else this.#view.load(page, key);
   }
 
-  /** A reclaim (docs/laws/retention.md) of this text: `Lane.reclaim`. */
+  /** A reclaim ({@link AliasesLaw}) of this text: `Lane.reclaim`. */
   reclaim(from: Writer, to: Writer): void {
     new Lane(this).reclaim(from, to);
   }
@@ -590,7 +592,7 @@ export class Text {
   }
 
   /**
-   * Purge every dropped run no record standing at or past `pin` can read (docs/laws/retention.md):
+   * Purge every dropped run no record standing at or past `pin` can read ({@link PurgeLaw}):
    * whether it purged any.
    */
   purge(pin: number): boolean {
@@ -619,7 +621,7 @@ export class Text {
   /**
    * Apply another writer's canonical op: an insert right after its left, a delete interval, a mark
    * over an interval, a drop. `owner` is the writer a Head entry was written for, whose own its
-   * items are.
+   * items are ({@link PurgeLaw}).
    */
   apply(form: OpForm, tag: Tag, owner: Writer | undefined): void {
     if (form.kind === "mark") {
@@ -656,7 +658,7 @@ export class Text {
     this.rich?.inserted(this.order, rank, len, cut);
     this.#splice(rank, 0, new Chars(op.first, op.text, len));
     // The left is the run's parent, which any branch reads as its left origin, so its `named` rises
-    // to the placement, as the sequencer's raise did (docs/laws/retention.md).
+    // to the placement, as the sequencer's raise did.
     if (op.left !== undefined) {
       const left = this.order.locate(op.left);
       if (left !== undefined)

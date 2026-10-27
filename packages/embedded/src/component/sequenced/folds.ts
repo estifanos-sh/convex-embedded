@@ -15,6 +15,9 @@ import { Ids } from "./ids";
 import { Tops } from "./tops";
 import { Tracks } from "./tracks";
 import { Standing } from "./standing";
+import type { Floored } from "../../../../../docs/spec/fields/base.md";
+import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.md";
+import type { RecordFloor } from "../../../../../docs/spec/fields/pins.md";
 
 /** A record's place among its writer's: the oldest it may fold (`since`) and its own counter. */
 export interface Span {
@@ -36,7 +39,7 @@ export interface Resumed<D extends QueryCtx["db"]> {
 }
 
 /**
- * A writer's fold cursor of a text (docs/laws/fields.md): its `B` at a base with its pending
+ * A writer's fold cursor of a text ({@link CursorLaw}): its `B` at a base with its pending
  * records through a counter folded, as a root over the rows the fold changed, which live in the
  * writer's own space (`fold:<writer>`) at `FOLD` past that counter, every other row read from the
  * shared tree. A push call its meter cut writes it, so the next resumes from it and folds only its
@@ -90,7 +93,10 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return await this.#resume(writer, await this.#standing(newest), span, mates);
   }
 
-  /** The seq a `B` asked at `seq` stands on: itself, or the floor's version below the floor. */
+  /**
+   * The seq a `B` asked at `seq` stands on: itself, or the floor's version below the floor.
+   * See {@link Floored} ({@link RecordFloor}).
+   */
   async #standing(seq: number): Promise<number> {
     return Math.max(seq, await this.tops.seq(seq));
   }
@@ -126,7 +132,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       base,
     );
     // The record's floor is the lowest of its base and the floors of the records it folds, each
-    // placed at its own (docs/laws/retention.md). Those floors fall from the first of `O` to the
+    // placed at its own. Those floors fall from the first of `O` to the
     // last, but for a record that resolved between two authorings, so the two ends bound it from
     // above: a record below the floor is known before its `O` is read, and one above it reads `O`
     // whole anyway.
@@ -148,7 +154,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         };
     }
     // Below the floor the log no longer holds what the record and its folds stood on: they stand on
-    // the floor's state (docs/laws/retention.md), each at the floor at least, so no frame reads
+    // the floor's state, each at the floor at least, so no frame reads
     // through a run the head has since dropped and purged. canonical(stand) already holds the
     // writer's records placed at or below it, so only those it lacks fold: a batch-mate, one still
     // queued, or one placed past it. A cursor written below the floor stands at it, so a later call

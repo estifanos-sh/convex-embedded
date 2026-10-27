@@ -53,6 +53,10 @@ import { Once } from "../lib/once";
 import { UnsavedWarning } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.md";
 import type { Offline, Online } from "../../../../docs/spec/queries/watches.md";
+import type { Device } from "../../../../docs/spec/mutations/optimistic.md";
+import type { Logged } from "../../../../docs/spec/mutations/settlement.md";
+import type { Waits } from "../../../../docs/spec/storage/opfs.md";
+import type { Inflight } from "../../../../docs/spec/sync/status.md";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.md";
 
 /**
@@ -79,7 +83,8 @@ export interface ConvexEmbeddedRemoteOptions {
 }
 
 /**
- * A runner another owner built: the client opens it, closes it with the client, and, after a failed open, asks it to reset the local store before opening again.
+ * A runner another owner built: the client opens it, closes it with the client, and, after a failed
+ * open, asks it to reset the local store before opening again.
  * @internal
  */
 export interface EmbeddedRunner extends Runner {
@@ -241,7 +246,7 @@ export class EmbeddedClient implements QuerySource {
   /**
    * Convex's `ConnectionState` of this client: the replication session's socket as the core
    * reports it, with every write the device committed and has not yet settled with the
-   * deployment counted as a mutation in flight from its commit (docs/laws/settlement.md).
+   * deployment counted as a mutation in flight from its commit ({@link Inflight}).
    */
   connectionState(): ConnectionState {
     return this.convex.get();
@@ -414,11 +419,11 @@ export class EmbeddedClient implements QuerySource {
    * @param args Mutation arguments when required by `mutation`.
    * @returns The mutation's result after local commit or hosted completion.
    * @throws {@link EmbeddedError} `EMBEDDED_INADMISSIBLE` when a replicated write would cross a
-   * Convex limit or a record's bound (nothing is written); `EMBEDDED_FIELD_PENDING` when it writes a
-   * collaborative field not yet on the device; `EMBEDDED_OFFLINE` for a plain Convex mutation on a
-   * client with no `url`; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket
-   * took a plain Convex mutation and before its answer; `EMBEDDED_CLOSED` after `close()`, or when it
-   * closes before one was sent.
+   * Convex limit or a record's bound (nothing is written); `EMBEDDED_FIELD_PENDING` when it writes
+   * a collaborative field not yet on the device; `EMBEDDED_OFFLINE` for a plain Convex mutation on
+   * a client with no `url`; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket
+   * took a plain Convex mutation and before its answer; `EMBEDDED_CLOSED` after `close()`, or when
+   * it closes before one was sent.
    */
   mutation<Mutation extends Ref<"mutation">>(
     mutation: Mutation,
@@ -445,7 +450,7 @@ export class EmbeddedClient implements QuerySource {
   /**
    * A mutation the deployment runs lays its optimistic update over the client's queries until it
    * returns, as Convex's client does; one the device commits answers its watches with the commit
-   * itself, so its update is not run (docs/laws/settlement.md, "Optimistic updates").
+   * itself, so its update is not run ({@link Device}).
    */
   private async mutate(
     mutation: Ref<"mutation">,
@@ -483,9 +488,9 @@ export class EmbeddedClient implements QuerySource {
    * @param args Action arguments when required by `action`.
    * @returns The action's result. A local action runs online or offline; a hosted one is never
    * queued.
-   * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` when a hosted action has no deployment, or none
-   * reachable, to run on; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket took
-   * it and before its answer; `EMBEDDED_CLOSED` after `close()`, or when it closes
+   * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` when a hosted action has no deployment, or
+   * none reachable, to run on; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a
+   * socket took it and before its answer; `EMBEDDED_CLOSED` after `close()`, or when it closes
    * before one was sent.
    */
   action<Action extends Ref<"action">>(
@@ -562,8 +567,8 @@ export class EmbeddedClient implements QuerySource {
 
   /**
    * The paginated watch Convex's `usePaginatedQuery_experimental` reads, which splits and merges
-   * pages in Convex's client; the device's pages are the core's ({@link Experimental}), read through
-   * `usePaginatedQuery`.
+   * pages in Convex's client; the device's pages are the core's ({@link Experimental}), read
+   * through `usePaginatedQuery`.
    * @internal
    */
   watchPaginatedQuery(): never {
@@ -635,7 +640,10 @@ export class EmbeddedClient implements QuerySource {
     await this.close();
   }
 
-  /** Subscribes `watch` on the runner; the unsubscriber is what it returns. @internal */
+  /**
+   * Subscribes `watch` on the runner; the unsubscriber is what it returns. @internal
+   * See {@link Waits}.
+   */
   subscribe(
     watch: QueryWatch,
     query: QueryReference,
@@ -663,7 +671,7 @@ export class EmbeddedClient implements QuerySource {
       (error: unknown) => {
         // A store an ended worker held reopens on the application's next call or the page's next
         // wake, which resubscribes this watch; until then it reads as loading
-        // (docs/laws/settlement.md).
+        //.
         if (StoreHeldError.decode(error) !== undefined) return () => this.watches.delete(watch);
         this.watches.delete(watch);
         throw error;
@@ -856,7 +864,7 @@ export class EmbeddedClient implements QuerySource {
    * Applies one ordered connection frame; a closed client accepts only its closing frame. A write
    * the deployment refused is logged as Convex's client logs a failed mutation (convex-js
    * `RequestManager.onResponse`, `logForFunction`): its call resolved at its local commit
-   * (docs/laws/settlement.md), so the log is where its caller learns of it.
+   * ({@link Logged}), so the log is where its caller learns of it.
    */
   protected apply(frame: ConnectionFrame): void {
     for (const { functionName, code, message, mutationId } of frame.refused ?? [])

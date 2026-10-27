@@ -34,6 +34,9 @@ import { Sweeps } from "./sweeps";
 import { Rope } from "./rope";
 import { Store } from "./store";
 import { Tops } from "./tops";
+import type { Unplaceable } from "../../../../../docs/spec/fields/merge.md";
+import type { Floored } from "../../../../../docs/spec/fields/pins.md";
+import type { Frame } from "../../../../../docs/spec/sync/reclaim.md";
 import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 
 /** A record a batch places, and the queue entry it leaves: none for a hosted write's. */
@@ -86,7 +89,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * `B` at `standing` with `folds`, the writer's records it lacks, in counter order: the newest
    * version at or below it, the log stepped up to it (the writer's own entries placed as its own,
    * every other applied), each fold placed at `FOLD` past its place. A record standing on the
-   * floor's state (`stand`, docs/laws/retention.md) reads it with every override and
+   * floor's state (`stand`, {@link Floored}) reads it with every override and
    * own-authored-delete mark at or below the floor taken out, as the head takes them out.
    */
   async read(
@@ -137,7 +140,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * A reclaimed writer's frame becomes its successor's (docs/laws/retention.md, `Field.reclaim`)
+   * A reclaimed writer's frame becomes its successor's ({@link Frame}, `Field.reclaim`)
    * once the records it placed past the base are folded as its own.
    */
   static async #move(
@@ -230,8 +233,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /**
    * `B` as the compile receives it: the version it stands on, its tops and lists once the pages it
    * changed are written to memory, and those pages, `u64(version) lp(tops) lp(lists) count (key ‖
-   * lp(page))*`. Every other page is the version's: carried too when `whole`, the `B` of a field its
-   * record writes, every page it read, so its compile reads none of them again in the push that
+   * lp(page))*`. Every other page is the version's: carried too when `whole`, the `B` of a field
+   * its record writes, every page it read, so its compile reads none of them again in the push that
    * read them; read by its key otherwise.
    */
   static async frame<D extends QueryCtx["db"]>(
@@ -312,7 +315,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * writer's branch or as its Head; then the drops the floor allows as one entry of the
    * deployment's, the purge, one version, one log page and the head row. A hosted write's record
    * leaves no queue entry, and moves no floor but by its mutation's floor pass (`sequencer.write`);
-   * the pages its compile read (`pages`, by key) are not read again.
+   * the pages its compile read (`pages`, by key) are not read again ({@link Unplaceable}).
    */
   static async place(
     this: void,
@@ -330,7 +333,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     await Composite.#reclaim(db, head, waiting);
     // The batch's log page is one document: each record is placed on a copy, and one whose row
     // would carry the page past Convex's bound waits for the next batch, the head keeping the ones
-    // before it. A first record that cannot fit alone is refused (docs/laws/fields.md, Refusal).
+    // before it. A first record that cannot fit alone is refused.
     const placed: Row[] = [];
     let bytes = Log.page(doc.field);
     for (const [at, { record, refused }] of waiting.entries()) {

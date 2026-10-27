@@ -184,7 +184,7 @@ impl Envelope<'_> {
     /// The queued push after the one `previous` names by its commit sequence and mutation id, or
     /// the front when it names none, as the push lane sends it: each image what its write changed
     /// against its row's queued base, never rebuilt whole. None past the barrier: those wait for
-    /// the call the deployment answers in its place (docs/laws/settlement.md, a refusal online).
+    /// the call the deployment answers in its place (docs/spec/mutations/online.md, Barrier).
     pub fn after(
         &self,
         previous: Option<(i64, &str)>,
@@ -664,8 +664,8 @@ impl Retired<'_> {
 /// under them with the first's outcome without running it, so a mutation sent again under them,
 /// by any driver of the core, runs once, and no request id is numbered twice under the id. The id
 /// is minted at the open and never written: a copy of the store's files, restored and opened again,
-/// holds none of it, so it never numbers a request its original numbered (docs/laws/retention.md,
-/// a replica restored from an older copy).
+/// holds none of it, so it never numbers a request its original numbered
+/// (docs/spec/sync/reclaim.md, Session).
 impl Session<'_> {
     /// The session's id and the request id it numbers from.
     #[must_use]

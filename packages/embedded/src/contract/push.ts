@@ -1,21 +1,24 @@
+import type { Named } from "../../../../docs/spec/mutations/revisions.md";
+
 /**
  * A local mutation as its device queues it for its push: everything the replay sends, and nothing
  * the store can derive. `tools/generate.ts` generates the types and binary codecs
  * from it (`crates/storage/src/types/push.rs` among them) and folds it into the
- * `storage` and `host` identities. The push endpoint's JSON is built from it only as the request is sent.
+ * `storage` and `host` identities. The push endpoint's JSON is built from it only as the request is
+ * sent.
  *
  * An insert's, schedule's, upload's, file's and revision checkpoint's ordinal is its place in its
  * list, and each names the record's own mutation. `files` names, by the id the device minted, each
- * file its run stored, which the device uploads before the record and the replay's `store` answers. A `create` or `retain` checkpoint names the revision by the
- * content address its device gave it, which the replay keeps. `bases` names, by `fieldRef`, the seq
- * each collaborative field of a row the run read, and each field it wrote, stood on, and its
- * `floor`, the lowest seq the field's pending records then stood on (their pins), which the
- * deployment's `B` at that seq folds them from, so the field's pin holds there until the push is
- * answered: the store fills it in the commit that queues the push, where it holds them. An image's
- * `collaborative` names the fields the write's record changes, which the store fills in the same
- * commit from the record it authors, and holds none of their values: the field store renders a
- * refused write's after-image at its record (docs/laws/settlement.md, Archive), so a write's
- * envelope costs what it changed, never the field.
+ * file its run stored, which the device uploads before the record and the replay's `store` answers.
+ * A `create` or `retain` checkpoint names the revision by the content address its device gave it,
+ * which the replay keeps. `bases` names, by `fieldRef`, the seq each collaborative field of a row
+ * the run read, and each field it wrote, stood on, and its `floor`, the lowest seq the field's
+ * pending records then stood on (their pins), which the deployment's `B` at that seq folds them
+ * from, so the field's pin holds there until the push is answered: the store fills it in the commit
+ * that queues the push, where it holds them. An image's `collaborative` names the fields the
+ * write's record changes, which the store fills in the same commit from the record it authors, and
+ * holds none of their values: the field store renders a refused write's after-image at its record
+ * ({@link Named}), so a write's envelope costs what it changed, never the field.
  *
  * As the store holds a push, an image's `value` is what its write left in each field that differs
  * from the row's queued base, and `unset` names, by the image's place in `afterImages`, each field

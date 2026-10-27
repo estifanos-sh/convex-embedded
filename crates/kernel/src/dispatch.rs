@@ -155,11 +155,12 @@ impl Core {
 
     /// Whether the deployment answers the application's call of a replicated mutation whose
     /// device run ended `done` while the deployment is reachable: online its outcome is the
-    /// deployment's run, and a run that threw leaves nothing to replay (docs/laws/settlement.md,
-    /// a refusal online). The handler's throw is an application's error, a `ConvexError` or
-    /// Convex's refusal of an argument or write; any other code is the device's own refusal. A
-    /// field the device holds only as a manifest, met by the handler or by the commit of a blind
-    /// write, is the deployment's too: its run reads the field's value (docs/spec/fields/disclosure.md, Forwarded).
+    /// deployment's run, and a run that threw leaves nothing to replay
+    /// (docs/spec/mutations/online.md, Deployment). The handler's throw is an application's error,
+    /// a `ConvexError` or Convex's refusal of an argument or write; any other code is the device's
+    /// own refusal. A field the device holds only as a manifest, met by the handler or by the
+    /// commit of a blind write, is the deployment's too: its run reads the field's value
+    /// (docs/spec/fields/disclosure.md, Forwarded).
     fn decides(&self, request: &CallRequest, done: &Done) -> bool {
         const PENDING: Option<&str> = Some("EMBEDDED_FIELD_PENDING");
         let deployment = match done {

@@ -32,7 +32,7 @@ socket closed (`nextBackoff`), doubling to a cap, reset only after the session h
 its last reconnect (`hasSyncedPastLastReconnect`). A paused socket during a token change follows
 convex-js's `AuthenticationManager`. Inbound backpressure leans on the deployment's own bound,
 convex-backend's `SYNC_MAX_SEND_TRANSITION_COUNT`: a device that reads slowly gets fewer, coarser
-transitions and loses nothing (Settlement and durability, `docs/laws/settlement.md`).
+transitions and loses nothing (Frames, `docs/spec/sync/frames.md`, Coarser).
 
 ## Where it sits
 
@@ -99,10 +99,9 @@ core combines them.
 
 ## Invariants
 
-- **No timer, every wait ends on its input** (Settlement and durability, its paragraph on
-  replication as a state machine; enforced by `crates/remote/clippy.toml`).
+- **No timer, every wait ends on its input** (Driver, `docs/spec/sync/driver.md`; enforced by `crates/remote/clippy.toml`).
 - **One push batch at a time; settlements in order, each one store transaction**
-  (Settlement and durability; Admission, `docs/spec/mutations/admission.md`).
+  (Push, `docs/spec/sync/push.md`; Admission, `docs/spec/mutations/admission.md`).
 - **The session is fenced to its identity partition**: a job for an old partition is refused
   (Partitions, `docs/spec/sync/auth/partitions.md`, "Session").
 - **A field is held while a held page discloses it or an own record is pending in it**

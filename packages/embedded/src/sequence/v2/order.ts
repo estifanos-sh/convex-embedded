@@ -30,6 +30,7 @@ import { BUDGET, Key, type Locator, Need, type Nodes, Position } from "./store";
 import { DEEPEST, Lazy, Summary } from "./summary";
 import type { Tag } from "./tag";
 import type { Positions } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Purge } from "../../../../../docs/spec/fields/drops.md";
 
 /** Children a page names at most, as the tree's leaves and nodes hold them. */
 export const CAP = 32;
@@ -551,7 +552,7 @@ export class Order {
   }
 
   /**
-   * The first dropped run at or past `from` a purge at `pin` may take (docs/laws/retention.md):
+   * The first dropped run at or past `from` a purge at `pin` may take ({@link Purge}):
    * dropped and named at or below the pin, and no override carrying or naming it (`overrides`). The
    * descent enters only subtrees holding a run the pin has passed (`Summary.waits`). Answers where
    * the search goes on from, and the run's first id and length when it may.
@@ -647,10 +648,10 @@ export class Order {
 
   /**
    * Write every node changed since the last persist as a page at the store's version, consecutive
-   * sibling leaves grouped into pages of about `budget` bytes, and retire the pages the tree stopped
-   * holding: the tree's top as its parent would name it. A node or leaf it must write that stands
-   * unloaded (one whose parent's position moved, or a leaf a group it joins brings in) is a `Need`,
-   * raised before anything is written.
+   * sibling leaves grouped into pages of about `budget` bytes, and retire the pages the tree
+   * stopped holding: the tree's top as its parent would name it. A node or leaf it must write that
+   * stands unloaded (one whose parent's position moved, or a leaf a group it joins brings in) is a
+   * `Need`, raised before anything is written.
    */
   persist(nodes: Nodes, budget = BUDGET): Child | undefined {
     const root = nodeSlot(this.#tree.root);
@@ -689,7 +690,8 @@ export class Order {
 
   /**
    * The bytes its leaves' pages encode to, counted until they pass `limit`. A tree
-   * read in part stands in rows, as it was opened from, and counts as past any limit: it keeps them.
+   * read in part stands in rows, as it was opened from, and counts as past any limit: it keeps
+   * them.
    */
   content(limit: number): number {
     if (!this.#tree.loaded(nodeSlot(this.#tree.root))) return Number.POSITIVE_INFINITY;
@@ -751,8 +753,8 @@ export class Order {
 
   /**
    * A node's leaves in stored pages: consecutive leaves, each page as many as fit `budget` bytes
-   * (one at least), and whether a group's last page still stands for it: every leaf of it unchanged,
-   * all of that page and nothing else, under the same parent.
+   * (one at least), and whether a group's last page still stands for it: every leaf of it
+   * unchanged, all of that page and nothing else, under the same parent.
    */
   #groups(leaves: readonly number[], under: Under, budget: number): Group[] {
     const out: Group[] = [];

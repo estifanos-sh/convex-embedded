@@ -1,10 +1,10 @@
 /**
- * The record and canonical forms of every kind (docs/laws/fields.md): an edit or op names its
+ * The record and canonical forms of every kind ({@link Resolved}): an edit or op names its
  * container by its path (`step*`; the field's root is the empty path, so a text's bytes are a
  * container varint of 0, as before), then its kind's form. A record's edits are resolved
  * identities; an entry's ops are id form, with ranks gone from the wire. A drop
  * (`0x0F count (first u64(len))*`) takes id runs out of every view at its entry's seq
- * (docs/laws/retention.md). Every id is spelled among its message's (`Writers`).
+ * ({@link Drop}). Every id is spelled among its message's (`Writers`).
  * `crates/sequence/src/v2/ops.rs` is the same.
  */
 import type { Value } from "convex/values";
@@ -15,6 +15,8 @@ import type { Id } from "../id";
 import { type Path, readPath, writePath } from "../op";
 import { Codec, Writers } from "./codec";
 import type { Interval, Range } from "./resolve";
+import type { Drop } from "../../../../../docs/spec/fields/drops.md";
+import type { Resolved } from "../../../../../docs/spec/fields/merge.md";
 
 export const INSERT = 0x01;
 export const DELETE = 0x02;
@@ -102,8 +104,8 @@ export type ListEdit =
   /** `0x05 range`: the placements rendering between its ends. */
   | { readonly kind: "retract"; readonly range: Range }
   /**
-   * `0x07 item leaves opt(parent) opt(leftKey) opt(value)`: its new placement's key is minted, never
-   * written; a plain item carries its value.
+   * `0x07 item leaves opt(parent) opt(leftKey) opt(value)`: its new placement's key is minted,
+   * never written; a plain item carries its value.
    */
   | {
       readonly kind: "move";
@@ -116,7 +118,8 @@ export type ListEdit =
 
 /**
  * What a placement places: a fresh item and its value (a plain value, or a map item's plain
- * fields), or an existing item, which a move or the cycle law places again, and a plain one's value.
+ * fields), or an existing item, which a move or the cycle law places again, and a plain one's
+ * value.
  */
 export type Content =
   | { readonly kind: "value"; readonly value: Value }
@@ -125,8 +128,8 @@ export type Content =
 /** A list or tree op as a canonical entry carries it. */
 export type ListOp =
   /**
-   * `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item opt(value)))*`: right after `left`, each
-   * placement keyed by its own key.
+   * `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item opt(value)))*`: right after
+   * `left`, each placement keyed by its own key.
    */
   | {
       readonly kind: "place";

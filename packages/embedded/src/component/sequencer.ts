@@ -67,21 +67,28 @@ import {
   type QueryCtx,
 } from "./server";
 import type { Disclose, Feed, Install } from "../../../../docs/spec/fields/feeds.md";
+import type { Seeded } from "../../../../docs/spec/fields/base.md";
+import type { Cursor } from "../../../../docs/spec/fields/cost.md";
+import type { Slice } from "../../../../docs/spec/fields/floor.md";
+import type { Head as HeadLaw } from "../../../../docs/spec/fields/merge.md";
+import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.md";
+import type { Run } from "../../../../docs/spec/mutations/replay.md";
+import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
 import type { Filter } from "../../../../docs/spec/search/versions.md";
 
-// The sequencer's functions (docs/laws/retention.md): the push, the driver that places every
+// The sequencer's functions: the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
 // module, so one evaluated context serves every call the sequencer makes.
 
-// The sequenced push (docs/laws/settlement.md): a device's batch runs each record's handler in the
+// The sequenced push: a device's batch runs each record's handler in the
 // application, after `prepare` answers every record that does not run (a receipt, an acknowledged,
-// out-of-order or clock-refused counter); `prepare` and `ahead` answer the base `B` each field reads,
-// and `enqueue` compiles the record's writes against those same `B` (model A), decides merge, Head
-// or none, and queues each field's write for its field's sequencer. The call's first read-ahead
-// reads on the push's snapshot, so a batch placing or collecting what it read meets no push; what
-// that read stands on and a batch or another push of the replica moves, the push reads in its own
-// transaction (each record's settle, or `begin` when none ran).
+// out-of-order or clock-refused counter); `prepare` and `ahead` answer the base `B` each field
+// reads, and `enqueue` compiles the record's writes against those same `B` (model A), decides
+// merge, Head or none, and queues each field's write for its field's sequencer. The call's first
+// read-ahead reads on the push's snapshot, so a batch placing or collecting what it read meets no
+// push; what that read stands on and a batch or another push of the replica moves, the push reads
+// in its own transaction (each record's settle, or `begin` when none ran).
 
 /**
  * A device batch's records before their handlers run, in order: what each gets without
@@ -93,7 +100,7 @@ import type { Filter } from "../../../../docs/spec/search/versions.md";
  * record before it merged; past one that did not, its handler reads `ahead`. It reads only the
  * fields the device names, at the seqs it names them, from documents a later batch never rewrites
  * and collects only once a floor passes them; a field the device did not name stands at its head,
- * which the run reads (`ahead`) in the push's own transaction.
+ * which the run reads (`ahead`) in the push's own transaction ({@link Run}) ({@link DriverLaw}).
  */
 export const prepare = query({
   args: {
@@ -254,7 +261,7 @@ export const ahead = query({
  * own rows and the fields it starts, and reads nothing another replica's push or a sequencer batch
  * writes, so pushes do not conflict, but for the oldest version each `B` its read-ahead read on the
  * push's snapshot stands on (`stood`, `Tops.stood`), which only a floor moving past it deletes; its
- * outcome is decided here, and each field's seq when its sequencer places it.
+ * outcome is decided here, and each field's seq when its sequencer places it ({@link Seeded}).
  */
 export const enqueue = mutation({
   args: {
@@ -309,7 +316,7 @@ export const enqueue = mutation({
     const hex = new Writer(writer).hex;
     await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);
     // A field the run's insert starts, or one its read found no head of, starts empty at seq 0,
-    // and its write is placed in this transaction (docs/laws/fields.md): no committed write of a
+    // and its write is placed in this transaction: no committed write of a
     // field stands unplaced at seq 0, which every page discloses as its kind's empty value.
     const fields = new Writes(ctx.db);
     const writes: Written[] = [];
@@ -442,7 +449,7 @@ export const begin = mutation({
 });
 
 /**
- * A push call its meter cut hands its fold on (docs/laws/fields.md): for each text field the call's
+ * A push call its meter cut hands its fold on ({@link Cursor}): for each text field the call's
  * records `counters` wrote, the writer's cursor at the base its last record stands on, folding its
  * records from `since` (its last record's) through the last of `counters`, so the next call folds
  * only its own records. It reads the call's record rows and the cursor it continues, and
@@ -507,7 +514,7 @@ export const owe = internalMutation({
 });
 
 /**
- * One metered slice of the field's sweep (`Sweeps`, docs/laws/retention.md): the page rows retired
+ * One metered slice of the field's sweep (`Sweeps`, {@link Slice}): the page rows retired
  * at or below the version its floor stands on, the versions and log pages below it, and the fold
  * cursors past it. It reads no head, pin or queue, so no placement or push meets it, and a slice
  * that leaves any schedules the next.
@@ -643,7 +650,7 @@ export const named = query({
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
 });
 
-// The sequencer's driver (docs/laws/retention.md, `Driver`): one action places every field's queue
+// The sequencer's driver: one action places every field's queue
 // in batches, started by a push's wake and stopped, resumed and relayed under a term.
 
 /**
@@ -654,6 +661,7 @@ export const named = query({
  * driver running with other handles, a deploy's before it, may name functions the app no longer
  * has: the wake starts the next term with its own, and the older term starts no batch past its
  * next list, its stop, resume and relay void. A wake reads no queue (`Driver.wake`).
+ * See {@link DriverLaw}.
  */
 export const wake = internalMutation({
   args: { handles: v.optional(handlesValidator) },
@@ -798,9 +806,9 @@ export const sequence = internalMutation({
 
 /**
  * Refuse the queued record `id`, which failed placing alone (`Driver`), with the `ConvexError`
- * `data` it threw: placed as a Head of its Head writer that writes nothing (docs/laws/fields.md,
- * Refusal), which its device archives as a `rejected` revision naming the failure, so the field's
- * chain goes on past it.
+ * `data` it threw: placed as a Head of its Head writer that writes nothing ({@link Reject}), which
+ * its device archives as a `rejected` revision naming the failure, so the field's chain goes on
+ * past it.
  */
 export const reject = internalMutation({
   args: {
@@ -932,7 +940,7 @@ export const render = query({
  * under the capability of a seq at or past the log's floor, and answering the capability of the
  * newest seq it or that capability reaches, which the device keeps for its next read. Beside them,
  * each Head entry's record as the deployment wrote it, by seq, which its writer's branch replays as
- * its own (docs/laws/fields.md, Head), as the writer's later records fold it in their `B`, and
+ * its own ({@link HeadLaw}), as the writer's later records fold it in their `B`, and
  * `kept`, the oldest seq the field keeps but for pins and queued records: a device whose pin stands
  * below it raises its pin, so a pin holds the floor at most one base behind where the field would
  * keep it.
@@ -1047,7 +1055,7 @@ const snapshotPageValidator = v.object({
  * device closes it or opens the field again. Its caller shows a capability of the field, at any
  * seq, since the open serves the head and not the log; it answers the hold, its seq, its root, the
  * pinned version's tops (a text's `Roots`, empty for any other kind), the hold's capability, and
- * which of the opener's `pending` records it holds.
+ * which of the opener's `pending` records it holds ({@link InstallLaw}).
  */
 export const open = mutation({
   args: {
@@ -1096,7 +1104,7 @@ export const open = mutation({
       const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
       // A record that has left the queue, merged or Head'ed, was placed by a batch this
       // transaction reads past, so the snapshot holds its entry; every other one the device holds
-      // pending is authored again on it (docs/laws/retention.md). The device's pushes run in order
+      // pending is authored again on it. The device's pushes run in order
       // before this, so its replica's admission row answers for each of `pending` it pushed.
       const held = await Held.of(ctx.db, field, hex, pending);
       return {

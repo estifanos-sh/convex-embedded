@@ -1,0 +1,52 @@
+# End
+
+How a store instance ends under the core, and what follows.
+
+## Sync
+
+A failed durable sync ends the instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, later
+calls `EMBEDDED_STORE_ENDED`.
+
+## Reopen
+
+The core then reopens the same path on every host: it stops the replication client, opens a new
+instance with the same keys, and gives it what the host asked and has not withdrawn (pack, jobs, token
+providers, replication options, watches, routed once the pack installs); the reopened store decides
+whether the commit landed.
+
+## Watches
+
+Restored watches publish on from the ended instance's commit sequence, and a held settlement waits for
+their publications.
+
+## Stopping
+
+A call arriving while the instance stops answers `EMBEDDED_STORE_ENDED`; a failed reopen ends the core
+with the `ended` effect.
+
+## Panic
+
+A panic in a store job ends it the same way: that call answers `EMBEDDED_INVARIANT` naming the panic.
+
+## Unwind
+
+Native artifacts unwind: the Node addon's and host library's core catch a job's panic
+(`EmbeddedStore::job`) and serve on, and one in the replication client ends it alone
+(`RemoteDriver::panicked`).
+
+## Trap
+
+The browser module aborts: the call traps, the worker's `WasmInstance` answers in its place, never
+entering the module again, and the store is abandoned.
+
+## Turn
+
+A host loop turn that throws (the exchange, or performing what it released) ends the core as a trap
+does (`Host.end`): waiting calls reject, open and later watches answer the failure (`EMBEDDED_RUNTIME`
+unless it carries a code), the local connection reads `failed`, and a worker abandons the store and
+fails its pages.
+
+## Events
+
+An instance ends only by an event (failed sync, panic or trap, a throwing turn, its owner's close);
+a slow store is waited for, and one that stops with no event hangs.

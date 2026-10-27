@@ -1307,7 +1307,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// What a `schedule` of `name` is, refused where a function may not schedule it. A
     /// deployment's function the pack names is scheduled as any other: the device holds the job
     /// and never runs it, and the record's replay schedules it on the deployment
-    /// (`docs/laws/settlement.md`, Scheduled functions).
+    /// (docs/spec/mutations/scheduler.md, Named).
     fn kind_of(&self, name: &str) -> Result<ScheduledFunctionKind, Fault> {
         let registry = &self.env.registry;
         let (kind, placement) = match registry.get(canonical(name)) {

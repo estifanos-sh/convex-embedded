@@ -42,10 +42,10 @@
 //! - `settle-k` (S8): one push of `n` inserted rows, each then patched by a later push, refused,
 //!   counted in allocations: a settlement decodes the queued push and finds each row's image once,
 //!   so it costs `n` times what a row costs (held linear, not flat).
-//! - `settle-late` (S8e): a feed page landing the Heads of `n` records answered merged, each archived
-//!   from the after-image the store kept, counted in allocations beside the same page for records
-//!   answered Head, which archive none: the archive costs `n` times what a record costs (held
-//!   linear, not flat).
+//! - `settle-late` (S8e): a feed page landing the Heads of `n` records answered merged, each
+//!   archived from the after-image the store kept, counted in allocations beside the same page for
+//!   records answered Head, which archive none: the archive costs `n` times what a record costs
+//!   (held linear, not flat).
 //! - `pull-known` (S4, S10): a settlement answering 16 rows the replica already holds as they are
 //!   pulled, each of `n` fields, counted in allocations: a known row is probed, not rendered, so
 //!   it is flat in the row.
@@ -76,15 +76,16 @@
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 //! - `append`: one item appended to a list of `n` as a handler appends it, reading the list whole
 //!   and writing it back with the item after it. The write law costs a write by the value it is
-//!   handed (`docs/laws/fields.md`), so its allocations and its peak are held linear, not flat; the record it authors, what the store persists and the replica
-//!   sends, is held flat. `count append` is the same with a count incremented: a value that does
-//!   not grow, read from the overlay the store keeps with its `n` records pending, so its read and
-//!   write and its peak are flat (docs/spec/storage/fields/cost.md, Reopen).
+//!   handed (docs/spec/fields/cost.md, Linear), so its allocations and its peak are held linear,
+//!   not flat; the record it authors, what the store persists and the replica sends, is held flat.
+//!   `count append` is the same with a count incremented: a value that does not grow, read from the
+//!   overlay the store keeps with its `n` records pending, so its read and write and its peak are
+//!   flat (docs/spec/storage/fields/cost.md, Reopen).
 //! - `backlog`: `n` rows inserted offline, each a text field with its record pending, then one
-//!   more. What the store holds once they are written and the peak of the one more are flat: a field
-//!   leaves when its operation ends, so memory is what in-flight work reads, never the backlog
-//!   (docs/spec/storage/fields/cost.md, Resident). What is held is counted beside the engine's memtables and block
-//!   cache, which fill to their budgets whatever the store holds.
+//!   more. What the store holds once they are written and the peak of the one more are flat: a
+//!   field leaves when its operation ends, so memory is what in-flight work reads, never the
+//!   backlog (docs/spec/storage/fields/cost.md, Resident). What is held is counted beside the
+//!   engine's memtables and block cache, which fill to their budgets whatever the store holds.
 
 use std::path::Path;
 
@@ -194,11 +195,11 @@ struct Remote {
     keystroke: u64,
 }
 
-/// What a remote change costs a text of `chars` scalars with `n` records pending: an answer page and the read of the
-/// field after it, which stands the overlay on the version the page moved to, then one more
-/// keystroke. `own` places the device's own oldest record (the deployment's Head moving under the
-/// rest); otherwise the page is 32 entries of another writer, apart from where the pending records
-/// write.
+/// What a remote change costs a text of `chars` scalars with `n` records pending: an answer page
+/// and the read of the field after it, which stands the overlay on the version the page moved to,
+/// then one more keystroke. `own` places the device's own oldest record (the deployment's Head
+/// moving under the rest); otherwise the page is 32 entries of another writer, apart from where the
+/// pending records write.
 fn remote(dir: &Path, chars: usize, n: usize, own: bool) -> Result<Remote, StorageError> {
     let label = if own { "own" } else { "other" };
     let (mut deployment, mut device) =
@@ -256,8 +257,8 @@ fn remote(dir: &Path, chars: usize, n: usize, own: bool) -> Result<Remote, Stora
 }
 
 /// What a feed entry costs a text of `chars` scalars: the answers to `KEYS` keystrokes typed one
-/// at each `KEYS`th of it, each pushed and answered alone with nothing else pending, in allocations, bytes
-/// allocated and the highest peak, and the pages they read.
+/// at each `KEYS`th of it, each pushed and answered alone with nothing else pending, in
+/// allocations, bytes allocated and the highest peak, and the pages they read.
 fn fed(dir: &Path, chars: usize) -> Result<(u64, u64, u64, u64), StorageError> {
     const KEYS: usize = 8;
     const MARKS: usize = 64;
@@ -1946,8 +1947,9 @@ fn texts(dir: &Path) -> Result<bool, StorageError> {
         );
         // On a text of 100 scalars the pending records' own scalars fill the overlay's first view
         // row, which an answer reads and writes whole, until it reaches the row budget near 16,000
-        // records (`sequence::v2::store::BUDGET`): a B-tree node filling, not a cost of the count. Held on
-        // a text whose rows are full, the peak shows what more records or a longer text cost.
+        // records (`sequence::v2::store::BUDGET`): a B-tree node filling, not a cost of the count.
+        // Held on a text whose rows are full, the peak shows what more records or a longer text
+        // cost.
         let full = remote(dir, 50_000, 500, own)?;
         let more = remote(dir, 50_000, 5_000, own)?;
         let long = remote(dir, 500_000, 500, own)?;

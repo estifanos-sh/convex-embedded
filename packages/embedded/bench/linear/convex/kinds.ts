@@ -3,12 +3,15 @@ import { type GenericId, type Value, v } from "convex/values";
 
 import { Apps } from "../../walker/apps";
 import { replicated, revisions } from "./_embedded/kinds";
+import type { Rollback } from "../../../../../docs/spec/mutations/nested.md";
 
-// The `kinds` product check (`bench/checks.ts`): `crates/bench/src/merge/apps.rs`'s edit mix, each edit
-// a replicated mutation that reads one field of the run's row, applies the mix's mutation to it
-// and writes it back, as an application's handler is a function of its base and arguments. Each
-// edit writes through a nested mutation, after one that writes and throws, which it catches: the
-// record holds the nested call's writes and none of the thrown one's (docs/laws/settlement.md).
+/**
+ * The `kinds` product check (`bench/checks.ts`): `crates/bench/src/merge/apps.rs`'s edit mix, each
+ * edit a replicated mutation that reads one field of the run's row, applies the mix's mutation to
+ * it and writes it back, as an application's handler is a function of its base and arguments. Each
+ * edit writes through a nested mutation, after one that writes and throws, which it catches: the
+ * record holds the nested call's writes and none of the thrown one's ({@link Rollback}).
+ */
 
 /** The fields of the nested document, each a kind declared inside it. */
 const NESTED = { list: "list", tree: "tree", cell: "cell" } as const;

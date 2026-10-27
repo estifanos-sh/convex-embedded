@@ -140,7 +140,8 @@ impl Held {
     }
 
     /// The handler's write of `written` on the device, kept as pending record `counter`:
-    /// answers its resolved edits (docs/laws/fields.md), none when it equals the overlay.
+    /// answers its resolved edits (docs/spec/fields/kinds.md, Diff), none when it equals the
+    /// overlay.
     pub(crate) fn edit(
         &mut self,
         place: (&Keys<'_>, &Prefix, &mut Writes),

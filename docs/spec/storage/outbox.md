@@ -140,12 +140,12 @@ refusal.
 
 ## Decided
 
-The deployment's run decides what it writes, as for a record of no field (docs/laws/fields.md, Head).
+The deployment's run decides what it writes, as for a record of no field (fields/merge.md, Head).
 
 ## Rejected
 
-A refusal settles it `rejected` with one `rejected` revision per image (docs/laws/settlement.md,
-Archive): its `mutationId`, the plain values its run left, the refusal's `code` and `data`.
+A refusal settles it `rejected` with one `rejected` revision per image (mutations/revisions.md,
+Outbox): its `mutationId`, the plain values its run left, the refusal's `code` and `data`.
 
 ## Hidden
 

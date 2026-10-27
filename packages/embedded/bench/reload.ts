@@ -12,6 +12,7 @@ import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { Handoff } from "../../../docs/spec/runtime/tabs.md";
 import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.md";
+import type { Written } from "../../../docs/spec/storage/opfs.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const window = makeFunctionReference<"query">("watch:window");
@@ -160,7 +161,7 @@ export class Hop {
 
 /**
  * The `reload` product check (browsers): a page that ends while it leads the store hands it to the
- * next whole, {@link Handoff} and settlement.md (OPFS durability). For each mode of `MODES`, a
+ * next whole, {@link Handoff} and {@link Written}. For each mode of `MODES`, a
  * browser on a fresh profile replicating through a `Hop` holds `ROWS` rows as `PAGE`-row windows
  * of `watch:window` and goes idle; then, `EMBEDDED_CHECKS_RELOADS` times (20):
  *
@@ -178,9 +179,10 @@ export class Hop {
  *    bytes.
  *
  * It counts the held reopens per mode, and fails on a refusal other than held or untyped, a held
- * page that stayed failed, a sign-in never admitted, a page error, a reopened page missing its row or a watch rethrowing, or
- * a lost write, and reports the bytes the deployment sent through the hop while the device took up
- * its rows and in each trial from the reopen until idle again. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
+ * page that stayed failed, a sign-in never admitted, a page error, a reopened page missing its row
+ * or a watch rethrowing, or a lost write, and reports the bytes the deployment sent through the hop
+ * while the device took up its rows and in each trial from the reopen until idle again. Waits are
+ * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
  * `PREFIX.backend.SCALE.reload.json` and exits 1 when red.
  */
 export class ReloadCheck {

@@ -3,8 +3,8 @@
 //! and the replication it started; the
 //! watches its subscribers share are the fan's (`fan.rs`), which the core opens again after these.
 //! A failed durable sync, or a panic in a store job, ends the instance, and its
-//! owner reopens the same path (docs/laws/settlement.md): the core is that owner, on every host,
-//! and gives the reopened instance these inputs again, so the host serves on as it did.
+//! owner reopens the same path (docs/spec/storage/end.md, Reopen): the core is that owner, on every
+//! host, and gives the reopened instance these inputs again, so the host serves on as it did.
 
 use std::collections::BTreeMap;
 

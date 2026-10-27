@@ -8,6 +8,7 @@ import { Lineage } from "./lineage";
 import { Owed } from "./owed";
 import { type Handles, Search, searchValidator } from "./search";
 import type { Collected } from "../../../../../docs/spec/mutations/delete.md";
+import type { Order } from "../../../../../docs/spec/fields/detached.md";
 
 /** The rows a mutation deleted, each with the collaborative fields its table declares. */
 export const deletedValidator = v.array(
@@ -40,20 +41,20 @@ type Held =
   | "admissions";
 
 /**
- * The fields of deleted rows ({@link Collected}; docs/laws/retention.md): the
+ * The fields of deleted rows ({@link Collected}; {@link Order}): the
  * mutation that deletes a row detaches each of its collaborative fields, and
  * a pass deletes what the field holds (a searched text's versions and marks, then its head, floor
  * and sweep, log, versions, standing tracks, fold cursors, id index and pages, placements and
  * rendered rope, and its hosted writer's admission) in bounded slices, each scheduling the next.
  * The pass waits while a pin or a snapshot hold of the field stands, a record of it is queued or a
  * settlement of its search versions may still run, with nothing scheduled, until the event that
- * ends the last of them wakes it: a pin released, a hold closed, a batch placed, a `retire` run. A revision holds its row's values, never a field's documents, and a restore
- * writes them over a row that stands, so no revision holds a field back. The marker (`detached`)
- * names the field until its last slice, and says whether a step is scheduled (`running`) and
- * which (`job`), so two wakes schedule one step, and a wake after a step that failed schedules
- * another. A searched text's versions are deleted through the `handles` of the app call that
- * scheduled the step; a step whose handles a deploy moved leaves the pass owed (`Owed`) to the
- * next device call's.
+ * ends the last of them wakes it: a pin released, a hold closed, a batch placed, a `retire` run. A
+ * revision holds its row's values, never a field's documents, and a restore writes them over a row
+ * that stands, so no revision holds a field back. The marker (`detached`) names the field until its
+ * last slice, and says whether a step is scheduled (`running`) and which (`job`), so two wakes
+ * schedule one step, and a wake after a step that failed schedules another. A searched text's
+ * versions are deleted through the `handles` of the app call that scheduled the step; a step whose
+ * handles a deploy moved leaves the pass owed (`Owed`) to the next device call's.
  */
 export class Detached {
   constructor(

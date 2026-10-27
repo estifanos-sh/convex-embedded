@@ -1,8 +1,8 @@
 /**
  * One sequence's placements, whatever they place ({@link Conflicts}): the order tree with its
  * writers' overrides and own-authored-delete marks. A text's scalars and a list's or tree's
- * placements are each placed here the one way, by `integrate` on the writer's branch, and a range of
- * them selected the one way, by head intervals; what a placement renders is its container's.
+ * placements are each placed here the one way, by `integrate` on the writer's branch, and a range
+ * of them selected the one way, by head intervals; what a placement renders is its container's.
  * `crates/sequence/src/v2/lane.rs` is the same.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -16,6 +16,8 @@ import type { Run } from "./run";
 import { Lazy } from "./summary";
 import type { Tag, Under } from "./tag";
 import type { Mark, Placing } from "./text";
+import type { Purge } from "../../../../../docs/spec/fields/drops.md";
+import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.md";
 import type { Branches, Conflicts } from "../../../../../docs/spec/fields/conflicts.md";
 
 /**
@@ -83,7 +85,7 @@ export class Lane {
 
   /**
    * Insert `run` where `placement` puts it, with its owner and its author's override when it is the
-   * writer's own, then raise `named` over what it can be read through (docs/laws/retention.md).
+   * writer's own, then raise `named` over what it can be read through ({@link Purge}).
    */
   insert(placement: Placement, run: Run, origin: Id | undefined, placing: Placing): Landed {
     const held = this.held;
@@ -115,7 +117,7 @@ export class Lane {
   }
 
   /**
-   * Raise `named` to `seq` (docs/laws/retention.md) on what the placement at `at` can be read
+   * Raise `named` to `seq` ({@link Purge}) on what the placement at `at` can be read
    * through: its left origin, the tombstones between it and the next visible item, and its
    * override's target. Each is one lazy raise.
    */
@@ -234,7 +236,7 @@ export class Lane {
   }
 
   /**
-   * A reclaim (docs/laws/retention.md): the fresh writer `to` takes `from`'s frame. Its overrides
+   * A reclaim ({@link FrameLaw}): the fresh writer `to` takes `from`'s frame. Its overrides
    * and own-authored-delete marks become `to`'s, and the order reads every run and authored
    * placement of `from` as `to`'s through its aliases (`Order.author`), so nothing in the order is
    * rewritten: the cost is the overrides and marks held.

@@ -10,6 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Rotate } from "../../../docs/spec/sync/reclaim.md";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
@@ -38,7 +39,7 @@ export interface Wire {
 }
 
 /**
- * The `reclaim` product check: docs/laws/retention.md on the notes' plain text, against
+ * The `reclaim` product check: {@link Rotate} on the notes' plain text, against
  * the private backend `run.ts --venue backend` deployed the bench's application to. One device
  * (on the addon, in this process):
  *
@@ -59,10 +60,11 @@ export interface Wire {
  * holds. The archives are counted exactly: the `TWIN` records at the twin's counters are answered
  * `reclaimed` or `acked`, and the restored keystrokes past them, moved to the fresh replica on a
  * view that holds the reclaimed ones, settle Head; each of those after-images is archived, and
- * nothing else is. The second note's record is past the twin's counters, so the device moves it to its fresh
- * replica, and it lands under the prefix the first note bound: every batch names one root, and the
- * deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by
- * `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.reclaim.json` and exits 1 when red.
+ * nothing else is. The second note's record is past the twin's counters, so the device moves it to
+ * its fresh replica, and it lands under the prefix the first note bound: every batch names one
+ * root, and the deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
+ * and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.reclaim.json` and exits
+ * 1 when red.
  */
 export class ReclaimCheck {
   constructor(private readonly setting: Setting) {}

@@ -336,11 +336,11 @@ impl Txn<'_> {
         })
     }
 
-    /// The replica takes writer `to` (a reclaim, docs/laws/retention.md): every record it holds
-    /// unresolved, none of which the deployment answered, goes again under `to`, its counter on the
-    /// wire counted from the oldest of them, its clocks kept, and every id it minted renamed to
-    /// `to`'s wherever the records and their fields' pending state name it. Each is held for the
-    /// next batch. The replica holds no pin: `to`'s are taken again.
+    /// The replica takes writer `to` (a reclaim, docs/spec/sync/reclaim.md, Rotate): every record
+    /// it holds unresolved, none of which the deployment answered, goes again under `to`, its
+    /// counter on the wire counted from the oldest of them, its clocks kept, and every id it minted
+    /// renamed to `to`'s wherever the records and their fields' pending state name it. Each is held
+    /// for the next batch. The replica holds no pin: `to`'s are taken again.
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
@@ -485,8 +485,8 @@ impl Txn<'_> {
         })
     }
 
-    /// A collaborative field's canonical value at exactly `seq`, as the deployment renders it there:
-    /// none while the device holds it at another seq, or holds no page's disclosure of it.
+    /// A collaborative field's canonical value at exactly `seq`, as the deployment renders it
+    /// there: none while the device holds it at another seq, or holds no page's disclosure of it.
     pub(crate) fn fields_canonical(
         &self,
         table: &str,
@@ -1133,7 +1133,7 @@ impl Txn<'_> {
 
     /// Archive a merged record the deployment wrote a Head for: each row its write changed, as its
     /// device showed it, and the revisions listed, beside what the page already archived, naming
-    /// why when the sequencer refused it (docs/laws/settlement.md, Origin).
+    /// why when the sequencer refused it (docs/spec/mutations/revisions.md, Sequenced).
     fn archive_late(
         &self,
         Late {

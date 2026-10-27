@@ -10,6 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Deployment } from "../../../docs/spec/mutations/online.md";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const notes = makeFunctionReference<"query">("notes:list");
@@ -43,7 +44,7 @@ const shown = (entries: readonly Entry[]): string[] =>
  *    deployment replays each, and both hold the same three.
  * 2. `refused`: an entry no member of the union holds, written online, is answered by the
  *    deployment with Convex's own schema error, as a Convex client's call of it is: the device run
- *    threw, so the call goes there (settlement.md, "A refusal online"), and nothing is written.
+ *    threw, so the call goes there ({@link Deployment}), and nothing is written.
  * 3. `hosted`: the deployment posts one, and the device holds it.
  * 4. `offline`: the device, reopened with no deployment, refuses the same entry itself with
  *    `EMBEDDED_INVALID_ARGUMENT`, and voids one; reopened online, it replays the void alone.

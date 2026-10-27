@@ -26,6 +26,7 @@ import { type MutationRef, RevisionCapture } from "./revision";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.md";
+import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.md";
 
 /** Every counter a join holds, which a run hands it again once any moved. */
 const COUNTERS = [
@@ -62,7 +63,7 @@ export interface Joining extends Join {
 }
 
 /**
- * One run of a replicated mutation's handler on the deployment (docs/laws/settlement.md): the
+ * One run of a replicated mutation's handler on the deployment ({@link RunLaw}): the
  * capture its `ctx.db` writes through, the `B` its collaborative reads stand on, the scheduled
  * functions, upload URLs and revisions it makes, and, for a device's record, the replay's clock
  * and draws. A nested call of another replicated mutation is Convex's own `runMutation`, a

@@ -1,5 +1,5 @@
 /**
- * Model A end to end on the v2 field, in one process (docs/laws/fields.md, docs/laws/retention.md):
+ * Model A end to end on the v2 field, in one process ({@link Merged}):
  * devices author resolved records on their overlay (their canonical field with their pending
  * records folded on), and a deployment builds each record's `B` (the version at its base with its
  * writer's records past it folded on), runs the handler there, compiles the run's write on `B`,
@@ -33,6 +33,8 @@ import { Memory } from "../../src/sequence/v2/store";
 import { Tag } from "../../src/sequence/v2/tag";
 import type { Placed, Placing } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
+import type { Drop as DropLaw } from "../../../../docs/spec/fields/drops.md";
+import type { Merged } from "../../../../docs/spec/fields/merge.md";
 
 const invariant = (message: string): never => {
   throw new EmbeddedInvariantError(message);
@@ -244,7 +246,7 @@ export class Deployment {
   }
 
   /**
-   * Drop every tombstone docs/laws/retention.md allows at the head, as an entry, then purge every
+   * Drop every tombstone {@link DropLaw} allows at the head, as an entry, then purge every
    * dropped run the floor and its `named` watermark have passed: the drops' entry, when there are
    * any.
    */

@@ -1,12 +1,15 @@
 import type { Document } from "../../../../docs/spec/runtime/limits/documents.md";
 import type { Query, Terms } from "../../../../docs/spec/runtime/limits/transactions.md";
 
+import type { Commands } from "../../../../docs/spec/fields/kinds.md";
+import type { Bounds as BoundsLaw } from "../../../../docs/spec/fields/sequencer.md";
 /**
  * Every bound the device and the deployment both enforce: the one declaration of them.
  * `tools/generate.ts` evaluates this module, folds it into the wire and storage contract IDs,
  * and generates `LIMITS` (`src/lib/limits.ts`) and `value::Limits` (`crates/value/src/limits.rs`)
- * from it, so neither language holds a copy of its own: the document bounds ({@link Document}),
- * a replicated query's page reads ({@link Query}) and a replay's spend ({@link Terms}).
+ * from it, so neither language holds a copy of its own: the document bounds ({@link Document}), a
+ * replicated query's page reads ({@link Query}) and a replay's spend ({@link Terms}).
+ * `recordCommands` holds {@link Commands}, and the `sequencer*` bounds {@link BoundsLaw}.
  */
 export const LIMITS_DECLARATION = {
   /**
@@ -83,26 +86,25 @@ export const LIMITS_DECLARATION = {
   pageIndexRanges: 512,
   /**
    * The most the deployment's replay of a record spends beyond what its handler's own reads and
-   * writes count (`server/mutation.ts`
-   * `replay`), which a device's meter adds to its run of a record it will push, so a run the replay
-   * would carry past a Convex limit is refused on the device first. Each is an upper bound read
-   * from the code it names, checked against the local backend's `getTransactionMetrics`
-   * (`bench/ceiling.ts`): `replay*`, once a record: the batch's own reads before the run, the
-   * replica's admission, the record's receipt and queue rows, the prefix its inserts mint under,
-   * and the answer's reads; `insertBytesWritten`, the two rows each insert files (`insertions` and
-   * its `rendered` lineage), besides four copies of its table's name; `mintBytes`, one whole
-   * `mints` page of 32 ids, read and written once for each page a record's inserts reach, besides
-   * two copies of the table's name; `field*`, each collaborative field a record writes: its `B`
-   * read in the run beyond the value the device counts, and its record and queue rows beyond the
-   * changes; `lineageBytesRead`, the lineage row read for each row with collaborative fields the
-   * run reads or deletes; `join*`, each nested mutation call (its join's rows, values and counters,
-   * and twice at the first, which opens the join), and `joinRowBytes` and `joinValueBytes` each row
-   * and value the call's flush carries beyond the value itself. A nested call's load
-   * (`callIndexRanges`) counts once a function: a call reads its modules again, which merge with
-   * the ranges the last read. `mintPage`: the ids one `mints` page files
-   * (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the component
-   * schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a key at
-   * most; `detach*`, each collaborative field of a row a record deletes
+   * writes count (`server/mutation.ts` `replay`), which a device's meter adds to its run of a
+   * record it will push, so a run the replay would carry past a Convex limit is refused on the
+   * device first. Each is an upper bound read from the code it names, checked against the local
+   * backend's `getTransactionMetrics` (`bench/ceiling.ts`): `replay*`, once a record: the batch's
+   * own reads before the run, the replica's admission, the record's receipt and queue rows, the
+   * prefix its inserts mint under, and the answer's reads; `insertBytesWritten`, the two rows each
+   * insert files (`insertions` and its `rendered` lineage), besides four copies of its table's
+   * name; `mintBytes`, one whole `mints` page of 32 ids, read and written once for each page a
+   * record's inserts reach, besides two copies of the table's name; `field*`, each collaborative
+   * field a record writes: its `B` read in the run beyond the value the device counts, and its
+   * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
+   * with collaborative fields the run reads or deletes; `join*`, each nested mutation call (its
+   * join's rows, values and counters, and twice at the first, which opens the join), and
+   * `joinRowBytes` and `joinValueBytes` each row and value the call's flush carries beyond the
+   * value itself. A nested call's load (`callIndexRanges`) counts once a function: a call reads its
+   * modules again, which merge with the ranges the last read. `mintPage`: the ids one `mints` page
+   * files (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the
+   * component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
+   * key at most; `detach*`, each collaborative field of a row a record deletes
    * (`component/sequenced/detached.ts`): its marker, head and first rendered document read, and its
    * marker written. `uploadBytesRead`: the upload row read for each file a record's run stores,
    * which the replay answers that file by (`component/uploads.ts`).
@@ -135,22 +137,21 @@ export const LIMITS_DECLARATION = {
   detachBytesWritten: 256,
   uploadBytesRead: 512,
   /**
-   * The sequenced protocol's bound on one record: the edits it carries across its fields
-   * (docs/laws/fields.md).
+   * The sequenced protocol's bound on one record: the edits it carries across its fields.
    */
   recordCommands: 256,
   /**
-   * The sequencer's declared bounds (docs/laws/retention.md), which no transaction metric decides:
+   * The sequencer's declared bounds, which no transaction metric decides:
    * Convex's one-second execution limit and an action's life are not in `getTransactionMetrics`.
    * `sequencerBatch`: records one batch mutation places at most; on a cloud deployment a batch of
    * 16 ran about 160 ms, half of it fixed, and at 32 ten typists hold with batches at most
-   * 290–551 ms. `sequencerRelay`: batches one driver action starts before it hands over to a fresh one, well
-   * inside an action's life at ~150 ms a batch. `snapshotPages` and `snapshotBytes`: what one
-   * snapshot answer page carries, so a device stages a bounded page whatever the field's size
+   * 290–551 ms. `sequencerRelay`: batches one driver action starts before it hands over to a fresh
+   * one, well inside an action's life at ~150 ms a batch. `snapshotPages` and `snapshotBytes`: what
+   * one snapshot answer page carries, so a device stages a bounded page whatever the field's size
    * (measured: 6.0 MB peak heap installing a million characters, against 146 MB unbounded).
    * `copyRebase`: span bytes the text copy holds before it writes a new base, however short the
-   * text, so a short text is not rewritten whole every few batches. `copySpan`: level L−1 spans
-   * one level-L span composes, so a cover reads fewer than `copySpan` spans a level.
+   * text, so a short text is not rewritten whole every few batches. `copySpan`: level L−1 spans one
+   * level-L span composes, so a cover reads fewer than `copySpan` spans a level.
    */
   sequencerBatch: 32,
   sequencerRelay: 2000,

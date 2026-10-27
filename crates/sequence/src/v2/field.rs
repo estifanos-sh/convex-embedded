@@ -963,8 +963,8 @@ impl Field {
         Ok(gone)
     }
 
-    /// A reclaim (docs/laws/retention.md): the fresh writer `to` takes `from`'s frame in every
-    /// sequence container.
+    /// A reclaim (docs/spec/sync/reclaim.md, Aliases): the fresh writer `to` takes `from`'s frame
+    /// in every sequence container.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
             match &mut self.node(handle).body {
@@ -1429,10 +1429,11 @@ impl Field {
     }
 
     /// `work` on this field for each step of `0..count` in turn, as [`Self::reach`] does one: a
-    /// step that fails with a mismatch leaves the field as it stood before that step. One copy taken before a run of steps stands for all of them, so the
-    /// pages they change are copied once, not once a step; a step that steps onto an unread page
-    /// or does not hold returns the field to that copy and places the run's held steps again,
-    /// and a new run starts there, so each step is placed at most twice.
+    /// step that fails with a mismatch leaves the field as it stood before that step. One copy
+    /// taken before a run of steps stands for all of them, so the pages they change are copied
+    /// once, not once a step; a step that steps onto an unread page or does not hold returns the
+    /// field to that copy and places the run's held steps again, and a new run starts there, so
+    /// each step is placed at most twice.
     pub fn reach_each(
         &mut self,
         nodes: &dyn Nodes,
@@ -1580,10 +1581,11 @@ impl Field {
     }
 
     /// Every container from handle `from` on that a list item holds reads its authors through
-    /// the reclaims of the list holding the item (docs/laws/retention.md): a reclaim reaches the
-    /// containers the field holds, never an entry waiting in the directory, so a container
-    /// restored from one (`Self::read_items`, or a version read whole) takes them from its list.
-    /// A list is restored before what its items hold, so each list read from took its own first.
+    /// the reclaims of the list holding the item (docs/spec/sync/reclaim.md, Directory): a reclaim
+    /// reaches the containers the field holds, never an entry waiting in the directory, so a
+    /// container restored from one (`Self::read_items`, or a version read whole) takes them from
+    /// its list. A list is restored before what its items hold, so each list read from took its own
+    /// first.
     fn aliased(&mut self, from: u32) {
         for handle in from..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
             if !matches!(

@@ -29,6 +29,8 @@ import { type Handles, Search } from "./search";
 import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
 import { Tops } from "./tops";
+import type { Merged, Unplaceable } from "../../../../../docs/spec/fields/merge.md";
+import type { Pairs } from "../../../../../docs/spec/sync/reclaim.md";
 
 /** What the placements of one transaction left: the seq reached and the entries logged. */
 interface Placed {
@@ -37,7 +39,7 @@ interface Placed {
 }
 
 /**
- * The sequencer's placement of a text's records at its head (docs/laws/fields.md, Merge): each
+ * The sequencer's placement of a text's records at its head ({@link Merged}): each
  * record's edits placed by `integrate` on its writer's branch, the writer's own, as one entry a
  * record; then, once for the transaction, the pages the placements changed written as rows of the
  * new version, the replaced rows stamped, one `versions` row, one log page and the head row. A
@@ -49,7 +51,10 @@ export class Place {
     private readonly handles: Handles | undefined,
   ) {}
 
-  /** One batch of queued records `waiting`, at most what the meter leaves room for. */
+  /**
+   * One batch of queued records `waiting`, at most what the meter leaves room for.
+   * See {@link Unplaceable}.
+   */
   async batch(
     doc: Head,
     waiting: readonly {
@@ -81,9 +86,8 @@ export class Place {
         refused !== undefined
           ? undefined
           : await head.fit((text) => Place.#place(text, record, edits, placed), meter, fits);
-      // A record whose placement alone crosses a Convex limit is refused (docs/laws/fields.md,
-      // Refusal): a Head that writes nothing, which its device archives, never placed in part. A
-      // later one waits.
+      // A record whose placement alone crosses a Convex limit is refused: a Head that writes
+      // nothing, which its device archives, never placed in part. A later one waits.
       if (row === undefined && at > 0) break;
       row ??= Rows.refused(record, placed, refused ?? Rows.limited, fits);
       bytes += Log.row(row);
@@ -162,7 +166,7 @@ export class Place {
 
   /**
    * Each of `writers` with every writer its root pushed as before a reclaim
-   * (docs/laws/retention.md, `Text.reclaim`), whose frame it takes: its records are placed on its
+   * ({@link Pairs}, `Text.reclaim`), whose frame it takes: its records are placed on its
    * whole branch. The head's aliases hold each reclaim once taken, so a later batch finds it there
    * and takes nothing again.
    */

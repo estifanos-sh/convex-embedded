@@ -5,6 +5,8 @@ import { LIMITS } from "../../lib/limits";
 import { internal } from "../_generated/api";
 import type { DataModel, Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { type Handles, Search } from "./search";
+import type { Failure } from "../../../../../docs/spec/fields/merge.md";
+import type { Reject } from "../../../../../docs/spec/fields/sequencer.md";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
 
@@ -34,7 +36,7 @@ export interface Listed {
  * once rather than run it again, and the next push's wake, or the next device call that hands the
  * component handles (`Owed`), starts a term with its own. Any other failure of a batch is its
  * field's alone: the field runs again half as large, and a batch of one record that fails is that
- * record's own failure, which refuses it (`sequencer.reject`, docs/laws/fields.md, Refusal) and
+ * record's own failure, which refuses it (`sequencer.reject`, {@link Reject}) and
  * moves the field past it, unless it lost to contention (Convex's optimistic concurrency failure),
  * which is no failure of the record's. A contended record, and one whose refusal itself fails,
  * rests: it stays queued and holds its field, which this term lists no further, for the next term
@@ -151,7 +153,8 @@ export class Driver {
    * Convex's time limit, or a version of its text was refused (a document past Convex's size, or
    * the app's own versions function throwing). Its field runs again half as large, so a batch that
    * cannot be placed shrinks to one record, whose failure is its own and refuses it, or, lost to
-   * contention, rests it; no other field waits on it. Dying here would leave the driver marked running with nothing driving it.
+   * contention, rests it; no other field waits on it. Dying here would leave the driver marked
+   * running with nothing driving it.
    */
   async #fail(field: string, batch: Id<"queue">[], limit: number, error: unknown): Promise<void> {
     console.error(`sequencer: a batch of ${batch.length} of ${field} failed`, error);
@@ -184,7 +187,7 @@ export class Driver {
 
   /**
    * Refuse `id` with its batch's `error` as a push refuses a record whose handler threw
-   * (`EMBEDDED_REJECTED`, with the `ConvexError` data it threw, docs/laws/settlement.md, Origin).
+   * (`EMBEDDED_REJECTED`, with the `ConvexError` data it threw, {@link Failure}).
    */
   async #refuse(field: string, id: Id<"queue">, failed: unknown): Promise<void> {
     try {

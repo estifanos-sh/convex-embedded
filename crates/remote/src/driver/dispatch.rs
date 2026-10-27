@@ -1,6 +1,6 @@
-//! The push lane (docs/laws/settlement.md): the replica's queued mutations, each with its record,
-//! sent as one `embedded:push` batch call while nothing it sent awaits the feed, and each answer
-//! settled in counter order.
+//! The push lane (docs/spec/sync/push.md, Serial): the replica's queued mutations, each with its
+//! record, sent as one `embedded:push` batch call while nothing it sent awaits the feed, and each
+//! answer settled in counter order.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -79,12 +79,12 @@ enum Next {
 
 /// What the deployment failing a call untyped (Convex rolled it back with no typed answer: its
 /// time or memory limit, a conflict past its retries, a failure outside every record's run) leaves
-/// the calls after it to carry. Convex's client rejects a mutation its deployment failed rather than
-/// send it again; the device first finds the record the failure is the run of, so the records
+/// the calls after it to carry. Convex's client rejects a mutation its deployment failed rather
+/// than send it again; the device first finds the record the failure is the run of, so the records
 /// beside it are not refused with it. Each record the failed call carried goes in a call of its
-/// own, carrying no pin, until the last of them is answered: a failure that is no record's run
-/// (the call's fold, its pins) then fails once, the record whose run it is fails once more, alone,
-/// and every other record settles by its own call, so no call that failed is sent again as it was.
+/// own, carrying no pin, until the last of them is answered: a failure that is no record's run (the
+/// call's fold, its pins) then fails once, the record whose run it is fails once more, alone, and
+/// every other record settles by its own call, so no call that failed is sent again as it was.
 #[derive(Clone, Default)]
 enum Failed {
     #[default]
@@ -190,8 +190,9 @@ pub(crate) struct PushLane {
     acked: Option<u64>,
     /// The counter, as the device keeps it, through which the deployment settled a replica a push
     /// of which it answered reclaimed or acked: a copy of this store pushed under this replica
-    /// (a store restored from an older copy of itself, docs/laws/retention.md). Once every record
-    /// through it is answered, the store takes a fresh replica and the rest go under it.
+    /// (a store restored from an older copy of itself, docs/spec/sync/reclaim.md, Rotate). Once
+    /// every record through it is answered, the store takes a fresh replica and the rest go under
+    /// it.
     reclaimed: Option<u64>,
     /// The records past what the last call answered go at once, ahead of the feed: a split at a
     /// record boundary, a resend from `readyThrough + 1`, or a record authored again past a clock.
@@ -614,10 +615,10 @@ impl PushLane {
     /// and one standing below the oldest seq the field keeps but for pins, raised to the lowest
     /// floor of the device's unresolved records of it (`Authored::floors`, and the store's pending
     /// records', `Feeds::ceiling`) and the lowest floor a queued mutation's read of it folds (its
-    /// envelope's `bases`), or the seq the store holds it at when it has none, never the feed's: no record
-    /// the device may still push, or author on what it holds, reads below that.
-    /// A rise the field's records hold back waits until a settlement, a feed answer of the
-    /// replica's own records or a snapshot lets it go again.
+    /// envelope's `bases`), or the seq the store holds it at when it has none, never the feed's: no
+    /// record the device may still push, or author on what it holds, reads below that. A rise the
+    /// field's records hold back waits until a settlement, a feed answer of the replica's own
+    /// records or a snapshot lets it go again.
     fn carry(&mut self, session: &Session, feeds: &Feeds) -> RemoteResult<Vec<Pin>> {
         let mut pins = Vec::new();
         let mut rising = Vec::new();

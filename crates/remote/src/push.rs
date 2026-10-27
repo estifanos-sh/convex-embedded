@@ -1,5 +1,6 @@
-//! A device's batch push (docs/laws/settlement.md): the records it sends in one `embedded:push`
-//! call, each beside the mutation that authored it, and the deployment's answer for each.
+//! A device's batch push (docs/spec/sync/push.md, Batch): the records it sends in one
+//! `embedded:push` call, each beside the mutation that authored it, and the deployment's answer for
+//! each.
 
 use sequence::Record;
 use storage::push::Image;

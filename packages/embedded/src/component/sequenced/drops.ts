@@ -1,9 +1,10 @@
 import type { Id, Writer } from "../../sequence/id";
 import { Collect } from "../../sequence/v2/collect";
 import type { Text } from "../../sequence/v2/text";
+import type { Drop as DropLaw } from "../../../../../docs/spec/fields/drops.md";
 
 /**
- * Collection as a causal event (docs/laws/retention.md), at a text's head. A tombstone whose
+ * Collection as a causal event ({@link DropLaw}), at a text's head. A tombstone whose
  * delete and `named` watermark the floor has passed, and that no queued record names (`Named`), is
  * dropped: an entry of its own takes it out
  * of every view at its seq, and a record standing below reads through it. A dropped run is

@@ -1,9 +1,10 @@
 import { Writer } from "../../sequence/id";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
+import type { Pairs } from "../../../../../docs/spec/sync/reclaim.md";
 
 /**
- * The writers a replica's root pushed as before its current one (docs/laws/retention.md): a reclaim
+ * The writers a replica's root pushed as before its current one ({@link Pairs}): a reclaim
  * gives the replica a fresh writer that takes every run, override and own-authored-delete mark of
  * the writers before it as its own, so a `B` of the fresh writer and the sequencer's placement of
  * its records read them as its own. Each writer's row names the one it succeeded, written by its

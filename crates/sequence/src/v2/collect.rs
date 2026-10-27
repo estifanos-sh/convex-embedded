@@ -1,4 +1,4 @@
-//! Collection (docs/laws/retention.md): a drop takes tombstones out of every view at its seq, a
+//! Collection (docs/spec/fields/drops.md): a drop takes tombstones out of every view at its seq, a
 //! purge takes a dropped run's bytes out once nothing retained or placed later can read it, and
 //! expiry clears a writer's overrides and own-authored-delete marks once its pin reaches them.
 //! Which runs qualify is the caller's rule (the tombstone rule, the `named` watermark, an

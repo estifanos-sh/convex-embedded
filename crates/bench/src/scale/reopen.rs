@@ -1,6 +1,6 @@
-//! The core's reopen of a store instance that ended under it (docs/laws/settlement.md), driven
-//! as `device` drives the core, the instance ended as a panicking store job ends it (`Core::crash`).
-//! Each check counts what the core released as a host reads it, at `n` and `10n`:
+//! The core's reopen of a store instance that ended under it (docs/spec/storage/end.md, Reopen),
+//! driven as `device` drives the core, the instance ended as a panicking store job ends it
+//! (`Core::crash`). Each check counts what the core released as a host reads it, at `n` and `10n`:
 //!
 //! - `rerouted watches`: `n` watches of the deployment's query, each waiting for a row inserted
 //!   offline to map, publish nothing once the reopened core replays them: the install replayed

@@ -1,5 +1,5 @@
 /**
- * A field (docs/laws/fields.md): its schema's containers, each held by a handle its path resolves
+ * A field ({@link Nesting}): its schema's containers, each held by a handle its path resolves
  * to once, and nested in its parent's slot by its root. A map's nested keys are made with the map,
  * and a list item's or tree node's map with the placement that first places the item, kept for the
  * field's life whether the item renders or not. A container that changes marks the slots above it
@@ -49,6 +49,9 @@ import {
 import { Tag } from "./tag";
 import { type Lists, type Placed, type Placing, type Roots, Text } from "./text";
 import { Hashes, Item, type Leaf, Row, View } from "./view";
+import type { Drop, Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.md";
+import type { Nesting } from "../../../../../docs/spec/fields/kinds.md";
+import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.md";
 import type { Slot } from "../../../../../docs/spec/fields/conflicts.md";
 import type { Json } from "../../../../../docs/spec/storage/component/rendered.md";
 
@@ -770,7 +773,7 @@ export class Field implements Base {
   }
 
   /**
-   * Purge every dropped run no record standing at or past `pin` can read (docs/laws/retention.md),
+   * Purge every dropped run no record standing at or past `pin` can read ({@link PurgeLaw}),
    * in every sequence container.
    */
   purge(pin: number): void {
@@ -786,7 +789,7 @@ export class Field implements Base {
   }
 
   /**
-   * The drops docs/laws/retention.md allows at the head, one op a sequence container: every scalar
+   * The drops {@link Drop} allows at the head, one op a sequence container: every scalar
    * or placement taken out (deleted, or retracted) at or below both `floor` and `low` (the oldest
    * base a queued record stands on), in a run no placement past the floor names.
    */
@@ -909,7 +912,7 @@ export class Field implements Base {
   }
 
   /**
-   * A reclaim (docs/laws/retention.md): the fresh writer `to` takes `from`'s frame in every
+   * A reclaim ({@link AliasesLaw}): the fresh writer `to` takes `from`'s frame in every
    * container, once: the field keeps the reclaims it took (`lists`), so it takes none again.
    */
   reclaim(from: Writer, to: Writer): void {
@@ -1008,13 +1011,13 @@ export class Field implements Base {
    * Write every container's pages changed since, its stale slots rebuilt first, and file each
    * one's tops in the directory: the field's tops, `opt(directory item) u32(next)`. A directory
    * entry is `0x00 ‖ kind ‖ tops` for a container (a text's roots and pages; a map's or set's
-   * `0x01 ‖ opt(digest) ‖ leaves` or `0x00 ‖ roots`; a count's `f64`; a cell's `opt(value)`; nothing
-   * for a list), keyed by its path, and `0x01 ‖ roots ‖ pages` for a list's or tree's sibling list,
-   * keyed by its list's path, `0x02` and its parent node. A container's or sibling list's trees are
-   * its entry's while their level-0 pages hold at most `BUDGET` bytes, a map's or set's as its
-   * leaves (`View.writeLeaves`), a text's or sibling list's as pages (`Inline.persist`), and rows
-   * at the store's version past it, so the directory's rows pack small containers as they pack its
-   * entries.
+   * `0x01 ‖ opt(digest) ‖ leaves` or `0x00 ‖ roots`; a count's `f64`; a cell's `opt(value)`;
+   * nothing for a list), keyed by its path, and `0x01 ‖ roots ‖ pages` for a list's or tree's
+   * sibling list, keyed by its list's path, `0x02` and its parent node. A container's or sibling
+   * list's trees are its entry's while their level-0 pages hold at most `BUDGET` bytes, a map's or
+   * set's as its leaves (`View.writeLeaves`), a text's or sibling list's as pages
+   * (`Inline.persist`), and rows at the store's version past it, so the directory's rows pack small
+   * containers as they pack its entries.
    */
   persist(nodes: Nodes, hashes: Hashes): Uint8Array {
     this.root(hashes);

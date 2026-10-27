@@ -20,6 +20,9 @@ import { Store } from "./store";
 import { Standing } from "./standing";
 import { Tops } from "./tops";
 import type { Held } from "./tracks";
+import type { Text as TextLaw } from "../../../../../docs/spec/fields/base.md";
+import type { Floored } from "../../../../../docs/spec/fields/pins.md";
+import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.md";
 
 /** A record of the writer, as a branch folds it: its counter, base and edits. */
 export interface Folded {
@@ -55,7 +58,7 @@ export interface Cursor<D extends QueryCtx["db"] = QueryCtx["db"]> {
 }
 
 /**
- * A writer's branch of a text (docs/laws/fields.md): `B(r) = C_w(S) ⊕ fold(O)`. `C_w(S)` is the
+ * A writer's branch of a text ({@link TextLaw}): `B(r) = C_w(S) ⊕ fold(O)`. `C_w(S)` is the
  * newest version at or below S, its view pages read whole (the handler reads the whole value) and
  * its order descended into (`Descent`), then the entries of S's batch through S: the writer's own
  * placed as it placed them, so they keep their overrides, and every other writer's applied. `O`
@@ -115,7 +118,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /**
    * The branch `read` answers: from `cursor` when given (the writer's records it folded first),
    * else canonical at `base`, then `folds` folded on, each at its own floor. A record standing on
-   * the floor's state (`stand`, docs/laws/retention.md) reads it with every override and
+   * the floor's state (`stand`, {@link Floored}) reads it with every override and
    * own-authored-delete mark at or below the floor taken out, as the head takes them out, so its
    * frame never reaches below the floor.
    */
@@ -154,7 +157,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * A reclaimed writer's frame becomes its successor's (docs/laws/retention.md, `Text.reclaim`),
+   * A reclaimed writer's frame becomes its successor's ({@link FrameLaw}, `Text.reclaim`),
    * once the records it placed past the base are folded as its own.
    */
   static async #move<D extends QueryCtx["db"]>(
@@ -250,8 +253,8 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /**
    * `C_w(seq)`: canonical at `seq` with the writer's overrides, read through a store of the shared
-   * tree, or of `space` over it (a fold's), and the writers it succeeded, whose entries it placed as
-   * their own and whose runs `branch` makes its own.
+   * tree, or of `space` over it (a fold's), and the writers it succeeded, whose entries it placed
+   * as their own and whose runs `branch` makes its own.
    */
   async canonical(
     writer: Writer,

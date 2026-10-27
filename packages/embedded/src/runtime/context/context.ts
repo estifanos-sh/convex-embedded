@@ -7,6 +7,7 @@ import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { decodeValue } from "./values";
+import type { Random } from "../../../../../docs/spec/mutations/nested.md";
 
 type Visibility = "public" | "internal";
 
@@ -197,7 +198,7 @@ export class Context {
   /**
    * A nested query or mutation, run inside the caller's: the port checks the call and answers
    * the function's name and checked arguments, the handler runs with a `ctx` of its own kind,
-   * and the port checks its result, or rolls back its writes when it throws.
+   * and the port checks its result, or rolls back its writes when it throws ({@link Random}).
    */
   private async nested(
     kind: Kind,
@@ -208,7 +209,7 @@ export class Context {
     const where = address(reference);
     if (!("name" in where)) return await this.call(kind, where, argsOf(args), options);
     // An application function runs on a generator its caller's next draw seeds, as the
-    // deployment's replay of the caller seeds its nested call (docs/laws/settlement.md).
+    // deployment's replay of the caller seeds its nested call.
     const caller = this.random.enter();
     try {
       return await this.call(kind, where, argsOf(args), options);

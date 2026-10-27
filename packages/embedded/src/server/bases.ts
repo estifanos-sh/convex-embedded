@@ -1,6 +1,7 @@
 import type { Based, Read, Rows } from "../component/sequenced/answers";
 import { Heads, type Row, type Source } from "./heads";
 import type { Installation } from "./installation";
+import type { Reads } from "../../../../docs/spec/fields/merge.md";
 
 /** One field's `B` as a mutation read it: its `fieldRef`, and the base it compiles against. */
 export interface Base {
@@ -15,7 +16,7 @@ interface Held {
 }
 
 /**
- * A mutation's reads of collaborative fields (docs/laws/fields.md, Base): each field's `B`, read
+ * A mutation's reads of collaborative fields ({@link Reads}): each field's `B`, read
  * once and kept for the write that compiles against it, from what a batch's prepare read ahead (the
  * fields the device's run read, at the seqs it read them) or from the component when the run first
  * reads a field. A read of a row builds every field of it; a field written but never read (a blind

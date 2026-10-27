@@ -6,6 +6,7 @@ import {
   errorMessage,
 } from "../lib/error";
 import type { Status } from "../storage/call";
+import type { Facts } from "../../../../docs/spec/sync/status.md";
 
 /**
  * Current state of the device-local runtime and durable store.
@@ -48,7 +49,7 @@ export interface EmbeddedConnectionState {
 
 /**
  * Convex's `ConnectionState` facts of the replication session, as the core reports them
- * (`BaseConvexClient.connectionState`, docs/laws/settlement.md): the oldest request's wall time
+ * (`BaseConvexClient.connectionState`, {@link Facts}): the oldest request's wall time
  * in milliseconds, or `null` with none in flight.
  */
 export interface SessionState {

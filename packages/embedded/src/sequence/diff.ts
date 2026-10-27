@@ -1,5 +1,5 @@
 /**
- * The write law (docs/laws/fields.md): the edits a written value authors against its base, per
+ * The write law ({@link DiffLaw}): the edits a written value authors against its base, per
  * kind, for the device's record and the deployment's compile alike, so model A compares bytes.
  * A list of plain values is its own identity: the k-th written occurrence of a value is the k-th
  * the base holds (by Convex's index key), then the list law runs over them. A written value that
@@ -24,6 +24,7 @@ import { Values } from "./values";
 import { Members } from "./v2/keyed";
 import type { Text as Sequence } from "./v2/text";
 import type { Leaf } from "./v2/view";
+import type { Diff as DiffLaw } from "../../../../docs/spec/fields/kinds.md";
 
 /**
  * What the write law reads of the base a write stands on, a container at a time by its path: a
@@ -678,7 +679,7 @@ export class Diff {
   }
 
   /**
-   * A rich text's write against its base on the v2 engine (docs/laws/fields.md): the text's hunk,
+   * A rich text's write against its base on the v2 engine ({@link DiffLaw}): the text's hunk,
    * then per key in key order each maximal run of the written text's scalars whose written mark
    * differs from what renders there after the hunk (the base's marks on the scalars it keeps, none
    * on those it inserts): a mark of the written value, absent where it retracts. `base.marks` is

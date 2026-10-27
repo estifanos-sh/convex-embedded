@@ -11,6 +11,7 @@ import { Replica } from "./linear/replica";
 import { ReclaimCheck, type Wire } from "./reclaim";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Untyped } from "../../../docs/spec/sync/push.md";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -24,7 +25,7 @@ const POISON = 12;
 const MARKS = 0x4e00;
 
 /**
- * The `untyped` product check: docs/laws/settlement.md, a push the deployment fails untyped. One
+ * The `untyped` product check: {@link Untyped}. One
  * device (on the addon, in this process) types `KEYS` keystrokes offline at the end of a note's
  * plain text, then reconnects, and its queue goes in one batch. A bench-only tamper of the frames
  * it sends (`linear/tamper.ts`, `poison`) fails, untyped, every push call carrying more than one

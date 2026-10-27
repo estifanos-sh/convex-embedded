@@ -1,4 +1,4 @@
-//! The device's field store (docs/laws/fields.md, docs/laws/retention.md): per collaborative
+//! The device's field store (docs/spec/storage/fields/checkpoints.md, Lineage): per collaborative
 //! field, its canonical version and its pending records, all in the store's own transactions;
 //! the overlay (canonical(S) and the pending records, by the rank law,
 //! docs/spec/fields/conflicts.md, Gap) is what a mutation's handler reads. Every field is held on
@@ -159,7 +159,7 @@ pub struct Authored {
     pub answered: bool,
     /// Each field the record writes, the seq the replica's pin holds it at while the record is
     /// unresolved: its floor (`Pending.pin`), the lowest of its base and the floors of the
-    /// field's records pending when it was authored (docs/laws/retention.md).
+    /// field's records pending when it was authored (docs/spec/fields/pins.md, `RecordFloor`).
     pub floors: Vec<u64>,
 }
 

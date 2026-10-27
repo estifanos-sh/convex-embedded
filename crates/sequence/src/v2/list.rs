@@ -79,8 +79,8 @@ pub enum Content {
 /// A list or tree op as a canonical entry carries it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListOp {
-    /// `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item opt(value)))*`: right after `left`,
-    /// each placement keyed by its own key.
+    /// `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item opt(value)))*`: right after
+    /// `left`, each placement keyed by its own key.
     Place {
         parent: Option<Id>,
         left: Option<Id>,
@@ -1532,7 +1532,7 @@ impl List {
     }
 
     /// Apply another writer's canonical op, on the head or on a version with pending records
-    /// folded on (docs/laws/fields.md, the device's overlay). `owner` is the writer a Head entry
+    /// folded on (docs/spec/fields/base.md, Device). `owner` is the writer a Head entry
     /// was written for, whose own its placements are. Answers the fresh items it placed with
     /// their values.
     pub fn apply(&mut self, op: &ListOp, tag: Tag, owner: Option<Writer>) -> Result<Fresh, Error> {
@@ -1975,8 +1975,8 @@ impl List {
         Ok(Digest::root(&parts.0))
     }
 
-    /// A reclaim (docs/laws/retention.md) of every sibling list: `Lane::reclaim`, and the lists
-    /// made later read it too.
+    /// A reclaim (docs/spec/sync/reclaim.md, Directory) of every sibling list: `Lane::reclaim`, and
+    /// the lists made later read it too.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for slot in 0..self.lists.len() {
             self.lists[slot].lane().reclaim(from, to);

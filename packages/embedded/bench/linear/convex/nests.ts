@@ -2,10 +2,13 @@ import { makeFunctionReference } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/nests";
+import type { Join } from "../../../../../docs/spec/mutations/nested.md";
 
-// The `nested` check (`bench/nested.ts`): a replicated mutation whose nested calls each write a
-// row, the deployment's run joining them to its record (docs/laws/settlement.md), at two scales,
-// and one whose large collaborative writes come before a nested call.
+/**
+ * The `nested` check (`bench/nested.ts`): a replicated mutation whose nested calls each write a
+ * row, the deployment's run joining them to its record ({@link Join}), at two scales,
+ * and one whose large collaborative writes come before a nested call.
+ */
 
 const written = makeFunctionReference<"mutation", { id: GenericId<"nests">; body: string }>(
   "nests:write",

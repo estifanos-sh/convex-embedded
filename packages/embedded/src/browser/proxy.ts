@@ -17,6 +17,7 @@ import { asError, PortRunner, type Link as PortLink } from "../worker/port";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
+import type { Written } from "../../../../docs/spec/storage/opfs.md";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
@@ -186,7 +187,10 @@ export class WorkerRunner extends PortRunner<Link> {
     if (this.held) this.woken.write(undefined);
   }
 
-  /** Tells the worker's remote the device's network hint, now and after every resume. */
+  /**
+   * Tells the worker's remote the device's network hint, now and after every resume.
+   * See {@link Written}.
+   */
   private async network(online: boolean): Promise<void> {
     this.networkOnline = online;
     const link = this.link;
@@ -204,7 +208,7 @@ export class WorkerRunner extends PortRunner<Link> {
     }
     // A frozen page's tasks may never run again, so no flush or close could be awaited here, and
     // none is needed: every acknowledged commit's frame is already written to its OPFS file, which
-    // outlives the worker (docs/laws/settlement.md). The worker is told to leave rather than
+    // outlives the worker. The worker is told to leave rather than
     // terminated, so it closes the store's files before its store lock goes (`depart`).
     const link = this.link;
     if (link !== undefined) {

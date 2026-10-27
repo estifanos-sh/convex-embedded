@@ -17,6 +17,7 @@ import type { Override } from "./frame";
 import type { Own } from "./integrate";
 import type { Mark } from "./text";
 import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Named } from "../../../../../docs/spec/fields/drops.md";
 
 /** What a container holds per writer, read off each entry. */
 export interface Track<T> {
@@ -24,7 +25,7 @@ export interface Track<T> {
   seq(held: T): number;
   /** The floor of the record that placed it. */
   pin(held: T): number;
-  /** The ids it carries or names, which no purge takes while it stands (docs/laws/retention.md). */
+  /** The ids it carries or names, which no purge takes while it stands ({@link Named}). */
   names(held: T): readonly (Id | undefined)[];
   /** The same entry, its writer `writer`. */
   with(held: T, writer: Writer): T;

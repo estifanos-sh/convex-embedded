@@ -25,6 +25,8 @@ import type { Page } from "../../sequence/v2/store";
 import { Frame } from "./frame";
 import { Bytes } from "./bytes";
 import { type Name, Named } from "./named";
+import type { Rich } from "../../../../../docs/spec/fields/kinds.md";
+import type { Merged, Rooted } from "../../../../../docs/spec/fields/merge.md";
 
 /** The run's write of one field, and the `B` it read there. */
 export interface Written {
@@ -72,7 +74,7 @@ export interface Compiled {
 }
 
 /**
- * Model A (docs/laws/fields.md, Merge and Head): the run's write of each field compiled against the
+ * Model A ({@link Merged}): the run's write of each field compiled against the
  * `B` it read. The record merges when every field's compile reproduces the id-form edits the record
  * carries for it byte for byte, on the `B` it was authored on, and no field the record does not
  * carry is written: its edits become canonical as authored. Otherwise the run's writes stand
@@ -82,6 +84,7 @@ export interface Compiled {
  * that writes nothing a field does not already hold authors nothing (`none`). A record holds at
  * most `recordCommands` commands across its fields: one that carries more, or whose run compiles
  * more, is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, which the push settles the record as.
+ * See {@link Rooted}.
  */
 export class Compile {
   static async of(
@@ -140,7 +143,7 @@ export class Compile {
     if (authored.length === 0) return { outcome: "none", queued: [] };
     const written = new Set(authored.map(({ write }) => write.field));
     // A record's edits name ids, which mean one place on every `B`, whatever its kind
-    // (docs/laws/fields.md, Merge): equal bytes merge.
+    //: equal bytes merge.
     const merged =
       [...carried.keys()].every((field) => written.has(field)) &&
       authored.every(({ write, bytes }) => {
@@ -185,7 +188,7 @@ export class Compile {
   }
 
   /**
-   * A text's write compiled against its `B` (docs/laws/fields.md, model A): the run's write diffed
+   * A text's write compiled against its `B` ({@link Merged}): the run's write diffed
    * against `B`'s text by the write law, its positions resolved to ids on `B`'s order (the token's
    * frame, descended into for the order pages the positions stand in) under the record's writer,
    * minting from `mint`: the record's clock for its own, its Head writer's from 0 for a Head. `B`
@@ -296,7 +299,7 @@ export class Compile {
 
   /**
    * Refuses the rich text an insert starts with any marks, as the device refuses it
-   * (docs/laws/fields.md): a mark lands in a later mutation.
+   * ({@link Rich}): a mark lands in a later mutation.
    */
   static seed(
     this: void,

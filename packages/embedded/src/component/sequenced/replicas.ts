@@ -11,6 +11,7 @@ import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
+import type { Oversized } from "../../../../../docs/spec/mutations/settlement.md";
 import type {
   Admission,
   Writer as WriterLaw,
@@ -271,7 +272,7 @@ export class Replicas {
 
   /**
    * `receipt`, or, when the data its rejection carries would take it past Convex's document
-   * bounds, a `limitExceeded` refusal with Convex's text and no data (docs/laws/settlement.md), so
+   * bounds, a `limitExceeded` refusal with Convex's text and no data ({@link Oversized}), so
    * its insert never fails the push untyped. The receipt is measured as Convex stores it, with the
    * `_id` of the table's first row only when the bound depends on its length, as a hosted insert
    * reads it.

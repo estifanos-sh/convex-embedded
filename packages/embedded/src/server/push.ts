@@ -40,6 +40,8 @@ import { Transport } from "./transport";
 import type { Install } from "../../../../docs/spec/fields/feeds.md";
 import type { Copies } from "../../../../docs/spec/mutations/admission.md";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
+import type { Cursor } from "../../../../docs/spec/fields/cost.md";
+import type { Run } from "../../../../docs/spec/mutations/replay.md";
 
 /**
  * What `embedded:push` takes: a batch, an upload and its landing, a snapshot's `open` and `close`
@@ -185,7 +187,7 @@ export class Push {
   }
 
   /**
-   * A device's batch (docs/laws/settlement.md): each record runs its replicated mutation once, on
+   * A device's batch ({@link Run}): each record runs its replicated mutation once, on
    * the data the records before it left, in a nested `ctx.runMutation` of its own, so it applies or
    * is refused alone and the batch commits as if the records ran back to back. Before any runs, one
    * call answers each record that does not run (a receipt, an acknowledged, out-of-order or
@@ -395,7 +397,7 @@ export class Push {
 
   /**
    * Hand the fold of the call's records `from..to` on to the writer's fold cursors
-   * (docs/laws/fields.md), so the reads after them, in this call or the next, fold only the records
+   * ({@link Cursor}), so the reads after them, in this call or the next, fold only the records
    * past them. Answers the records the cursors then hold: `to`, or `from` when the call has no room
    * for it.
    */
@@ -505,8 +507,8 @@ export class Push {
    * record runs the push has written nothing it reads, so it reads what the transaction would. What
    * a later commit could change under it the transaction reads again: the admission row its
    * answers stand on (`begin`), and the oldest version each record's `B` stands on, in the
-   * record's settle (`stood`), once in the call. A later segment reads what the call's records wrote, so it reads
-   * in the transaction.
+   * record's settle (`stood`), once in the call. A later segment reads what the call's records
+   * wrote, so it reads in the transaction.
    */
   async #prepare(
     ctx: Ctx,

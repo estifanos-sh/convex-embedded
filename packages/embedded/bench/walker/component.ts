@@ -40,6 +40,7 @@ import { Store } from "../../src/component/sequenced/store";
 import { Texts } from "../../src/component/sequenced/texts";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Deployment, Spent } from "./deployment";
+import type { Purge } from "../../../../docs/spec/fields/drops.md";
 
 interface Txn {
   readonly patches: readonly (readonly [number, number, string])[];
@@ -398,7 +399,7 @@ export class Simulation {
   readonly audited = { batches: 0, dropped: 0, named: 0, outside: 0, parted: 0, least: 0 };
 
   /**
-   * The purge rule against the rows (docs/laws/retention.md): for every dropped run of the head,
+   * The purge rule against the rows ({@link Purge}): for every dropped run of the head,
    * whether any standing override names its ids, as the index of every writer's rows answers it, as
    * the rows of writers not loaded answer it (`Standing`, nothing loaded), and as the head's order
    * carries it (`Lane.indexed`); and the least floor each answers. Any that part is counted.
@@ -579,9 +580,9 @@ export class Simulation {
   /**
    * The quadratics audit's fifth item, held: a device pins the floor at the text's start while
    * another pastes `size` characters, deletes every fourth, and types 40 keystrokes, each record
-   * its own batch; answers the documents a keystroke's batch reads. A drop's walk enters only subtrees
-   * holding a tombstone the floor lets it take, so a batch costs its path, whatever the deletions
-   * the floor holds.
+   * its own batch; answers the documents a keystroke's batch reads. A drop's walk enters only
+   * subtrees holding a tombstone the floor lets it take, so a batch costs its path, whatever the
+   * deletions the floor holds.
    */
   static async tombstones(size: number): Promise<number> {
     const simulation = new Simulation(2, 1);

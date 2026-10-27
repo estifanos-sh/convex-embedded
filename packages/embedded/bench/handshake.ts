@@ -10,6 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { BrowserReplica, type Observed } from "./tabs/replica";
 import { Verdict } from "./verdict";
+import type { Lost } from "../../../docs/spec/sync/driver.md";
 
 /**
  * A trial: the hop fails the device's first dial as `fault` says, then is raised. `network` is
@@ -75,7 +76,7 @@ interface Trial {
 }
 
 /**
- * The `handshake` product check, docs/laws/settlement.md ("Clocks"): a socket that fails before
+ * The `handshake` product check, {@link Lost}: a socket that fails before
  * it opens is a socket that failed, and the session reconnects after it as it does after a close
  * that follows an open, on Convex's backoff while the network is up and at once on `online`.
  *
@@ -83,15 +84,16 @@ interface Trial {
  * whose only route to the deployment is a hop that fails its first dial: refused at accept
  * (`boot-offline`; `boot-offline-online` with the network hint going down and up after it;
  * `boot-hinted` with the hint down from the open until the hop is raised), or reset after the
- * upgrade request (`handshake-drop`, and `handshake-drop-online` with the hint bouncing). The hop is then raised, and the device must
- * reach `online` and `idle` with no reload. In a browser, a page also loads with its network down,
- * refused or held unanswered, after replicating (`reloaded-reload-*`) or from a fresh profile
- * (`reloaded-boot-*`), and loads again before it returns: no dial while down, and once it returns
- * `connectionState()` and `subscribeToConnectionState` report the connected socket; and a tab
- * that opens while another leads a connected session (`follower`) reports that socket from its
- * open, with no dial of its own. Counted: the dials the hop saw and the milliseconds
- * from the raise to idle; waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It
- * writes `PREFIX.backend.SCALE.handshake.json` and exits 1 when red.
+ * upgrade request (`handshake-drop`, and `handshake-drop-online` with the hint bouncing). The hop
+ * is then raised, and the device must reach `online` and `idle` with no reload. In a browser, a
+ * page also loads with its network down, refused or held unanswered, after replicating
+ * (`reloaded-reload-*`) or from a fresh profile (`reloaded-boot-*`), and loads again before it
+ * returns: no dial while down, and once it returns `connectionState()` and
+ * `subscribeToConnectionState` report the connected socket; and a tab that opens while another
+ * leads a connected session (`follower`) reports that socket from its open, with no dial of its
+ * own. Counted: the dials the hop saw and the milliseconds from the raise to idle; waits are
+ * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
+ * `PREFIX.backend.SCALE.handshake.json` and exits 1 when red.
  */
 export class HandshakeCheck {
   constructor(
@@ -235,9 +237,10 @@ export class HandshakeCheck {
   /**
    * A page that loaded with the network down, which returns: the device dials nothing while its
    * hint is down, and the page's client must then report the worker's socket as Convex's own
-   * client reports its socket after the same history (convex-js `WebSocketManager.connectionState`):
-   * connected, `hasEverConnected`, a `connectionCount` of at least one, and every change handed to
-   * `subscribeToConnectionState`, the last one the state `connectionState()` reads.
+   * client reports its socket after the same history (convex-js
+   * `WebSocketManager.connectionState`): connected, `hasEverConnected`, a `connectionCount` of at
+   * least one, and every change handed to `subscribeToConnectionState`, the last one the state
+   * `connectionState()` reads.
    */
   private async reloaded(
     name: string,

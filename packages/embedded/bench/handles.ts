@@ -14,6 +14,8 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Handles as HandlesLaw } from "../../../docs/spec/fields/sequencer.md";
+import type { Sequenced } from "../../../docs/spec/mutations/revisions.md";
 import type { Moved, Unrecognised } from "../../../docs/spec/search/handles.md";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
@@ -60,13 +62,13 @@ type Archived = { title: string; code?: string; data: unknown };
 type Handles = { version: string; retire: string };
 
 /**
- * The `handles` check ({@link Moved}, {@link Unrecognised}; docs/laws/retention.md, the driver):
+ * The `handles` check ({@link Moved}, {@link Unrecognised}; {@link HandlesLaw}):
  *
  * 1. `poison`: a device types `POISON` into a title, whose every version the bench's versions
  *    function then refuses (an application's own data failure), and `BEHIND` keystrokes after it
  *    at the title's start, all offline, then comes back. The poisoned record's field halves its
  *    batch down to that record alone, which fails and is refused: its device archives it as a
- *    `rejected` revision coded `EMBEDDED_REJECTED` with no data (docs/laws/settlement.md, Origin),
+ *    `rejected` revision coded `EMBEDDED_REJECTED` with no data ({@link Sequenced}),
  *    the keystrokes behind it are placed, and no batch fails after the
  *    refusal. A second device types `TYPED` keystrokes offline into another title and comes back:
  *    every one of them is placed.
@@ -77,8 +79,8 @@ type Handles = { version: string; retire: string };
  *    starts is refused and stops, and the older term, superseded, starts no batch past its next
  *    list and ends without a relay.
  * 3. `begin`: a `begin` with this deployment's handles alone, and no push, starts a term that
- *    refuses the second poisoned record, archived `EMBEDDED_REJECTED` with the `ConvexError`'s data,
- *    and places what was left behind it.
+ *    refuses the second poisoned record, archived `EMBEDDED_REJECTED` with the `ConvexError`'s
+ *    data, and places what was left behind it.
  *
  * Every call of the sequencer's driver is counted from the function log, each phase between two
  * fences (`sequencer:mark`); a batch is its term's by the drive that called it.

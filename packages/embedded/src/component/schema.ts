@@ -27,13 +27,16 @@ import type { Head } from "../../../../docs/spec/storage/component/heads.md";
 import type { Copy } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
 import type { Ids, Pages } from "../../../../docs/spec/storage/component/versions.md";
+import type { Cursor } from "../../../../docs/spec/fields/cost.md";
+import type { Pairs } from "../../../../docs/spec/sync/reclaim.md";
 
 /**
- * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies
- * ({@link Copy}), the id index ({@link Ids}) and pages ({@link Pages}); overrides and floors
- * ({@link Branches}, {@link Expiry}), each writer's admission and receipts ({@link Admission},
- * {@link Receipts}), the rows replicas inserted offline ({@link Carried}); `searchMarks` holds
- * {@link Mark}, `owed` what {@link Refused} records.
+ * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies ({@link Copy}),
+ * the id index ({@link Ids}) and pages ({@link Pages}); overrides and floors ({@link Branches},
+ * {@link Expiry}), each writer's admission and receipts ({@link Admission}, {@link Receipts}), the
+ * rows replicas inserted offline ({@link Carried}), a text's fold cursors ({@link Cursor}) and
+ * reclaim ancestry ({@link Pairs}); `searchMarks` holds {@link Mark}, `owed` what {@link Refused}
+ * records.
  */
 export default defineSchema({
   /**
@@ -48,14 +51,14 @@ export default defineSchema({
     .index("by_table_and_rowid_and_name", ["table", "rowId", "name"]),
   /**
    * Each replicated row's collaborative fields as a hosted read renders them
-   * (`sequenced/rendered.ts`): a field's value as a string (a text's own, any
-   * other value's Convex JSON) in the nodes of a tree (`sequenced/rope.ts`), each a leaf of its
-   * scalars or an interior node naming its children's parts, scalar counts and JSON shapes, its root (part 0)
-   * holding the head's seq and the next free part; for a row a replica inserted, the lineage id it
-   * minted; and, for each field whose head has moved past seq 0, its start (`start`, the field's
-   * name), written once by the transaction that moves it. A row's lineage and starts are one index
-   * range no later placement writes, so a read that builds none of a row's fields meets no batch
-   * but a field's start.
+   * (`sequenced/rendered.ts`): a field's value as a string (a text's own, any other value's Convex
+   * JSON) in the nodes of a tree (`sequenced/rope.ts`), each a leaf of its scalars or an interior
+   * node naming its children's parts, scalar counts and JSON shapes, its root (part 0) holding the
+   * head's seq and the next free part; for a row a replica inserted, the lineage id it minted; and,
+   * for each field whose head has moved past seq 0, its start (`start`, the field's name), written
+   * once by the transaction that moves it. A row's lineage and starts are one index range no later
+   * placement writes, so a read that builds none of a row's fields meets no batch but a field's
+   * start.
    */
   rendered: defineTable(
     v.union(
@@ -138,7 +141,7 @@ export default defineSchema({
     pages: v.array(v.union(v.id("orderPages"), v.id("viewPages"), v.id("ids"))),
   }).index("by_field_and_retiredAt", ["field", "retiredAt"]),
   /**
-   * A writer's fold cursor of a text (docs/laws/fields.md, the base `B`): its `B` at `base` with
+   * A writer's fold cursor of a text: its `B` at `base` with
    * its pending records `since..through` folded (`folded` of them, at floor `pin`), as a root in
    * the page codec over its own space of rows (`space`, `fold:` and the row's id), which reads the
    * shared tree's rows it did not change. A push call its meter cut writes it, and the next resumes
@@ -160,8 +163,8 @@ export default defineSchema({
     .index("by_field_and_writer", ["field", "writer"])
     .index("by_field_and_base", ["field", "base"]),
   /**
-   * A fold cursor's space a cursor of another base or `since` replaced (`Folds.write`): its pages go
-   * in the metered slices that collect the field (`Sweeps`), never in the call replacing it.
+   * A fold cursor's space a cursor of another base or `since` replaced (`Folds.write`): its pages
+   * go in the metered slices that collect the field (`Sweeps`), never in the call replacing it.
    */
   foldSpaces: defineTable({ field: v.string(), space: v.string() }).index("by_field", ["field"]),
   /**
@@ -217,9 +220,9 @@ export default defineSchema({
   /**
    * A record a push compiled and the sequencer has yet to place, or has placed: immutable, so a
    * later push of its replica reads it without conflicting with anything (the sequencer spike). The
-   * batch that places a hosted writer's deletes it; a replica's, merged or Head, its replica's later
-   * pushes fold on while its device names it pending, so it goes once its device names no counter
-   * at or below it (`Release`).
+   * batch that places a hosted writer's deletes it; a replica's, merged or Head, its replica's
+   * later pushes fold on while its device names it pending, so it goes once its device names no
+   * counter at or below it (`Release`).
    */
   records: defineTable({
     field: v.string(),
@@ -431,7 +434,7 @@ export default defineSchema({
   /**
    * The writers a replica's root has pushed as, each beside the one it succeeded (`prior`): a
    * reclaim gives the replica a fresh writer under the same root, which takes every run and
-   * override of the writers before it as its own (docs/laws/retention.md). Written once, by the
+   * override of the writers before it as its own. Written once, by the
    * writer's first admitted push; never changed.
    */
   ancestry: defineTable({

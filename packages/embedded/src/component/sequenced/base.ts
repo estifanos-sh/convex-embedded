@@ -16,6 +16,7 @@ import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import { Ancestry } from "./ancestry";
 import { Tops } from "./tops";
+import type { Floored, Text } from "../../../../../docs/spec/fields/base.md";
 
 /**
  * The batch's records whose `B` were read, by field: each one's write of the field as it merges
@@ -27,7 +28,7 @@ export type Batched = ReadonlyMap<string, readonly Folded[]>;
 export type Unsealed = Omit<Based, "token">;
 
 /**
- * `B` for a record queued for the sequencer (docs/laws/fields.md, the base `B`): canonical at its
+ * `B` for a record queued for the sequencer ({@link Text}): canonical at its
  * authored base, from the immutable copy (a text's) or bases (any other kind's), and its writer's
  * earlier records as they settled on top: a merged record as authored, a Head'ed one as the
  * deployment wrote it, which is its Head entry; a `none` or rejected record wrote no row and folds
@@ -192,10 +193,10 @@ export class Base {
   }
 
   /**
-   * A text's `B` (docs/laws/fields.md): canonical at `base` with the writer's overrides, and the
+   * A text's `B` ({@link Text}): canonical at `base` with the writer's overrides, and the
    * records `pending` names folded on, in counter order: a batch-mate as it will merge, any other
    * as its row holds it, merged or Head'ed. A field's branch stays across the batch's reads, so a
-   * later batch-mate's read folds only the records since.
+   * later batch-mate's read folds only the records since ({@link Floored}).
    */
   async #text(
     field: string,
@@ -210,7 +211,7 @@ export class Base {
       new Branch(this.db, field, undefined, this.tops(field), this.#ancestry);
     this.#branches.set(field, branch);
     const cursors = this.#folds(field);
-    // A record below the floor stands on the floor's state (docs/laws/retention.md): the oldest
+    // A record below the floor stands on the floor's state: the oldest
     // version held, which its compile and placement read from too (`Folds.resume` stands its folds
     // and pin there).
     const {

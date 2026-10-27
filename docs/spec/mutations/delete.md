@@ -14,4 +14,4 @@ A revision that can restore the row holds its values, never its fields' document
 ## Collected
 
 The deleting mutation hands the fields to the component (`sequencer.detach`), which collects each
-whole ("Retention and recovery"); rows that name the deleted one never cascade.
+whole (fields/detached.md, Order); rows that name the deleted one never cascade.

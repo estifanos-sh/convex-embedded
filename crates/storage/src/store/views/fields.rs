@@ -183,8 +183,9 @@ impl Fields<'_> {
         self.store.lock().fields_list()
     }
 
-    /// Each record of `counters`' after-image of `field` (docs/laws/settlement.md, Archive), what
-    /// an archive of it holds: `None` for one that is not pending there.
+    /// Each record of `counters`' after-image of `field`
+    /// (docs/spec/mutations/revisions.md, `AfterImage`), what an archive of it holds: `None` for
+    /// one that is not pending there.
     #[cfg(feature = "bench")]
     pub fn images(
         &self,

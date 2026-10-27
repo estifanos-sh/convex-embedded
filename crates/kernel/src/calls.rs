@@ -10,7 +10,8 @@ use value::Value;
 
 use crate::outbox::Outbox;
 
-/// Where the store stands: the partition it holds, and the identity that partition was accepted for.
+/// Where the store stands: the partition it holds, and the identity that partition was accepted
+/// for.
 pub(crate) struct Standing {
     pub(crate) key: String,
     pub(crate) identity: Option<Value>,
@@ -110,8 +111,8 @@ pub(crate) struct Calls {
     /// (docs/spec/fields/disclosure.md, Behind).
     loading: VecDeque<Waiting>,
     /// The mutations the deployment answers that it has not been sent yet, oldest first: each
-    /// runs on the device again once the deployment is out of reach (docs/laws/settlement.md, a
-    /// refusal online). No mutation waits behind them.
+    /// runs on the device again once the deployment is out of reach
+    /// (docs/spec/mutations/online.md, Offline). No mutation waits behind them.
     deferred: VecDeque<Waiting>,
     /// A field may have landed, or reachability moved, since the loading mutations last ran.
     landed: bool,

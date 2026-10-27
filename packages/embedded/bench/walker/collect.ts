@@ -1,5 +1,5 @@
 /**
- * Collection in the v2 parity race (docs/laws/retention.md), as `walker/v2.ts` and
+ * Collection in the v2 parity race ({@link PurgeLaw}), as `walker/v2.ts` and
  * `crates/bench/src/merge/v2.rs` run it at the head: a tombstone whose delete and `named`
  * watermark the floor (every device's pin) has passed is dropped by an entry at the ordinal of the
  * commit it rides with, which every device applies, unless a record still in flight names it (a
@@ -13,6 +13,7 @@ import { Collect } from "../../src/sequence/v2/collect";
 import type { Order } from "../../src/sequence/v2/order";
 import type { Run } from "../../src/sequence/v2/run";
 import type { Text } from "../../src/sequence/v2/text";
+import type { Purge as PurgeLaw } from "../../../../docs/spec/fields/drops.md";
 
 /** A dropped stretch: its first id and its length. */
 export type Dropped = readonly [Id, number];

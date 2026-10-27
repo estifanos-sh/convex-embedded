@@ -1,0 +1,34 @@
+# Migration
+
+A schema change migrates the store in the core, alike on every host (`crates/kernel/src/setup.rs`).
+
+## Install
+
+`install` reads its pack's schema and answers once the store stands on it.
+
+## Candidate
+
+Preparation finds the schema active or prepares a candidate generation; units copy the active one in,
+run the queue policy, finalize, bind and hydrate it (dropped tables keeping no rows), check every row
+against the document validator, and cut over in a FULL commit.
+
+## Policy
+
+Each identity's queue is cut at the first mutation the schema refuses (by placement, and after-images
+against the validator with collaborative fields optional), with what depends on it; each cut call is
+settled in the outbox, staying a rejected revision, never replayed.
+
+## Units
+
+Each unit is one bounded transaction behind the maintenance its commits owe; a crash resumes from the
+candidate.
+
+## Failure
+
+Any failure keeps the active generation and releases the candidate; a refused row is
+`EMBEDDED_STORAGE`, naming generation, table, row and remedy.
+
+## Replaced
+
+Replaced generations are deleted after `install` answers, a unit at a time; a failed deletion is traced
+and named again by the next preparation.

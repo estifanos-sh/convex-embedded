@@ -1,9 +1,9 @@
 //! A field of any kind but a plain text on the device, over the v2 engine's field
-//! (docs/laws/retention.md): its canonical version is the field the feed builds,
-//! every container with this replica's unexpired overrides and own-authored-delete marks on its
-//! own items, held as pages under a generation (`Paged`) and named by its directory; its pending
-//! records are their resolved edits, standing on their base and the records before them. The
-//! overlay a handler reads is the canonical version with every pending record folded on, as the
+//! (docs/spec/storage/fields/checkpoints.md, Lineage): its canonical version is the field the feed
+//! builds, every container with this replica's unexpired overrides and own-authored-delete marks on
+//! its own items, held as pages under a generation (`Paged`) and named by its directory; its
+//! pending records are their resolved edits, standing on their base and the records before them.
+//! The overlay a handler reads is the canonical version with every pending record folded on, as the
 //! deployment folds a writer's in-flight records for `B`, kept while records are pending as a
 //! text's is (`shared`).
 
@@ -847,8 +847,8 @@ impl Composite {
             .map_or(self.meta.seq, |pin| pin.min(self.meta.seq))
     }
 
-    /// The pin this replica's records hold the field at (docs/laws/retention.md): the lowest floor
-    /// a pending record's `B` folds a record at, else the seq the device holds.
+    /// The pin this replica's records hold the field at (docs/spec/fields/pins.md, Carried): the
+    /// lowest floor a pending record's `B` folds a record at, else the seq the device holds.
     pub(crate) fn pin(&self) -> u64 {
         self.records.floor().unwrap_or(self.meta.seq)
     }

@@ -15,6 +15,8 @@ import type {
   WatchEdit,
 } from "./call";
 import type { Publish } from "../../../../docs/spec/queries/watches.md";
+import type { Outbox } from "../../../../docs/spec/mutations/settlement.md";
+import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Answered } from "../../../../docs/spec/sync/auth/partitions.md";
 
 export interface PendingCommitTs {
@@ -333,7 +335,7 @@ export interface WatchHandler {
 
 /**
  * The watched queries the core keeps: which commit reaches which watch, which watch owes a run,
- * what each answers, and the order the answers to a commit leave in (`settlement.md`,
+ * what each answers, and the order the answers to a commit leave in ({@link Outbox},
  * {@link Publish}).
  */
 export interface WatchSurface {
@@ -354,7 +356,7 @@ export interface WatchSurface {
 }
 
 /**
- * The application's calls the core runs (`settlement.md`, {@link Answered}): each waits until the
+ * The application's calls the core runs ({@link Drained}, {@link Answered}): each waits until the
  * store stands where its `stand` says, and is answered once its handler ended. A call after the
  * store began to close rejects `EMBEDDED_STORE_ENDED`; one that needs a partition the store is
  * not in answers `left`. `signal` ends a call that has not begun.

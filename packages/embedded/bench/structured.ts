@@ -14,6 +14,8 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Landing } from "../../../docs/spec/fields/disclosure.md";
 import type { Conflicts } from "../../../docs/spec/fields/conflicts.md";
+import type { Seeded } from "../../../docs/spec/fields/base.md";
+import type { Diff } from "../../../docs/spec/fields/kinds.md";
 
 const reference = (name: string) => makeFunctionReference<"mutation">(`structured:${name}`);
 const create = reference("create");
@@ -30,8 +32,8 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
 
 /**
  * The `structured` product check: concurrent block editing converges ({@link Conflicts},
- * docs/laws/fields.md). Each case, from a seed of its own, draws 2 to 4 devices on the addon in
- * this process and `STEPS` steps over one sheet (`linear/convex/structured.ts`): blocks added at
+ * {@link Diff}). Each case, from a seed of its own, draws 2 to 4 devices on the addon in this
+ * process and `STEPS` steps over one sheet (`linear/convex/structured.ts`): blocks added at
  * a position of the body's `e.list(v.id("blocks"))`, moved, typed into and deleted, the sheet's
  * collaborative title retitled, and devices going offline (reopening their store with no
  * deployment) and coming back. No step waits for another device's write to land, so writes cross
@@ -43,13 +45,14 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * refusal on an online device, which waits for the field instead, as red. No write leaves a
  * block's content empty, so a block answered `""`, by the deployment's own subscription or by a
  * device's watch, is a value no write wrote that a later answer swaps (Principles 1 and 4: a
- * seeded field is placed with its insert, docs/laws/fields.md), and red. When every device is
+ * seeded field is placed with its insert, {@link Seeded}), and red. When every device is
  * back online and idle, every device must show what the deployment shows. A red case reports its
  * seed and its steps.
  *
  * Every wait, each step's mutation included, is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run
- * by `EMBEDDED_BENCH_GUARD_MS`; `EMBEDDED_STRUCTURED_SEEDS` (`2,5`) runs those cases alone. It prints
- * each case's devices and wall time as it ends, writes `PREFIX.backend.SCALE.structured.json` and exits 1 when red.
+ * by `EMBEDDED_BENCH_GUARD_MS`; `EMBEDDED_STRUCTURED_SEEDS` (`2,5`) runs those cases alone. It
+ * prints each case's devices and wall time as it ends, writes
+ * `PREFIX.backend.SCALE.structured.json` and exits 1 when red.
  */
 export class StructuredCheck {
   static readonly STEPS = 24;

@@ -55,6 +55,9 @@ import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { OwnWrites, Settled, StoreRefused } from "../../../docs/spec/queries/watches.md";
 import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.md";
+import type { Foreign } from "../../../docs/spec/fields/merge.md";
+import type { Taken } from "../../../docs/spec/fields/pins.md";
+import type { Cost } from "../../../docs/spec/mutations/nested.md";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.md";
 import type {
   Failover as FailoverRule,
@@ -103,7 +106,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   stopped by handles naming no function is restarted by a device call that queues nothing
  *   (`handles.ts`).
  * - `ties`: three devices take a plain searched table's rows in three orders, and each answers the
- *   probe's tie and close-score searches from its store alone in the deployment's order (`ties.ts`).
+ *   probe's tie and close-score searches from its store alone in the deployment's order
+ *   (`ties.ts`).
  * - `files`: one device stores files offline and names them in rows, reconnects, then stores one
  *   online and names it at once, and every device and the deployment agree on every row and every
  *   file's bytes (`files.ts`).
@@ -111,7 +115,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   in a nested call, and one that throws after storing stores none; the deployment keeps one copy
  *   of each, the device's upload, every read by minted or hosted id answers the bytes, and the
  *   device refuses `ctx.auth.signJwt` `EMBEDDED_UNSUPPORTED` (`stored.ts`).
- * - `nested`: docs/laws/settlement.md (nested calls): what a replicated mutation's run spends grows
+ * - `nested`: {@link Cost}: what a replicated mutation's run spends grows
  *   linearly with its nested calls, and a run whose texts and ledger pass Convex's 16 MiB of a
  *   function's arguments before a nested call lands (`nested.ts`).
  * - `ceiling`: {@link Predicted}: the largest replicated write a device runs, its
@@ -138,7 +142,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   watch's answer after it hold it back (`idle.ts`).
  * - `actions`: the deployment's actions a device runs on its session: answered, a `ConvexError`,
  *   refused offline, lost with the socket and never sent again (`actions.ts`).
- * - `pins`: docs/laws/retention.md's pins: a first pin refused for its capability holds nothing and
+ * - `pins`: {@link Taken}: a first pin refused for its capability holds nothing and
  *   one taken holds the floor until released, and a cleared device's retired replica releases its
  *   pins (`pins.ts`).
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
@@ -148,9 +152,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   than one record, and every call of one poisoned record): each record a failed call carried goes
  *   alone, the poisoned one is refused through its stub and archived, and no failed call goes
  *   again as it was (`untyped.ts`).
- * - `held`: {@link Held} and {@link Release}: a note never leaves the store while one watch hands it to
- *   the next, nor while the device's own write to it is pending after its page drops it, and it
- *   leaves once that write settled and no held query lists it; the settlement of a write of a
+ * - `held`: {@link Held} and {@link Release}: a note never leaves the store while one watch hands
+ *   it to the next, nor while the device's own write to it is pending after its page drops it, and
+ *   it leaves once that write settled and no held query lists it; the settlement of a write of a
  *   collaborative field alone carries its row, and a row the device inserted that the deployment's
  *   run did not make leaves once its writes settle (`held.ts`).
  * - `refused`: {@link StoreRefused}: a held page whose row the device's
@@ -179,9 +183,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `offline` (browsers): `drain` with the returning device's network going down and up
  *   (`context.setOffline`) while its store stays open, which its page hears as `offline` and
  *   `online`: it must report offline, and every keystroke it typed meanwhile lands once it is back.
- * - `restart` (browsers): two devices type while the deployment restarts under them (`run.ts` stops the
- *   backend and starts it on the same ports and storage): each must lose it and reconnect on its
- *   backoff, and every keystroke lands.
+ * - `restart` (browsers): two devices type while the deployment restarts under them (`run.ts` stops
+ *   the backend and starts it on the same ports and storage): each must lose it and reconnect on
+ *   its backoff, and every keystroke lands.
  * - `failover` (browsers): two devices, the first holding two tabs: every `FAILOVER`th keystroke
  *   its leader tab ends (closing, or in Chromium crashing in turn) while the tab it types in
  *   follows it, which must take the store and keep its writes, {@link FailoverRule} and
@@ -195,11 +199,11 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   shell, offline edits, a return whose first upgrade hangs, concurrent hosted edits, search and
  *   paging, a leader handoff and a reload, every write once and the device equal to the
  *   deployment after each (`session.ts`).
- * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding every
- *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
- *   row ids, and a page of blocks, each edit written by a nested mutation after a caught one that
- *   threw; the first device's first write is a record its nested call carries past 256 commands,
- *   which must be refused.
+ * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding
+ *   every kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list
+ *   of row ids, and a page of blocks, each edit written by a nested mutation after a caught one
+ *   that threw; the first device's first write is a record its nested call carries past 256
+ *   commands, which must be refused.
  * - `drain-kinds`: `kinds` with `drain`'s returning device: its offline edits go in pushes past one
  *   read-ahead segment, so each call folds a writer's records of every kind at its boundary.
  *
@@ -301,8 +305,10 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`, `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `unions.ts`): the rest of this file
-  // never reads them.
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`,
+  // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
+  // `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `unions.ts`): the rest of this file never
+  // reads them.
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
   handles: { devices: 0, notes: 0, into: one },
@@ -785,7 +791,10 @@ async function device(index: number): Promise<void> {
    * it matches a row that holds the written field as it does.
    */
   const rows: { record: number; field: string; row: Record<string, unknown> }[] = [];
-  /** Writes the device's own run refused as crossing a Convex bound, as the deployment would. */
+  /**
+   * Writes the device's own run refused as crossing a Convex bound, as the deployment would.
+   * See {@link Foreign}.
+   */
   let bounded = 0;
   const typeAll = async (startedAt: number) => {
     const born: [number, number][] = [];
@@ -799,7 +808,7 @@ async function device(index: number): Promise<void> {
     let reopened = 0;
     // drain-text's returning device's first record names ids the floor's version no longer holds,
     // and each later one stands on its own Head'ed predecessors, whose ids the deployment minted:
-    // every one Heads ("Merge" in docs/laws/fields.md).
+    // every one Heads.
     const heading = spec!.plain === true && index === returning;
     const rate = 5 + pick(300) / 100;
     const cursors = new Map(into.map((note) => [note, pick(len(note))]));

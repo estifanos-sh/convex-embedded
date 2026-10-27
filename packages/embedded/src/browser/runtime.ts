@@ -16,6 +16,7 @@ import { BrowserTransfer } from "./transfer";
 import { NativeStore } from "../storage/native";
 import type { InitRequest, WorkerResponse } from "../worker/protocol";
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
+import type { DownAtStart } from "../../../../docs/spec/sync/driver.md";
 
 /** Where the runtime's store lives, what it runs on, and the page it reports to. */
 export interface WorkerStorage {
@@ -25,7 +26,7 @@ export interface WorkerStorage {
   /**
    * The page's network hint was down as it started the worker, so the worker dials nothing early:
    * a dial the network cannot carry holds the core's first connect behind it once the network
-   * returns (docs/laws/settlement.md).
+   * returns ({@link DownAtStart}).
    */
   offline?: boolean;
   storagePath: string;

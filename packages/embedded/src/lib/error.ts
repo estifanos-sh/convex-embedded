@@ -7,6 +7,7 @@ import {
   type CapabilityCode,
 } from "./refusal";
 import type { Cause, Failure } from "../storage/call";
+import type { Reopen } from "../../../../docs/spec/storage/end.md";
 
 /** @internal */
 export function errorMessage(error: unknown): string {
@@ -275,7 +276,7 @@ export class IndeterminateMutationError extends EmbeddedError {
 
 /**
  * A call on a store instance that a failed durable sync ended. The core reopens the same storage
- * (docs/laws/settlement.md); the call itself did nothing and may be issued again.
+ * ({@link Reopen}); the call itself did nothing and may be issued again.
  *
  * @internal
  */
@@ -381,7 +382,8 @@ export class EmbeddedInvalidArgumentError extends EmbeddedError {
 
 /**
  * A write refused by a bound it crossed, named by the one refusal vocabulary both sides share: the
- * device's form of the deployment's `ConvexError` with `{ code: "EMBEDDED_INADMISSIBLE", refusal }`.
+ * device's form of the deployment's `ConvexError` with `{ code: "EMBEDDED_INADMISSIBLE", refusal
+ * }`.
  *
  * @internal
  */

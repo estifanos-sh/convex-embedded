@@ -1,9 +1,9 @@
-//! A field's reclaims (docs/laws/retention.md): each writer a reclaim retired, mapped to the writer
-//! that holds its frame now, resolved as each pair is added so a read is one lookup and never
-//! walks a chain. A run's author is read through it, so a reclaim moves no run: its cost is its
-//! pairs, and the set is bounded by the reclaims the field has seen. A version's tops carry it
-//! (`Roots`), so the head, every version and every snapshot hold the same.
-//! `count (from to)*`, by `from`. `packages/embedded/src/sequence/v2/aliases.ts` is the same.
+//! A field's reclaims (docs/spec/sync/reclaim.md, Aliases): each writer a reclaim retired, mapped
+//! to the writer that holds its frame now, resolved as each pair is added so a read is one lookup
+//! and never walks a chain. A run's author is read through it, so a reclaim moves no run: its cost
+//! is its pairs, and the set is bounded by the reclaims the field has seen. A version's tops carry
+//! it (`Roots`), so the head, every version and every snapshot hold the same. `count (from to)*`,
+//! by `from`. `packages/embedded/src/sequence/v2/aliases.ts` is the same.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

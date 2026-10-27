@@ -1,0 +1,87 @@
+# Maintenance
+
+Folding the log and merging segments: the engine's one state machine (`lsm::Maintenance`), counted,
+never timed.
+
+## Machine
+
+It keeps its debt (work paid for, not done) and extent (work under way or called for) as counters and
+hands out at most one step at a time.
+
+## Debt
+
+A commit does no fold or merge work: it accrues the share of the work owed (the frozen log's fold and
+the merges under way or called for, less accrued debt) its bytes take of the room left before its log
+reaches the backlog, recalculated each commit as TigerBeetle paces compaction
+(`src/lsm/compaction.zig`).
+
+## Owed
+
+Debt never passes the work owed, which counts each fold's and merge's entries and its sealed table;
+steps pay it.
+
+## Locks
+
+Steps run one at a time under the engine's work lock, never the store's, taking the state lock only to
+read what they slice, write the log's zeros, and publish (a freeze past the backlog, a segment a synced
+manifest names, the pinned version), so a commit waits on a publish at most and a read on neither.
+
+## Backpressure
+
+A commit pays at once only while its log is past the backlog with its fold under way or unfrozen: its
+share of that fold (and the merges the file bound holds it behind) against the room left before the
+replayed logs reach three backlogs, rounded down; a failed payment is left to the next step, which
+surfaces it.
+
+## Bounded
+
+Every job is a bounded step of work units (bytes read and written, each sync at its weight), at most
+one write of the segment it builds (`lsm::STEP`), so an author waits behind at most one step.
+
+## Unit
+
+Each `Core::exchange` (`crates/kernel`) runs at most one step, the one the last commits owe
+(`maintenance.due`) else an idle wake's, and answers `Busy` when one ran; the host continues on an
+event of its own (`storage/loop.ts`), so queued calls run between steps.
+
+## Behind
+
+Every host call asks for that turn, so a commit's step runs behind its call; the native host thread
+(`crates/host`) checks its input queue before every continuation and waits only on `Idle`.
+
+## Gate
+
+While a mutation holds the gate the core runs no replication input or maintenance; a mutation runs
+start to finish inside one exchange, the waiting inputs behind it.
+
+## Called
+
+Only a log past its backlog, or a close, calls for a fold; an idle wake never creates work.
+
+## Zeros
+
+A live log with less than a step of zeros past its last frame gets a step more from the next step (one
+write under the state lock, no sync, paying no debt), so a commit never grows the file.
+
+## Growth
+
+Growing a file is an APFS metadata transaction queued behind other processes' syncs: measured, about
+3 ms at the median and up to hundreds, against about 10 µs into held zeros.
+
+## Cut
+
+Zeros never parse as a frame; an open cuts them with any frameless tail.
+
+## Fence
+
+Only a fence (`flush`, close, a FULL commit) syncs the log, and one with nothing appended since the
+last syncs nothing.
+
+## Ordered
+
+Maintenance only orders its writes (storage/durability.md, Order).
+
+## Close
+
+A fold at the file bound waits on the merges under way, and a close finishes them, so no merge begun
+restarts after a reopen.

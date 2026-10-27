@@ -9,6 +9,8 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Diff } from "../../../docs/spec/fields/kinds.md";
+import type { Archive as ArchiveLaw } from "../../../docs/spec/mutations/revisions.md";
 import type { Staged } from "../../../docs/spec/storage/ids.md";
 import type { Rendered } from "../../../docs/spec/fields/lineage.md";
 
@@ -24,7 +26,7 @@ type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
 
 /**
  * The `plain` product check: a plain write reaches every device, whatever that device wrote to
- * the row before (docs/laws/fields.md, the write law: a write to a collaborative field authors
+ * the row before ({@link Diff}: a write to a collaborative field authors
  * that field alone). Two devices on the addon in this process hold one sheet, a plain `name`
  * beside a collaborative `title`; the editor writes only the title, then the name is renamed:
  *
@@ -37,7 +39,7 @@ type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
  * 4. `concurrent`: the editor types and the renamer renames at once.
  * 5. `insert`: the editor inserts a block and writes its id into the sheet's body; the run
  *    compiles the same bytes, so the record merges and its device archives no revision
- *    ({@link Rendered}; docs/laws/settlement.md, Archive).
+ *    ({@link Rendered}; {@link ArchiveLaw}).
  *
  * Each stage ends when the deployment and both devices show the same name and title; a device
  * that keeps its own copy of the plain name fails the stage. Every wait is bounded by

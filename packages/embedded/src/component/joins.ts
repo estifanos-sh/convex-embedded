@@ -6,8 +6,9 @@ import { LIMITS } from "../lib/limits";
 import type { Meter } from "./meter";
 import { carriedValidator } from "./uploads";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import type { Join, Ledger } from "../../../../docs/spec/mutations/nested.md";
 
-/** One revision checkpoint a device's run made, in run order (docs/laws/settlement.md). */
+/** One revision checkpoint a device's run made, in run order ({@link Ledger}). */
 export const checkpointValidator = v.union(
   v.object({
     ordinal: v.number(),
@@ -132,7 +133,7 @@ type Reader = QueryCtx["db"];
 type Writer = MutationCtx["db"];
 
 /**
- * A replicated mutation run's join (docs/laws/settlement.md, nested calls): what its nested calls
+ * A replicated mutation run's join ({@link Join}): what its nested calls
  * share, in rows only its transaction holds. The run writes its replay's bases and checkpoints
  * once, at its first nested call; it and each nested call write what they wrote since they last
  * wrote here before a nested call starts and as one returns, so a call carries and answers only

@@ -90,7 +90,7 @@ impl Runner {
 
     /// Serves until the store has closed, answering the close it owes once the core, the
     /// performer and the inbox are dropped. A pass that panics fails the store and the next pass
-    /// serves on, answering every call with the failure (`docs/laws/settlement.md`).
+    /// serves on, answering every call with the failure (docs/spec/storage/end.md, Panic).
     pub(crate) fn serve(mut self) -> Stopped {
         let mut wake = Wake::default();
         loop {

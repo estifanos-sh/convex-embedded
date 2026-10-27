@@ -12,6 +12,7 @@
  */
 import { type Id, Writer } from "../id";
 import { Tag, type Under } from "./tag";
+import type { Purge } from "../../../../../docs/spec/fields/drops.md";
 
 /** No marks, shared by every run that holds none. */
 const NONE: readonly (readonly [Writer, number])[] = [];
@@ -80,7 +81,7 @@ export class Run {
   slope = 0;
   /** The head seq the drop that took the run out of every view was appended at. */
   dropped: number | undefined;
-  /** The newest seq a placement made the run readable at (docs/laws/retention.md). */
+  /** The newest seq a placement made the run readable at ({@link Purge}). */
   named = 0;
   extra: Extra | undefined;
   /** Whether `extra` is shared with a copy, so a write copies it first. */

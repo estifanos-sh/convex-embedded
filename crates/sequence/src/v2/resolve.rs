@@ -1,9 +1,9 @@
 //! Positions on `B` to identities, and a framed range back to the identities it names
-//! (docs/laws/fields.md). A range is two ids and the frame it is read in: exactly the
-//! items visible in its record's `B` between them. At the head, or on a later `B`, it names the
-//! items between them that the record knew and that still render, split into maximal intervals
-//! by the items it did not know (concurrent ones, which a delete leaves and a mark does not
-//! cover). The branches show one visible order, so the shared order answers.
+//! (docs/spec/fields/merge.md, Resolved). A range is two ids and the frame it is read in: exactly
+//! the items visible in its record's `B` between them. At the head, or on a later `B`, it names the
+//! items between them that the record knew and that still render, split into maximal intervals by
+//! the items it did not know (concurrent ones, which a delete leaves and a mark does not cover).
+//! The branches show one visible order, so the shared order answers.
 
 use crate::error::Error;
 use crate::id::{Id, Writer};

@@ -17,7 +17,8 @@ pub trait Track: Copy {
     fn seq(&self) -> u64;
     /// The floor of the record that placed it.
     fn pin(&self) -> u64;
-    /// The ids it carries or names, which no purge takes while it stands (docs/laws/retention.md).
+    /// The ids it carries or names, which no purge takes while it stands
+    /// (docs/spec/fields/drops.md, Named).
     fn names(&self) -> [Option<Id>; 2];
     /// The same entry, its writer `writer`.
     #[must_use]

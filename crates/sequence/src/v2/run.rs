@@ -109,7 +109,7 @@ pub struct Run {
     pub slope: i8,
     /// The head seq the drop that took the run out of every view was appended at.
     pub dropped: Option<u64>,
-    /// The newest seq a placement made the run readable at (docs/laws/retention.md).
+    /// The newest seq a placement made the run readable at (docs/spec/fields/drops.md, Purge).
     pub named: u64,
     pub extra: Option<Arc<Extra>>,
 }
