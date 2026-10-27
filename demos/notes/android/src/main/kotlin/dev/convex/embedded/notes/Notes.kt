@@ -46,7 +46,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
-import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -198,7 +198,7 @@ private const val BACK_RATIO = 0.1f
 @Composable
 private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val list = rememberLazyListState()
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 } }
     // Segmented list items are surface-colored and stand out on a container, as Material 3
@@ -208,7 +208,7 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         containerColor = container,
         topBar = {
-            LargeFlexibleTopAppBar(
+            TopAppBar(
                 title = { Text("Notes") },
                 subtitle = { Text("On this device, synced with Convex") },
                 actions = {
