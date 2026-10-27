@@ -9,8 +9,9 @@ reads it at exactly S without pending records, loading until the field reaches S
 
 ## Batch
 
-A page reads its fields' heads in one call per read batch: reads made while a call is in flight
-(`Promise.all` over `ctx.db.get`) go together in the next.
+A page reads its fields' heads, and the lineage id of a row a replica inserted offline, in one call
+per read batch: reads made while a call is in flight (`Promise.all` over `ctx.db.get`) go together in
+the next, which that call's answer sends, never a wait for more.
 
 ## Stream
 
@@ -25,7 +26,8 @@ rows starts.
 ## Disclose
 
 A page discloses exactly, for each row it carries, its lineage and each field's kind and `fieldRef`
-with `{seq, cap}`, or a lazy manifest for a field no run read.
+with `{seq, cap}`, or a lazy manifest for a field no run read; opening a page reads its rows and their
+membership whatever their fields hold.
 
 ## Feed
 
@@ -40,8 +42,9 @@ or of a collected field is refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissi
 
 ## Unrevoked
 
-The device reports such a refusal, keeps the snapshot owed until a page discloses the field again,
-and stays online; any other feed or snapshot failure is the session's.
+The device reports such a refusal, keeps the snapshot owed until a page discloses the field under
+another capability, and stays online, the deployment being reachable; any other feed or snapshot
+failure is the session's.
 
 ## Snapshot
 
@@ -50,18 +53,20 @@ held at 0 under a later disclosure, or with no entry past it under a later capab
 
 ## Install
 
-`embedded:push` `open` pins the head under a hold, `embedded:pull` `snapshot` pages it, and `close`
+`embedded:push` `open` pins the head under a hold, `embedded:pull` `snapshot` pages it, each answer
+reading only the pages it returns and the path above the first, never the tree again, and `close`
 releases it; an order page carries only the opener's own writers' overrides and marks.
 
 ## Many
 
-Fields owing snapshots install at once, each step of every install in one request as Convex's
-argument limits allow, so many fields cost one install's round trips and one function per step.
+Fields owing snapshots install at once, each apart, each step of every install in one request as
+Convex's argument limits allow and each field answered or refused in it apart, so many fields cost one
+install's round trips and one function per step.
 
 ## Installed
 
-The field answers from the snapshot once its last page is staged, then follows its feed from the
-hold's seq.
+The field answers from the snapshot once its last page is staged, before the close answers, then
+follows its feed from the hold's seq.
 
 ## HeldFields
 
@@ -71,9 +76,10 @@ in it; then it leaves as a manifest, keeping its refused writes' after-images.
 ## Durable
 
 Each disclosure is stored with its row in the page's write, so a crash before the `ack` loses none
-and a reopened store follows every disclosed field.
+and a reopened or moved store follows every disclosed field again and releases the rest.
 
 ## Taken
 
 A disclosure is held only once its page's rows land, and a feed answer is taken up only once its
-entries are applied in one transaction.
+entries are applied in one transaction; an answer that does not continue the held seq installs a
+snapshot, and the feed follows on from the seq it installed.

@@ -11,7 +11,8 @@ the run captured.
 ## Metadata
 
 In a transport run `ctx.meta.getFunctionMetadata()` answers the query's own name and visibility, so
-the query registers exactly what it declares.
+the query registers exactly the arguments and return value it declares, its static type is the
+handler's, and a call of it runs the handler under the same projection and answers only its result.
 
 ## Nested
 
@@ -23,6 +24,10 @@ A replicated query a run calls runs through its own transport; one already on th
 Each held page's watch (`embedded:pull` `watch`) answers whole the rows whose member hash differs
 and the rows it no longer returns, or `split`.
 
+## Whole
+
+An open or a re-run reads the page whole, its part included, and names every member.
+
 ## Landed
 
 A watch's answer lands in the page's own write, so the page appears whole.
@@ -30,12 +35,14 @@ A watch's answer lands in the page's own write, so the page appears whole.
 ## ResultDigest
 
 An answer carries a page's result part only when its digest, which covers no row body, differs from
-the one the device last took up.
+the one the device last took up, so rows changed in place cost those rows, never the result; an answer
+that leaves its part standing writes none.
 
 ## Hash
 
 A row's member hash covers its body, its fields' manifests (`fieldRef`, kind, `{seq, cap}` or lazy)
-and its files; an answer carries manifests and files exactly with their row.
+and its files; an answer carries manifests and files exactly with their row, each file named once,
+whole, or `null` once the deployment holds none.
 
 ## Ack
 
@@ -44,7 +51,14 @@ Once the store holds an answer carrying a body, a dropped row or a part, the dev
 
 ## Owed
 
-One `ack` names every page owed one, as Convex's limits allow: the first always, the rest next.
+One `ack` names every page owed one, as Convex's limits allow: the first always, the rest next, so a
+reconnected store whose pages all answered is acknowledged in one round trip.
+
+## Buckets
+
+The deployment keeps a page's members in buckets of about `PAGE_ROWS` by a hash of each row's table
+and id, so an `ack` rewrites the buckets of the rows it names and the page record's base, never the
+other members.
 
 ## Await
 
@@ -54,7 +68,14 @@ or an answer against older members could omit a row that changed back.
 ## Base
 
 A page stands at a base its record keeps; the device holds it in the write that lands the page (one
-past while an `ack` is owed), and re-runs a page answered at another.
+past while an `ack` is owed; a page whose part another page's write lands holds none in its own, that
+write writing it), and re-runs a page answered at another before applying anything, at a cost of a
+number on each record, never a walk of the members.
+
+## Rerun
+
+A re-run names the base the device holds each page at, and leaves out the bodies of rows whose hash
+the page's members hold only when that is the deployment's base; at another, every body goes.
 
 ## Steps
 
@@ -68,8 +89,9 @@ writer writes.
 
 ## Members
 
-The device rebuilds members from the answer; a row a re-run left out is held at the replaced page's
-hash, the group refused as closed if that page moved off its base.
+The device rebuilds members from the answer, so each member's id and hash goes down once, in the
+answer, and up once, in the `hold`; a row a re-run left out is held at the replaced page's hash, the
+group refused as closed if that page moved off its base.
 
 ## Grant
 
@@ -77,13 +99,14 @@ Before the deployment has a key, a read answers each page closed and its `hold` 
 
 ## Signed
 
-A group its grant does not sign is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing, and the
-others are held.
+A group its grant does not sign (members the device did not rebuild from the answer) is refused
+`EMBEDDED_INVALID_ARGUMENT`, writing nothing, and the others are held, each group carrying its own
+grant.
 
 ## Withheld
 
 A refused hold or group holds nothing of what was refused: its query reports it once and is asked
-again only on a reconnect or a rebase.
+again only on a reconnect or a rebase, a re-run's pages dropped and read whole as an open.
 
 ## Keyed
 
@@ -93,7 +116,9 @@ open is withheld.
 ## Order
 
 One page request is on the wire, and a query's first page goes ahead of the hold's own traffic
-(later pages, re-runs, `ack`s, closes), waiting at most one hold round trip.
+(later pages, re-runs, `ack`s, closes), waiting at most one hold round trip: a scope write is taken
+up once no request is on the wire, and an entry it adds goes once a hold round trip has answered since
+it arrived, counted by answers, or at once when the hold has nothing to send.
 
 ## Together
 
@@ -102,8 +127,10 @@ Every first page waiting goes in one `embedded:pull` `open` at one snapshot and 
 
 ## Cut
 
-A request is cut only at Convex's limits: a later open that crosses one goes first in the next, and
-only a first open is refused `limitExceeded`.
+A request is cut only at Convex's limits: the deployment reads opens while its transaction holds back
+the largest one's spend, the first always, and stops after one that spent a search's one `paginate`;
+a later open that crosses a limit goes first in the next request, never on a clock, and only a first
+open is refused `limitExceeded`.
 
 ## Alone
 
@@ -120,8 +147,9 @@ A page held at open stays held through the partial scopes the app writes while s
 
 ## Closing
 
-Closing the client drops no query and a closing watch keeps its retained result, so a query never
-subscribed again keeps its rows until the partition resets.
+Closing the client drops no query and a closing watch keeps its retained result, which goes only with
+its query's last page once a scope write dropped the query, so a query never subscribed again keeps its
+rows until the partition resets.
 
 ## Release
 
@@ -130,7 +158,18 @@ a release, never because a page dropped it.
 
 ## Applied
 
-An applied write's rows are released once every held page has answered at or after its commit.
+An applied write's rows are released once every held page has answered at or after its commit, at the
+deployment time the run committed at.
+
+## Fielded
+
+A write that touched only collaborative fields, which no answer carries, releases its row the same
+way, the row taking the deployment's last answer if one landed while it was pending.
+
+## Answered
+
+A page whose watch's latest answer the device has taken up answers at every later transition, since
+Convex sends a result only when it changes.
 
 ## Rejected
 
@@ -144,7 +183,8 @@ A release runs only once every held page has landed and nothing is opening, clos
 ## Swap
 
 A released page stops on the deployment at once, but its rows leave the store only once every scope
-entry holds a page again.
+entry holds a page again, the release staged after the writes of the pages the same scope write
+opened, so a query swapped for another never takes a row from under the page that discloses it next.
 
 ## Close
 
@@ -152,7 +192,9 @@ A close answered naming none of its pages is a protocol-integrity failure, repor
 
 ## Newer
 
-A stored row is replaced only by a version read at a later snapshot.
+A stored row is replaced only by a version read at a later snapshot: a page's rows carry the snapshot
+they were read at, never one the turn reached afterwards, so an older page staged after a settlement
+never overwrites the settled row.
 
 ## Adopt
 

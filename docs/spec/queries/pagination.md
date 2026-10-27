@@ -4,8 +4,10 @@ How a paginated query's pages are watched, pinned and joined.
 
 ## Paginated
 
-`usePaginatedQuery` runs unchanged: each page watches the query at `{ numItems, cursor, id }`,
-`undefined` while loading, with `splitCursor` and `pageStatus` as the device's run sets them.
+`usePaginatedQuery` runs unchanged: each page watches the query at `{ numItems, cursor, id }`, the
+first at `cursor: null`, each later at the `continueCursor` the page before answered, `id` keeping one
+pagination session's pages from another's; a page is `undefined` while it loads, with `splitCursor`
+and `pageStatus` as the device's run sets them.
 
 ## Journal
 
@@ -35,8 +37,9 @@ The device sends its pin with the page's subscription, and the deployment's page
 
 ## Halves
 
-A split half's hosted subscription carries its `endCursor` as the pinned end, so the deployment's
-copy runs to it as the device's run does.
+A page the hook splits is two watches, each the query at `{ numItems, cursor, endCursor }`, and a
+half's hosted subscription carries its `endCursor` as the pinned end, so the deployment's copy runs
+to it as the device's run does, never only its first `numItems` rows.
 
 ## Position
 
@@ -51,12 +54,12 @@ naming two, or an `endCursor` in other options, form no hosted subscription.
 ## Unnamed
 
 A copy whose end no held row names, or whose watch pinned another end, is no answer: while connected
-the watch loads.
+the watch loads until a copy it can name the end of lands.
 
 ## Agrees
 
 Meanwhile the device's own run answers only where it matches the copy row for row or reads the
-device's own write.
+device's own write, never as a stand-in a later copy swaps.
 
 ## Cursors
 
@@ -64,23 +67,31 @@ Every cursor an application sees is a device cursor; the deployment's never leav
 
 ## Provisional
 
-A done page's `continueCursor` is a provisional end the device never contradicts: a page chained
-from it re-anchors at the pin, so pages tile in any load order.
+A done page's `continueCursor` is a provisional end, wherever the page first pins, which the device
+never contradicts: a page chained from it starts at the end of the range until then and re-anchors in
+place at the pin, so pages tile in any order their loads and the first complete answer come.
 
 ## Repin
 
 A moved pin keeps the deployment pages already ending there, reopens the others in place, and
-releases what it leaves only behind the new pages' writes, so no answered row or field leaves.
+releases what it leaves only behind the new pages' writes, never a page the deployment answers again
+under its old id, so no answered row or field leaves the store or its feed.
 
 ## Parts
 
 A paginated result is a part per page, written with the page and joined in order on read; one turn's
-parts land in one write, and an arriving page costs that page, never the list.
+parts land in one write, an arriving page costs that page, never the list, and a read costs the
+result it returns.
 
 ## Join
 
 Until every page has answered, none loading or refused, the parts are no result: the query loads
 and pins nothing.
+
+## Record
+
+A page's record keeps only whether it answered, where a later page continues it and the base its
+members and part stand at, never a second copy of its part.
 
 ## Keep
 
@@ -89,24 +100,37 @@ result never shrinks before it grows.
 
 ## Tiling
 
-The device reads the pages it opens (`open`) and re-runs a split one (`rerun`) at one snapshot, in
-runs of at most twice `PAGE_ROWS` rows.
+The device reads the pages it opens (`open`, all at once) and re-runs a split one (`rerun`) at one
+snapshot, tiling each in runs of at most twice `PAGE_ROWS` rows, `PAGE_ROWS` while the device's count
+owes more.
 
 ## Single
 
 A query makes at most one paginated read (`MultiplePaginatedDatabaseQueries`, with Convex's text on
-both sides); a run over an index spends none, streaming it as `queryPage` does, each row read once.
+both sides); a run over an index spends none, streaming it as `queryPage` does, each row read once,
+every cursor it hands on naming the index key of the row a piece ends at.
 
 ## Split
 
 A watch whose run is not the whole page answers `split` with its base, and the device re-runs the
-rest: past a search's one `paginate` ("Search", rule R), or past a run once the remaining limits
-cannot hold its largest.
+rest on that answer, never on a clock: past a search's one `paginate` ("Search", rule R), or past a
+run once the remaining limits cannot hold its largest.
+
+## Moved
+
+A re-run that leaves the page pending again under its own id moves its base, so its watch answers
+anew and the device takes the next run on that answer.
 
 ## Grown
 
 A pinned page runs to its end, taking each row only while the remaining limits hold its costliest
 row so far, so a grown page is split, never refused.
+
+## Counted
+
+A page the device's count says holds more is read `PAGE_ROWS` at a time with the rows it counted, and
+a run that reads the row the device pinned an open's end past before its last reads the page again
+to exactly that row's count.
 
 ## Asked
 

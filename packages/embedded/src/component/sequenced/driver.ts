@@ -175,10 +175,10 @@ export class Driver {
     }
   }
 
-  async #list(limit: number): Promise<Listed> {
+  async #list(): Promise<Listed> {
     try {
       return await this.ctx.runQuery(internal.sequencer.queued, {
-        limit,
+        limit: LIMITS.sequencerBatch,
         after: [...this.#placing.values()].flat().concat([...this.#resting]),
       });
     } catch (error) {
@@ -207,7 +207,7 @@ export class Driver {
           )
             this.#start(field, ids);
       }
-      const listed = await this.#list(LIMITS.sequencerBatch);
+      const listed = await this.#list();
       if (listed.term !== term) {
         await Promise.all(this.#running.values());
         return;
