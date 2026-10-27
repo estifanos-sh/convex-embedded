@@ -107,11 +107,16 @@ deployment answered is taken up only once the results reach that commit
 until a transition reaches it, and so is a page's read (`embedded:pull`, an open's or a re-run's)
 whose result a transition from before that commit brought: no answer older than the device's
 settled write replaces it. A read taken up before the push was answered, whose hold the deployment
-answers after it, is as old: a re-run's page keeps the answer it held, and an open's page is held
-with no part, so its query has no copy of the deployment's (online it loads, offline the store
-answers), each read whole again (`crates/remote/src/driver/rows.rs`, `held`). A page that held
-such an answer would answer it as the deployment's copy, without the device's settled row, for as
-long as nothing caught it up: a page closed while its close is unanswered, or held at open.
+answers after it, is as old: a re-run's page keeps the answer it held and is read whole again, and
+an open holds none of the pages it read, so its entry's query has no copy of the deployment's
+(online it loads, offline the store answers): each page the hold registered, a split's pieces
+among them, is closed and the entry opens again, read whole once (`crates/remote/src/driver/rows.rs`,
+`held`, `behind`). A page that held such an answer would answer it as the deployment's copy,
+without the device's settled row, for as long as nothing caught it up: a page closed while its
+close is unanswered, or held at open. Each such read again is paid by one push the deployment
+answered inside the round trip before it, never by a clock, so a writer landing a push inside
+every open's or re-run's round trip delays the page until its writes pause; the page loads online,
+and the store answers its query offline, meanwhile.
 Reading a retained result back over a rerun asks the store only of the rows a write of this device
 reached since the last run read it back, and of the edits still pending among its rows, never of
 every row it returns; the run's value is decoded once.

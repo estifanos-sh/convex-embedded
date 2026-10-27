@@ -15,6 +15,11 @@ impl Backlog {
         self.order.is_empty()
     }
 
+    #[must_use]
+    pub(super) fn len(&self) -> usize {
+        self.order.len()
+    }
+
     /// Queues `page_id` last, unless it already waits.
     pub(super) fn push_back(&mut self, page_id: String) {
         if self.held.insert(page_id.clone()) {

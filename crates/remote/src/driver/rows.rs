@@ -363,6 +363,21 @@ enum Pass {
     Advance(Option<Work>),
 }
 
+impl Pass {
+    /// The closes and the re-run the pass holds and has yet to put on the wire.
+    fn owed(&self) -> usize {
+        match self {
+            Self::Reconcile(Stage::Close { closing, .. }) => closing.len(),
+            Self::Reconcile(Stage::Take(work)) | Self::Advance(Some(work)) => {
+                work.closing.len() + usize::from(work.rerun.is_some())
+            }
+            Self::Idle
+            | Self::Reconcile(Stage::Retire(_) | Stage::Open(_))
+            | Self::Advance(None) => 0,
+        }
+    }
+}
+
 /// A reconcile's stages, in order: the retired replicas' pages removed, released pages closed,
 /// entries without a page opened, and the watches taken up, until nothing rebased or reopened.
 enum Stage {
@@ -1252,14 +1267,19 @@ impl RowsLane {
     }
 
     /// The lane's work the deployment has yet to see through: a page request on the wire, each
-    /// `ack` owed, and, until the results reach the newest fence, the transition after a re-run or
-    /// an `ack` (docs/laws/pages.md: the device takes up no later answer of a page until its
-    /// `ack` is answered and the watch has run again after it), or after the newest push, as
-    /// Convex's client counts a mutation in flight until a transition reaches its commit.
+    /// `ack` owed, each page to close or re-run, queued or held by the pass, and, until the
+    /// results reach the newest fence, the transition after a re-run or an `ack`
+    /// (docs/laws/pages.md: the device takes up no later answer of a page until its `ack` is
+    /// answered and the watch has run again after it), or after the newest push, as Convex's
+    /// client counts a mutation in flight until a transition reaches its commit. A scope entry
+    /// with no page, or with a page the deployment has not answered, counts in `pending`.
     #[must_use]
     pub(crate) fn owing(&self, session: &Session) -> usize {
         usize::from(self.asking.is_some())
             + self.acks.len()
+            + self.closing.len()
+            + self.backlog.len()
+            + self.pass.owed()
             + usize::from(self.through.max(self.pushed) > Some(session.base.version().ts))
     }
 
@@ -2041,7 +2061,7 @@ impl RowsLane {
                 };
                 match answered {
                     Answered::Pages(answers) => {
-                        let Some(answers) = self.held(&then, answers, snapshot, seen) else {
+                        let Some(answers) = self.held(&then, answers, snapshot, seen, front) else {
                             return Ok(tick);
                         };
                         answers
@@ -2060,14 +2080,15 @@ impl RowsLane {
     /// What a hold's `answers` leave to take up, its rows read at `snapshot` with the results at
     /// `seen`, or `None` when nothing is. A read whose snapshot a push the deployment answered
     /// since commits after is older than the device's settled write, and no such answer replaces
-    /// what the store holds (docs/laws/pages.md): a re-run's page keeps its answer and an open's
-    /// is held with none, each read whole again.
+    /// what the store holds (docs/laws/pages.md): a re-run's page keeps its answer and is read
+    /// again, and an open holds none of its pages (`behind`).
     fn held(
         &mut self,
         then: &Then,
         answers: Vec<PageAnswer>,
         snapshot: Option<f64>,
         seen: Option<Timestamp>,
+        front: bool,
     ) -> Option<Vec<PageAnswer>> {
         if seen.is_none_or(|seen| self.pushed <= Some(seen)) {
             return Some(
@@ -2077,22 +2098,63 @@ impl RowsLane {
                     .collect(),
             );
         }
-        if let Then::Rerun { page_id } = then {
-            self.backlog.push_back(page_id.clone());
-            return None;
+        match then {
+            Then::Rerun { page_id } => self.backlog.push_back(page_id.clone()),
+            Then::Open { opens, groups } => self.behind(opens, groups, answers, front),
+            Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
         }
-        Some(
-            answers
-                .into_iter()
-                .map(|answer| match answer {
-                    PageAnswer::Rows { page_id, .. } => {
-                        self.backlog.push_back(page_id.clone());
-                        PageAnswer::Pending { page_id }
-                    }
-                    answer => answer,
-                })
-                .collect(),
-        )
+        None
+    }
+
+    /// An open whose read is older than a push the deployment answered since: its entries hold
+    /// none of the pages it read, so their queries have no copy of the deployment's until they are
+    /// read whole again. Each page the hold registered is closed, a group the hold refused
+    /// withholds its entry as `opened` does, and every other entry opens again, so a split's
+    /// pieces are read with their page, once.
+    fn behind(
+        &mut self,
+        opens: &[HeldPage],
+        groups: &[usize],
+        answers: Vec<PageAnswer>,
+        front: bool,
+    ) {
+        let mut answers = answers.into_iter();
+        let mut again = Vec::with_capacity(opens.len());
+        for (held, &count) in opens.iter().zip(groups) {
+            let group = answers.by_ref().take(count).collect::<Vec<_>>();
+            if let Some(PageAnswer::Withheld {
+                refused,
+                code,
+                refusal,
+                ..
+            }) = group.first()
+            {
+                let why = Refused::answered(refused, Some(code.clone()), refusal.clone(), None);
+                self.withhold(held.scope.clone(), why);
+                continue;
+            }
+            for answer in &group {
+                if !answer.page_id().is_empty() && !matches!(answer, PageAnswer::Closed { .. }) {
+                    self.closing.insert(answer.page_id().to_owned());
+                }
+            }
+            again.push(held.scope.clone());
+        }
+        again.extend(
+            opens
+                .iter()
+                .skip(groups.len())
+                .map(|held| held.scope.clone()),
+        );
+        if front {
+            for scope in again.iter().rev() {
+                self.front.again(scope);
+            }
+        } else {
+            for scope in again {
+                self.reopen(scope);
+            }
+        }
     }
 
     /// The pages an open's `answers` hold, each group's under its open: a group the hold refused
@@ -2854,14 +2916,7 @@ impl RowsLane {
             let Some(held) = self.pages.get_mut(page_id) else {
                 continue;
             };
-            // An open's page held with no answer (`held`) carries no part either: until it is
-            // read again its query has no copy of the deployment's, rather than an empty one.
-            let primary = held.primary();
-            if held
-                .fresh
-                .as_ref()
-                .is_some_and(|fresh| fresh.stands || primary && fresh.result.is_none())
-            {
+            if held.fresh.as_ref().is_some_and(|fresh| fresh.stands) {
                 continue;
             }
             parts.entry(scope.clone()).or_default().push(Part {

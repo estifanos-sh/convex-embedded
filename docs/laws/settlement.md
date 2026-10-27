@@ -570,8 +570,10 @@ write the device holds unsettled included.
 A device-only client (no `url`) reports nothing in flight: its writes never leave it. Replication `online` is `idle` only while nothing is
 queued, in flight or owed: a merged record whose entries the feed has not brought back holds the
 replica's next batch, so replication reads `queued` until they land
-(`RemotePending.settlements`); a page request on the wire, a page's `ack` owed, and an `ack`,
-re-run or push until the results reach its commit, after which the page's watch answers again
+(`RemotePending.settlements`); a page request on the wire, a page's `ack` owed, a page to close
+or re-run, queued or held by the lane's pass (a page restored at open whose entry no scope names
+among them, so a host closed or reloaded on `idle` never leaves it held), and an `ack`, re-run or
+push until the results reach its commit, after which the page's watch answers again
 (`pages.md`), read `queued` too (`RemotePending.scope`); and a local commit reads `queued` until a
 turn reports. Each of these ends on its own event, so a store holding nothing, a fresh one signed
 out and holding no query among them, reaches `idle` once its session attaches and its first pull's
