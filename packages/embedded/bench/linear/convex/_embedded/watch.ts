@@ -12,6 +12,7 @@ export const { replicated, revisions } = new Module({
   manifest: {
     watch: {
       bump: "mutation",
+      drop: "mutation",
       gated: "query",
       inserted: "query",
       paged: "query",

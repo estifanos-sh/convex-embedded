@@ -36,7 +36,20 @@ the gapless prefix, `LoadingMore` at the first page still loading; `splitCursor`
 answer as the device's run of the query sets them, and the hook splits a page as Convex's does:
 each half is the query at `{ numItems, cursor, endCursor }`, and its watch's hosted subscription
 carries that `endCursor` as the page's pinned end, so the deployment's copy of a half runs to it as
-the device's run does, never only its first `numItems` rows.
+the device's run does, never only its first `numItems` rows. The deployment counts a pinned page's
+rows to the end's position, not to its row, so once the half's subscription is formed with its
+`endCursor` its copy is the deployment's page to that end, and answers with that `endCursor` as its
+`continueCursor`, as Convex's `paginate` answers a page read to one, even once the deployment
+deleted the end's row or moved its index key and the copy's last row stands before it. A watch
+holds one pinned end, the `endCursor` beside the `cursor` in one pagination options object or the
+end its journal pinned: a watch whose arguments carry an `endCursor` in other options than their
+`cursor`, or one beside an end its journal pinned, forms no hosted subscription, as one with two
+cursors does (`crates/kernel/src/watches/hosted.rs`, `form`). A copy the device cannot answer with a
+device cursor at its end (no row it holds names that end, or the watch pinned its read at another)
+is no answer: while connected the watch loads until a copy it can name the end of lands, and the
+device's own run answers in its place only when it agrees with the copy row for row or reads the
+device's own write (`own`), never as a stand-in that a later copy swaps
+(`crates/kernel/src/watches/hosted.rs`, `end`).
 Convex's `usePaginatedQuery_experimental`, whose pages Convex's own client splits and merges, is
 refused `EMBEDDED_UNSUPPORTED`. An answer the store gave before the deployment's copy of the page reached the device is
 not complete: a done one pins nothing, so a device that answers before its rows land never pins

@@ -26,6 +26,19 @@ export const bump = replicated.mutation({
   },
 });
 
+/** Deletes row `n` of `run`. */
+export const drop = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.delete(row._id);
+    return null;
+  },
+});
+
 /** The rows of `run` with `lo <= n < hi`. */
 export const window = replicated.query({
   args: { run: v.string(), lo: v.number(), hi: v.number() },

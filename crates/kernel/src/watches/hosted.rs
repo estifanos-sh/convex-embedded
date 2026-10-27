@@ -79,9 +79,9 @@ pub(super) struct View {
     /// The pagination cursor its arguments carry, at its pointer; `Err` for more than one.
     cursor: Result<Option<(String, Cursor)>, ()>,
     /// The `endCursor` its arguments pin their paginated read at, as Convex's client asks each
-    /// page of a split: the deployment's page ends there too, or it holds only `numItems` rows of
-    /// a page the device reads to its end.
-    end: Option<Cursor>,
+    /// page of a split, at the pointer of the pagination options naming it: the deployment's page
+    /// ends there too, or it holds only `numItems` rows of a page the device reads to its end.
+    end: Option<(String, Cursor)>,
     described: Option<Described>,
     /// The retained result the last run decoded, under the digest the store held it at.
     retained: Option<Kept>,
@@ -680,7 +680,15 @@ impl Watches {
         if others.is_some() {
             return Ok(None);
         }
-        let asked = view.end.as_ref().map(|end| {
+        if let Some((at, _)) = &view.end {
+            let apart = cursor
+                .as_ref()
+                .is_some_and(|(path, _)| path.strip_suffix("/cursor") != Some(at.as_str()));
+            if pinned.is_some() || apart {
+                return Ok(None);
+            }
+        }
+        let asked = view.end.as_ref().map(|(_, end)| {
             end.pin
                 .as_deref()
                 .and_then(|pin| self.hosts.starts.get(pin))
@@ -1142,8 +1150,8 @@ impl Watches {
             Ok(None) => Ok(Served::run(false)),
             Ok(Some(value)) => {
                 entry.view.unresolved = None;
-                Ok(match self.end(reads, value)? {
-                    None => Served::run(true),
+                Ok(match self.end(watch, reads, value)? {
+                    None => Served::run(false),
                     Some(value) => Served {
                         cache: Some(value),
                         complete: true,
@@ -1168,14 +1176,21 @@ impl Watches {
         }
     }
 
-    /// A served page with the device's cursor at its end, never the deployment's: its
-    /// provisional end once it is done (the end it pinned, once it has), or else the cursor just
-    /// past its last row, which a page chained from it resolves to the deployment's own cursor
-    /// through that row. `None`, so the device's own run answers, when no row the device holds
-    /// names that end, or when the watch pinned its read at another end. A value that paginated
-    /// nothing is served as it is; one that paginated and answers no page is not served, since a
-    /// deployment cursor may sit anywhere in it.
-    fn end(&self, reads: &Reads, value: Value) -> Result<Option<Value>, StorageError> {
+    /// A served page with the device's cursor at its end, never the deployment's: the
+    /// `endCursor` its arguments asked, once its subscription was formed with that end, as
+    /// Convex's `paginate` answers a page read to one; its provisional end once it is done (the
+    /// end it pinned, once it has); or else the cursor just past its last row, which a page
+    /// chained from it resolves to the deployment's own cursor through that row. `None`, so the
+    /// watch loads while connected, when no row the device holds names that end, or when the
+    /// watch pinned its read at another end. A value that paginated nothing is served as it is;
+    /// one that paginated and answers no page is not served, since a deployment cursor may sit
+    /// anywhere in it.
+    fn end(
+        &self,
+        watch: Watch,
+        reads: &Reads,
+        value: Value,
+    ) -> Result<Option<Value>, StorageError> {
         let [read] = reads.pages.as_slice() else {
             return Ok(reads.pages.is_empty().then_some(value));
         };
@@ -1184,6 +1199,30 @@ impl Watches {
         };
         if !matches!(fields.get("continueCursor"), Some(Value::String(_))) {
             return Ok(None);
+        }
+        // The deployment counts a pinned page's rows to the end's position, not to its row, so a
+        // copy whose end row it deleted or moved ends before that row and is still its page. An
+        // end re-anchored at another page's pin formed the subscription at that pin instead.
+        let asked = self.watched.get(&watch).and_then(|entry| {
+            let (_, end) = entry.view.end.as_ref()?;
+            let whole = entry.view.described.as_ref()?.whole;
+            let anchored = end
+                .pin
+                .as_deref()
+                .is_some_and(|pin| self.hosts.starts.contains_key(pin));
+            (whole
+                && !anchored
+                && read.pinned
+                && Cursor::decode(&read.continue_cursor).as_ref() == Some(end))
+            .then_some(end)
+        });
+        if let Some(end) = asked {
+            fields.insert("isDone", Value::Boolean(end.is_end()));
+            fields.insert(
+                "continueCursor",
+                Value::String(read.continue_cursor.clone()),
+            );
+            return Ok(Some(Value::Object(fields)));
         }
         if fields.get("isDone") != Some(&Value::Boolean(false)) {
             let continued = if !read.pinned {
@@ -1480,7 +1519,7 @@ fn paginated(
     value: &Value,
     pointer: &mut String,
     out: &mut Vec<(String, Cursor)>,
-    ends: &mut Vec<Cursor>,
+    ends: &mut Vec<(String, Cursor)>,
 ) {
     match value {
         Value::Array(items) => {
@@ -1501,7 +1540,7 @@ fn paginated(
                 }
                 if let Some(Value::String(text)) = fields.get("endCursor") {
                     if let Some(end) = Cursor::decode(text) {
-                        ends.push(end);
+                        ends.push((pointer.clone(), end));
                     }
                 }
             }

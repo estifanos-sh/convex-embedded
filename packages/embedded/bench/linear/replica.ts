@@ -168,14 +168,15 @@ export class Replica implements ReplicaPort {
   }
 
   /**
-   * Calls `answered` with each answer of `reference` the device's watch gives, and `failed` with
-   * each error it answers; answers its stop.
+   * Calls `answered` with each answer of `reference` the device's watch gives, `failed` with
+   * each error it answers and `loading` with each update that leaves it loading; answers its stop.
    */
   watch<T>(
     reference: FunctionReference<"query">,
     args: Record<string, Value>,
     answered: (answer: T) => void,
     failed?: (error: unknown) => void,
+    loading?: () => void,
   ): () => void {
     const watch: Watch<T> = this.client().watchQuery(reference, args);
     const check = () => {
@@ -188,6 +189,7 @@ export class Replica implements ReplicaPort {
         return;
       }
       if (answer !== undefined) answered(answer);
+      else loading?.();
     };
     const stop = watch.onUpdate(check);
     check();

@@ -12,8 +12,14 @@ const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
 const window = makeFunctionReference<"query">("watch:window");
 const gated = makeFunctionReference<"query">("watch:gated");
+const drop = makeFunctionReference<"mutation">("watch:drop");
+const paged = makeFunctionReference<"query">("watch:paged");
 
 const BODY = 200;
+/** The rows of the page the `split` step splits, as `usePaginatedQuery` splits a page. */
+const SPLIT = 10;
+
+type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
 
 type Json = Record<string, unknown>;
 
@@ -28,6 +34,13 @@ type Json = Record<string, unknown>;
  * stays busy with events while the page stays refused. A refused page is asked again only on its
  * event, as Convex's client never retries a failed query: no page read goes out until the
  * deployment answers the page again, and exactly one, the re-run that reads it whole, after.
+ *
+ * Then `split` (docs/laws/pages.md, Paginated queries): the device holds the first half of a
+ * `SPLIT`-row page, watched at `{ numItems, cursor, endCursor }` as `usePaginatedQuery` splits a
+ * page, and the deployment deletes the row its `endCursor` names. Every answer after the delete is
+ * the page before it or the deployment's page to that `endCursor` (`SPLIT - 1` rows, its
+ * `continueCursor` the `endCursor`), or loading; never a page that is neither, nor the page before
+ * once the deployment's showed.
  */
 export class WatchCheck {
   constructor(private readonly setting: Setting) {}
@@ -119,6 +132,64 @@ export class WatchCheck {
     await device.idle();
     const readsAfterEvent = reads;
     held();
+
+    const split = `${run}:split`;
+    await hosted.mutation(seed, { run: split, count: 2 * SPLIT, bytes: BODY });
+    const first = { run: split, paginationOpts: { numItems: SPLIT, cursor: null } };
+    const parent = device.watch(paged, first, () => {});
+    const whole = await device.until<Page>(
+      paged,
+      first,
+      (answer) => answer.page.length === SPLIT && !answer.isDone,
+    );
+    const end = whole.continueCursor;
+    const half = {
+      run: split,
+      paginationOpts: { numItems: SPLIT / 2, cursor: null, endCursor: end },
+    };
+    const listed = (count: number) => Array.from({ length: count }, (_, n) => n).join(",");
+    const ns = (answer: Page) => answer.page.map((row) => row.n).join(",");
+    const before = listed(SPLIT);
+    const after = listed(SPLIT - 1);
+    let dropped = false;
+    let deployed = false;
+    const shown: string[] = [];
+    let splitLoads = 0;
+    let splitAnswers = 0;
+    let splitStale = 0;
+    let splitStrays = 0;
+    const halved = device.watch<Page>(
+      paged,
+      half,
+      (answer) => {
+        if (!dropped) return;
+        splitAnswers += 1;
+        const rows = ns(answer);
+        shown.push(`${answer.page.length}${answer.isDone ? " done" : ""}`);
+        const at = answer.continueCursor === end && !answer.isDone;
+        if (at && rows === after) deployed = true;
+        else if (at && rows === before) splitStale += deployed ? 1 : 0;
+        else splitStrays += 1;
+      },
+      undefined,
+      () => {
+        if (!dropped) return;
+        splitLoads += 1;
+        shown.push("loading");
+      },
+    );
+    await device.until<Page>(
+      paged,
+      half,
+      (answer) => ns(answer) === before && answer.continueCursor === end,
+    );
+    parent();
+    await device.idle();
+    dropped = true;
+    await hosted.mutation(drop, { run: split, n: SPLIT - 1 });
+    await device.until<Page>(paged, half, (answer) => ns(answer) === after);
+    await device.idle();
+    halved();
     await device.close();
     clearTimeout(guard);
     const failures = [
@@ -128,6 +199,17 @@ export class WatchCheck {
       ...(readsAfterEvent === 1
         ? []
         : [`a refused page was read ${readsAfterEvent} times after its event, not once`]),
+      ...(splitStrays === 0
+        ? []
+        : [
+            `a split half answered ${splitStrays} pages that are no copy of it (${shown.join(" | ")})`,
+          ]),
+      ...(splitStale === 0
+        ? []
+        : [
+            `a split half answered its page before the delete ${splitStale} times after the deployment's`,
+          ]),
+      ...(deployed ? [] : ["a split half never answered the deployment's page"]),
     ];
     const report = {
       browser: "node",
@@ -140,6 +222,14 @@ export class WatchCheck {
       refusedWrites: operations,
       readsWhileRefused,
       readsAfterEvent,
+      split: {
+        rows: SPLIT,
+        answers: splitAnswers,
+        loads: splitLoads,
+        stale: splitStale,
+        strays: splitStrays,
+        shown,
+      },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {
