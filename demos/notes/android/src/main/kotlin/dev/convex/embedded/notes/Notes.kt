@@ -40,7 +40,6 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExpandedFullScreenSearchBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -54,7 +53,6 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
-import androidx.compose.material3.SearchBarValue
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
@@ -86,6 +84,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -232,7 +231,7 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
     ) { padding ->
         // Edge to edge: the list scrolls under the navigation bar, padded clear of it at its end.
         Column(Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
-            Search(app, selected, open)
+            Search(app)
             val pages = app.found ?: app.list
             val shown = when {
                 pages.status == Pages.Status.LoadingFirstPage -> if (pages.failure == null) Shown.Loading else Shown.Failed
@@ -267,14 +266,11 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
 
 private enum class Shown { Loading, Failed, Empty, Rows }
 
-/**
- * The title search: a bar over the list that expands to a full-screen search of what it found;
- * collapsed, it keeps its words and the list below shows what they found.
- */
+/** The title search: a bar over the list, which shows what its words found as they are typed. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Search(app: AppModel, selected: String?, open: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
+private fun Search(app: AppModel) {
+    val focus = LocalFocusManager.current
     val bar = rememberSearchBarState()
     val words = rememberTextFieldState(app.search)
     // The words the field last gave the model: a search the model holds that differs from them
@@ -292,23 +288,14 @@ private fun Search(app: AppModel, selected: String?, open: (String) -> Unit) {
             sent = app.search
             words.setTextAndPlaceCursorAtEnd(app.search)
         }
-        if (app.search.isNotEmpty() && bar.currentValue == SearchBarValue.Collapsed) bar.animateToExpanded()
     }
     val field = @Composable {
         SearchBarDefaults.InputField(
             textFieldState = words,
             searchBarState = bar,
-            onSearch = { scope.launch { bar.animateToCollapsed() } },
+            onSearch = { focus.clearFocus() },
             placeholder = { Text("Search documents") },
-            leadingIcon = {
-                if (bar.currentValue == SearchBarValue.Expanded) {
-                    IconButton(onClick = { scope.launch { bar.animateToCollapsed() } }) {
-                        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Close search")
-                    }
-                } else {
-                    Icon(painterResource(R.drawable.ic_search), contentDescription = null)
-                }
-            },
+            leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
             trailingIcon = {
                 if (words.text.isNotEmpty()) {
                     IconButton(onClick = { words.clearText() }) {
@@ -319,16 +306,6 @@ private fun Search(app: AppModel, selected: String?, open: (String) -> Unit) {
         )
     }
     SearchBar(state = bar, inputField = field, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
-    ExpandedFullScreenSearchBar(state = bar, inputField = field) {
-        Box(Modifier.fillMaxSize()) {
-            val chosen = { id: String ->
-                scope.launch { bar.animateToCollapsed() }
-                open(id)
-            }
-            DocumentList(app, app.found ?: app.list, selected, chosen, rememberLazyListState())
-            if (app.found != null && app.rows.isEmpty()) Placeholder("No matching documents", "Try a different title.")
-        }
-    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
