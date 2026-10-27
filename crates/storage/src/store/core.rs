@@ -373,7 +373,7 @@ impl Txn<'_> {
             .bootstrap_contract_read(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
-                    "bootstrap has no active contract; the store was preserved".to_owned(),
+                    "bootstrap has no active contract; the store is not set up yet, or its bootstrap was lost and the store was preserved".to_owned(),
                 )
             })?;
         if !contract_matches_current_layout(&active) {

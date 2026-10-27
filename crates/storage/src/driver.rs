@@ -474,11 +474,7 @@ impl Driver {
 
     /// Begins the setup's transaction, which lays an unset store out once it commits.
     pub(crate) fn begin_setup(&self) -> Result<(), StorageError> {
-        self.begin()?;
-        self.setup
-            .compare_exchange(UNSET, SETTING, Ordering::AcqRel, Ordering::Acquire)
-            .ok();
-        Ok(())
+        self.begin_with(true)
     }
 
     fn writable(&self) -> bool {
@@ -498,6 +494,10 @@ impl Driver {
     }
 
     pub(crate) fn begin(&self) -> Result<(), StorageError> {
+        self.begin_with(false)
+    }
+
+    fn begin_with(&self, setup: bool) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
         if open.txn.is_some() {
@@ -506,6 +506,11 @@ impl Driver {
             ));
         }
         open.txn = Some(self.engine.transaction());
+        if setup {
+            self.setup
+                .compare_exchange(UNSET, SETTING, Ordering::AcqRel, Ordering::Acquire)
+                .ok();
+        }
         Ok(())
     }
 
