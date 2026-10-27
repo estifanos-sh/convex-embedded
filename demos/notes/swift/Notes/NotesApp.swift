@@ -58,7 +58,9 @@ final class AppModel {
   var failure: String?
   private(set) var creating = false
   private(set) var list: Pages<Summary>
+  /// The search whose answer the list shows; a newer search replaces it once its first page lands.
   private(set) var found: Pages<Summary>?
+  @ObservationIgnored private var searching: Pages<Summary>?
   let pinned: Live<[Summary]>
   /// The write whose row the list has yet to show, and when it began.
   @ObservationIgnored private var awaited: (id: String, title: String, since: ContinuousClock.Instant)?
@@ -80,6 +82,7 @@ final class AppModel {
   func reopen() {
     list.reopen()
     found?.reopen()
+    searching?.reopen()
     pinned.reopen()
     for note in notes.values { note.reopen() }
   }
@@ -120,21 +123,26 @@ final class AppModel {
   }
 
   func searchChanged() {
-    found?.close()
+    searching?.close()
+    searching = nil
     let query = search.trimmingCharacters(in: .whitespaces)
     guard !query.isEmpty else {
+      found?.close()
       found = nil
       return
     }
     let started = ContinuousClock.now
     let pages = Pages<Summary>(client, "documents:search", ["query": query], numItems: Self.pageSize)
-    var answered = false
+    searching = pages
     pages.changed = { [weak self, weak pages] in
-      guard let self, let pages, !answered, pages.status != .loadingFirstPage else { return }
-      answered = true
+      guard let self, let pages, pages === self.searching,
+        pages.status != .loadingFirstPage || pages.failure != nil
+      else { return }
+      self.searching = nil
+      self.found?.close()
+      self.found = pages
       self.perf.record(.search, since: started)
     }
-    found = pages
   }
 
   func create() async {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The documents list: the pinned documents, then every document a page at a time, newest first;
 /// a search of the titles; a button that creates a document and opens it.
@@ -9,8 +10,14 @@ struct NotesScreen: View {
     NavigationStack(path: $app.path) {
       ZStack {
         Theme.background.ignoresSafeArea()
-        content
+        // The list stays in place under every state, so the large title it carries never leaves
+        // and returns when the first answer lands.
+        DocumentList(app: app, pages: app.found ?? app.list)
+        if shown != .rows {
+          content.transition(.opacity)
+        }
       }
+      .animation(.smooth, value: shown)
       .navigationTitle("Notes")
       .toolbarBackground(Theme.background, for: .navigationBar)
       .toolbar {
@@ -28,6 +35,14 @@ struct NotesScreen: View {
     }
   }
 
+  private enum Shown: Equatable { case loading, failed, empty, rows }
+
+  private var shown: Shown {
+    let pages = app.found ?? app.list
+    if pages.status == .loadingFirstPage { return pages.failure == nil ? .loading : .failed }
+    return app.rows.isEmpty ? .empty : .rows
+  }
+
   @ViewBuilder private var content: some View {
     let pages = app.found ?? app.list
     if pages.status == .loadingFirstPage {
@@ -36,7 +51,7 @@ struct NotesScreen: View {
       } else {
         VStack(spacing: 12) {
           ProgressView().tint(Theme.accent)
-          Text(app.found == nil ? "Opening the embedded store…" : "Searching…")
+          Text("Opening the embedded store…")
             .font(.system(size: 15)).foregroundStyle(Theme.secondary)
         }
       }
@@ -49,8 +64,6 @@ struct NotesScreen: View {
           message: "Create a document. Changes are stored instantly and remain available offline.",
           action: ("Create document", { Task { await app.create() } }))
       }
-    } else {
-      DocumentList(app: app, pages: pages)
     }
   }
 }
@@ -213,34 +226,128 @@ struct StatusPill: View {
   let saving: Bool
   let failure: String?
   var retry: (() -> Void)?
+  @State private var shown: Phase?
+  @State private var frames = Frames()
+
+  enum Phase: CaseIterable {
+    case connecting, synced, offline, saving, retry
+
+    var label: String {
+      switch self {
+      case .connecting: "Connecting"
+      case .synced: "Synced"
+      case .offline: "Saved offline"
+      case .saving: "Saving"
+      case .retry: "Retry"
+      }
+    }
+
+    var symbol: String {
+      switch self {
+      case .connecting: "icloud"
+      case .synced: "checkmark.icloud"
+      case .offline: "icloud.slash"
+      case .saving: "icloud.and.arrow.up"
+      case .retry: "exclamationmark.icloud"
+      }
+    }
+
+    var tone: Color {
+      switch self {
+      case .connecting, .saving: Theme.progress
+      case .synced: Theme.success
+      case .offline: Theme.warning
+      case .retry: Theme.errorText
+      }
+    }
+  }
+
+  private var target: Phase {
+    if failure != nil { return .retry }
+    if saving { return .saving }
+    switch link {
+    case .online: return .synced
+    case .offline: return .offline
+    case .starting: return .connecting
+    }
+  }
 
   var body: some View {
-    let (label, tone, emphasized) = state
+    let phase = shown ?? target
     Button {
       retry?()
     } label: {
-      HStack(spacing: 7) {
-        Circle().fill(tone).frame(width: 7, height: 7)
-        Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.secondary)
+      // Every phase laid out unseen keeps the pill as wide as its widest label, so a change of
+      // phase never moves the toolbar around it.
+      ZStack {
+        ForEach(Phase.allCases, id: \.self) { Self.content($0).hidden() }
+        Self.content(phase)
+          .id(phase)
+          .transition(.blurReplace)
+          .symbolEffect(.pulse, options: .repeating, isActive: phase == .connecting)
       }
-      .padding(.horizontal, emphasized ? 10 : 4)
-      .frame(minHeight: 28)
-      .background(emphasized ? Theme.raised : .clear, in: Capsule())
-      .fixedSize()
+      .font(.footnote.weight(.semibold))
+      .padding(.horizontal, 12)
+      .frame(minHeight: 30)
+      .modifier(PillBackground())
     }
     .buttonStyle(.plain)
     .disabled(failure == nil)
-    .accessibilityLabel(failure.map { "\(label): \($0)" } ?? label)
+    .accessibilityLabel(failure.map { "\(phase.label): \($0)" } ?? phase.label)
+    .onChange(of: target) { _, next in
+      frames.after(2) {
+        withAnimation(.smooth(duration: 0.35)) { shown = next }
+      }
+    }
   }
 
-  private var state: (String, Color, Bool) {
-    if failure != nil { return ("Retry", Theme.errorText, true) }
-    if saving { return ("Saving", Theme.progress, true) }
-    switch link {
-    case .online: return ("Synced", Theme.success, false)
-    case .offline: return ("Saved offline", Theme.warning, true)
-    case .starting: return ("Connecting", Theme.progress, true)
+  private static func content(_ phase: Phase) -> some View {
+    HStack(spacing: 5) {
+      Image(systemName: phase.symbol).foregroundStyle(phase.tone)
+      Text(phase.label).foregroundStyle(Theme.secondary)
     }
+  }
+}
+
+/// iOS 26 sets a toolbar item on Liquid Glass of its own; earlier systems get the material the
+/// pill would otherwise lack.
+private struct PillBackground: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(iOS 26.0, *) {
+      content
+    } else {
+      content.background(.thinMaterial, in: Capsule())
+    }
+  }
+}
+
+/// Runs a change once the display has drawn `count` frames with nothing newer asked for, so a
+/// state that holds for less than that never reaches the screen.
+@MainActor
+final class Frames: NSObject {
+  private var link: CADisplayLink?
+  private var left = 0
+  private var run: (() -> Void)?
+
+  func after(_ count: Int, _ change: @escaping () -> Void) {
+    left = count
+    run = change
+    guard link == nil else { return }
+    let started = CADisplayLink(target: self, selector: #selector(tick))
+    // A frame is a 60 Hz one on every display, so two frames are the same span on a 120 Hz one.
+    started.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+    started.add(to: .main, forMode: .common)
+    link = started
+  }
+
+  @objc private func tick() {
+    left -= 1
+    guard left <= 0 else { return }
+    link?.invalidate()
+    link = nil
+    let change = run
+    run = nil
+    change?()
   }
 }
 
@@ -304,7 +411,7 @@ struct PerfReadout: View {
     Text(shown.joined(separator: "  ·  "))
       .font(.system(size: 11, design: .monospaced))
       .foregroundStyle(Theme.success.opacity(0.8))
-      .lineLimit(2)
+      .lineLimit(2, reservesSpace: true)
       .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityLabel("Local store latency")
   }

@@ -17,15 +17,19 @@ struct NoteScreen: View {
         Placeholder(
           title: "Document unavailable", message: reason, error: true,
           action: ("Open again", note.reopen))
+        .transition(.opacity)
       } else if note.loaded {
-        editor
+        editor.transition(.opacity)
       } else {
         VStack(spacing: 12) {
           ProgressView().tint(Theme.accent)
           Text("Opening").font(.system(size: 15)).foregroundStyle(Theme.secondary)
         }
+        .transition(.opacity)
       }
     }
+    .animation(.smooth, value: note.loaded)
+    .animation(.smooth, value: note.unavailable)
     .navigationBarTitleDisplayMode(.inline)
     .toolbarBackground(Theme.surface, for: .navigationBar)
     .toolbar {
@@ -141,6 +145,7 @@ private struct MetaBar: View {
             .padding(.horizontal, 10).frame(height: 30)
             .overlay(Capsule().stroke(Theme.border))
             .accessibilityLabel("Review status \(review.status)")
+            .transition(.blurReplace)
         }
         ForEach(meta?.tags ?? [], id: \.self) { held in
           HStack(spacing: 4) {
@@ -168,6 +173,8 @@ private struct MetaBar: View {
             if !held.isEmpty { Task { await note.tag(held, present: true) } }
           }
       }
+      .animation(.smooth, value: note.review.value)
+      .animation(.smooth, value: meta?.tags)
     }
   }
 }
