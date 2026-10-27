@@ -76,6 +76,13 @@ export type FunctionManifest = Record<
     }
   >
 >;
+/** Where each function a manifest names runs, by module and name: all a refusal reads of it. */
+export type Placements = Readonly<
+  Record<
+    string,
+    Readonly<Record<string, Pick<FunctionManifest[string][string], "kind" | "placement">>>
+  >
+>;
 type QueryTransport = Infer<typeof transportValidator>;
 export type Boundary = Infer<typeof boundaryValidator>;
 export type Start = Infer<typeof startValidator>;
@@ -692,7 +699,7 @@ function transported(value: unknown): QueryTransportResult {
  * replicated one of `kind` (`unplaced`).
  */
 export function assertReplicated(
-  manifest: FunctionManifest | undefined,
+  manifest: Placements | undefined,
   target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
   kind: "query" | "mutation",
 ): void {
@@ -708,7 +715,7 @@ export function assertReplicated(
  * settles refused and its page is refused, typed.
  */
 export function unplaced(
-  manifest: FunctionManifest | undefined,
+  manifest: Placements | undefined,
   target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
   kind: "query" | "mutation",
 ): { code: EmbeddedErrorCode; message: string } | undefined {

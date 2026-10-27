@@ -90,7 +90,7 @@ export class Versioned implements OrderedQuery<GenericTableInfo> {
 
   /** The table holding the versions of `table`'s searched texts. */
   get #versions(): string {
-    return `${SearchCopy.MODULE}_${this.table}`;
+    return SearchCopy.table(this.table);
   }
 
   filter(predicate: Parameters<OrderedQuery<GenericTableInfo>["filter"]>[0]): this {

@@ -150,9 +150,9 @@ name, search field and filter fields ("App tables and the component"). `ts` is t
 commit timestamp (`v.commitTs()`). Beside each version the component keeps its **mark**
 (`searchMarks`, by field and `ts`): `snap`, the snapshot its writer read (`getSnapshotTs()`),
 whose every commit it holds, and the version's id. Every rule below reads marks, never
-another version's text. The generated module (`embeddedSearch.ts`) holds the two internal
-mutations the component reaches the table through, by the handles a field's head keeps: `version`
-writes one, and `retire` deletes versions.
+another version's text. `convex/embedded.ts` exports, from `defineEmbedded`, the two internal
+mutations the component reaches the table through, by the handles a field's head keeps:
+`embedded:version` writes one, and `embedded:retire` deletes versions.
 
 - **V (who writes a version).** Every placement that moves the text (a sequencer batch, a hosted
   write's placement in its mutation, the placement a push makes when it starts the field) is the
@@ -169,7 +169,7 @@ writes one, and `retire` deletes versions.
   the two:
   - a sequencer batch (`Batch.place`), and a push's placement that starts a field
     (`Batch.start`): reads the head (`Writes.row`) and patches it (`Place.persist`), and reads the
-    row (`embeddedSearch:version`'s `get`);
+    row (`embedded:version`'s `get`);
   - a hosted write's placement (`Batch.hosted`, in the replicated mutation's run): reads and
     patches the head as a batch does, and reads the row its mutation wrote;
   - a filter write (`sequencer.version`, after a replicated mutation's run that changed a filter
@@ -248,7 +248,7 @@ Convex's own refusal. A page (`paginate`) is Convex's page of versions, its curs
 answering the rows its hits count for, a run of equal score ordered within the page.
 
 A query reads the versions, marks and rows as Convex reads them. A mutation's search reads the
-versions (`embeddedSearch:hits`) and their marks on a stale view (`useStaleSnapshot`), so no
+versions (`embedded:hits`) and their marks on a stale view (`useStaleSnapshot`), so no
 settlement or sweep it never sees conflicts with it, and refuses a view older than its
 transaction's `EMBEDDED_SNAPSHOT_STALE`; it then reads each counted hit's row and version in its
 own transaction, so a real change to either (a placement deletes the version it succeeds)

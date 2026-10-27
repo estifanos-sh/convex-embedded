@@ -15,6 +15,8 @@ export class Mount {
     /** Where `components` is imported from: an absolute path, or a package specifier. */
     private readonly from: string,
     readonly name: string,
+    /** The names `convex/embedded.ts` exports. */
+    readonly exports: ReadonlySet<string>,
   ) {}
 
   /**
@@ -64,7 +66,17 @@ export class Mount {
           from !== undefined &&
           mount !== undefined
         ) {
-          found = new Mount(from, mount);
+          found = new Mount(
+            from,
+            mount,
+            new Set(
+              module.staticExports.flatMap(({ entries }) =>
+                entries.flatMap(({ exportName }) =>
+                  exportName.name === null ? [] : [exportName.name],
+                ),
+              ),
+            ),
+          );
           return;
         }
       }

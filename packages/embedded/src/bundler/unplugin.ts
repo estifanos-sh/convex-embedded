@@ -179,7 +179,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
 /**
  * Bundler adapters that generate the embedded registry and identity modules, and write the
  * checked-in generated files beside the schema (`convex/embedded.generated.ts`,
- * `convex/embeddedTransport/`, `convex/embeddedSearch.ts`); commit them and never edit them. The
+ * `convex/embeddedTransport/`, `convex/_embedded/`); commit them and never edit them. The
  * adapter reads `convex/_generated`, so the first `convex dev --once` comes before the first
  * build. A build of an application it cannot compile for the device throws `EMBEDDED_DEFINITION`.
  *

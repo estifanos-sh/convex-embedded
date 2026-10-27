@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/entries.replicated";
+import { replicated } from "./_embedded/entries";
 
 // The `unions` product check (`bench/unions.ts`): rows of a table its schema declares as a union
 // of objects, written on a device and replayed by the deployment.

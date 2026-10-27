@@ -75,11 +75,13 @@ searched text's versions (`embeddedSearch_<table>`, "Search", Hosted versions).
   names, which Convex's index reads only from a document of the application's: its versions
   ("Search", Hosted versions), each the rendered text and the row's filter fields, in the
   application's `embeddedSearch_<table>`, and their marks and owed settlements in the component
-  (`searchMarks`, `searchDuties`). A component writes no app table, so the bundler generates,
-  beside every application's `embedded.generated.ts`, a Convex module of its own
-  (`embeddedSearch.ts`) whose internal mutations `version` (a version written, the version it
-  settles deleted) and `retire` (versions deleted) reach the table, and whose internal query
-  `hits` pages the versions a search ranks, which a mutation's search reads on a stale view; the
+  (`searchMarks`, `searchDuties`). A component writes no app table, so `defineEmbedded` builds,
+  over the application's schema, the internal mutations `version` (a version written with the
+  filter fields the schema's search indexes name, the version it settles deleted) and `retire`
+  (versions deleted) that reach the table, and the internal query `hits` that pages the versions
+  a search ranks, which a mutation's search reads on a stale view; `convex/embedded.ts` exports
+  them beside the endpoints (`embedded:version`, `embedded:retire`, `embedded:hits`), and the
+  bundler refuses a schema whose search index names a collaborative text when it does not; the
   push or hosted write that starts the field hands their handles (`createFunctionHandle`) and the
   row and field to the head (`heads.search`), and every placement that moves the text (a
   sequencer batch, or a hosted write's in its own transaction) calls `version` with the text it

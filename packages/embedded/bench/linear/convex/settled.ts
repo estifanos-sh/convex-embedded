@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/settled.replicated";
+import { replicated } from "./_embedded/settled";
 
 const touch = makeFunctionReference<"mutation", { id: string }>("settledJobs:touch");
 

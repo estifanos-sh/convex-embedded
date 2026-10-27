@@ -3,6 +3,8 @@ import {
   type FunctionMetadata,
   type FunctionReference,
   type FunctionVisibility,
+  type RegisteredMutation,
+  type RegisteredQuery,
 } from "convex/server";
 
 import { EmbeddedDefinitionError } from "../lib/error";
@@ -60,29 +62,57 @@ export class Transport {
   }
 
   /**
-   * Refuses the generated transport module of `module` when the bundler generated it from another
-   * version of `app`: each of `names`, and no other export, must be a replicated function carrying
-   * its transport. Convex evaluates the module as it analyzes a deploy, so a deploy made before
-   * the bundler regenerated the module fails there, naming the functions, instead of leaving a
-   * replicated function no device's record or page reaches.
+   * The transport of each of `names`, the replicated functions of `module` (`app`) its generated
+   * transport module exports. Convex evaluates that module as it analyzes a deploy, so a module
+   * the bundler generated from another version of `app`, where `names` are not exactly the
+   * exports carrying a transport, refuses the deploy there, naming the functions, instead of
+   * leaving a replicated function no device's record or page reaches.
+   *
+   * @throws `EMBEDDED_DEFINITION` when `names` are not `app`'s replicated functions.
    */
-  static complete(
+  static of<
+    App extends Readonly<Record<string, unknown>>,
+    const Names extends readonly (keyof App & string)[],
+  >(
+    this: void,
+    app: App,
+    module: string,
+    names: Names,
+  ): { readonly [Name in Names[number]]: Carried<App[Name]> };
+  static of(
     this: void,
     app: Readonly<Record<string, unknown>>,
     module: string,
     names: readonly string[],
-  ): void {
+  ): Readonly<Record<string, unknown>> {
     const generated = new Set(names);
-    const stale = [...new Set([...Object.keys(app), ...names])].filter((name) => {
-      const value: unknown = app[name];
-      const carried =
-        (typeof value === "function" || (typeof value === "object" && value !== null)) &&
-        Reflect.get(value, Transport.KEY) !== undefined;
-      return carried !== generated.has(name);
-    });
+    const carried = new Map(
+      Object.entries(app).flatMap(([name, value]) => {
+        const transport =
+          (typeof value === "function" || (typeof value === "object" && value !== null)) &&
+          Transport.KEY in value
+            ? value[Transport.KEY]
+            : undefined;
+        return transport === undefined ? [] : [[name, transport]];
+      }),
+    );
+    const stale = [...new Set([...carried.keys(), ...names])].filter(
+      (name) => carried.has(name) !== generated.has(name),
+    );
     if (stale.length > 0)
       throw new EmbeddedDefinitionError(
         `${Transport.MODULE}/${module} was generated for another version of ${module} (${stale.map((name) => `${module}:${name}`).join(", ")}): run the Convex Embedded bundler (\`vite build\`, or the Metro or unplugin build) before deploying.`,
       );
+    return Object.fromEntries(carried);
   }
 }
+
+/**
+ * A replicated function's transport as its generated module types it, so Convex's generated api
+ * names it an internal function of the function's own kind.
+ */
+type Carried<Function> = Function extends { isQuery: true }
+  ? RegisteredQuery<"internal", Record<string, unknown>, unknown>
+  : Function extends { isMutation: true }
+    ? RegisteredMutation<"internal", Record<string, unknown>, unknown>
+    : never;

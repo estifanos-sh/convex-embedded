@@ -8,8 +8,8 @@ import type { Head } from "./fields";
 
 /**
  * Where a searched text's versions go (docs/laws/search.md, Hosted versions): the handles of the
- * app's generated internal mutations (`embeddedSearch:version` and `embeddedSearch:retire`,
- * `bundler/generated.ts`), and the row and field they write.
+ * app's internal mutations (`embedded:version` and `embedded:retire`, `server/versions.ts`), and
+ * the row and field they write.
  */
 export const searchValidator = v.object({
   version: v.string(),

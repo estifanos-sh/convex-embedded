@@ -9,7 +9,7 @@ const embedded = defineEmbedded({
   manifest: embeddedManifest,
   schema,
 });
-export const { page, push, pull } = embedded;
+export const { page, push, pull, version, retire, hits } = embedded;
 
 // Convex keeps this module's evaluated context for the next call it serves, so a warm call
 // evaluates no module (the embedded server and its engine); the module keeps no state.

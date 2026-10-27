@@ -66,8 +66,8 @@ jj status                                  # the working copy must hold nothing;
 jj rebase -b rift/<name> -d main
 ```
 
-- **A generated-file conflict** (any `_generated/`, `embedded.generated.ts`, `embeddedSearch.ts`,
-  `embeddedTransport/`, the contract outputs, `pnpm-lock.yaml`, `Cargo.lock`) is regenerated, never hand-merged:
+- **A generated-file conflict** (any `_generated/`, `embedded.generated.ts`,
+  `embeddedTransport/`, `_embedded/`, the contract outputs, `pnpm-lock.yaml`, `Cargo.lock`) is regenerated, never hand-merged:
   `jj new rift/<name>`, `pnpm install --offline` for a lockfile, `node tools/generate.ts`, then
   `jj squash` into the lane's change.
 - **A hand-written conflict** goes back to the lane: the lane rebases onto `main` and resolves it

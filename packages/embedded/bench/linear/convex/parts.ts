@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/parts.replicated";
+import { replicated } from "./_embedded/parts";
 
 // The `parts` product check (`bench/parts.ts`): a list whose value is past a Convex document's
 // bytes while its JSON is inside the field bounds, so only its rendered parts hold it.

@@ -5,7 +5,6 @@ import path from "node:path";
 
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import type { StoreSchema } from "../storage/types";
-import { SearchCopy } from "../server/search";
 import { Transport } from "../server/transport";
 
 /**
@@ -72,8 +71,12 @@ export interface EmbeddedGeneratedSchema extends EmbeddedSchemaAnalysis {
   runtimeStoreSchema: StoreSchema;
 }
 
-/** The suffix of a module's generated builders beside its transport module. */
-const BUILDERS = ".replicated";
+/**
+ * The directory of each module's generated builders. Convex deploys it as modules that register
+ * no function: its CLI skips only `_generated` (and refuses `_deps`), and a deployment takes `_`
+ * in a module path.
+ */
+const BUILDERS = "_embedded";
 const SOURCE_EXTENSIONS = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DECLARATION_EXTENSIONS = /\.d\.(?:ts|mts|cts)$/;
 const TS_EXTENSIONS = /\.(?:ts|tsx|mts|cts)$/;
@@ -104,10 +107,10 @@ export class Project {
   readonly schemaPath: string;
   readonly embeddedPath: string;
   readonly generatedPath: string;
-  /** The generated Convex module that writes a searched collaborative text's copy. */
-  readonly searchPath: string;
   /** The generated Convex modules holding each replicated function's transport (`Transport`). */
   readonly transportDir: string;
+  /** The generated modules holding each replicated module's builders (`Module`). */
+  readonly buildersDir: string;
   readonly localDirs: readonly string[];
 
   constructor(input: ProjectInput) {
@@ -117,8 +120,8 @@ export class Project {
     this.schemaPath = under(this.convexDir, input.schemaPath ?? "schema.ts");
     this.embeddedPath = under(this.convexDir, "embedded.ts");
     this.generatedPath = under(this.convexDir, input.generatedPath ?? "embedded.generated.ts");
-    this.searchPath = under(this.convexDir, `${SearchCopy.MODULE}.ts`);
     this.transportDir = under(this.convexDir, Transport.MODULE);
+    this.buildersDir = under(this.convexDir, BUILDERS);
     if (path.relative(this.convexDir, this.generatedPath).split(path.sep).includes("_generated")) {
       throw new EmbeddedDefinitionError(
         `generatedPath ${this.generatedPath} must live outside Convex's _generated directory, which Convex's code generator empties of files it did not write; place it beside the schema, as the default embedded.generated.ts does`,
@@ -189,25 +192,26 @@ export class Project {
     return inside(file, this.convexDir) ? Project.moduleId(this.convexDir, file) : undefined;
   }
 
-  /**
-   * The generated builders of the replicated module `moduleId`, beside its transport module: two
-   * dots in its name, so Convex deploys it as no module of its own (`entries`).
-   */
+  /** The generated builders of the replicated module `moduleId`. */
   buildersPath(moduleId: string): string {
-    return path.join(this.transportDir, `${moduleId}${BUILDERS}.ts`);
+    return path.join(this.buildersDir, `${moduleId}.ts`);
   }
 
   /** The module whose generated builders `specifier` names from `importer`, if it names any. */
   builders(importer: string, specifier: string): string | undefined {
     if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return undefined;
     const base = path.resolve(path.dirname(importer), specifier).replace(/\.[cm]?[jt]sx?$/, "");
-    if (!base.endsWith(BUILDERS) || !inside(base, this.transportDir)) return undefined;
-    return posix(path.relative(this.transportDir, base.slice(0, -BUILDERS.length)));
+    if (!inside(base, this.buildersDir) || base === this.buildersDir) return undefined;
+    return posix(path.relative(this.buildersDir, base));
   }
 
-  /** Whether `file` is a generated transport module, which the bundler writes and never scans. */
-  transport(file: string): boolean {
-    return inside(path.resolve(file), this.transportDir);
+  /**
+   * Whether `file` is a generated transport or builders module, which the bundler writes and
+   * never scans.
+   */
+  generates(file: string): boolean {
+    const resolved = path.resolve(file);
+    return inside(resolved, this.transportDir) || inside(resolved, this.buildersDir);
   }
 
   /** The path of `file` relative to the project root, in posix spelling. */

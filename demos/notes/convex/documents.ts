@@ -5,7 +5,7 @@ import {
 } from "convex/server";
 import { type GenericId, type Infer, type Validator, type Value, v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/documents.replicated";
+import { replicated } from "./_embedded/documents";
 import { read as readTime } from "./time";
 import { placed, rebase } from "../lib/title";
 

@@ -13,16 +13,14 @@ import type { Written } from "./writes";
 
 /**
  * Where a searched collaborative text's versions go (docs/laws/search.md, Hosted versions): the
- * application's generated internal mutations (`bundler/generated.ts`), the module the bundler
- * writes beside its schema, and the row and field they write. The component writes a version
- * through `version` in each placement that moves the text, and deletes them through `retire`, so a
- * field takes the handles when it starts, and a row's delete hands them to the settlement it owes.
+ * internal functions `convex/embedded.ts` exports (`Versions`), and the row and field they write.
+ * The component writes a version through `version` in each placement that moves the text, and
+ * deletes them through `retire`, so a field takes the handles when it starts, and a row's delete
+ * hands them to the settlement it owes.
  */
 export class SearchCopy {
-  /** The generated module's name; one dot only, so the Convex CLI deploys it. */
-  static readonly MODULE = "embeddedSearch";
-  static readonly #VERSION = makeFunctionReference<"mutation">(`${SearchCopy.MODULE}:version`);
-  static readonly #RETIRE = makeFunctionReference<"mutation">(`${SearchCopy.MODULE}:retire`);
+  static readonly #VERSION = makeFunctionReference<"mutation">("embedded:version");
+  static readonly #RETIRE = makeFunctionReference<"mutation">("embedded:retire");
   /** A page of a versions search on a stale view, which a mutation's search reads. */
   static readonly HITS = makeFunctionReference<
     "query",
@@ -36,11 +34,16 @@ export class SearchCopy {
       numItems: number;
     },
     { snap: bigint } & PaginationResult<GenericDocument>
-  >(`${SearchCopy.MODULE}:hits`);
+  >("embedded:hits");
 
   #handles: Promise<{ version: string; retire: string }> | undefined;
 
   constructor(private readonly installation: Installation) {}
+
+  /** The application table holding the versions of `table`'s searched texts. */
+  static table(this: void, table: string): string {
+    return `embeddedSearch_${table}`;
+  }
 
   /** The collaborative texts a search index names, by table: the fields that take versions. */
   static searched(this: void, { tables }: StoreTables): Map<string, Set<string>> {

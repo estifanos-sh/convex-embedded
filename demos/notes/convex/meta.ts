@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/meta.replicated";
+import { replicated } from "./_embedded/meta";
 
 /** The longest tag a document takes. */
 const TAG_LENGTH = 32;

@@ -17,7 +17,7 @@ const SOURCES = new Set([".ts", ".mts", ".cts", ".tsx", ".rs"]);
 const BASE = "heads(::@ & ::main)";
 const PATCHED = /^\*\*\* (?:Add File|Update File|Move to): (.+)$/gm;
 const GENERATED =
-  /(^|\/)_generated\/|(^|\/)(embedded\.generated|embeddedSearch)\.ts$|(^|\/)embeddedTransport\/|^packages\/embedded\/src\/(contract\/generated|lib\/limits|lib\/domain|storage\/call)\.ts$|^crates\/(value\/src\/(limits|domain)\.rs|binding\/src\/call\.rs|storage\/src\/keyspace\/records\.txt)$/;
+  /(^|\/)_generated\/|(^|\/)embedded\.generated\.ts$|(^|\/)(embeddedTransport|_embedded)\/|^packages\/embedded\/src\/(contract\/generated|lib\/limits|lib\/domain|storage\/call)\.ts$|^crates\/(value\/src\/(limits|domain)\.rs|binding\/src\/call\.rs|storage\/src\/keyspace\/records\.txt)$/;
 const HARNESS =
   /^(AGENTS\.md|docs\/.+\.md|\.agents\/skills\/[^/]+\/SKILL\.md|packages\/embedded\/README\.md)$/;
 const SKILL: Record<string, string> = {

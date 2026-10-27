@@ -6,23 +6,10 @@ import { Module } from "@estifanos-sh/convex-embedded/internal/replicated";
 import { components } from "../../../../../../demos/notes/convex/_generated/api";
 import schema from "../schema.js";
 
-const embedded = new Module({
+export const { replicated, revisions } = new Module({
   component: components.embedded,
-  manifest: {
-    cards: {
-      page: {
-        kind: "query",
-        placement: "replicated",
-        visibility: "public",
-      },
-      seed: {
-        kind: "mutation",
-        placement: "replicated",
-        visibility: "public",
-      },
-    },
-  },
   schema,
+  manifest: {
+    parts: { get: "query", grow: "mutation", poke: "mutation", seed: "mutation" },
+  },
 });
-
-export const { replicated, revisions } = embedded;

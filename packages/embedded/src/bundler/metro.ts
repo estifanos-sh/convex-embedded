@@ -231,8 +231,8 @@ class Metro {
 
 /**
  * Adds embedded registry resolution to a Metro configuration: writes the generated files every
- * adapter writes (`convex/embedded.generated.ts`, `convex/embeddedTransport/`, and
- * `convex/embeddedSearch.ts` when needed), compiles the device pack, and serves it from the
+ * adapter writes (`convex/embedded.generated.ts`, `convex/embeddedTransport/` and
+ * `convex/_embedded/`), compiles the device pack, and serves it from the
  * development server. `react-native bundle` and `expo export:embed` must name where the app
  * carries its resources (`--assets-dest` on iOS). Restart Metro after changing the schema or the
  * device function graph. See `/platform/native`.

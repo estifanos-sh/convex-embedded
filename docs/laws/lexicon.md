@@ -24,7 +24,7 @@ protocols, and tool configuration keep their native spelling.
   at one state, a failing read answering `failed` alone (`crates/kernel/src/reads.rs`); and the application's file calls (`crates/kernel/src/files.rs`): `url` mints an upload URL's
   token, `stage` opens a transfer to write a file's bytes, `open` one to read them, `write` publishes
   a stage, `release` lets a transfer go; and a searched text's hosted versions (`docs/laws/search.md`): the
-  generated `embeddedSearch` module's `version` writes one and `retire` deletes versions, a
+  `version` that `convex/embedded.ts` exports writes one and `retire` deletes versions, a
   version is settled once, and a stale view older than its transaction is `EMBEDDED_SNAPSHOT_STALE`; and the store's outbox (`store.outbox`,
   `docs/laws/contracts.md`; "outbox" means the frozen file of unsent writes alone, and the core's
   queue of answers and effects, `Outbox` in `crates/kernel/src/outbox.rs`, is its release queue

@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/ties.replicated";
+import { replicated } from "./_embedded/ties";
 
 /** Row `n` of `run`, one transaction each, so each row's creation time is its own. */
 export const insert = replicated.mutation({

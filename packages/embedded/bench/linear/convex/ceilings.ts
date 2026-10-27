@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/ceilings.replicated";
+import { replicated } from "./_embedded/ceilings";
 
 // The `ceiling` check (`bench/ceiling.ts`): a replicated mutation whose inserts bring its record's
 // replay to a Convex limit (docs/laws/identity.md, Bounds).

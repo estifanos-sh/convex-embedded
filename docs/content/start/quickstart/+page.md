@@ -104,23 +104,24 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { page, push, pull } = embedded;
+export const { page, push, pull, version, retire, hits } = embedded;
 ```
 
 Devices replicate through `embedded:page`, `embedded:push` and `embedded:pull`, so the module is
-`convex/embedded.ts` and exports `page`, `push` and `pull` under these names. Its manifest names
-every function a device may run, which a device's write or page names.
+`convex/embedded.ts` and exports `page`, `push` and `pull` under these names. `version`, `retire`
+and `hits` are the internal functions that keep a searched collaborative text's versions, which
+the component calls as `embedded:version`, `embedded:retire` and `embedded:hits`. Its manifest
+names every function a device may run, which a device's write or page names.
 `convex/embedded.generated.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
 never edit it by hand.
 
 **5. Write functions.** `replicated.query` and `replicated.mutation` take a Convex definition and
 run on the device, against its store, and on the deployment, which runs a device's mutation again
 when the write reaches it. A module imports `replicated` (and `revisions`) from its own generated
-builders, `convex/embeddedTransport/<module>.replicated.ts`, which the bundler writes in step 9
+builders, `convex/_embedded/<module>.ts`, which the bundler writes in step 9
 over that module's functions and the ones its handlers can call, so a change to one module leaves
 every other module's deployed bundle as it was; a module that imports `convex/embedded.ts`
-instead fails the build. In `convex/documents.ts`, which imports
-`./embeddedTransport/documents.replicated`:
+instead fails the build. In `convex/documents.ts`, which imports `./_embedded/documents`:
 
 <!-- sample: demos/notes/convex/documents.ts -->
 
@@ -304,7 +305,7 @@ through Convex's `api`.
 **9. Generate, deploy and run**, in this order:
 
 ```sh
-npx vite build   # writes convex/embedded.generated.ts, convex/embeddedSearch.ts and convex/embeddedTransport/
+npx vite build   # writes convex/embedded.generated.ts, convex/embeddedTransport/ and convex/_embedded/
 npx convex dev   # pushes the schema and functions; keep it running
 npx vite         # in a second terminal; open the URL it prints
 ```

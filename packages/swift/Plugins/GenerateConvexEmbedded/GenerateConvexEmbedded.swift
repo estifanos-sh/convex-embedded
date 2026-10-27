@@ -2,7 +2,7 @@ import Foundation
 import PackagePlugin
 
 /// Writes the files the bundler generates beside the application's Convex functions
-/// (`embedded.generated.ts`, `embeddedSearch.ts`, `embeddedTransport/`), as the Vite and Metro
+/// (`embedded.generated.ts`, `embeddedTransport/`, `_embedded/`), as the Vite and Metro
 /// adapters do, by running `generate.ts` beside this file with `node` (24 or later). Run it after
 /// changing the functions, then push them with `npx convex dev`. ``Application`` says which
 /// application.

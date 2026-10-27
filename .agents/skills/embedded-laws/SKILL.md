@@ -86,8 +86,9 @@ Rules:
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `files.md`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `contracts.md` (storage contract),
   `shape.md` (the binding port).
-- `bundler/generated.ts`: `component.md` (the generated `embeddedSearch.ts`), `pages.md` and `settlement.md` (the
-  generated `embeddedTransport/`, `server/transport.ts`); `bundler/plugin.ts`,
+- `bundler/generated.ts`: `pages.md` and `settlement.md` (the generated `embeddedTransport/` and
+  `_embedded/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `search.md`,
+  `component.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
   `unplugin.ts`, `metro.ts`: `size.md`, `offline-shell.md`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`

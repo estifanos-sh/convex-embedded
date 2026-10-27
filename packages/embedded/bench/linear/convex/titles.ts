@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/titles.replicated";
+import { replicated } from "./_embedded/titles";
 
 const edited = makeFunctionReference<
   "mutation",

@@ -79,13 +79,15 @@ order of Convex's own runtime. The bundler compiles it into the pack's `shim` se
 ## The deployment side
 
 **`server/`.** `defineEmbedded` returns the builders (`replicated.query`, `replicated.mutation`,
-`replicated.internalMutation`), the revision helpers, and the three endpoints the application
-exports: `pull` (a query), `push` and `page` (mutations). A replicated function registers twice:
+`replicated.internalMutation`), the revision helpers, and what the application exports from
+`convex/embedded.ts`: the three endpoints, `pull` (a query), `push` and `page` (mutations), and
+the internal `version`, `retire` and `hits` that keep a searched text's versions
+(`server/versions.ts`). A replicated function registers twice:
 as a plain Convex function, whose `ctx.db` captures reads and renders collaborative fields, and as
 an internal transport the device's records replay through. The generated
-`embeddedTransport/<module>.ts` in the application exports each transport, and
-`embeddedTransport/<module>.replicated.ts` builds the module's `replicated` and `revisions`
-through `server/module.ts`, without the endpoints.
+`embeddedTransport/<module>.ts` in the application exports each transport (`Transport.of`), and
+`_embedded/<module>.ts` builds the module's `replicated` and `revisions` through
+`server/module.ts`, without the endpoints.
 
 **`component/`.** The Convex component `embedded`: the sequencer (`sequencer.ts` and
 `sequenced/`: records, the base `B`, merge and Head, placement, the log, retention), the rows of

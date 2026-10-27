@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/resets.replicated";
+import { replicated } from "./_embedded/resets";
 
 // The `reset` product check (`bench/reset.ts`): rows of every kind a reset clears the state of, and
 // a device's and the deployment's reads of them.

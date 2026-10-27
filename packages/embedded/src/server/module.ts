@@ -2,19 +2,56 @@ import type { EmbeddedSchema } from "../schema/define";
 import type { DefineEmbeddedOptions } from "./define";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
+import type { Placements } from "./query";
 import { Surface } from "./surface";
+
+const PLACED = {
+  query: { kind: "query", placement: "replicated" },
+  mutation: { kind: "mutation", placement: "replicated" },
+  "remote query": { kind: "query", placement: "remote" },
+  "remote mutation": { kind: "mutation", placement: "remote" },
+  "remote action": { kind: "action", placement: "remote" },
+} as const;
+
+/**
+ * How a module's builders name a function they can reach: a replicated query or mutation by its
+ * kind, any other by `remote` and its kind.
+ */
+export type Placed = keyof typeof PLACED;
+
+/**
+ * What a module's generated builders pass: the component and schema `defineEmbedded` takes, and
+ * the functions the module's handlers can reach, by module and name.
+ *
+ * @typeParam Schema The schema supplied to `defineEmbedded`.
+ */
+export type ModuleOptions<Schema extends EmbeddedSchema> = Omit<
+  DefineEmbeddedOptions<Schema>,
+  "manifest"
+> & { manifest?: Readonly<Record<string, Readonly<Record<string, Placed>>>> };
 
 /**
  * One application module's replicated builders and revision helpers, as its generated
- * `embeddedTransport/<module>.replicated.ts` builds them: over a manifest of that module's own
- * functions and of every function its handlers can reach, and without the `pull`, `push` and
- * `page` endpoints, which `convex/embedded.ts` alone builds with the whole manifest. A change to
- * another module's functions leaves this module's bundle as it was.
+ * `_embedded/<module>.ts` builds them: over a manifest of that module's own functions and of
+ * every function its handlers can reach, and without the endpoints, which `convex/embedded.ts`
+ * alone builds with the whole manifest. A change to another module's functions leaves this
+ * module's bundle as it was.
  *
  * @typeParam Schema The schema supplied to `defineEmbedded`.
  */
 export class Module<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
-  constructor(options: DefineEmbeddedOptions<Schema>) {
-    super(new Installation(options), new Deployment());
+  constructor({ manifest, ...options }: ModuleOptions<Schema>) {
+    const placements: Placements | undefined =
+      manifest === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(manifest).map(([module, functions]) => [
+              module,
+              Object.fromEntries(
+                Object.entries(functions).map(([name, placed]) => [name, PLACED[placed]]),
+              ),
+            ]),
+          );
+    super(new Installation({ ...options, manifest: placements }), new Deployment());
   }
 }

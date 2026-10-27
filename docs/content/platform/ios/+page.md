@@ -44,7 +44,7 @@ directory when it has one. Both run `node` 24 or later, found on the build's `PA
 - After changing the functions, run `GenerateConvexEmbedded` from the project's context menu in
   Xcode's navigator (or `swift package --allow-writing-to-package-directory
   generate-convex-embedded` where a `Package.swift` sits at the root). As the Vite and Metro
-  adapters do, it writes `embedded.generated.ts`, `embeddedSearch.ts` and `embeddedTransport/`
+  adapters do, it writes `embedded.generated.ts`, `embeddedTransport/` and `_embedded/`
   beside the functions; commit them and push with `npx convex dev`. The Xcode project lives at
   the root, the one directory a command plugin may write.
 

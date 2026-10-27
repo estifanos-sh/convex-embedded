@@ -21,11 +21,9 @@ The adapter discovers device-capable functions and writes, beside the schema:
 - `convex/embedded.generated.ts`, the contract: the schema's layout, the function manifest, the
   module graph's hash, and the `local` builder device-only functions import;
 - `convex/embeddedTransport/`, for each module of replicated functions the internal query each
-  page runs through on the deployment and the internal mutation each device write runs through,
-  and the module's builders (`<module>.replicated.ts`), which it imports `replicated` from;
-- `convex/embeddedSearch.ts`, when a search index names a collaborative text: the internal
-  functions that keep the text's search versions in `embeddedSearch_<table>`, which the
-  deployment's search reads.
+  page runs through on the deployment and the internal mutation each device write runs through;
+- `convex/_embedded/`, for each module of replicated functions its builders, which it imports
+  `replicated` and `revisions` from.
 
 Commit them, and never edit them by hand. The adapter reads `convex/_generated`, so the first
 `convex dev --once` comes before the first build.

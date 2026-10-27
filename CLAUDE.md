@@ -73,7 +73,7 @@ it; never work around the check.
   `Limits.swift` and `Contract.swift`; `crates/value/src/limits.rs`,
   `crates/value/src/domain.rs`, `crates/binding/src/call.rs`, `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`,
   `crates/storage/src/keyspace/records.txt`, `crates/host/include/convex_embedded_host.h`;
-  each application's `embedded.generated.ts`, `embeddedSearch.ts` and `embeddedTransport/`
+  each application's `embedded.generated.ts`, `embeddedTransport/` and `_embedded/`
   (`demos/notes/convex/embedded.generated.ts`).
 
 ## Principles

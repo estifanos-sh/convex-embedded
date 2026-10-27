@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/signin.replicated";
+import { replicated } from "./_embedded/signin";
 
 /** The `signin` check's sign-in (`bench/signin.ts`): a caller's row, whose id its token names. */
 export const enroll = replicated.mutation({

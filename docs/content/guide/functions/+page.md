@@ -53,11 +53,12 @@ export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token
 ## Builders
 
 Each module imports `replicated` and `revisions` from its generated builders,
-`convex/embeddedTransport/<module>.replicated.ts`: the builders `defineEmbedded` returns, over a
+`convex/_embedded/<module>.ts`: the builders `defineEmbedded` returns, over a
 manifest of the module's own functions and every function a reference in its imports can name
 (`api.notes.list`, `internal.notes.archive`, `makeFunctionReference("notes:list")`; a computed
 reference such as `api.notes[name]` names every function of `notes`). `convex/embedded.ts`
-exports the `page`, `push` and `pull` endpoints, over the whole manifest. The generated
+exports the `page`, `push` and `pull` endpoints, over the whole manifest, and the internal
+`version`, `retire` and `hits` that keep a searched text's versions. The generated
 `convex/embedded.generated.ts` exports `local`.
 
 | Builder                                          | Runs                                                                        |

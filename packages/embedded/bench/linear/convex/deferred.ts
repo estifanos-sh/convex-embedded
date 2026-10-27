@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 
-import { replicated } from "./embeddedTransport/deferred.replicated";
+import { replicated } from "./_embedded/deferred";
 
 // The `hosted schedule` gate (`crates/bench/src/scale/device.rs`): a replicated mutation that
 // schedules a hosted one, and one that cancels it (docs/laws/settlement.md, Scheduled functions).

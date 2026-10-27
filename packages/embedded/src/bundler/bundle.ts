@@ -194,7 +194,7 @@ export class Bundle {
       const name = path.basename(file);
       if (file === project.generatedPath || SYSTEM_MODULE_RE.test(name)) continue;
       if (file === project.schemaPath || file === project.embeddedPath) continue;
-      if (file === project.searchPath || project.transport(file)) continue;
+      if (project.generates(file)) continue;
       if (graph.source(file).node) {
         graph.place(file, "node");
         continue;

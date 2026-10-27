@@ -1,6 +1,6 @@
 import type { EmbeddedSchema, EmbeddedSchemaPlacements } from "../schema/define";
 import type { DefineEmbeddedOptions, EmbeddedComponent, MergeFields } from "./define";
-import type { FunctionManifest } from "./query";
+import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
@@ -59,11 +59,17 @@ class Derived {
  */
 export class Installation {
   readonly component: EmbeddedComponent;
-  readonly manifest: FunctionManifest | undefined;
+  readonly manifest: Placements | undefined;
   readonly #schema: EmbeddedSchema;
   #derived: Derived | undefined;
 
-  constructor({ component, manifest, schema }: DefineEmbeddedOptions<EmbeddedSchema>) {
+  constructor({
+    component,
+    manifest,
+    schema,
+  }: Omit<DefineEmbeddedOptions<EmbeddedSchema>, "manifest"> & {
+    manifest?: Placements | undefined;
+  }) {
     this.component = component;
     this.manifest = manifest;
     this.#schema = schema;

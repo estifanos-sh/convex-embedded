@@ -99,16 +99,15 @@ does not check Convex's own `_generated` output or the application files.
 
 ## The application's generated files
 
-For each application, the bundler writes four things into its `convex/` directory:
+For each application, the bundler writes three things into its `convex/` directory:
 
 - **`embedded.generated.ts`**: the schema, the device manifest, the module graph's hash, which
   modules are device-only, and the `local` builders.
-- **`embeddedSearch.ts`**: written only when a search index names a collaborative text; its
-  internal mutation keeps the text's searchable copy on the row.
 - **`embeddedTransport/<module>.ts`**: one module per application module with replicated
-  functions, exporting each function's transport, which a device's records replay through.
-- **`embeddedTransport/<module>.replicated.ts`**: beside each transport module, the builders its
-  application module imports, `replicated` and `revisions`, over a manifest of the module's own
-  functions and every function a reference in its import closure can name. Its name has two dots,
-  so Convex deploys it as no module of its own, and a function added to one module changes only
-  that module's bundle, its transport's and `embedded.ts`'s.
+  functions, exporting each function's transport, which a device's records replay through; a
+  deploy of an application module it was not generated from fails as Convex analyzes it.
+- **`_embedded/<module>.ts`**: the builders the application module imports, `replicated` and
+  `revisions`, over a manifest of the module's own functions and every function a reference in its
+  import closure can name, each by its kind (`"query"`, `"mutation"`, or `"remote "` and its kind).
+  Convex deploys it as a module that registers no function, and a function added to one module
+  changes only that module's bundle, its transport's and `embedded.ts`'s.
