@@ -17,6 +17,8 @@ import dev.convex.embedded.wire.Writer
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,6 +46,7 @@ class MobileConvexClient(
     private val opening = Mutex()
     @Volatile
     private var device: Device? = null
+    @Volatile
     private var closed = false
     private var monitor: NetworkMonitor? = null
 
@@ -59,12 +62,22 @@ class MobileConvexClient(
      */
     private suspend fun <T> hosted(block: suspend (Device) -> T): T {
         val held = device
-        if (held != null) return withContext(held.host) { block(held) }
-        return withContext(Dispatchers.IO) {
-            val opened = opened()
-            withContext(opened.host) { block(opened) }
-        }
+        if (held != null) return on(held, block)
+        return withContext(Dispatchers.IO) { on(opened(), block) }
     }
+
+    /**
+     * A device closed after the caller took it has shut its thread: the dispatch is rejected and
+     * cancels the call, which the caller, still running, is told is a call after close.
+     */
+    private suspend fun <T> on(device: Device, block: suspend (Device) -> T): T =
+        try {
+            withContext(device.host) { block(device) }
+        } catch (error: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (closed) throw coded("EMBEDDED_CLOSED", "method called after shutdown began")
+            throw error
+        }
 
     private suspend fun open(): Device {
         val deployment = deploymentUrl.takeIf { it.isNotEmpty() }?.let { Deployment(it, clientId) }

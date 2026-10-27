@@ -136,10 +136,8 @@ internal class Device private constructor(
       }
     }
 
-  /**
-   * The direct buffer every `give` hands the core, which reads it before `give` returns: only the
-   * host thread gives.
-   */
+  /** Guards the one direct buffer lent to the core, which reads it before `give` returns. */
+  private val lent = Any()
   private var inputs = ByteBuffer.allocateDirect(256)
 
   /** Queues `input` for the core's next turn; the number the core gave a call or watch it opens. */
@@ -148,14 +146,16 @@ internal class Device private constructor(
     val out = Writer()
     writeInput(out, input)
     val bytes = out.finish()
-    if (inputs.capacity() < bytes.size) inputs = ByteBuffer.allocateDirect(maxOf(bytes.size, inputs.capacity() * 2))
-    inputs.clear()
-    inputs.put(bytes)
-    return try {
-      Native.give(handle, inputs, bytes.size)
-    } catch (error: IllegalStateException) {
-      fail(StoreFailure.bridge(error.message ?: "the store failed"))
-      0L
+    synchronized(lent) {
+      if (inputs.capacity() < bytes.size) inputs = ByteBuffer.allocateDirect(maxOf(bytes.size, inputs.capacity() * 2))
+      inputs.clear()
+      inputs.put(bytes)
+      return try {
+        Native.give(handle, inputs, bytes.size)
+      } catch (error: IllegalStateException) {
+        fail(StoreFailure.bridge(error.message ?: "the store failed"))
+        0L
+      }
     }
   }
 
@@ -207,7 +207,13 @@ internal class Device private constructor(
   /** Opens the watch `build` makes under the number the core gives it, its answers published to `handler`. */
   fun watch(handler: Watching, build: (Long) -> CoreInput): Long {
     val watch = give(build(0L))
-    if (state !is State.Closed) watches[watch] = handler
+    val closed = state as? State.Closed
+    if (closed == null) {
+      watches[watch] = handler
+    } else {
+      val failure = (closed.error as? StoreFailure)?.failure ?: ENDED
+      handler.publish(CoreAnswer.Failed(failure))
+    }
     return watch
   }
 
