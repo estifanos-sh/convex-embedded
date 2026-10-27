@@ -2,6 +2,7 @@ import type { FunctionHandle } from "convex/server";
 import { type CommitTsPlaceholder, ConvexError, type Infer, v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
+import { record } from "../../lib/record";
 import { internal } from "../_generated/api";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
@@ -132,14 +133,17 @@ export class Search {
    */
   async clear(field: string, search: Searched): Promise<void> {
     const db = this.ctx.db;
-    const versions: string[] = [];
-    for await (const mark of db
+    const marks = await db
       .query("searchMarks")
-      .withIndex("by_field_and_ts", (q) => q.eq("field", field))) {
-      versions.push(mark.version);
-      await db.delete("searchMarks", mark._id);
-    }
-    if (versions.length > 0) await this.#retire(search, versions);
+      .withIndex("by_field_and_ts", (q) => q.eq("field", field))
+      .collect();
+    // The versions go before their marks: a refused handle (`moved`) then leaves both standing.
+    if (marks.length > 0)
+      await this.#retire(
+        search,
+        marks.map(({ version }) => version),
+      );
+    for (const mark of marks) await db.delete("searchMarks", mark._id);
   }
 
   /**
@@ -300,11 +304,19 @@ export class Search {
       gone,
       search,
     });
+    await this.revive(duty);
+  }
+
+  /**
+   * Schedules `duty`'s `retire` with this call's handles, in place of a job of it whose handles a
+   * deploy moved (`Owed`).
+   */
+  async revive(duty: Id<"searchDuties">): Promise<void> {
     const job = await this.ctx.scheduler.runAfter(0, internal.sequencer.retire, {
       duty,
       ...(this.handles === undefined ? {} : { handles: this.handles }),
     });
-    await db.patch("searchDuties", duty, { job });
+    await this.ctx.db.patch("searchDuties", duty, { job });
   }
 
   /** A stored commit timestamp, which Convex resolves at commit, so a read never holds the placeholder. */
@@ -367,8 +379,11 @@ export class Search {
   }
 
   /**
-   * An app mutation run by `handle`, which its caller made in this deployment: one that names no
-   * function is the app's definition missing what its schema needs, refused typed.
+   * An app mutation run by `handle`. A handle whose function a deploy removed is refused typed
+   * (`moved`); any other failure is the mutation's own, a row's data its insert refuses, and fails
+   * the call as it is. Convex refuses such a handle before the callee runs (convex-backend
+   * `crates/model/src/components/handles.rs`, `function_handle_not_found`), as a catchable error
+   * whose text is its whole message.
    */
   async #call(handle: string, args: Record<string, unknown>): Promise<unknown> {
     if (!Search.#mutation(handle))
@@ -376,12 +391,17 @@ export class Search {
     try {
       return await this.ctx.runMutation(handle, args);
     } catch (error) {
-      if (error instanceof ConvexError) throw error;
+      if (!(error instanceof Error) || error.message !== "Function handle not found") throw error;
       throw new ConvexError({
         code: "EMBEDDED_DEFINITION",
-        message: `sequencer: the search versions function ${handle} failed: ${String(error)}`,
+        message: `sequencer: the search versions function ${handle} names no function of this deployment`,
       });
     }
+  }
+
+  /** Whether `error` refused a handle a deploy moved (`#call`): the call ran nothing. */
+  static moved(this: void, error: unknown): boolean {
+    return error instanceof ConvexError && record(error.data)?.code === "EMBEDDED_DEFINITION";
   }
 
   static #mutation(this: void, handle: string): handle is FunctionHandle<"mutation"> {

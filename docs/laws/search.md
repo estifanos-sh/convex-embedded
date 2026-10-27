@@ -163,12 +163,22 @@ below): `embedded:version` writes one, and `embedded:retire` deletes versions.
   hands them on, as arguments, to each job it schedules on that call's behalf: the sequencer's
   `wake`, `drive`, `sequence` and `relay`, a settlement's `retire`, a deleted row's `reap`, the
   reset's `step`, the next `unpin`. Only a job scheduled before a deploy can hold a handle the
-  deploy moved; its call is refused `EMBEDDED_DEFINITION`, writing nothing, and never run again
-  by itself: a `retire` so ended is adopted ("Adoption"); a `reap` so ended is scheduled again by
-  the next wake of its pass, which reads the job (`detached.job`); a sequencer term so refused
-  stops, and the next push's `wake` starts a term with its own handles, as does any wake whose
-  handles are not the running term's (`sequencers.handles`, kept only to compare); a reset slice
-  reads `stalled` ("Contracts", Reset). A schema that searches no collaborative text hands none,
+  deploy moved. Convex refuses such a handle before its function runs, a catchable error, and
+  only that refusal (`FunctionHandleNotFound`) is refused `EMBEDDED_DEFINITION`; any other failure
+  of `version` or `retire` (a version's document past Convex's size) is the call's own, and fails
+  it as it is, so a sequencer batch so failed is its field's alone ("Retention", the driver). A
+  refused job writes nothing of the work it was refused, and never runs it again by itself: a
+  `retire` so refused, and a `reap`, record what they owed (`owed`), and a sequencer term so
+  refused stops. The next push's `wake` starts a term with its own handles, as does any wake whose
+  handles are not the running term's (`sequencers.handles`, kept only to compare); and every
+  device call that hands the component handles but queues nothing (a push's `begin`, a snapshot
+  `open` and `close`, `unpin`, a replica's `remove`, `contracts.reset`) reads, on a stale view
+  that conflicts with nothing, whether a term is due with its handles while records are queued,
+  or anything is owed, and only then schedules `revive`, which wakes the sequencer as a push's
+  wake does and runs each owed settlement and pass again with its handles. Until then a `retire`
+  so ended is still adopted ("Adoption"), and a `reap` so ended is scheduled again by the next
+  wake of its pass, which reads the job (`detached.job`); a reset slice reads `stalled`
+  ("Contracts", Reset). A schema that searches no collaborative text hands none,
   and the bundler then requires no `version` or `retire`: a placement writes no version, and a
   settlement or collection deletes marks only, leaving the versions they named to the
   application, read by no index its schema declares.

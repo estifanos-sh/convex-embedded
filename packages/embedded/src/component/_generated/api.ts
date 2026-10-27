@@ -53,6 +53,7 @@ import type * as sequenced_lineage from "../sequenced/lineage.js";
 import type * as sequenced_log from "../sequenced/log.js";
 import type * as sequenced_named from "../sequenced/named.js";
 import type * as sequenced_overlay from "../sequenced/overlay.js";
+import type * as sequenced_owed from "../sequenced/owed.js";
 import type * as sequenced_owns from "../sequenced/owns.js";
 import type * as sequenced_pins from "../sequenced/pins.js";
 import type * as sequenced_place from "../sequenced/place.js";
@@ -134,6 +135,7 @@ const fullApi: ApiFromModules<{
   "sequenced/log": typeof sequenced_log;
   "sequenced/named": typeof sequenced_named;
   "sequenced/overlay": typeof sequenced_overlay;
+  "sequenced/owed": typeof sequenced_owed;
   "sequenced/owns": typeof sequenced_owns;
   "sequenced/pins": typeof sequenced_pins;
   "sequenced/place": typeof sequenced_place;

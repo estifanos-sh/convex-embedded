@@ -101,6 +101,7 @@ const CHECKS = [
   "revisions",
   "search",
   "search-hosted",
+  "handles",
   "ties",
   "files",
   "pins",

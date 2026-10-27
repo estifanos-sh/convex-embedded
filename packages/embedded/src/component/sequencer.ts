@@ -31,6 +31,7 @@ import { envelopeValidator } from "./sequenced/claim";
 import { Compile, type Written } from "./sequenced/compile";
 import { deletedValidator, Detached } from "./sequenced/detached";
 import { Driver } from "./sequenced/driver";
+import { Owed } from "./sequenced/owed";
 import { Fields } from "./sequenced/fields";
 import { Fieldwise } from "./sequenced/fieldwise";
 import { Held, runValidator } from "./sequenced/held";
@@ -431,6 +432,7 @@ export const begin = mutation({
     await Stamp.admit(ctx);
     const hex = new Writer(Bytes.of(writer)).hex;
     await Replicas.row(ctx.db, hex);
+    await new Owed(ctx, handles).check();
     if (pins.length === 0) return [];
     return await Pins.apply(ctx, await Secret.find(ctx.db), hex, identity, pins, handles);
   },
@@ -528,6 +530,7 @@ export const unpin = mutation({
   returns: v.null(),
   handler: async (ctx, { replicaId, handles }) => {
     await Stamp.admit(ctx);
+    await new Owed(ctx, handles).check();
     const writer = Writer.replica(replicaId).hex;
     const meter = new Meter(ctx);
     const more =
@@ -647,34 +650,38 @@ export const named = query({
  * driver reads every queue before it stops, so a record queued while it ran is placed by it. A
  * driver running with other handles, a deploy's before it, may name functions the app no longer
  * has: the wake starts the next term with its own, and the older term's stop, resume and relay
- * are void.
+ * are void. A wake that finds no record queued starts nothing (`Driver.due`).
  */
 export const wake = internalMutation({
   args: { handles: v.optional(handlesValidator) },
   returns: v.null(),
   handler: async (ctx, { handles }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    const driver = await ctx.db.query("sequencers").first();
-    if (driver === null) return null;
-    const same =
-      driver.handles?.version === handles?.version && driver.handles?.retire === handles?.retire;
-    if (driver.running && same) {
-      // A driver whose job is gone (it failed, or was canceled) runs nothing: start another.
-      const job = driver.job === undefined ? null : await ctx.db.system.get(driver.job);
-      if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress")
-        return null;
-    }
-    const term = driver.term + 1;
-    const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, {
-      term,
-      ...(handles === undefined ? {} : { handles }),
-    });
-    await ctx.db.replace(driver._id, {
-      running: true,
-      job,
-      term,
-      ...(handles === undefined ? {} : { handles }),
-    });
+    await Driver.wake(ctx, handles);
+    return null;
+  },
+});
+
+/**
+ * Whether a device call with `handles` has a `revive` to schedule (`Owed.due`), on the stale view
+ * the call reads it on, and that view's snapshot.
+ */
+export const due = internalQuery({
+  args: { handles: handlesValidator },
+  returns: v.object({ snap: v.int64(), due: v.boolean() }),
+  handler: async (ctx, { handles }) => ({
+    snap: ctx.meta.getSnapshotTs(),
+    due: await Owed.due(ctx.db, handles),
+  }),
+});
+
+/** A device call's handles run what refused ones left (`Owed.revive`). */
+export const revive = internalMutation({
+  args: { handles: v.optional(handlesValidator) },
+  returns: v.null(),
+  handler: async (ctx, { handles }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
+    await new Owed(ctx, handles).revive();
     return null;
   },
 });
@@ -1018,6 +1025,7 @@ export const open = mutation({
         cap: v.optional(v.string()),
       }),
     ),
+    handles: v.optional(handlesValidator),
   },
   returns: v.array(
     v.union(
@@ -1034,8 +1042,9 @@ export const open = mutation({
       Fieldwise.refusedValidator,
     ),
   ),
-  handler: async (ctx, { writer, identity, fields }) => {
+  handler: async (ctx, { writer, identity, fields, handles }) => {
     await Stamp.admit(ctx);
+    await new Owed(ctx, handles).check();
     const capabilities = await Capabilities.open(ctx.db);
     const hex = new Writer(Bytes.of(writer)).hex;
     return await Fieldwise.each(ctx, fields, async ({ field, pending, seq, cap }) => {
@@ -1106,6 +1115,7 @@ export const close = mutation({
   returns: v.array(v.union(v.null(), Fieldwise.refusedValidator)),
   handler: async (ctx, { identity, holds, handles }) => {
     await Stamp.admit(ctx);
+    await new Owed(ctx, handles).check();
     const snapshots = new Snapshots(ctx.db);
     const detached = new Detached(ctx, handles);
     const released: string[] = [];
@@ -1174,7 +1184,14 @@ export const retire = internalMutation({
   args: { duty: v.id("searchDuties"), handles: v.optional(handlesValidator) },
   returns: v.null(),
   handler: async (ctx, { duty, handles }) => {
-    const detached = await new Search(ctx, handles).retire(duty);
+    let detached: string | undefined;
+    try {
+      detached = await new Search(ctx, handles).retire(duty);
+    } catch (error) {
+      if (!Search.moved(error)) throw error;
+      await Owed.add(ctx.db, { duty });
+      return null;
+    }
     if (detached !== undefined) await new Detached(ctx, handles).wake(detached);
     return null;
   },

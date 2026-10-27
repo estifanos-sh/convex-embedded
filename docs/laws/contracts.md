@@ -89,7 +89,7 @@ carrying every write they had not sent ("The outbox"). Precisely:
   allows and schedules the next with `ctx.scheduler`, until no table it clears holds a row; a slice
   that stops inside a table leaves the rest for the next to find by the same read, so no cursor is
   kept. It clears, heads first, every table a contract shaped: the sequenced fields' heads, rendered
-  values and starts, floors, sweeps, detached markers, snapshot holds, pins, queue and its names,
+  values and starts, floors, sweeps, detached markers, what refused handles left owed, snapshot holds, pins, queue and its names,
   records, placements, log pages, versions, standing tracks, fold cursors and spaces, id index,
   retirement entries and pages; each writer's admission, receipts and ancestry; every replica's
   pages, members and redemptions; uploads; every pass's marker; and the joins. It keeps what no

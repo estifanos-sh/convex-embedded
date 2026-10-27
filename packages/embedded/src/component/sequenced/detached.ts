@@ -5,6 +5,7 @@ import { Meter } from "../meter";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Hosted } from "./hosted";
 import { Lineage } from "./lineage";
+import { Owed } from "./owed";
 import { type Handles, Search, searchValidator } from "./search";
 
 /** The rows a mutation deleted, each with the collaborative fields its table declares. */
@@ -50,7 +51,8 @@ type Held =
  * names the field until its last slice, and says whether a step is scheduled (`running`) and
  * which (`job`), so two wakes schedule one step, and a wake after a step that failed schedules
  * another. A searched text's versions are deleted through the `handles` of the app call that
- * scheduled the step.
+ * scheduled the step; a step whose handles a deploy moved leaves the pass owed (`Owed`) to the
+ * next device call's.
  */
 export class Detached {
   constructor(
@@ -98,7 +100,16 @@ export class Detached {
       .query("heads")
       .withIndex("by_field", (q) => q.eq("field", field))
       .unique();
-    if (!(await new Search(this.ctx, this.handles).collect(field, head?.search))) {
+    let collected: boolean;
+    try {
+      collected = await new Search(this.ctx, this.handles).collect(field, head?.search);
+    } catch (error) {
+      // What the collection settled before the refused call stands: each settlement is whole.
+      if (!Search.moved(error)) throw error;
+      await Owed.add(this.ctx.db, { field });
+      collected = false;
+    }
+    if (!collected) {
       await this.ctx.db.patch(marker._id, { running: false });
       return;
     }

@@ -325,6 +325,14 @@ export default defineSchema({
     waited: v.optional(v.boolean()),
   }).index("by_field_and_ts", ["field", "ts"]),
   /**
+   * What a job left undone because the search handles it was handed name a function a deploy
+   * removed (`sequenced/owed.ts`, docs/laws/search.md, Handles): a settlement whose `retire` was
+   * refused, or a deleted row's field whose `reap` was, until a device call's handles run it again.
+   */
+  owed: defineTable(
+    v.union(v.object({ duty: v.id("searchDuties") }), v.object({ field: v.string() })),
+  ),
+  /**
    * A snapshot's pinned tree, read a page range at a time until the device closes it: one a
    * replica and field, which the replica's next open of the field replaces.
    */

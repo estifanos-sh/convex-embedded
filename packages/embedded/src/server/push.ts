@@ -687,6 +687,7 @@ export class Push {
       writer: Writer.replica(request.replicaId).bytes.slice().buffer,
       fields: request.fields,
       ...(identity === undefined ? {} : { identity }),
+      ...(await this.installation.search.handed()),
     });
     return { opened };
   }

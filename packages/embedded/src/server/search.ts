@@ -112,14 +112,20 @@ export class SearchCopy {
   /**
    * The handles a component call that may write or delete versions takes, as its `handles`
    * argument: none where the schema searches no collaborative text, whose app then exports no
-   * `version` or `retire` the bundler requires. Made once a module context, in this deployment.
+   * `version` or `retire` the bundler requires. Made once a module context, in this deployment; a
+   * making that failed is made again by the next call.
    */
   async handed(): Promise<{ handles?: { version: string; retire: string } }> {
     if (![...this.installation.searched.values()].some((fields) => fields.size > 0)) return {};
-    this.#handles ??= Promise.all([
+    const made = (this.#handles ??= Promise.all([
       createFunctionHandle(SearchCopy.#VERSION),
       createFunctionHandle(SearchCopy.#RETIRE),
-    ]).then(([version, retire]) => ({ version, retire }));
-    return { handles: await this.#handles };
+    ]).then(([version, retire]) => ({ version, retire })));
+    try {
+      return { handles: await made };
+    } catch (error) {
+      if (this.#handles === made) this.#handles = undefined;
+      throw error;
+    }
   }
 }

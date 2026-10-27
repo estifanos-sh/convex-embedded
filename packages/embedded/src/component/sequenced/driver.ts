@@ -1,11 +1,9 @@
 import type { GenericActionCtx } from "convex/server";
-import { ConvexError } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { internal } from "../_generated/api";
-import { record } from "../../lib/record";
-import type { DataModel, Id } from "../server";
-import type { Handles } from "./search";
+import type { DataModel, Doc, Id, MutationCtx, QueryCtx } from "../server";
+import { type Handles, Search } from "./search";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
 
@@ -24,7 +22,9 @@ export type Listing = { field: string; ids: Id<"queue">[] }[];
  * one queued after it wakes a fresh driver. No chain mutation reads a queue's range, so none meets
  * a push. Its batches call the search handles the wake that started it was handed; a batch refused
  * `EMBEDDED_DEFINITION` met one the app no longer has (a deploy moved it), so the driver stops at
- * once rather than run it again, and the next push's wake starts a term with its own. An action drives it rather than mutations rescheduling themselves: a scheduled mutation
+ * once rather than run it again, and the next push's wake, or the next device call that hands the
+ * component handles (`Owed`), starts a term with its own. Any other failure of a batch is its
+ * field's alone. An action drives it rather than mutations rescheduling themselves: a scheduled mutation
  * due a few milliseconds ahead can leave the scheduler idle for five seconds (measured), and a
  * batch's optimistic concurrency retries run in the action's own call.
  */
@@ -44,6 +44,45 @@ export class Driver {
     private readonly term: number,
     private readonly handles: Handles | undefined,
   ) {}
+
+  /**
+   * The driver's row when a wake with `handles` starts a term: no driver runs with them, or its
+   * job ended, and a record is queued. A wake that finds one running with them writes nothing.
+   */
+  static async due(
+    this: void,
+    db: QueryCtx["db"],
+    handles: Handles | undefined,
+  ): Promise<Doc<"sequencers"> | null> {
+    const driver = await db.query("sequencers").first();
+    if (driver === null) return null;
+    const same =
+      driver.handles?.version === handles?.version && driver.handles?.retire === handles?.retire;
+    if (driver.running && same) {
+      // A driver whose job is gone (it failed, or was canceled) runs nothing: start another.
+      const job = driver.job === undefined ? null : await db.system.get(driver.job);
+      if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress")
+        return null;
+    }
+    return (await db.query("queue").withIndex("by_field").first()) === null ? null : driver;
+  }
+
+  /** Starts the next term with `handles` when one is due (`due`). */
+  static async wake(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
+    const driver = await Driver.due(ctx.db, handles);
+    if (driver === null) return;
+    const term = driver.term + 1;
+    const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, {
+      term,
+      ...(handles === undefined ? {} : { handles }),
+    });
+    await ctx.db.replace(driver._id, {
+      running: true,
+      job,
+      term,
+      ...(handles === undefined ? {} : { handles }),
+    });
+  }
 
   #limit(field: string): number {
     return this.#limits.get(field) ?? LIMITS.sequencerBatch;
@@ -70,13 +109,13 @@ export class Driver {
             this.#placing.delete(field);
           },
           (error: unknown) => {
-            // A batch that failed placed nothing: it lost its optimistic concurrency retries, or
-            // ran past Convex's time limit. Its field runs again half as large, so a batch that
+            // A batch that failed placed nothing: it lost its optimistic concurrency retries, ran
+            // past Convex's time limit, or a version of its text was refused (a document past
+            // Convex's size). Its field runs again half as large, so a batch that
             // cannot fit shrinks to one record, and no other field waits on it. Dying here would
             // leave the driver marked running with nothing driving it.
             console.error(`sequencer: a batch of ${field} failed; running a smaller one`, error);
-            if (error instanceof ConvexError && record(error.data)?.code === "EMBEDDED_DEFINITION")
-              this.#refused = true;
+            if (Search.moved(error)) this.#refused = true;
             this.#limits.set(field, Math.max(1, Math.floor(limit / 2)));
             this.#failed.add(field);
             this.#running.delete(field);

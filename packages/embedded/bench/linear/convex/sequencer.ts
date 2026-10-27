@@ -1,4 +1,9 @@
-import { mutationGeneric, queryGeneric } from "convex/server";
+import {
+  createFunctionHandle,
+  makeFunctionReference,
+  mutationGeneric,
+  queryGeneric,
+} from "convex/server";
 import { v } from "convex/values";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
@@ -81,6 +86,33 @@ export const experimental_reuseContext = true;
 export const mark = mutationGeneric({
   args: {},
   handler: () => null,
+});
+
+/** The search handles this deployment's calls hand the component (the `handles` check). */
+export const handles = queryGeneric({
+  args: {},
+  handler: async () => ({
+    version: await createFunctionHandle(makeFunctionReference<"mutation">("embedded:version")),
+    retire: await createFunctionHandle(makeFunctionReference<"mutation">("embedded:retire")),
+  }),
+});
+
+/**
+ * A push's `begin` with no pins, a device call that queues nothing, handing the component
+ * `handles`: the `handles` check's stale ones, or this deployment's.
+ */
+export const begin = mutationGeneric({
+  args: { handles: v.object({ version: v.string(), retire: v.string() }) },
+  handler: async (ctx, { handles }) => {
+    const writer = new Uint8Array(17).fill(0x5a);
+    writer[0] = 0x01;
+    await ctx.runMutation(components.embedded.sequencer.begin, {
+      writer: writer.buffer,
+      pins: [],
+      handles,
+    });
+    return null;
+  },
 });
 
 /** Where the component's state stands against the deployment's wire contract. */

@@ -9,6 +9,7 @@ import { Grants } from "./grants";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
 import { Joins } from "./joins";
 import { Pass } from "./pass";
+import { Owed } from "./sequenced/owed";
 import { handlesValidator } from "./sequenced/search";
 import { Stamp } from "./stamp";
 import { type Id, internalMutation, mutation, query } from "./server";
@@ -204,6 +205,7 @@ export const remove = mutation({
   returns: v.null(),
   handler: async (ctx, { handles, ...selection }) => {
     await Stamp.admit(ctx);
+    await new Owed(ctx, handles).check();
     await new Pass(ctx).start({ pass: "release", selection });
     await ctx.scheduler.runAfter(0, api.sequencer.unpin, {
       replicaId: selection.replicaId,

@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { Reset } from "./reset";
+import { Owed } from "./sequenced/owed";
 import { handlesValidator } from "./sequenced/search";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
@@ -34,6 +35,7 @@ export const reset = mutation({
   handler: async (ctx, { handles }) => {
     await Stamp.begin(ctx, handles);
     await Reset.revive(ctx, handles);
+    await new Owed(ctx, handles).check();
     return null;
   },
 });

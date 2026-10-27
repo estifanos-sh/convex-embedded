@@ -18,6 +18,7 @@ const CLEARED = [
   "floors",
   "sweeps",
   "detached",
+  "owed",
   "snapshots",
   "pins",
   "queueNames",

@@ -997,6 +997,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             pending: Array<{ high: number; low: number }>;
             seq: number;
           }>;
+          handles?: { retire: string; version: string };
           identity?: string;
           writer: ArrayBuffer;
         },

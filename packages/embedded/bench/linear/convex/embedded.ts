@@ -1,3 +1,6 @@
+import { internalMutationGeneric, makeFunctionReference } from "convex/server";
+import { v } from "convex/values";
+
 import { defineEmbedded } from "@estifanos-sh/convex-embedded/server";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
@@ -9,7 +12,42 @@ const embedded = defineEmbedded({
   manifest: embeddedManifest,
   schema,
 });
-export const { page, push, pull, version, retire, hits } = embedded;
+export const { page, push, pull, retire, hits } = embedded;
+export const stored = embedded.version;
+
+/**
+ * The mark whose versions fail, and the filter value that cures a title of it (the `handles`
+ * check).
+ */
+const POISON = "\u2620";
+const CURED = "~cured";
+
+/**
+ * The versions function the component calls by handle: `embedded.version`, refusing every version
+ * of a title whose text holds `POISON` while its `run` does not end with `CURED`, as an
+ * application's own data failure, so the `handles` check holds one searched row whose placements
+ * fail while other rows place, until it cures it.
+ */
+export const version = internalMutationGeneric({
+  args: {
+    table: v.string(),
+    id: v.string(),
+    field: v.string(),
+    text: v.string(),
+    drop: v.optional(v.string()),
+    replace: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<string | null> => {
+    const id = ctx.db.normalizeId("titles", args.id);
+    const row = args.table === "titles" && id !== null ? await ctx.db.get(id) : null;
+    if (args.text.includes(POISON) && typeof row?.run === "string" && !row.run.endsWith(CURED))
+      throw new Error(`title ${args.id} is poisoned: its versions fail`);
+    return await ctx.runMutation(
+      makeFunctionReference<"mutation", typeof args, string | null>("embedded:stored"),
+      args,
+    );
+  },
+});
 
 // Convex keeps this module's evaluated context for the next call it serves, so a warm call
 // evaluates no module (the embedded server and its engine); the module keeps no state.
