@@ -33,7 +33,10 @@ watch and the core pins its end as the watch's first complete answer does, which
 query journal carries (the client's watches answer no `journal`, and a journal handed to
 `watchQuery` has nothing to restore). A page is `undefined` while it loads, so the hook's list is
 the gapless prefix, `LoadingMore` at the first page still loading; `splitCursor` and `pageStatus`
-answer as the device's run of the query sets them, and the hook splits a page as Convex's does.
+answer as the device's run of the query sets them, and the hook splits a page as Convex's does:
+each half is the query at `{ numItems, cursor, endCursor }`, and its watch's hosted subscription
+carries that `endCursor` as the page's pinned end, so the deployment's copy of a half runs to it as
+the device's run does, never only its first `numItems` rows.
 Convex's `usePaginatedQuery_experimental`, whose pages Convex's own client splits and merges, is
 refused `EMBEDDED_UNSUPPORTED`. An answer the store gave before the deployment's copy of the page reached the device is
 not complete: a done one pins nothing, so a device that answers before its rows land never pins

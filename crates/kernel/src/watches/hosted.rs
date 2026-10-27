@@ -78,6 +78,10 @@ pub(super) struct View {
     args: Value,
     /// The pagination cursor its arguments carry, at its pointer; `Err` for more than one.
     cursor: Result<Option<(String, Cursor)>, ()>,
+    /// The `endCursor` its arguments pin their paginated read at, as Convex's client asks each
+    /// page of a split: the deployment's page ends there too, or it holds only `numItems` rows of
+    /// a page the device reads to its end.
+    end: Option<Cursor>,
     described: Option<Described>,
     /// The retained result the last run decoded, under the digest the store held it at.
     retained: Option<Kept>,
@@ -105,16 +109,17 @@ pub(super) struct View {
 impl View {
     pub(super) fn new(args: Value, hosted: bool) -> Self {
         let mut cursors = Vec::new();
-        paginated(&args, &mut String::new(), &mut cursors);
-        let cursor = match cursors.len() {
-            0 => Ok(None),
-            1 => Ok(cursors.pop()),
+        let mut ends = Vec::new();
+        paginated(&args, &mut String::new(), &mut cursors, &mut ends);
+        let cursor = match (cursors.len(), ends.len()) {
+            (0 | 1, 0 | 1) => Ok(cursors.pop()),
             _ => Err(()),
         };
         Self {
             hosted,
             args,
             cursor,
+            end: ends.pop(),
             described: None,
             retained: None,
             edits: Edits::default(),
@@ -592,7 +597,8 @@ impl Watches {
         keyed.insert("schemaHash", Value::String(lens.hashes.0.to_owned()));
         keyed.insert("moduleGraphHash", Value::String(lens.hashes.1.to_owned()));
         let key = value::Hex::encode(&Domain::VALUE.hash(&Value::Object(keyed).encode()));
-        let whole = entry.view.ends.is_empty() || formed.end.is_some();
+        let whole =
+            (entry.view.ends.is_empty() && entry.view.end.is_none()) || formed.end.is_some();
         let subscription = RemoteSubscription {
             pull_fn: entry.request.name.clone(),
             pull_args: formed.args,
@@ -628,9 +634,10 @@ impl Watches {
     }
 
     /// The hosted subscription's arguments for `watch`: each local id its validator types and
-    /// the pagination cursor's boundary row mapped to their hosted ids, and the end it pinned
-    /// its paginated read at. `None` while an id or cursor row they name has no hosted twin yet;
-    /// a pinned end whose row has none is left out until it does. `touched` gains every row,
+    /// the pagination cursor's boundary row mapped to their hosted ids, and the end its
+    /// arguments' `endCursor` or its journal pinned its paginated read at. `None` while an id or
+    /// cursor row they name has no hosted twin yet; a pinned end whose row has none is left out
+    /// until it does. `touched` gains every row,
     /// by table and local id, whose mapping it read, since only a change to that row moves it.
     fn form(
         &self,
@@ -673,12 +680,23 @@ impl Watches {
         if others.is_some() {
             return Ok(None);
         }
-        let end =
-            match self.boundary(pinned.and_then(|end| Cursor::decode(end)).as_ref(), touched)? {
-                Boundary::None | Boundary::Unmapped => None,
-                Boundary::End => Some(boundary(Value::Null)),
-                Boundary::Row(row) => Some(boundary(row)),
-            };
+        let asked = view.end.as_ref().map(|end| {
+            end.pin
+                .as_deref()
+                .and_then(|pin| self.hosts.starts.get(pin))
+                .and_then(|start| Cursor::decode(start))
+                .unwrap_or_else(|| end.clone())
+        });
+        let end = match self.boundary(
+            asked
+                .or_else(|| pinned.and_then(|end| Cursor::decode(end)))
+                .as_ref(),
+            touched,
+        )? {
+            Boundary::None | Boundary::Unmapped => None,
+            Boundary::End => Some(boundary(Value::Null)),
+            Boundary::Row(row) => Some(boundary(row)),
+        };
         let Some((path, cursor)) = cursor else {
             return Ok(Some(Formed {
                 args,
@@ -1456,32 +1474,42 @@ fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
     }
 }
 
-/// Every pagination cursor `value` carries, by its pointer: an object with a `cursor` that is one
-/// of ours beside a `numItems`.
-fn paginated(value: &Value, pointer: &mut String, out: &mut Vec<(String, Cursor)>) {
+/// Every pagination cursor `value` carries, by its pointer, and every `endCursor`: an object with
+/// a `cursor` or `endCursor` that is one of ours beside a `numItems`.
+fn paginated(
+    value: &Value,
+    pointer: &mut String,
+    out: &mut Vec<(String, Cursor)>,
+    ends: &mut Vec<Cursor>,
+) {
     match value {
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
                 let at = pointer.len();
                 pointer.push('/');
                 pointer.push_str(&index.to_string());
-                paginated(item, pointer, out);
+                paginated(item, pointer, out, ends);
                 pointer.truncate(at);
             }
         }
         Value::Object(fields) => {
-            if let (Some(Value::String(text)), Some(Value::Float64(_))) =
-                (fields.get("cursor"), fields.get("numItems"))
-            {
-                if let Some(cursor) = Cursor::decode(text) {
-                    out.push((format!("{pointer}/cursor"), cursor));
+            if let Some(Value::Float64(_)) = fields.get("numItems") {
+                if let Some(Value::String(text)) = fields.get("cursor") {
+                    if let Some(cursor) = Cursor::decode(text) {
+                        out.push((format!("{pointer}/cursor"), cursor));
+                    }
+                }
+                if let Some(Value::String(text)) = fields.get("endCursor") {
+                    if let Some(end) = Cursor::decode(text) {
+                        ends.push(end);
+                    }
                 }
             }
             for (key, field) in fields.iter() {
                 let at = pointer.len();
                 pointer.push('/');
                 pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
-                paginated(field, pointer, out);
+                paginated(field, pointer, out, ends);
                 pointer.truncate(at);
             }
         }
