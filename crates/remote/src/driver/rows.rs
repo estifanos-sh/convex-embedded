@@ -1979,6 +1979,15 @@ impl RowsLane {
                         _ => None,
                     })
                     .collect::<BTreeSet<_>>();
+                if !page_ids.is_empty()
+                    && !page_ids
+                        .iter()
+                        .any(|page_id| closed.contains(page_id.as_str()))
+                {
+                    return Err(RemoteError::protocol(
+                        "embedded:page closed none of the pages it was asked to close",
+                    ));
+                }
                 for page_id in &page_ids {
                     if closed.contains(page_id.as_str()) {
                         self.closed(session, pulls, page_id)?;
