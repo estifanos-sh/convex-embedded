@@ -258,6 +258,8 @@ export function DocumentsScreen() {
                   onChangeText={(event) => setSearch(event.nativeEvent.text)}
                   onClose={() => setSearch("")}
                   placeholder="Search documents"
+                  hideWhenScrolling={false}
+                  placement="stacked"
                   textColor={colors.content.primary}
                   tintColor={colors.content.primary}
                 />
@@ -342,7 +344,11 @@ export function DocumentsScreen() {
               {creating ? (
                 <ActivityIndicator color={colors.content.primary} size="small" />
               ) : (
-                <SymbolView name={{ android: "edit_note" }} size={24} tintColor="#ffffff" />
+                <SymbolView
+                  name={{ android: "add" }}
+                  size={24}
+                  tintColor={colors.content.primary}
+                />
               )}
             </Pressable>
           </View>

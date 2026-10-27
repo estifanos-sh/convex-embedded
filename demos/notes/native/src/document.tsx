@@ -65,6 +65,12 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const [saveError, setSaveError] = useState<string | null>(null);
     const titleRef = useRef<{ title: Title } | null>(null);
     const titleValueRef = useRef("");
+    const flushRef = useRef<() => void>(() => {});
+
+    // An edge swipe or the bar's back button pops the screen natively before any handler of ours
+    // runs, so a failed save is written again as the screen leaves. Declared before the title
+    // binding's effect: cleanups run in order, and this one needs the binding still open.
+    useEffect(() => () => flushRef.current(), []);
 
     // A read reaches the open binding as it arrives, which keeps the draft while a typed title is
     // still unauthored; with no binding open yet, the read is the title.
@@ -151,13 +157,9 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
       return () => subscription.remove();
     }, [flushTitle]);
 
-    // An edge swipe or the bar's back button pops the screen natively before any handler of ours
-    // runs, so a failed save is written again as the screen leaves.
-    const flushRef = useRef(flushTitle);
     useEffect(() => {
       flushRef.current = flushTitle;
     }, [flushTitle]);
-    useEffect(() => () => flushRef.current(), []);
 
     const requestClose = useCallback(() => {
       Keyboard.dismiss();
