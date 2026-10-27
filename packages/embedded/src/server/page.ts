@@ -1,5 +1,5 @@
-import { v, type GenericId, type Infer } from "convex/values";
-import { hostedError } from "../lib/error";
+import { ConvexError, v, type GenericId, type Infer } from "convex/values";
+import { EMBEDDED_ERROR_CODES, hostedError } from "../lib/error";
 import {
   mutationGeneric,
   type DocumentByName,
@@ -107,12 +107,14 @@ const registrationValidator = v.object({
     epoch: v.number(),
   }),
   /**
-   * One group an open or a re-run: closed, or its pages with the deployment's grant of the group
-   * at its place (`Grants`), so a hold refuses only a group its grant does not sign.
+   * One group an open or a re-run: closed, refused by the read itself, or its pages with the
+   * deployment's grant of the group at its place (`Grants`), so a hold refuses only a group its
+   * grant does not sign.
    */
   groups: v.array(
     v.union(
       v.object({ closed: v.string() }),
+      v.object({ refused: v.string(), code: v.string() }),
       v.object({
         replaces: v.optional(v.string()),
         pages: v.array(registeredValidator),
@@ -240,7 +242,10 @@ type RerunRequest = Infer<typeof rerunValidator>;
 type Registration = Infer<typeof registrationValidator>;
 type Registered = Infer<typeof registeredValidator>;
 /** A registration group before the read signs it. */
-type Unsigned = { closed: string } | { replaces?: string; pages: Registered[] };
+type Unsigned =
+  | { closed: string }
+  | { refused: string; code: string }
+  | { replaces?: string; pages: Registered[] };
 type PageResult = Infer<typeof pageResultValidator>;
 /**
  * One page a hold registered, in its read's order: its id, that it closed since the read, or the
@@ -552,14 +557,30 @@ export class Page {
       const epoch = await ctx.runQuery(rows.epoch, {});
       if (epoch !== request.epoch) return { kind: "epoch", epoch };
       // The opens a read leaves past its transaction's limits, or past the one Convex `paginate`
-      // a search spent, are answered by no group: the replica asks for them in its next read.
+      // a search spent, are answered by no group: the replica asks for them in its next read,
+      // where the first open has the whole budget. Only the first can be refused `limitExceeded`,
+      // as a lone call is; a later one whose run crossed a limit may have met only what the opens
+      // before it spent. Any other failure of an open is that open's alone.
       const meter = new Meter(ctx);
       let most: Partial<Usage> = {};
       for (const [index, opening] of request.opens.entries()) {
         if (index > 0 && !(await meter.reserve(Meter.plus(most, Meter.CALL)))) break;
         const before = await meter.used();
-        const pieces = await this.opened(ctx, scope, opening);
-        const answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
+        let pieces: Piece[];
+        let answered: PageResult[];
+        try {
+          pieces = await this.opened(ctx, scope, opening);
+          answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
+        } catch (error) {
+          const why = Page.failed(error);
+          if (index > 0 && why.refusal === "limitExceeded") break;
+          groups.push({ refused: why.refused, code: why.code });
+          pages.push({ pageId: "", refused: why.refused, code: why.code, removed: [] });
+          most = Meter.most(most, before, await meter.used());
+          continue;
+        }
+        if (index > 0 && pieces.some((piece) => piece.run?.refused?.refusal === "limitExceeded"))
+          break;
         groups.push({ pages: Page.registered(pieces, answered) });
         pages.push(...answered);
         most = Meter.most(most, before, await meter.used());
@@ -582,11 +603,11 @@ export class Page {
       }
     }
     const digests = groups.map((group, index) =>
-      "closed" in group ? "" : Page.digest(scope, index, group),
+      "closed" in group || "refused" in group ? "" : Page.digest(scope, index, group),
     );
     const grants = (await ctx.runQuery(rows.sign, { ...scope, digests })) ?? [];
     const sent = groups.map((group, index) =>
-      "closed" in group
+      "closed" in group || "refused" in group
         ? group
         : {
             ...group,
@@ -595,6 +616,19 @@ export class Page {
           },
     );
     return { pages: await Page.carried(ctx, pages), registration: { scope, groups: sent } };
+  }
+
+  /** An open's failure as its group's refusal: an Embedded error keeps its code and text. */
+  private static failed(error: unknown): { refused: string; code: string; refusal?: string } {
+    const data = error instanceof ConvexError ? record(error.data) : undefined;
+    const code = data?.code;
+    if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code))
+      return { refused: "Server Error", code: "EMBEDDED_INVARIANT" };
+    return {
+      refused: typeof data?.message === "string" ? data.message : "Server Error",
+      code,
+      ...(typeof data?.refusal === "string" ? { refusal: data.refusal } : {}),
+    };
   }
 
   /** What a group's grant signs: the group at its place in its registration, under `scope`. */
@@ -646,7 +680,7 @@ export class Page {
     const { rows } = this.installation.component;
     const held: Held[] = [];
     const digests = registration.groups.map((group, index) => {
-      if ("closed" in group) return { digest: "", grant: "" };
+      if ("closed" in group || "refused" in group) return { digest: "", grant: "" };
       const { grant, ...unsigned } = group;
       return { digest: Page.digest(read, index, unsigned), grant };
     });
@@ -655,6 +689,10 @@ export class Page {
     for (const [index, group] of registration.groups.entries()) {
       if ("closed" in group) {
         held.push({ pageId: group.closed, closed: true });
+        continue;
+      }
+      if ("refused" in group) {
+        held.push({ pageId: "", refused: group.refused, code: group.code });
         continue;
       }
       const digest = digests[index]?.digest ?? "";

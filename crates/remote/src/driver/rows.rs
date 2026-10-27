@@ -382,13 +382,15 @@ struct Opening {
     late: Option<VecDeque<String>>,
 }
 
-/// A page an open reads: the page it holds once answered, and the open as the request names it.
-type Opened = (HeldPage, Value);
+/// A page an open reads: the page it holds once answered, the open as the request names it, and
+/// the pin its entry is opened at.
+type Opened = (HeldPage, Value, String);
 
 /// The opens one read gathers, as many as Convex takes as one function's arguments.
 struct Batch {
     opens: Vec<HeldPage>,
     values: Vec<Value>,
+    pins: Vec<String>,
     used: usize,
     room: usize,
 }
@@ -404,6 +406,7 @@ impl Batch {
         Ok(Self {
             opens: Vec::new(),
             values: Vec::new(),
+            pins: Vec::new(),
             used: 0,
             room: Limits::FUNCTION_ARGUMENT_BYTES
                 .saturating_sub(Value::Array(vec![Value::Object(frame)]).size()),
@@ -411,7 +414,7 @@ impl Batch {
     }
 
     /// Adds `opened`, unless the read is full; the entry it opens when it is.
-    fn add(&mut self, (held, value): Opened) -> Result<(), String> {
+    fn add(&mut self, (held, value, pin): Opened) -> Result<(), String> {
         let used = self.used + value.size();
         if !self.values.is_empty() && (self.values.len() == Limits::ARRAY_ITEMS || used > self.room)
         {
@@ -419,6 +422,7 @@ impl Batch {
         }
         self.used = used;
         self.values.push(value);
+        self.pins.push(pin);
         self.opens.push(held);
         Ok(())
     }
@@ -1649,7 +1653,7 @@ impl RowsLane {
                     }
                     start => start,
                 };
-                let open = self.begin(&key, subscription, start);
+                let open = Self::begin(&key, subscription, start);
                 if let Err(key) = batch.add(open) {
                     opening.ready.push_front(key);
                     break;
@@ -1664,6 +1668,7 @@ impl RowsLane {
             opening.late = Some(waiting.into());
         }
         let late = opening.late.get_or_insert_with(VecDeque::new);
+        let mut batch = Batch::open(session, self.epoch)?;
         while let Some(key) = late.pop_front() {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
@@ -1675,16 +1680,19 @@ impl RowsLane {
             match self.start(&subscription) {
                 Start::Orphan => self.abandoned(session, pulls, &key),
                 start => {
-                    let open = self.begin(&key, subscription, start);
-                    let mut batch = Batch::open(session, self.epoch)?;
-                    if batch.add(open).is_ok() {
-                        self.send(session, batch)?;
+                    let open = Self::begin(&key, subscription, start);
+                    if let Err(key) = batch.add(open) {
+                        late.push_front(key);
+                        break;
                     }
-                    return Ok(false);
                 }
             }
         }
-        Ok(true)
+        if batch.opens.is_empty() {
+            return Ok(true);
+        }
+        self.send(session, batch)?;
+        Ok(false)
     }
 
     /// Opens the entries of the interactive class ahead of the pass, in one request: every one
@@ -1703,7 +1711,7 @@ impl RowsLane {
             if !matches!(self.start(&subscription), Start::First) {
                 continue;
             }
-            let open = self.begin(&key, subscription, Start::First);
+            let open = Self::begin(&key, subscription, Start::First);
             if let Err(key) = batch.add(open) {
                 self.front.again(&key);
                 break;
@@ -1721,6 +1729,9 @@ impl RowsLane {
 
     /// Puts the opens `batch` gathered on the wire as one read.
     fn send(&mut self, session: &mut Session, batch: Batch) -> RemoteResult<()> {
+        for (held, pin) in batch.opens.iter().zip(batch.pins) {
+            self.pins.insert(held.scope.clone(), pin);
+        }
         self.request(
             session,
             &PageRequest::Open {
@@ -1735,8 +1746,8 @@ impl RowsLane {
 
     /// `key`'s first page, opened where `start` puts it: after the page it continues or past its
     /// boundary.
-    fn begin(&mut self, key: &str, subscription: RemoteSubscription, start: Start) -> Opened {
-        self.pins.insert(key.to_owned(), Self::pin(&subscription));
+    fn begin(key: &str, subscription: RemoteSubscription, start: Start) -> Opened {
+        let pin = Self::pin(&subscription);
         let (after, args, boundary) = match start {
             Start::First | Start::Orphan => (None, subscription.pull_args, None),
             Start::After { page_id, args } => (Some(page_id), args, None),
@@ -1761,7 +1772,7 @@ impl RowsLane {
             end: subscription.end,
         }
         .value();
-        (held, open)
+        (held, open, pin)
     }
 
     /// What the watches answered since the lane last looked: their answers are taken up at once,
@@ -2029,8 +2040,59 @@ impl RowsLane {
                 }
             }
         };
-        tick.merge(self.then(session, pulls, then, answers)?);
+        tick.merge(self.then(session, pulls, then, answers, front)?);
         Ok(tick)
+    }
+
+    /// The pages an open's `answers` hold, each group's under its open: a group the hold refused
+    /// withholds its entry, and the opens the read had no room for are asked for again.
+    fn opened(
+        &mut self,
+        opens: Vec<HeldPage>,
+        groups: &[usize],
+        answers: Vec<PageAnswer>,
+        front: bool,
+    ) -> RemoteResult<Vec<(PageAnswer, HeldPage)>> {
+        let mut owned = Vec::with_capacity(answers.len());
+        let mut answers = answers.into_iter();
+        let mut opens = opens.into_iter();
+        for &count in groups {
+            let Some(held) = opens.next() else {
+                return Err(RemoteError::protocol(
+                    "embedded:pull answered an open the replica did not ask for",
+                ));
+            };
+            let group = answers.by_ref().take(count).collect::<Vec<_>>();
+            if let Some(PageAnswer::Withheld { refused, code, .. }) = group.first() {
+                let why = Refused::answered(refused, Some(code.clone()), None, None);
+                self.withhold(held.scope, why);
+                continue;
+            }
+            for (index, answer) in group.into_iter().enumerate() {
+                let position = if index == 0 {
+                    String::new()
+                } else {
+                    self.piece(&held.scope, "", index)
+                };
+                owned.push((
+                    answer,
+                    HeldPage {
+                        position,
+                        ..held.clone()
+                    },
+                ));
+            }
+        }
+        // The opens the read had no room for are asked for again: an interactive one at the
+        // front, the others on the turn's pass.
+        for held in opens {
+            if front {
+                self.front.again(&held.scope);
+            } else {
+                self.reopen(held.scope);
+            }
+        }
+        Ok(owned)
     }
 
     /// What a page request's `answers` continue.
@@ -2040,6 +2102,7 @@ impl RowsLane {
         pulls: &mut PullLane,
         then: Then,
         answers: Vec<PageAnswer>,
+        front: bool,
     ) -> RemoteResult<RemoteTick> {
         match then {
             Then::Remove { bytes } => {
@@ -2076,40 +2139,7 @@ impl RowsLane {
                 Ok(RemoteTick::default())
             }
             Then::Open { opens, groups } => {
-                let mut owned = Vec::with_capacity(answers.len());
-                let mut answers = answers.into_iter();
-                let mut opens = opens.into_iter();
-                for count in groups {
-                    let Some(held) = opens.next() else {
-                        return Err(RemoteError::protocol(
-                            "embedded:pull answered an open the replica did not ask for",
-                        ));
-                    };
-                    let group = answers.by_ref().take(count).collect::<Vec<_>>();
-                    if let Some(PageAnswer::Withheld { refused, code, .. }) = group.first() {
-                        let why = Refused::answered(refused, Some(code.clone()), None, None);
-                        self.withhold(held.scope, why);
-                        continue;
-                    }
-                    for (index, answer) in group.into_iter().enumerate() {
-                        let position = if index == 0 {
-                            String::new()
-                        } else {
-                            self.piece(&held.scope, "", index)
-                        };
-                        owned.push((
-                            answer,
-                            HeldPage {
-                                position,
-                                ..held.clone()
-                            },
-                        ));
-                    }
-                }
-                // The opens the read had no room for are asked for again on the turn's pass.
-                for held in opens {
-                    self.reopen(held.scope);
-                }
+                let owned = self.opened(opens, &groups, answers, front)?;
                 self.apply(session, pulls, owned)
             }
             Then::Rerun { page_id } => {

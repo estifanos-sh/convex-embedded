@@ -33,6 +33,10 @@ type Counts = { connects: number; reads: number; holds: number };
  *    at once: one read and one hold carry all three, the deployment refuses that query's group
  *    alone, its watch reports the refusal once, typed, and the other two answer every row and
  *    no error, as Convex fails one query of many alone (docs/laws/pages.md, Order).
+ * 5. `heavy`: the device opens 15 queries of one 1 MB row each and a last of two, whose run is
+ *    heavier than any before it and than the transaction has left once they are read: the read
+ *    drops that open with no group, no query is refused, and the last answers both rows from the
+ *    next read, which gives it the whole budget (docs/laws/pages.md, Order).
  */
 export class WithheldCheck {
   constructor(private readonly setting: Setting) {}
@@ -160,6 +164,42 @@ export class WithheldCheck {
     const atBatch = taken();
     await device.tamper(null);
     for (const halt of stops) halt();
+
+    phase = "heavy";
+    const fats = Array.from({ length: 15 }, (_, n) => `${run}-fat${n}`);
+    const last = `${run}-last`;
+    for (const name of fats) await hosted.mutation(seed, { run: name, count: 1, size: 1_000_000 });
+    await hosted.mutation(seed, { run: last, count: 2, size: 1_000_000 });
+    taken();
+    const heavyErrors: string[] = [];
+    const heavyRows = new Map<string, number>();
+    let heavySettled = (): void => {};
+    const heavyDone = new Promise<void>((resolve) => (heavySettled = resolve));
+    const heavyCheck = () => {
+      if (
+        heavyErrors.length > 0 ||
+        (heavyRows.get(last) === 2 && fats.every((name) => heavyRows.get(name) === 1))
+      )
+        heavySettled();
+    };
+    const heavyStops = [...fats, last].map((name) =>
+      device.watch<Row[]>(
+        rows,
+        { run: name },
+        (answer) => {
+          heavyRows.set(name, answer.length);
+          heavyCheck();
+        },
+        (error) => {
+          heavyErrors.push(`${name}: ${String(error).slice(0, 200)}`);
+          heavyCheck();
+        },
+      ),
+    );
+    await heavyDone;
+    await device.idle();
+    const atHeavy = taken();
+    for (const halt of heavyStops) halt();
     stop();
     await device.close();
     clearTimeout(guard);
@@ -192,6 +232,11 @@ export class WithheldCheck {
       ...(atBatch.reads === 1 && atBatch.holds === 1
         ? []
         : [`the batch took ${JSON.stringify(atBatch)}, not one read and one hold`]),
+      ...(heavyErrors.length === 0 ? [] : [`the heavy batch refused ${heavyErrors.join("; ")}`]),
+      ...(heavyRows.get(last) === 2 ? [] : [`the last open answered ${heavyRows.get(last)} rows`]),
+      ...(atHeavy.reads === atHeavy.holds && atHeavy.reads === 2
+        ? []
+        : [`the heavy batch took ${JSON.stringify(atHeavy)}, not two reads and two holds`]),
     ];
     const report = {
       browser: "node",
@@ -207,6 +252,8 @@ export class WithheldCheck {
       afterFix,
       atBatch,
       batchedErrors,
+      atHeavy,
+      heavyErrors,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

@@ -252,8 +252,8 @@ impl PageRead {
         }))
     }
 
-    /// How many answers each group of the registration names, in order: one for a closed group,
-    /// its pages for any other. An open's groups are its opens, in the order it named them.
+    /// How many answers each group of the registration names, in order: one for a closed or
+    /// refused group, its pages for any other. An open's groups are its opens, in the order it named them.
     pub fn groups(&self) -> RemoteResult<Vec<usize>> {
         let Some(Value::Array(groups)) = self.registration.get("groups") else {
             return Err(RemoteError::protocol(
@@ -262,12 +262,17 @@ impl PageRead {
         };
         groups
             .iter()
-            .map(|group| match (group.get("closed"), group.get("pages")) {
-                (Some(_), _) => Ok(1),
-                (None, Some(Value::Array(pages))) => Ok(pages.len()),
-                _ => Err(RemoteError::protocol(
-                    "embedded:pull registration group names no pages",
-                )),
+            .map(|group| {
+                match (
+                    group.get("pages"),
+                    group.get("closed").or_else(|| group.get("refused")),
+                ) {
+                    (_, Some(_)) => Ok(1),
+                    (Some(Value::Array(pages)), None) => Ok(pages.len()),
+                    _ => Err(RemoteError::protocol(
+                        "embedded:pull registration group names no pages",
+                    )),
+                }
             })
             .collect()
     }
@@ -287,8 +292,8 @@ impl PageRead {
 
     /// The registration with each page's members, which the read leaves out: rebuilt from the
     /// page's answer, each row its `members` names, with the `plainHash` of the body the answer
-    /// carried for it, if any. The registration names a closed group's one answer and each other
-    /// group's pages in the order the read answered them.
+    /// carried for it, if any. The registration names a closed or refused group's one answer and
+    /// each other group's pages in the order the read answered them.
     fn registered(&self) -> RemoteResult<Value> {
         let mut registration = self.registration.clone();
         let Some(Value::Array(groups)) = registration_groups(&mut registration) else {
@@ -303,7 +308,7 @@ impl PageRead {
                     "embedded:pull registration group is not an object",
                 ));
             };
-            if group.contains_key("closed") {
+            if group.contains_key("closed") || group.contains_key("refused") {
                 answers.next();
                 continue;
             }

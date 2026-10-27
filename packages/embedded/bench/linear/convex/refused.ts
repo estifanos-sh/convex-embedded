@@ -2,12 +2,21 @@ import { v } from "convex/values";
 
 import { replicated } from "./embeddedTransport/refused.replicated";
 
-/** `count` rows of `run` from `from` (0 unless named). */
+/** `count` rows of `run` from `from` (0 unless named), each body `size` characters when named. */
 export const seed = replicated.mutation({
-  args: { run: v.string(), count: v.number(), from: v.optional(v.number()) },
-  handler: async (ctx, { run, count, from = 0 }) => {
+  args: {
+    run: v.string(),
+    count: v.number(),
+    from: v.optional(v.number()),
+    size: v.optional(v.number()),
+  },
+  handler: async (ctx, { run, count, from = 0, size }) => {
     for (let n = from; n < from + count; n += 1)
-      await ctx.db.insert("refused", { run, n, body: `${n}` });
+      await ctx.db.insert("refused", {
+        run,
+        n,
+        body: size === undefined ? `${n}` : "x".repeat(size),
+      });
     return null;
   },
 });
