@@ -31,6 +31,17 @@ android {
         buildConfigField("String", "DEPLOYMENT_URL", "\"${deploymentUrl.get()}\"")
     }
 
+    // The release build is what the demo is judged by: Compose runs unoptimized in a debuggable
+    // build. It signs with the debug key, so it installs on any emulator or device.
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
     buildFeatures {
         buildConfig = true
         compose = true

@@ -50,7 +50,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
@@ -76,7 +76,6 @@ import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -200,7 +199,6 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
     val scope = rememberCoroutineScope()
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val list = rememberLazyListState()
-    val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 } }
     // Segmented list items are surface-colored and stand out on a container, as Material 3
     // Expressive lays them out.
     val container = MaterialTheme.colorScheme.surfaceContainer
@@ -220,21 +218,16 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                text = { Text("New note") },
-                icon = {
-                    if (app.creating) {
-                        LoadingIndicator(Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
-                    } else {
-                        Icon(painterResource(R.drawable.ic_add), contentDescription = null)
-                    }
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+            FloatingActionButton(
                 onClick = { scope.launch { app.create() } },
-                expanded = atTop,
                 modifier = Modifier.semantics { contentDescription = "Create document" },
-            )
+            ) {
+                if (app.creating) {
+                    LoadingIndicator(Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                } else {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = null)
+                }
+            }
         },
     ) { padding ->
         // Edge to edge: the list scrolls under the navigation bar, padded clear of it at its end.
