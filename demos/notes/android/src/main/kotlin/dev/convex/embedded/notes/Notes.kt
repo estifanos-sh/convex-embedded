@@ -50,7 +50,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumExtendedFloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
@@ -220,15 +220,17 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
             )
         },
         floatingActionButton = {
-            MediumExtendedFloatingActionButton(
+            ExtendedFloatingActionButton(
                 text = { Text("New note") },
                 icon = {
                     if (app.creating) {
-                        LoadingIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        LoadingIndicator(Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
                     } else {
-                        Icon(painterResource(R.drawable.ic_edit_note), contentDescription = null)
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = null)
                     }
                 },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 onClick = { scope.launch { app.create() } },
                 expanded = atTop,
                 modifier = Modifier.semantics { contentDescription = "Create document" },
