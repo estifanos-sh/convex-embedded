@@ -1,5 +1,4 @@
 import { Domain, type Keyed } from "./domain";
-import { EmbeddedInvariantError } from "./error";
 
 const INITIAL = new Int32Array([
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -50,17 +49,6 @@ export class Hasher {
     return out;
   }
 
-  /** A hash under `domain` that absorbed `length` bytes of whole blocks and stood at `state`. */
-  static resume(this: void, domain: Domain, state: Uint8Array, length: number): Hasher {
-    if (state.length !== 32 || length % BLOCK !== 0 || length < domain.bytes.length)
-      throw new EmbeddedInvariantError("a hash resumes from a whole-block state only.");
-    const hasher = Hasher.#raw();
-    const view = new DataView(state.buffer, state.byteOffset, 32);
-    for (let index = 0; index < 8; index += 1) hasher.#words[index] = view.getInt32(index * 4);
-    hasher.#length = length;
-    return hasher;
-  }
-
   /** This hash started again under `domain`, its buffers kept: a hash per call allocates none. */
   reset(domain: Domain): this {
     this.#words.set(INITIAL);
@@ -68,18 +56,6 @@ export class Hasher {
     this.#length = 0;
     this.#outer = undefined;
     return this.fixed(domain.bytes);
-  }
-
-  /** Bytes absorbed so far, the domain's among them. */
-  get length(): number {
-    return this.#length;
-  }
-
-  /** The state after every byte absorbed so far, which must be a whole number of blocks. */
-  get state(): Uint8Array {
-    if (this.#held !== 0)
-      throw new EmbeddedInvariantError("a hash's state is kept between whole blocks only.");
-    return this.#digest();
   }
 
   /** A variable-length part: its length as a big-endian u32, then its bytes. */
@@ -215,15 +191,6 @@ export class Hex {
     let out = "";
     for (const byte of bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes)
       out += DIGITS[byte] ?? "";
-    return out;
-  }
-
-  /** Canonical lowercase hex as its bytes, or `undefined` for any other text. */
-  static decode(this: void, text: string): Uint8Array | undefined {
-    if (!/^(?:[0-9a-f]{2})*$/.test(text)) return undefined;
-    const out = new Uint8Array(text.length / 2);
-    for (let at = 0; at < out.length; at += 1)
-      out[at] = Number.parseInt(text.slice(at * 2, at * 2 + 2), 16);
     return out;
   }
 }

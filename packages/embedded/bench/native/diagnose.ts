@@ -100,7 +100,10 @@ const sizes = Object.fromEntries(
 
 const prepare = (): void => {
   run(vp, ["run", "build:ts"], { cwd: join(root, "packages/embedded") });
-  run("node", [join(root, "tools/build.ts"), "mobile", platform, "--prepare"], { cwd: root });
+  run("node", [join(root, "tools/build.ts"), "mobile", platform, "--prepare"], {
+    cwd: root,
+    env: { CONVEX_EMBEDDED_DIAGNOSTICS: "1" },
+  });
   run(vp, ["exec", "expo", "prebuild", "--platform", platform, "--no-install"], {
     cwd: expo,
     env: deployment,

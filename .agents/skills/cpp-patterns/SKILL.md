@@ -11,7 +11,7 @@ C++20 (`packages/embedded/android/CMakeLists.txt`). ICU4C is called from Rust th
 (`crates/icu`), with no C++ of ours beside it. The module is a thin end: the core is Rust and sans-IO
 (AGENTS.md, Principle 3), so C++ performs what a platform must and holds no policy. No C++ calls
 JNI: Android's platform reaches the Kotlin platform through the library's `cem_android_*`, whose
-Rust (`crates/host/src/abi/jni/android.rs`, `jni.rs`) is the one JNI surface.
+Rust (`crates/host/src/abi/jni/android.rs`, `crates/host/src/abi/jni/mod.rs`) is the one JNI surface.
 
 Load `cpp-coding-standards` for idiom. Where it disagrees with this page, this page wins.
 

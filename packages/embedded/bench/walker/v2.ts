@@ -253,7 +253,7 @@ class Tally {
     this.edits.bytes([0xff]);
     if (record) {
       this.placed.bytes([0xff]);
-      this.placedEdits.bytes(Hex.decode(editsHex(entry.rec.edits)) ?? []);
+      this.placedEdits.bytes(unhex(editsHex(entry.rec.edits)) ?? []);
       this.ords.bytes(new TextEncoder().encode(`${entry.ord},`));
     }
   }
@@ -273,6 +273,11 @@ function scalars(text: string): number {
   let count = 0;
   for (const _ of text) count += 1;
   return count;
+}
+
+function unhex(text: string): Uint8Array | undefined {
+  if (!/^(?:[0-9a-f]{2})*$/.test(text)) return undefined;
+  return Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
 }
 
 function editsHex(edits: readonly EditForm[]): string {
@@ -741,7 +746,7 @@ export class Race {
     const roots = this.mode.roots;
     if (roots === "every" || (roots === "batches" && batch)) {
       const root = Hex.encode(this.text.root(new Hashes()));
-      this.read.digest.bytes(Hex.decode(root) ?? []);
+      this.read.digest.bytes(unhex(root) ?? []);
       this.read.count += 1;
       this.read.last = root;
       if (batch) this.read.batches.push([log, root]);
@@ -1045,7 +1050,7 @@ export class Race {
       )
         converged += 1;
     const text = new Fnv();
-    text.bytes(rich ? (Hex.decode(head) ?? []) : new TextEncoder().encode(head));
+    text.bytes(rich ? (unhex(head) ?? []) : new TextEncoder().encode(head));
     let lazy = race.lazy;
     const shadowed = race.shadow.run((shadow) => shadow.value());
     if ((rich ? Race.#value(shadowed) : shadowed) !== head) lazy += 1;

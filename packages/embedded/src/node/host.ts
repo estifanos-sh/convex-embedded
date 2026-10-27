@@ -52,8 +52,6 @@ export class NativeHost implements ThreadHost {
   async open(path: string): Promise<NativeStore> {
     return await NativeStore.open(
       this.artifact.module.Store,
-      this.performers.transfer,
-      this.performers.dialer,
       path,
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

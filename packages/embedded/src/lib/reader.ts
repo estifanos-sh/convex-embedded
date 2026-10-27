@@ -229,23 +229,6 @@ export class Reader {
     return (zigzag >> 1n) ^ -(zigzag & 1n);
   }
 
-  /**
-   * A signed magnitude as `Writer.magnitude` spells it, of at most `most` bytes. A leading zero,
-   * a signed zero or a length past `most` is a second spelling, refused.
-   */
-  magnitude(most: number): bigint {
-    const descriptor = this.byte();
-    const negative = (descriptor & 0x80) !== 0;
-    const length = descriptor & 0x7f;
-    if (length > most) this.fault("nonCanonical", "a magnitude within its bound");
-    const magnitude = this.take(length);
-    if (length === 0 ? negative : magnitude[0] === 0)
-      this.fault("nonCanonical", "a magnitude without a leading zero or a signed zero");
-    let value = 0n;
-    for (const byte of magnitude) value = (value << 8n) | BigInt(byte);
-    return negative ? -value : value;
-  }
-
   f64(): number {
     if (this.at + 8 > this.message.length) this.fault("truncated", "an 8-byte float");
     const value = this.view.getFloat64(this.at, true);

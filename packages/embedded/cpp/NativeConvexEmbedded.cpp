@@ -684,6 +684,7 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
   });
 }
 
+#ifdef CONVEX_EMBEDDED_DIAGNOSTICS
 jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
   convex_embedded::Memory memory = platform_->memory();
   jsi::Object answer(rt);
@@ -696,5 +697,19 @@ jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
 void NativeConvexEmbedded::hold(jsi::Runtime &) { platform_->hold(true); }
 
 void NativeConvexEmbedded::resume(jsi::Runtime &) { platform_->hold(false); }
+#else
+// The spec declares the diagnostics' three calls, which codegen binds in every build.
+jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
+  throw jsi::JSError(rt, "The diagnostics are not compiled into this build.");
+}
+
+void NativeConvexEmbedded::hold(jsi::Runtime &rt) {
+  throw jsi::JSError(rt, "The diagnostics are not compiled into this build.");
+}
+
+void NativeConvexEmbedded::resume(jsi::Runtime &rt) {
+  throw jsi::JSError(rt, "The diagnostics are not compiled into this build.");
+}
+#endif
 
 }  // namespace facebook::react

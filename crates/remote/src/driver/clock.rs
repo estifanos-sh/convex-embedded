@@ -1,6 +1,6 @@
 //! The clocks Principle 3 leaves, each Convex's own (convex-js `WebSocketManager`): the core does
 //! all their arithmetic and names the earliest instant it must be woken at, and its host keeps one
-//! timer at that instant (docs/laws/settlement.md, "Clocks").
+//! timer at that instant (AGENTS.md, Principle 3).
 
 use value::{Clocks, Entropy, Time};
 

@@ -1,5 +1,4 @@
 import { CoreRunner } from "../client/core-runner";
-import type { RuntimeFunctionManifest } from "../client/described";
 import type { Runner } from "../client/runner";
 import type { Span, Trace } from "../client/trace";
 import type { Dialer } from "../storage/socket";
@@ -21,7 +20,6 @@ export interface WorkerBundle {
   icu?: string;
   /** The public key the build signed the pack with, which the core verifies it under. */
   key?: string;
-  manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
   storeSchema: StoreSchema;
 }
@@ -53,7 +51,6 @@ export class Worker {
   private readonly closing = new Once();
   /** The leader term that fences every replication frame this runtime produces. */
   term?: { leader: string; incarnation: string };
-  readonly stops = new Map<number, () => void>();
   readonly remote: WorkerRemote;
 
   constructor(
@@ -134,8 +131,6 @@ export class Worker {
     const abandoned = this.abandoned;
     this.state = "closed";
     await this.remote.close(!abandoned);
-    for (const stop of this.stops.values()) stop();
-    this.stops.clear();
     try {
       if (!abandoned) await this.store.close();
     } finally {

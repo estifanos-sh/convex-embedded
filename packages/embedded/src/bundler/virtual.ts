@@ -58,7 +58,6 @@ export class Virtual {
       ...bundle.project.analysis,
       runtimeStoreSchema: RuntimeSchema.join(bundle.project.analysis.storeSchema),
     })};
-export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
 export const pack = ${pack.literal};
 export const localModules = {
 ${localEntries}

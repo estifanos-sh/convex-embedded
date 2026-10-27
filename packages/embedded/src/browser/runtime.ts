@@ -8,7 +8,7 @@ import {
   errorMessage,
   StorageUnavailableError,
 } from "../lib/error";
-import { WasmArtifact, type WasmSource } from "./artifact";
+import { WasmArtifact } from "./artifact";
 import { Opfs, type OpfsDebug, type Placement } from "./opfs";
 import { Program } from "./program";
 import { BrowserDialer } from "./dialer";
@@ -29,11 +29,10 @@ export interface WorkerStorage {
    */
   offline?: boolean;
   storagePath: string;
-  wasm?: WasmSource;
-  /** The artifact's module, when the worker started compiling it before this runtime loaded. */
-  program?: Promise<Program>;
-  /** The store's files, when the worker started acquiring them before this runtime loaded. */
-  cell?: WorkerCell;
+  /** The artifact's module, which the worker started compiling before this runtime loaded. */
+  program: Promise<Program>;
+  /** The store's files, which the worker started acquiring before this runtime loaded. */
+  cell: WorkerCell;
 }
 
 /** A store's OPFS root and the acquisition of its files. */
@@ -131,7 +130,6 @@ export class BrowserWorker {
       ],
       root: embedded.pack.root,
       ...(embedded.pack.key === undefined ? {} : { key: embedded.pack.key }),
-      manifest: embedded.embeddedManifest,
       moduleGraphHash: request.identity?.moduleGraphHash,
       storeSchema: embedded.embeddedSchema.runtimeStoreSchema,
     };
@@ -164,23 +162,23 @@ export class BrowserWorker {
       if (event === undefined) return;
       progress({ name: event, attributes });
     };
-    const opfs = options.cell?.opfs ?? new Opfs();
+    const opfs = options.cell.opfs;
     opfs.debug = phase;
     const performers = { dialer: new BrowserDialer(), transfer: new BrowserTransfer() };
     let store: NativeStore | undefined;
     let installing: Promise<void> | undefined;
     try {
       const { storagePath } = options;
-      const program = options.program ?? Program.open(options.wasm, phase);
+      const program = options.program;
       phase("worker:opfs:cell:start");
       try {
-        await (options.cell?.acquired ?? opfs.database(storagePath));
+        await options.cell.acquired;
       } catch (error) {
         if (error instanceof StorageUnavailableError) opening.set({ storage_check: error.check });
         throw error;
       }
       phase("worker:wasm:load:start");
-      const wasm = await WasmArtifact.open(options.wasm, {
+      const wasm = await WasmArtifact.open({
         debug: phase,
         opfs,
         program: await program,
@@ -197,8 +195,6 @@ export class BrowserWorker {
       phase("worker:store:open:start");
       const opened = await NativeStore.open(
         wasm.module.Store,
-        performers.transfer,
-        performers.dialer,
         storagePath,
         storagePath,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

@@ -3,18 +3,6 @@ import { record } from "../lib/record";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { functionName } from "./service";
 
-export type RuntimeFunctionManifest = Record<
-  string,
-  Record<
-    string,
-    {
-      kind: "query" | "mutation" | "action";
-      placement: "replicated" | "remote";
-      visibility: "public" | "internal";
-    }
-  >
->;
-
 /**
  * The application's functions as the core's engine holds them (`__script.describe`): where each
  * runs.

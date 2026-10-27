@@ -19,6 +19,12 @@ set_target_properties(convex_embedded_module PROPERTIES
 
 target_compile_options(convex_embedded_module PRIVATE -fexceptions -frtti)
 
+# `bench/native/diagnose.ts` builds with CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in the memory read
+# and the reconnect check's socket hold; every other build leaves them out.
+if("$ENV{CONVEX_EMBEDDED_DIAGNOSTICS}" STREQUAL "1")
+  target_compile_definitions(convex_embedded_module PRIVATE CONVEX_EMBEDDED_DIAGNOSTICS=1)
+endif()
+
 # The library cargo builds carries no SONAME, so it is linked by name, not by the path it was
 # found at, and the app's loader finds it beside `libappmodules.so`.
 add_library(convex_embedded_host SHARED IMPORTED GLOBAL)

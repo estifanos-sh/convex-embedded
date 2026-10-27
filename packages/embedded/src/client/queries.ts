@@ -154,11 +154,6 @@ export class Queries {
       return "";
     }
   }
-
-  /** Every query listened to, which the client detaches, attaches, restarts and stops. */
-  get subscribed(): Iterable<QueryWatch> {
-    return this.entries.values();
-  }
 }
 
 /** Convex's `Watch`: it holds nothing, and reads and listens through the query set. */

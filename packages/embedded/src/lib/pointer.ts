@@ -8,14 +8,6 @@ const own = (value: unknown, part: string): unknown => {
 
 /** RFC 6901 JSON pointers over a value tree. */
 export class Pointer {
-  static read(value: unknown, pointer: string): unknown {
-    let current = value;
-    for (const part of Pointer.parts(pointer)) {
-      current = Array.isArray(current) ? current[Number(part)] : own(current, part);
-    }
-    return current;
-  }
-
   /** The tree with `value` at `pointer`; the root pointer is the value itself. */
   static write(root: unknown, pointer: string, value: unknown): unknown {
     if (pointer === "") return value;

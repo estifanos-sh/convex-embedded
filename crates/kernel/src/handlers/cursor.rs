@@ -1,5 +1,5 @@
 //! A paginated read's cursors and answer, on the device as on the deployment
-//! (`packages/embedded/src/lib/cursor.ts`, `answer.ts`, `runtime/scan.ts`): a cursor is the base64url
+//! (`packages/embedded/src/lib/cursor.ts`, `answer.ts`, `client/scan.ts`): a cursor is the base64url
 //! of a JSON record naming the read it continues (its scope) and a place in its order or its end,
 //! and a page answers as Convex's `queryPage` does.
 

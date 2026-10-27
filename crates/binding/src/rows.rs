@@ -18,7 +18,7 @@ const ID: &str = "_id";
 const SYSTEM_SIZE: usize = 2 + (ID.len() + 1 + 2) + (CREATION_TIME.len() + 1 + 9);
 
 /// What holding a row, or an array or object inside one, costs, as `Value.freeze` estimates it
-/// (`runtime/value.ts`), and how deep its objects nest below it; one holding bytes cannot be shared
+/// (`client/value.ts`), and how deep its objects nest below it; one holding bytes cannot be shared
 /// and carries none. `size` is its size as Convex measures it (`DocumentSize.value` in
 /// `lib/size.ts`), a row's with its own `_id`. `records` is where the page's bytes hold an array
 /// or object: its records from the first to the second and its strings' text from the third to

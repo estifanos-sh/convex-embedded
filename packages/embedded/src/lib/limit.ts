@@ -1,6 +1,5 @@
 import type { TransactionMetrics } from "convex/server";
 
-import { EmbeddedInadmissibleError } from "./error";
 import { LIMITS } from "./limits";
 
 /**
@@ -138,11 +137,6 @@ export class Limit {
   /** The metric a refusal's text names, by the phrase it opens with. */
   static named(message: string): Metric | undefined {
     return Limit.METRICS.find((metric) => message.includes(PHRASES[metric]));
-  }
-
-  /** Refuses the transaction past `limit` of `metric`, with Convex's text. */
-  static refuse(metric: Metric, limit?: number): never {
-    throw new EmbeddedInadmissibleError("limitExceeded", { message: Limit.text(metric, limit) });
   }
 
   /** convex-backend `common/src/fmt.rs` `format_bytes`. */

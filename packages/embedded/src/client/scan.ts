@@ -67,11 +67,6 @@ export class Scan<Row extends object> {
       this.bytes >= maximumBytesRead;
   }
 
-  /** The last row read, which a cut page's cursor stands after. */
-  get last(): Row | undefined {
-    return this.rows.at(-1);
-  }
-
   /** Counts `row`, read from the index before any filter. */
   read(row: Row): void {
     this.rows.push(row);

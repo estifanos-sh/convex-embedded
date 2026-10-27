@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
-import { fieldPending } from "../src/lib/error";
+import { EmbeddedError } from "../src/lib/error";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -256,7 +256,7 @@ export class UnreadCheck {
         const read = await device.query(text, { id, plain: true });
         failures.push(`offline: a plain text no page discloses read ${JSON.stringify(read)}`);
       } catch (error) {
-        if (!fieldPending(error))
+        if (!(error instanceof EmbeddedError && error.code === "EMBEDDED_FIELD_PENDING"))
           failures.push(`offline: a read failed untyped: ${String(error).slice(0, 200)}`);
       }
 

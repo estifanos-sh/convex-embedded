@@ -18,7 +18,7 @@ export class Script {
    * Registers `files`, each a Convex module id's pack module, beside `hosted`, the deployment's
    * own functions and tables, and enters the engine through them.
    */
-  start(files: Record<string, string>, hosted: Hosted = { functions: {}, tables: [] }): void {
+  start(files: Record<string, string>, hosted: Hosted): void {
     const natives = this.globals.engine.natives.module;
     const registry = new Registry(
       files,

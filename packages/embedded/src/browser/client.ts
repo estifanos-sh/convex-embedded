@@ -30,7 +30,6 @@ export class BrowserClient extends EmbeddedClient {
     super({
       convex: options,
       hosted: remote,
-      moduleGraphHash: bundle.moduleGraphHash,
       runner: new WorkerRunner({ bundle, remote }),
     });
   }

@@ -868,10 +868,10 @@ const MODULE_SYMBOLS = [
     "download",
     "cancel_download",
     "fetch",
-    "memory",
-    "hold",
   ].map((name) => `cem_android_${name}`),
 ];
+// What a diagnostics build adds (`CONVEX_EMBEDDED_DIAGNOSTICS=1`) and a shipped one must lack.
+const DIAGNOSTIC_SYMBOLS = ["cem_android_memory", "cem_android_hold"];
 // Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
 const PAGE_ALIGNMENT = 0x4000;
 const NATIVE = join(PACKAGE, "native");
@@ -1103,7 +1103,7 @@ const androidTool = (name: string): string => {
   return tool;
 };
 
-const verifyAndroid = (): void => {
+const verifyAndroid = (env: Env = process.env): void => {
   verifyHeader();
   present(join(NATIVE, "android/include/convex_embedded_host.h"));
   const [readelf, nm] = [androidTool("llvm-readelf"), androidTool("llvm-nm")];
@@ -1124,6 +1124,11 @@ const verifyAndroid = (): void => {
     const symbols = read(nm, ["-D", "--defined-only", "--just-symbol-name", library]);
     requireSymbols(symbols, JNI_SYMBOLS, abi);
     requireSymbols(symbols, MODULE_SYMBOLS, abi);
+    if (env.CONVEX_EMBEDDED_DIAGNOSTICS === "1") requireSymbols(symbols, DIAGNOSTIC_SYMBOLS, abi);
+    else
+      for (const symbol of DIAGNOSTIC_SYMBOLS)
+        if (symbols.includes(symbol))
+          fail(`${symbol} is in ${abi}, which is not a diagnostics build`);
   }
 };
 
@@ -1259,7 +1264,7 @@ const android = (env: Env = process.env): void => {
         ...MOBILE_CRATE,
         "cdylib",
         "--features",
-        "abi-jni",
+        env.CONVEX_EMBEDDED_DIAGNOSTICS === "1" ? "abi-jni,diagnostics" : "abi-jni",
       ],
       { ...env, CARGO_TARGET_DIR: TARGET, ANDROID_NDK_HOME: ndk, ANDROID_NDK_ROOT: ndk },
     );
@@ -1275,7 +1280,7 @@ const android = (env: Env = process.env): void => {
   // The module's row builder (`android/CMakeLists.txt`) compiles against the library's header.
   mkdirSync(join(NATIVE, "android/include"), { recursive: true });
   copyFileSync(HEADER, join(NATIVE, "android/include/convex_embedded_host.h"));
-  verifyAndroid();
+  verifyAndroid(env);
 };
 
 const RUSTUP_VERSION = "1.28.2";

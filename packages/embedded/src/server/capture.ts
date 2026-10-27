@@ -202,8 +202,8 @@ export class Capture implements HostedWriter, Reader {
     this.collaborative(table, id, value, false);
     const merged = this.installation.mergeFields.get(table);
     if (Object.keys(value).every((field) => merged?.has(field) === true)) {
-      // A write of collaborative fields alone is the group its field authors, as `writeMerge`
-      // records it: the row's plain state is untouched.
+      // A write of collaborative fields alone is the group its field authors: the row's
+      // plain state is untouched.
       if ((await this.row(table, id)) === null)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
       this.ledger.track(table, id, false);

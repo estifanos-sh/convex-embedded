@@ -101,7 +101,7 @@ text's marks are a view tree of runs beside its text's, so a read of one renders
 returns and no mark history.
 
 A query of a virtual system table (`_storage`, `_scheduled_functions`) walks the store by its
-index, `by_creation` or `by_id`, from its range's near end in the query's order, and stops at the
+index, `by_creation_time` or `by_id`, from its range's near end in the query's order, and stops at the
 first row past the far end, so a bounded range reads the rows it returns and one more, never the
 rows before it (`system_seek` and `system_beyond`, `crates/kernel/src/handlers/query.rs`).
 

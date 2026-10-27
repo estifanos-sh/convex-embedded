@@ -5,21 +5,12 @@ import { stampLocal } from "../local/internal";
 import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import type { RuntimeFunctionManifest } from "../client/described";
-
-type LocalModuleMap = Record<string, () => Promise<unknown>>;
 import { EmbeddedSchema } from "../schema/define";
 import { RuntimeSchema } from "../schema/runtime";
 import { BundleIdentity } from "../worker/identity";
 import type { WorkerBundle } from "../worker/runtime";
 
-type Kind = RuntimeFunctionManifest[string][string]["kind"];
-type Placement = RuntimeFunctionManifest[string][string]["placement"];
-type Visibility = RuntimeFunctionManifest[string][string]["visibility"];
-
-const KINDS: readonly Kind[] = ["query", "mutation", "action"];
-const PLACEMENTS: readonly Placement[] = ["replicated", "remote"];
-const VISIBILITIES: readonly Visibility[] = ["public", "internal"];
+type LocalModuleMap = Record<string, () => Promise<unknown>>;
 
 /**
  * The application a Node or Bun worker runs: what the bundler's generated contract
@@ -80,13 +71,7 @@ export class Application {
     const moduleGraphHash = text(exports?.moduleGraphHash);
     const key = text(exports?.packKey);
     const localModules = decodeLocalModules(exports?.localModules, url);
-    const manifest = decodeManifest(exports?.embeddedManifest);
-    if (
-      schema === undefined ||
-      moduleGraphHash === undefined ||
-      localModules === undefined ||
-      manifest === undefined
-    )
+    if (schema === undefined || moduleGraphHash === undefined || localModules === undefined)
       return undefined;
     const storeSchema = RuntimeSchema.join(schema.analysis.storeSchema);
     const schemaHash = storeSchema.hash;
@@ -94,7 +79,6 @@ export class Application {
     return new Application(
       {
         localModules,
-        manifest,
         moduleGraphHash,
         root: "",
         storeSchema,
@@ -130,26 +114,4 @@ function decodeLocalModules(input: unknown, url: string): LocalModuleMap | undef
     localModules[moduleId] = () => import(href);
   }
   return localModules;
-}
-
-function decodeManifest(input: unknown): RuntimeFunctionManifest | undefined {
-  const modules = record(input);
-  if (modules === undefined) return undefined;
-  const manifest: RuntimeFunctionManifest = {};
-  for (const [moduleId, functions] of Object.entries(modules)) {
-    const entries = record(functions);
-    if (entries === undefined) return undefined;
-    const decoded: RuntimeFunctionManifest[string] = {};
-    for (const [name, entry] of Object.entries(entries)) {
-      const fields = record(entry);
-      const kind = KINDS.find((each) => each === fields?.kind);
-      const placement = PLACEMENTS.find((each) => each === fields?.placement);
-      const visibility = VISIBILITIES.find((each) => each === fields?.visibility);
-      if (kind === undefined || placement === undefined || visibility === undefined)
-        return undefined;
-      decoded[name] = { kind, placement, visibility };
-    }
-    manifest[moduleId] = decoded;
-  }
-  return manifest;
 }

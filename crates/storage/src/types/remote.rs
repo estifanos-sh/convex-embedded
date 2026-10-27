@@ -74,7 +74,7 @@ pub struct RemoteMember {
 }
 
 /// One retained authored-result cache entry, or one page's part of it. `key` is the precomputed
-/// `ResultKey` hash; a paginated query's result is held a part per page, under the page's
+/// hash; a paginated query's result is held a part per page, under the page's
 /// `position` among its query's pages, and read whole by joining the parts in position order
 /// (`ResultEntry::join`), so a page that lands writes its own part and nothing else. The store
 /// fills the partition column from its active identity, and `skeleton_hash` gates the zero-write

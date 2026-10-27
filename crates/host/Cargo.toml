@@ -17,6 +17,9 @@ doctest = false
 abi-c = ["dep:cbindgen", "dep:thiserror", "dep:value"]
 # JNI, which the Android library and React Native Android's platform call, over the C ABI.
 abi-jni = ["abi-c", "dep:jni"]
+# What `packages/embedded/bench/native/diagnose.ts` reads out of a React Native Android build: the
+# process's memory and a hold on every socket's frames. Never in a shipped library.
+diagnostics = ["abi-jni"]
 
 [dependencies]
 binding = { workspace = true }

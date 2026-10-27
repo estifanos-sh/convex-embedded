@@ -141,8 +141,6 @@ class DeviceHost implements ThreadHost {
   async open(path: string): Promise<NativeStore> {
     const store = await NativeStore.open(
       this.artifact.module.Store,
-      this.performers.transfer,
-      this.performers.dialer,
       path,
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

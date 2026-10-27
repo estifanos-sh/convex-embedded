@@ -356,17 +356,6 @@ export class EmbeddedOfflineError extends EmbeddedError {
 }
 
 /** @internal */
-export class EmbeddedHostedDependencyError extends EmbeddedError {
-  constructor() {
-    super(
-      "EMBEDDED_DEPENDENCY_FAILED",
-      "A local ID will never map to Convex: no pending insert or upload names it.",
-    );
-    this.name = "ConvexEmbeddedHostedDependencyError";
-  }
-}
-
-/** @internal */
 export class EmbeddedUnsupportedError extends EmbeddedError {
   constructor(message: string = EMBEDDED_ERROR_CODES.EMBEDDED_UNSUPPORTED) {
     super("EMBEDDED_UNSUPPORTED", message);
@@ -576,14 +565,6 @@ export class MutationRejectedError extends EmbeddedError {
   }
 }
 
-/** @internal */
-export class EmbeddedHostedWriteIndeterminateError extends EmbeddedError {
-  constructor(message: string) {
-    super("EMBEDDED_HOSTED_INDETERMINATE", message);
-    this.name = "ConvexEmbeddedHostedWriteIndeterminateError";
-  }
-}
-
 /**
  * The error names a store instance that ended: a commit whose durable sync failed, or any call on
  * the instance after it. A reset lets go of such an instance before it deletes the store.
@@ -595,14 +576,4 @@ export function storeReopen(error: unknown): boolean {
     error instanceof EmbeddedError &&
     (error.code === "EMBEDDED_COMMIT_INDETERMINATE" || error.code === "EMBEDDED_STORE_ENDED")
   );
-}
-
-/**
- * The error names a collaborative field this device holds only as a manifest: its state has not
- * reached the device, so nothing read or wrote it.
- *
- * @internal
- */
-export function fieldPending(error: unknown): boolean {
-  return error instanceof EmbeddedError && error.code === "EMBEDDED_FIELD_PENDING";
 }

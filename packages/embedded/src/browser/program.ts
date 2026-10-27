@@ -1,5 +1,4 @@
 import { EmbeddedError } from "../lib/error";
-import type { WasmSource } from "./artifact";
 import { Icu } from "./icu";
 import type { OpfsDebug } from "./opfs";
 
@@ -41,12 +40,12 @@ export class Program {
    * the compiled module beside the response it came from (the shell's precache, or the HTTP cache)
    * and start from it the next time.
    */
-  static async open(source: WasmSource = {}, debug?: OpfsDebug): Promise<Program> {
-    const icu = Program.icu(source.icu);
+  static async open(debug?: OpfsDebug): Promise<Program> {
+    const icu = Program.icu();
     icu.catch(() => undefined);
     debug?.("worker:wasm:fetch:stream:start");
     const module = await WebAssembly.compileStreaming(
-      fetch(source.wasm ?? new URL("./wasm/index.wasm", import.meta.url)),
+      fetch(new URL("./wasm/index.wasm", import.meta.url)),
     );
     debug?.("worker:wasm:fetch:stream:done");
     return new Program(module, await icu);

@@ -5,7 +5,7 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
-import { fieldPending } from "../src/lib/error";
+import { EmbeddedError } from "../src/lib/error";
 import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
@@ -237,7 +237,11 @@ export class StructuredCheck {
             `seed ${seed}: step ${step} ${drawn.kind} on device ${device} never answered: ${JSON.stringify(devices[device]?.state()).slice(0, 300)}`,
           );
       } catch (error) {
-        if (!online[device] && fieldPending(error)) {
+        if (
+          !online[device] &&
+          error instanceof EmbeddedError &&
+          error.code === "EMBEDDED_FIELD_PENDING"
+        ) {
           pending += 1;
           continue;
         }

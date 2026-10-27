@@ -1,7 +1,7 @@
 //! The revisions a replicated mutation makes: each `rev.create`, `rev.retain` and `rev.restore` it
 //! calls is held under the content address of the row it names, as every replica names it, and a
 //! mutation the deployment replays carries those calls as checkpoints, so the deployment's run
-//! holds each revision under the id the device gave it (`docs/laws/settlement.md`, Revisions).
+//! holds each revision under the id the device gave it (`docs/laws/settlement.md`).
 
 use storage::push::Checkpoint;
 use storage::walk::Walk;

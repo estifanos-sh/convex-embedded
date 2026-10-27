@@ -20,6 +20,8 @@ export interface EmbeddedStore {
 
 /** @internal */
 export interface ProcessClientOptions extends EmbeddedClientOptions {
+  /** The module graph local registrations are stamped with. */
+  moduleGraphHash: string;
   store: EmbeddedStore;
 }
 
@@ -32,10 +34,12 @@ export interface ProcessClientOptions extends EmbeddedClientOptions {
  */
 export class ProcessClient extends EmbeddedClient {
   private readonly source: EmbeddedStore;
+  private readonly moduleGraphHash: string;
 
   constructor(options: ProcessClientOptions) {
     super(options);
     this.source = options.store;
+    this.moduleGraphHash = options.moduleGraphHash;
   }
 
   /** The handler runs in this realm, so it runs on a frozen copy no caller holds. */
@@ -52,7 +56,7 @@ export class ProcessClient extends EmbeddedClient {
   protected override async launch(): Promise<ClientState> {
     const { source } = this;
     const { schema } = source;
-    const moduleGraphHash = this.settings.moduleGraphHash ?? "direct-runtime";
+    const { moduleGraphHash } = this;
     const [placed, opened] = await Promise.allSettled([source.place(), source.open()]);
     if (opened.status === "rejected") throw opened.reason;
     const store = opened.value;
@@ -89,7 +93,7 @@ export class ProcessClient extends EmbeddedClient {
           contractId: CURRENT_WIRE_CONTRACT_ID,
           convexClientHeader: hosted.convexClientHeader,
           moduleGraphHash,
-          schemaHash: schema.hash ?? "local",
+          schemaHash: schema.hash,
           url: hosted.url,
         });
       }

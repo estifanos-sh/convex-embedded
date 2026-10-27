@@ -13,7 +13,7 @@
 
 /// The interrupt polls that match one second of V8's work.
 ///
-/// Derived once (lane notes, `compat/notes.md`, "The budget"): six handler-shaped workloads
+/// Derived once: six handler-shaped workloads
 /// (records, JSON, strings, calls, regular expressions, arithmetic), each timed by its own
 /// mutation's `performance.now()` inside Convex's runtime (a local backend, V8 with its JIT, on
 /// an Apple M5) and its polls counted in QuickJS-ng over the same iterations. Their polls per

@@ -286,11 +286,11 @@ bool cem_android_fetch(const struct CemFetchRequest *request,
                        struct CemBuffer *error);
 #endif
 
-#if defined(__ANDROID__)
+#if (defined(__ANDROID__) && defined(CONVEX_EMBEDDED_DIAGNOSTICS))
 bool cem_android_memory(double *out, struct CemBuffer *error);
 #endif
 
-#if defined(__ANDROID__)
+#if (defined(__ANDROID__) && defined(CONVEX_EMBEDDED_DIAGNOSTICS))
 bool cem_android_hold(bool closed, struct CemBuffer *error);
 #endif
 

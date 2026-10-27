@@ -3,16 +3,14 @@ import { embeddedSchema, pack } from "virtual:convex-embedded";
 
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { WasmArtifact, type WasmSource } from "../../src/browser/artifact";
+import { WasmArtifact } from "../../src/browser/artifact";
 import { Opfs } from "../../src/browser/opfs";
 import { Program } from "../../src/browser/program";
-import { BrowserTransfer } from "../../src/browser/transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { ICU_DATA } from "../../src/lib/icu";
 import { tables } from "../../src/client/tables";
 import { ProcessClient } from "../../src/client/process";
 import { NativeStore } from "../../src/storage/native";
-import { WhatwgDialer } from "../../src/storage/whatwg";
 import { CASES } from "./cases";
 import type { Host } from "./host";
 import { Pairs, type Paired } from "./pairs";
@@ -34,15 +32,16 @@ export type Told = { op: "row"; row: Paired } | { op: "done" } | { op: "failed";
  */
 class AbWorker {
   async run(ask: Ask, tell: (told: Told) => void): Promise<void> {
-    const source: WasmSource = {
-      wasm: new URL("../../dist/wasm/index.wasm", import.meta.url),
-      icu: new URL("../../dist/wasm/icu.wasm", import.meta.url),
-    };
     const path = `ab-${crypto.randomUUID().slice(0, 8)}`;
     const opfs = new Opfs();
-    const program = await Program.open(source);
+    const program = new Program(
+      await WebAssembly.compileStreaming(
+        fetch(new URL("../../dist/wasm/index.wasm", import.meta.url)),
+      ),
+      await Program.icu(new URL("../../dist/wasm/icu.wasm", import.meta.url)),
+    );
     await opfs.database(path);
-    const wasm = await WasmArtifact.open(source, { opfs, program });
+    const wasm = await WasmArtifact.open({ opfs, program });
     await opfs.install(
       path,
       [
@@ -60,8 +59,6 @@ class AbWorker {
     );
     const store = await NativeStore.open(
       wasm.module.Store,
-      new BrowserTransfer(),
-      new WhatwgDialer(),
       path,
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

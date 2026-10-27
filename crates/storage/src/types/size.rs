@@ -2,7 +2,7 @@ use value::{Limits, Object};
 
 /// A stored document's size and nesting as Convex bounds them (convex-backend
 /// `crates/common/src/document.rs` `MAX_USER_SIZE` and `MAX_DOCUMENT_NESTING`), the bounds
-/// `packages/embedded/src/lib/size.ts` and `runtime/value.ts` measure in TypeScript.
+/// `packages/embedded/src/lib/size.ts` and `client/value.ts` measure in TypeScript.
 pub struct DocumentSize;
 
 impl DocumentSize {

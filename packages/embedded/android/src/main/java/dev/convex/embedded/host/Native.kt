@@ -32,8 +32,11 @@ object Native {
     url: String,
   )
 
-  /** Hands the replication driver one frame of `socket`, waiting until it took it; whether it still reads. */
-  external fun frame(handle: Long, socket: Long, message: String): Boolean
+  /**
+   * Hands the replication driver one frame of `socket`, waiting until it took it on its credit:
+   * null once taken, else the core's reason it reads no more.
+   */
+  external fun frame(handle: Long, socket: Long, message: String): String?
 
   /** The device's network went up or down; a store already closed ignores it. */
   external fun network(handle: Long, online: Boolean)

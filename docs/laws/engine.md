@@ -197,7 +197,7 @@ does not name deleted after it. The ICU data is Convex's `icudtl.dat` as the pac
 section but the pack's directory never holds, so no application's tree carries a copy: Node and
 Bun map the package's own file in place (`CoreInput::Install`'s `icu`), a browser downloads it
 from the package's asset, and a native build places it from the package beside the other
-sections (`packages/kotlin/gradle/pack.ts`, React Native's `place`); its items are the entries
+sections (the Gradle plugin's `packConvexEmbedded<Variant>`, which runs `platform.mjs pack`; React Native's `place`); its items are the entries
 `icu/<name>`, and `Dat` reads the file's table once and an item's range at its first use, never
 the whole file. A packer built for another engine than the package's (a contract rotated since
 `node tools/build.ts packer` last ran) writes a manifest the app would refuse, so the bundler
@@ -274,7 +274,7 @@ The browser's worker places the pack into OPFS under the files' digest names (`o
 bundler serves each section and the manifest from a URL of its own, never inside the worker's code,
 and the worker streams each file it does not hold whole into `<name>.part`, never holding a file in
 memory, sections first and the manifest last. The core verifies the streamed file once
-(`pack::verify`, the module's `pack_verify`, over the placed bytes) and only then is it renamed to
+(`pack::Verifier`, which the module's `pack_verifier_open`, `_update` and `_finish` stream the placed bytes through) and only then is it renamed to
 its digest name, so a file under a digest name is whole and verified, and a file that hashes to
 another digest is removed with the `Malformed` refusal. Each store keeps the list of the files its
 pack names beside its files (`<path>.pack`), written before anything is placed; a placed file or

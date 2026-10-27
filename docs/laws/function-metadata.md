@@ -17,7 +17,7 @@ as convex-backend does (`isolate/src/environment/udf/async_syscall.rs`):
   `userAgent` are null; the request id is minted per top-level run as Convex mints one, before any
   handler runs, and every function the run calls shares it; a scheduled job's run names its job;
   and `authToken` is the token the client's provider last handed the replication session, held in
-  memory alone (`RunRequest`, `Host.token`), null when the run has no identity or the session has
+  memory alone (`Grant.token`, held in the handler's state), null when the run has no identity or the session has
   none.
 
 A nested `runQuery` or `runMutation` takes Convex's `transactionLimits`: each metric it names may

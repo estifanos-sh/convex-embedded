@@ -234,6 +234,7 @@ public final class ConvexEmbeddedApple: NSObject {
     delegateQueue: nil
   )
 
+  #if CONVEX_EMBEDDED_DIAGNOSTICS
   /// `task_info(TASK_VM_INFO)`'s `phys_footprint` and `ledger_phys_footprint_peak`, in bytes, or
   /// nothing when the call fails. They are what the system's memory limit acts on.
   @objc public func memory() -> [Double] {
@@ -253,10 +254,9 @@ public final class ConvexEmbeddedApple: NSObject {
   /// Diagnostics build: while held, no socket hands the replication client a frame, so its reader
   /// stops as it does behind a slow client.
   @objc public func hold(_ closed: Bool) {
-    #if CONVEX_EMBEDDED_DIAGNOSTICS
     if closed { Self.hold.close() } else { Self.hold.open() }
-    #endif
   }
+  #endif
 
   private func find(_ handle: UInt64) throws -> Store {
     lock.lock()

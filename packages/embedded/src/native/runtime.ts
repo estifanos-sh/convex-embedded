@@ -106,7 +106,7 @@ export class MobileRuntime {
         path,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       );
-      return new NativeStore(native, host, undefined, this.rows, new MobileBlobs(native));
+      return new NativeStore(native, host, this.rows, new MobileBlobs(native));
     } catch (error) {
       throw storageError(error);
     }

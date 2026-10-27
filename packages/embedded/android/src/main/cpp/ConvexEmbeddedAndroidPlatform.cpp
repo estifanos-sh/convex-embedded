@@ -226,6 +226,7 @@ class AndroidPlatform final : public Platform {
     check(ok, error);
   }
 
+#ifdef CONVEX_EMBEDDED_DIAGNOSTICS
   Memory memory() override {
     double values[2] = {0, 0};
     CemBuffer error{nullptr, 0, 0};
@@ -237,6 +238,7 @@ class AndroidPlatform final : public Platform {
     CemBuffer error{nullptr, 0, 0};
     check(cem_android_hold(closed, &error), error);
   }
+#endif
 };
 
 }  // namespace

@@ -105,7 +105,7 @@ Rules:
 - `v2/` (`integrate`, `order`, `view`, `marks`, `run`, `frame`, `field`, `keyed`, `list`, `text`):
   `conflicts.md`, `fields.md`.
 - `v2/collect`, `v2/aliases`: `retention.md` (drops, purges, reclaim aliases).
-- `id.rs` / `id.ts`, `v2/mint`, `key.rs` / `key.ts`: `identity.md` (Ids, Widths, Owner),
+- `id.rs` / `id.ts`, `v2/mint`, `key.rs` / `key.ts`: `identity.md` (Widths, Owner),
   `fields.md` (set member order).
 
 ### Device store and replication: `crates/storage/`, `crates/remote/`, `crates/lsm/`

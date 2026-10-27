@@ -13,11 +13,14 @@ use std::{
 
 use jni::{
     jni_sig, jni_str,
-    objects::{JByteArray, JDoubleArray, JObject, JObjectArray, JString, JValue},
+    objects::{JByteArray, JObject, JObjectArray, JString, JValue},
     refs::Global,
     sys::jlong,
     Env, JavaVM,
 };
+
+#[cfg(feature = "diagnostics")]
+use jni::objects::JDoubleArray;
 
 use crate::abi::c::{items, optional_text, text, CemBuffer, CemSlice};
 use crate::abi::BridgeResult;
@@ -810,6 +813,7 @@ pub unsafe extern "C" fn cem_android_fetch(
 /// # Safety
 ///
 /// `out` points to two writable `f64`; a non-null `error` points to writable `CemBuffer` storage.
+#[cfg(feature = "diagnostics")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_android_memory(out: *mut f64, error: *mut CemBuffer) -> bool {
     run(error, &mut |env, attached| {
@@ -835,6 +839,7 @@ pub unsafe extern "C" fn cem_android_memory(out: *mut f64, error: *mut CemBuffer
 /// # Safety
 ///
 /// A non-null `error` points to writable `CemBuffer` storage.
+#[cfg(feature = "diagnostics")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_android_hold(closed: bool, error: *mut CemBuffer) -> bool {
     run(error, &mut |env, attached| {

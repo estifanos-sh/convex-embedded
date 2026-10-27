@@ -9,9 +9,9 @@ protocols, and tool configuration keep their native spelling.
 - Entity verbs: `get`, `list`, `create`, `update`, `upsert`, `remove`. The application names its
   functions with them: `review.get`, `review.update`, `documents.list`, `files.remove`.
 - Storage verbs, as the binding's receivers use them: `read`, `write`, `delete`, `clear`, `list`,
-  `pull`, `setup`, `commit`, `close`, `wake`, `step`; a migration's `prepare`, `copy`, `bind`,
+  `pull`, `commit`, `close`, `wake`, `step`; a migration's `prepare`, `copy`, `bind`,
   `materialize`, `check`, `unbind`, `finalize`, `cutover`; and the reads named by the subset they answer,
-  `ahead`, `held`, `pending`, `since` (`Read::Ahead`, `Read::Held`, `id.pending`, `result.since`);
+  `ahead`, `pending`, `since` (`Read::Ahead`, `id.pending`, `result.since`);
   the handler port's `read`, `write`, `sync` and `effect` (`src/runtime/context/port.ts`), and the
   store run's `start`, `finish`, and a nested call's `mark` and `rewind` (`run.start`,
   `run.rewind`), which the core calls itself; on the deployment, a replicated run's join
@@ -21,8 +21,7 @@ protocols, and tool configuration keep their native spelling.
   (`server/ledger.ts`), which a run `flush`es to the join before a nested call, `hold`s from its
   counters after, and `absorb`s back as its handler returns, and a nested call's `answer`
   (`server/run.ts`); and the core's `read`, which answers many `Read`s to a call, in order,
-  at one state, a failing read answering `failed` alone (`crates/kernel/src/reads.rs`); and the application's file calls (`crates/kernel/src/files.rs`): `url` mints an upload URL's
-  token, `stage` opens a transfer to write a file's bytes, `open` one to read them, `write` publishes
+  at one state, a failing read answering `failed` alone (`crates/kernel/src/reads.rs`); and the application's file calls (`crates/kernel/src/files.rs`): `stage` opens a transfer to write a file's bytes (spending an upload URL's token, which `Urls::token` minted), `open` one to read them, `write` publishes
   a stage, `release` lets a transfer go; and a searched text's hosted versions (`docs/laws/search.md`): the
   `version` that `convex/embedded.ts` exports writes one and `retire` deletes versions, a
   version is settled once, and a stale view older than its transaction is `EMBEDDED_SNAPSHOT_STALE`; and the store's outbox (`store.outbox`,

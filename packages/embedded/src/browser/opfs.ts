@@ -334,21 +334,6 @@ export class Opfs {
     };
   }
 
-  /** The same imports for a thread that owns no files: every call answers failure. */
-  static stub(): Record<string, unknown> {
-    return {
-      opfs_is_dedicated_worker: () => false,
-      opfs_get_file: () => -1,
-      opfs_close_file: () => -1,
-      opfs_read: () => -1,
-      opfs_write: () => -1,
-      opfs_sync: () => -1,
-      opfs_truncate: () => -1,
-      opfs_remove_file: () => -1,
-      opfs_size: () => -1,
-    };
-  }
-
   private hold(path: string, sync: SyncAccessHandle): SyncAccessHandle {
     this.nextHandle += 1;
     this.byPath.set(path, { handle: this.nextHandle, sync });

@@ -185,6 +185,7 @@ class ApplePlatform final : public Platform {
              }];
   }
 
+#ifdef CONVEX_EMBEDDED_DIAGNOSTICS
   Memory memory() override {
     NSArray<NSNumber *> *read = [swift_ memory];
     if (read.count != 2) throw std::runtime_error("task_info(TASK_VM_INFO) failed");
@@ -192,6 +193,7 @@ class ApplePlatform final : public Platform {
   }
 
   void hold(bool closed) override { [swift_ hold:closed]; }
+#endif
 
  private:
   ConvexEmbeddedApple *swift_;

@@ -85,7 +85,7 @@ const byCodePoint = (left: string, right: string): number => {
 };
 
 /**
- * The one spelling `crates/remote/src/codec.rs` `canonical_text` writes: keys in code-point order
+ * The one spelling of a value's canonical text: keys in code-point order
  * (written out, since an object would put integer-like keys first), numbers as ECMAScript prints
  * them, strings as `JSON.stringify` escapes them.
  */

@@ -49,11 +49,13 @@ struct Origin {
   void *assets = nullptr;
 };
 
+#ifdef CONVEX_EMBEDDED_DIAGNOSTICS
 struct Memory {
   std::string measure;
   double current = 0;
   double peak = 0;
 };
+#endif
 
 /**
  * What the platform performs for the module: the replication client's socket (URLSession's
@@ -105,8 +107,10 @@ class Platform {
   virtual void fetch(const std::string &method, const std::string &url, const Headers &headers,
                      std::optional<std::string> body, Answer<Fetched> done) = 0;
 
+#ifdef CONVEX_EMBEDDED_DIAGNOSTICS
   virtual Memory memory() = 0;
   virtual void hold(bool closed) = 0;
+#endif
 };
 
 }  // namespace convex_embedded

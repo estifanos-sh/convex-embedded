@@ -9,37 +9,21 @@ import { Wasi } from "./wasi";
 import { Writer } from "../lib/writer";
 import { reply } from "../storage/call";
 
-/** Where the packaged artifact is served from; each omitted location is the package's own. */
-export interface WasmSource {
-  wasm?: URL;
-  icu?: URL;
-}
-
 export interface WasmOpenOptions {
   debug?: OpfsDebug;
-  opfs?: Opfs;
-  /** The artifact's module, when the worker already compiled it. */
-  program?: Program;
+  opfs: Opfs;
+  program: Program;
 }
 
 const MAX_MEMORY_PAGES = Program.MAX_MEMORY_PAGES;
 const STDERR_LINES = 8;
 
-/**
- * The packaged WASM store instantiated in this worker, on its one thread, called through its own
- * exports. `stderr` is what the instance last wrote there — a Rust panic's message, when there
- * was one — so a trap can name its cause.
- */
+/** The packaged WASM store instantiated in this worker, on its one thread, called through its own exports. */
 export class WasmArtifact {
   constructor(
     readonly module: ArtifactModule,
     readonly instance: WasmInstance,
-    private readonly lines: readonly string[],
   ) {}
-
-  get stderr(): string {
-    return this.lines.join("\n");
-  }
 
   /** The URL the core's replication client dials for `deployment`, or none for one it refuses. */
   sync(deployment: string): string | undefined {
@@ -53,7 +37,7 @@ export class WasmArtifact {
     );
   }
 
-  static async open(source: WasmSource = {}, options: WasmOpenOptions = {}): Promise<WasmArtifact> {
+  static async open(options: WasmOpenOptions): Promise<WasmArtifact> {
     const { debug, opfs } = options;
     const lines: string[] = [];
     const stderr = (line: string) => {
@@ -62,11 +46,7 @@ export class WasmArtifact {
       console.error(line);
     };
     debug?.("worker:wasm:instantiate:start");
-    const {
-      module: compiled,
-      pages: initialPages,
-      icu: icuImage,
-    } = await (options.program ?? Program.open(source, debug));
+    const { module: compiled, pages: initialPages, icu: icuImage } = options.program;
     // The ICU module's pages are in the memory from the start (`tools/build.ts`, `icu`): the
     // engine's allocator grows the memory from its first allocation on, into whatever pages lie
     // past its own. ICU's data starts at the engine's last initial page, so a module that asks
@@ -87,7 +67,7 @@ export class WasmArtifact {
     const icu = new Icu(icuImage.module, memory, wasi);
     const raw = await WebAssembly.instantiate(compiled, {
       env: {
-        ...(opfs ? opfs.imports(memory) : Opfs.stub()),
+        ...opfs.imports(memory),
         memory,
       },
       icu: icu.imports(compiled),
@@ -116,7 +96,7 @@ export class WasmArtifact {
       },
       "browser WASM artifact",
     ).module;
-    return new WasmArtifact(module, loaded, lines);
+    return new WasmArtifact(module, loaded);
   }
 }
 

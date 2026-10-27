@@ -173,10 +173,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   readonly connection = new Signal<ConnectionFrame>({});
 
-  invalidate(): void {}
-
-  rerun(): void {}
-
   watch(
     ref: FunctionReference,
     args: Record<string, unknown>,

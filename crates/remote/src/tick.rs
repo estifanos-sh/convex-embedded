@@ -54,8 +54,7 @@ const CAUSE_MESSAGE_MAX: usize = 512;
 /// Why one replay was rejected before an `embedded:push` settlement.
 ///
 /// This is a bounded, live-only diagnostic. It is deliberately not persisted and never enters the
-/// settlement wire shape, which stays closed to `code` alone (see `push::decode_push_failure`) —
-/// the durable disposition remains `EMBEDDED_REJECTED`. Without it a thrown hosted error is
+/// settlement wire shape — the durable disposition remains `EMBEDDED_REJECTED`. Without it a thrown hosted error is
 /// indistinguishable from every other rejection once it reaches the device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMutationCause {

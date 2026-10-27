@@ -36,6 +36,7 @@ import {
   reportListenerError,
   StoreHeldError,
 } from "../lib/error";
+import { DeploymentUrl } from "../lib/deployment";
 import { handle } from "./handle";
 import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Signal, type Source } from "../lib/signal";
@@ -96,8 +97,6 @@ export interface EmbeddedClientOptions {
   /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
   otel?: OpenTelemetry;
   hosted?: ConvexEmbeddedRemoteOptions;
-  /** The module graph local registrations are stamped with, when the platform pins one. */
-  moduleGraphHash?: string;
   runner?: EmbeddedRunner;
 }
 
@@ -314,6 +313,8 @@ export class EmbeddedClient implements QuerySource {
       if (given !== undefined && given !== false)
         throw new EmbeddedUnsupportedError(`Convex's \`${option}\` option is unsupported: ${why}.`);
     }
+    if (options.hosted !== undefined && convex.skipConvexDeploymentUrlCheck !== true)
+      DeploymentUrl.decode(options.hosted.url);
     this.log = Logger.resolve(convex);
     this.unsaved = new UnsavedWarning(
       convex.unsavedChangesWarning,
@@ -661,7 +662,7 @@ export class EmbeddedClient implements QuerySource {
       (error: unknown) => {
         // A store an ended worker held reopens on the application's next call or the page's next
         // wake, which resubscribes this watch; until then it reads as loading
-        // (docs/laws/settlement.md, OPFS durability).
+        // (docs/laws/settlement.md).
         if (StoreHeldError.decode(error) !== undefined) return () => this.watches.delete(watch);
         this.watches.delete(watch);
         throw error;

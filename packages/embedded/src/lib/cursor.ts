@@ -103,22 +103,4 @@ export class Cursor {
       );
     return cursor;
   }
-
-  /**
-   * Whether this and `other` stand at one place: the end of one read, or one row at the same
-   * values, ignoring the field `ignored` (a creation time either may have read the row at).
-   */
-  same(other: Cursor, ignored?: string): boolean {
-    if (this.scope !== other.scope) return false;
-    const [a, b] = [this.position, other.position];
-    if (a === undefined || b === undefined) return a === b && this.pin === other.pin;
-    return (
-      a.length === b.length &&
-      a.every(
-        ({ field, value }, index) =>
-          field === b[index]?.field &&
-          (field === ignored || Value.compare(value, b[index]?.value) === 0),
-      )
-    );
-  }
 }

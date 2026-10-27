@@ -17,8 +17,6 @@ import { Shapes } from "./shapes";
 import { StoreReads } from "./reads";
 import { Host } from "./host";
 import type { Performer } from "./performer";
-import { type Dialer, SocketTransport } from "./socket";
-import type { Transfer } from "./transfer";
 import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
 import { WebBlobs } from "./blobs";
 import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress } from "./types";
@@ -66,8 +64,6 @@ export class NativeStore implements StoreBinding {
    * hands it the socket's frames, closes and the clock's retries.
    */
   readonly remoteIngress: RemoteTransportIngress;
-  /** The socket the replication client runs over, when this store opened it. */
-  private socket?: SocketTransport;
   private readonly native: CallBinding;
   private readonly lifecycle: Lifecycle;
   private readonly client: Performer;
@@ -75,8 +71,6 @@ export class NativeStore implements StoreBinding {
   /**
    * @param transport The store's loop, and the client that performs the effects of each of its
    * turns.
-   * @param network How the host moves a file's bytes between the store and the deployment, and
-   * opens the socket replication runs over; none where the store's platform performs them itself.
    * @param decoder How the host's engine turns a page's rows into documents.
    * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
    * local URL comes from: the File API's and object URLs, unless the host has its own.
@@ -84,7 +78,6 @@ export class NativeStore implements StoreBinding {
   constructor(
     transport: CoreTransport,
     readonly host: Host,
-    private readonly network: { mover: Transfer; dialer: Dialer } | undefined,
     decoder: RowDecoder,
     blob?: BlobSurface,
   ) {
@@ -191,24 +184,7 @@ export class NativeStore implements StoreBinding {
     this.blob = blob ?? new WebBlobs(this.file, this.transfer);
     this.remote = {
       start: async (options) => {
-        // An open socket is held from outside the garbage collector, so its ingress reaches the
-        // client weakly.
-        const held = new WeakRef(remote);
-        this.socket ??=
-          options.transport === undefined && this.network !== undefined
-            ? new SocketTransport(
-                {
-                  frame: async (socket, message) =>
-                    (await held.deref()?.frame(socket, message)) ??
-                    "the client this socket fed is gone",
-                  closed: (socket, reason) => held.deref()?.closed(socket, reason),
-                },
-                this.transfer,
-                this.network.mover,
-                this.network.dialer,
-              )
-            : undefined;
-        this.host.start({ ...options, transport: options.transport ?? this.socket });
+        this.host.start(options);
         await remote.start(this.startOptions(options));
       },
       close: async () => {
@@ -234,8 +210,6 @@ export class NativeStore implements StoreBinding {
 
   static async open(
     Store: NativeArtifactStore,
-    transfer: Transfer,
-    dialer: Dialer,
     name: string,
     selectorKey?: string,
     defaultIdentityKey?: string,
@@ -254,7 +228,7 @@ export class NativeStore implements StoreBinding {
         ),
         host,
       );
-      return new NativeStore(loop, host, { mover: transfer, dialer }, new ScriptDecoder());
+      return new NativeStore(loop, host, new ScriptDecoder());
     } catch (error) {
       throw storageError(error);
     }
@@ -274,8 +248,6 @@ export class NativeStore implements StoreBinding {
 
   private stopRemote(): void {
     this.host.stop();
-    this.socket?.stop();
-    this.socket = undefined;
   }
 
   async clear(): Promise<void> {

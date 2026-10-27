@@ -46,14 +46,6 @@ export class Writer {
     ));
   }
 
-  /** An answer: the ok status, then what `write` writes of `value`. */
-  static reply<T>(value: T, write: (out: Writer, value: T) => void): Uint8Array {
-    const out = new Writer();
-    out.byte(0);
-    write(out, value);
-    return out.finish();
-  }
-
   /** The bytes `write` writes: a codec that builds its encoding from parts writes each with one. */
   static encode(write: (out: Writer) => void, capacity = 16): Uint8Array<ArrayBuffer> {
     const out = new Writer(capacity);
@@ -68,11 +60,6 @@ export class Writer {
     joined.set(request);
     joined.set(tail, request.length);
     return joined;
-  }
-
-  /** An answer with nothing in it. */
-  static done(): Uint8Array {
-    return Uint8Array.of(0);
   }
 
   /** A failure, answered as its message. */
@@ -215,23 +202,6 @@ export class Writer {
       high >>>= 7;
     }
     this.buffer[this.at++] = rest;
-  }
-
-  /**
-   * A signed magnitude, as a count's sum and a merge integer are spelled (`Writer::magnitude` in
-   * `crates/value`): a descriptor byte of sign and length, then that many big-endian bytes with
-   * no leading zero; zero is the descriptor alone, unsigned.
-   */
-  magnitude(value: bigint): void {
-    let magnitude = value < 0n ? -value : value;
-    const bytes: number[] = [];
-    for (; magnitude > 0n; magnitude >>= 8n) bytes.push(Number(magnitude & 0xffn));
-    if (bytes.length > 0x7f) {
-      throw new EmbeddedInvariantError("binding message: a magnitude past 127 bytes");
-    }
-    this.byte((value < 0n ? 0x80 : 0x00) | bytes.length);
-    this.reserve(bytes.length);
-    for (let index = bytes.length - 1; index >= 0; index--) this.buffer[this.at++] = bytes[index];
   }
 
   f64(value: number): void {

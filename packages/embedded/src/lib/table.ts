@@ -40,7 +40,7 @@ export class TableNumber {
     return bytes[at + 16] === low && bytes[at + 17] === high ? table : undefined;
   }
 
-  /** The length of every hosted id of table `number`; the store's `hosted_id_length` agrees. */
+  /** The length of every hosted id of table `number`; the store's `hosted_length` agrees. */
   static length(number: number): number {
     return Math.ceil(((Writer.width(number) + 18) * 8) / 5);
   }

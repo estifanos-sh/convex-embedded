@@ -47,10 +47,6 @@ export class Loop implements Transport {
     if (typeof unref === "function") Reflect.apply(unref, this.channel.port1, []);
   }
 
-  get state() {
-    return this.client.state;
-  }
-
   async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
     if (this.client.state.kind === "closed") throw this.client.state.error;
     const reply = this.addon.call(getTimerTime(), getWallTime(), request, tail);
