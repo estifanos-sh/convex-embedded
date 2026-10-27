@@ -35,13 +35,15 @@ The record and the mutation's row writes commit or roll back together.
 
 ## Counter
 
-A refused or rolled-back write spends no counter: counter and clock are the admission row's.
+The hosted writer's counter (`readyThrough + 1`) and clock are its admission row's, moved in the
+mutation's transaction only when it places a record: one that changes nothing, is refused or rolls
+back spends none.
 
 ## Concurrency
 
-Two hosted writes of a field serialize on the admission row; a hosted write meets a batch only on the
-field's value, under OCC, or, writing a filter field of a row whose searched text has a head, on that
-head, read for the version it writes (search/versions.md).
+Two hosted writes of a field serialize on the admission row; a hosted write meets a batch only on
+the field's value, under OCC, or, writing a filter field of a row whose searched text has a head, on
+that head, read for the version it writes, the batch's version reading the row (search/versions.md).
 
 ## Convergence
 

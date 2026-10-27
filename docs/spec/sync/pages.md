@@ -4,9 +4,10 @@ How a device holds, updates and releases its queries' pages.
 
 ## Transport
 
-The deployment runs a page through the query's generated transport (`embeddedTransport/<module>`),
-the same handler with the reserved `embeddedTransport` argument, answering with the rows and reads
-the run captured.
+The deployment runs a page through the query's generated internal transport, never the query itself
+(`embeddedTransport/<module>`), the same handler with the reserved `embeddedTransport` argument (its
+installation, the stack of queries the run is nested in, and the page's boundary, measure, built
+fields and watch), answering with the rows and reads the run captured, or the run's refusal.
 
 ## Metadata
 
@@ -16,7 +17,8 @@ handler's, and a call of it runs the handler under the same projection and answe
 
 ## Nested
 
-A replicated query a run calls runs through its own transport; one already on the stack is refused
+A replicated query a run calls runs through its own transport, joining its rows and reads to the
+caller's; one already on the stack is refused
 `EMBEDDED_DEFINITION`.
 
 ## Watch
@@ -30,13 +32,16 @@ An open or a re-run reads the page whole, its part included, and names every mem
 
 ## Landed
 
-A watch's answer lands in the page's own write, so the page appears whole.
+A watch's answer lands in the page's own write, reading only the rows the answer names, so the page
+appears whole.
 
 ## ResultDigest
 
 An answer carries a page's result part only when its digest, which covers no row body, differs from
-the one the device last took up, so rows changed in place cost those rows, never the result; an answer
-that leaves its part standing writes none.
+the one the device last took up, so rows changed in place cost those rows, never the result; an
+answer that leaves its part standing writes none, and the members its write lets go of leave with
+it. A part whose skeleton changes (a row added, dropped or moved, a collaborative value's seq, or
+what the handler returns around its rows) goes whole.
 
 ## Hash
 
@@ -47,12 +52,15 @@ whole, or `null` once the deployment holds none.
 ## Ack
 
 Once the store holds an answer carrying a body, a dropped row or a part, the device sends
-`embedded:page` `ack` with what changed, writing what the watch read.
+`embedded:page` `ack` with what changed (each row carried with its member hash, each row no longer
+returned, the digest of the part carried), writing what the watch read.
 
 ## Owed
 
-One `ack` names every page owed one, as Convex's limits allow: the first always, the rest next, so a
-reconnected store whose pages all answered is acknowledged in one round trip.
+One `ack` names every page owed one, as Convex's argument limits allow; the deployment applies them
+in order while its transaction holds back the largest one's spend, the first always, answers how
+many it applied, and the device sends the rest next, so a reconnected store whose pages all answered
+is acknowledged in one round trip.
 
 ## Buckets
 
@@ -68,9 +76,9 @@ or an answer against older members could omit a row that changed back.
 ## Base
 
 A page stands at a base its record keeps; the device holds it in the write that lands the page (one
-past while an `ack` is owed; a page whose part another page's write lands holds none in its own, that
-write writing it), and re-runs a page answered at another before applying anything, at a cost of a
-number on each record, never a walk of the members.
+past while an `ack` is owed; a page whose part another page's write lands holds none in its own,
+that write writing it), and re-runs a page answered at another before applying anything, at a cost
+of a number on each record, never a walk of the members. Every answer names its base.
 
 ## Rerun
 
@@ -116,14 +124,17 @@ open is withheld.
 ## Order
 
 One page request is on the wire, and a query's first page goes ahead of the hold's own traffic
-(later pages, re-runs, `ack`s, closes), waiting at most one hold round trip: a scope write is taken
-up once no request is on the wire, and an entry it adds goes once a hold round trip has answered since
-it arrived, counted by answers, or at once when the hold has nothing to send.
+(later pages, re-runs, `ack`s, closes, a retired replica's removal), waiting at most one hold round
+trip: a scope write is taken up once no request is on the wire, and an entry it adds goes once a
+hold round trip has answered since it arrived, counted by answers, or at once when the hold has
+nothing to send; the hold sends one request for each batch of first pages that arrived while the one
+before was on the wire, so neither waits forever.
 
 ## Together
 
-Every first page waiting goes in one `embedded:pull` `open` at one snapshot and one `embedded:page`
-`hold`; the hold's opens and closes batch alike.
+Every first page waiting goes in one `embedded:pull` `open` at one snapshot, read in the order
+named, one registration group each, and one `embedded:page` `hold`; the hold's opens and closes
+batch alike.
 
 ## Cut
 
@@ -173,8 +184,8 @@ Convex sends a result only when it changes.
 
 ## Rejected
 
-A refused write's rows are released at once, back at the deployment's last answer, and the write is
-archived as a `rejected` revision.
+A refused write's rows, nothing committed, are released at the next release, back at the
+deployment's last answer, and the write is archived as a `rejected` revision.
 
 ## Quiet
 
@@ -198,7 +209,8 @@ never overwrites the settled row.
 
 ## Adopt
 
-A page member with no id mapping on the device is a row to adopt, never a desync.
+A page member with no id mapping on the device is a row to adopt, never a desync: the device
+lands the row the page carries under a mapping again.
 
 ## CatchUp
 

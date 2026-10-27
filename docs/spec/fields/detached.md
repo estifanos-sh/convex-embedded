@@ -27,12 +27,13 @@ collects them.
 
 ## Slices
 
-Each slice is one metered mutation scheduling the next with `ctx.scheduler`.
+Each slice is one metered mutation scheduling the next with `ctx.scheduler`; nothing collects them
+from a caller.
 
 ## Waits
 
 The pass waits, unscheduled, while a pin or snapshot hold stands or a record is queued, until the
-event ending the last.
+event ending the last (a pin released, a hold closed, a batch placed), never for time.
 
 ## Revisions
 

@@ -9,7 +9,7 @@ convex-backend answers it.
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `getFunctionMetadata()`                     | the name as Convex prints it (no `.js`, a default export by its module), component path (`""` for the application), kind, visibility                                                                                            |
 | `getTransactionMetrics()` (query, mutation) | each of the eleven metrics' use and what is left of the limit in force, `Infinity` in a local function; file metrics count `ctx.storage.store` and `get` (docs/spec/files/storage.md, Counted)                                  |
-| `getDeploymentMetadata()`                   | the deployment's answer at the last connection, kept in the store; `EMBEDDED_OFFLINE` before any                                                                                                                                |
+| `getDeploymentMetadata()`                   | the deployment's answer at the last connection, carried on `embedded:pull`'s identity answer and kept in the store; `EMBEDDED_OFFLINE` before any                                                                               |
 | `getRequestMetadata()` (mutation, action)   | `ip` and `userAgent` null; a request id per top-level run, minted before any handler, shared by its calls, a scheduled run's naming its job; `authToken` the provider's last token, in memory, null without identity or session |
 
 ## Nested

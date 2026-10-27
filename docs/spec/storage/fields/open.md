@@ -13,13 +13,15 @@ sit beside the tops (`Meta::lists`), decoded once read.
 
 A list-declaring field's directory is read where a lookup steps (`View::lazy`): an item is restored
 only when a walk names it or a diff (`Field::whole`) or render reads it, a render reading leaf-only
-items (map or set leaves, a count, a cell) off their entries.
+items (map or set leaves, a count, a cell) off their entries without restoring them and restoring
+one holding a text or a list.
 
 ## History
 
 An item holding map or set rows, or a text or list that may hold history (tombstone, dropped run,
 override, own-delete mark), named beside the tops (`Field::lists`), is restored at open, so expiry,
-collection and reclaim reach it (fields/drops.md, Expire; fields/floor.md; sync/reclaim.md).
+collection and reclaim reach it (fields/drops.md, Expire; fields/floor.md; sync/reclaim.md). An item
+restored after a reclaim reads the reclaims of the list holding it.
 
 ## Items
 
@@ -34,8 +36,9 @@ one version.
 ## Tree
 
 A tree opens at its root list, others waiting in the directory, which also files each placement's
-list as runs of keys (`List::run`). A node lookup reads its run and list and those above
-(`Field::climb`); a sibling list holding history is restored at open.
+list as runs of keys (`List::run`, a purge taking its keys out of the run). A node lookup reads its
+run and list and those above (`Field::climb`); a sibling list holding history is restored at open. A
+root rebuilds a node whose children changed off the slot its leaf holds while its containers wait.
 
 ## Replay
 
@@ -44,6 +47,7 @@ The older version a pending record's after-image replays is read whole.
 ## Paths
 
 A text's view tree opens at its top, a page read where a walk or edit steps (`Held::Stub`,
-`crates/sequence/src/v2/view.rs`), the rope holding read chunks and unread holes, so a keystroke or
+`crates/sequence/src/v2/view.rs`), the rope holding read chunks and unread holes, each a subtree's scalar range an edit
+splits or trims unread, so a keystroke or
 answer entry costs its paths; a text in an item's rows likewise (`Text::paged`, whole by
 `Field::read`).

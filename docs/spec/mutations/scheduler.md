@@ -28,8 +28,9 @@ scheduled once.
 ## Mapped
 
 The settlement maps device ids to the deployment's (`schedule_remote_complete`), as inserts are
-(storage/ids.md, Settled): the device job reads `success`, and a stored id is the device's on
-the device and the deployment's there, localized as the row lands.
+(storage/ids.md, Settled): the device job reads `success` once the deployment holds it, the
+deployment's id names it on the device too, and a stored id is the device's on the device and the
+deployment's there, localized as the row lands, and never swaps.
 
 ## Failed
 

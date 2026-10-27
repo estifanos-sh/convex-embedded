@@ -76,7 +76,8 @@ hold is no file.
 
 ## Tail
 
-Frames are read through the region until the first whose length or checksum fails: a torn tail.
+Frames are read from the header on, through the region and the appends after it, until the first
+whose length or checksum fails: a torn tail.
 
 ## Live
 
@@ -90,7 +91,8 @@ A holding header of another version, or a holding frame of another kind, refuses
 
 ## Append
 
-A commit appends its frames in one write, O(1) a call, so k writes of one d-byte row hold k·Δ + d.
+A commit appends its frames in one write, O(1) a call, never rewriting the file, so k writes of one
+d-byte row hold k·Δ + d.
 
 ## Compact
 

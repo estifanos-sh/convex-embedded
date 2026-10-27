@@ -19,8 +19,8 @@ under a `start` with different options.
 
 ## Identity
 
-It holds every start while the store holds an identity no provider holds the session for, so no session
-signs a held identity out first.
+It holds every start while the store holds an identity no provider holds the session for, so no
+session signs a held identity out before a client sets or clears its source.
 
 ## Last
 

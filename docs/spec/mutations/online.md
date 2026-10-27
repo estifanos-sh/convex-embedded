@@ -6,8 +6,8 @@ A replicated mutation whose device run throws while online (`crates/kernel/src/d
 ## Deployment
 
 Online the outcome is the deployment's: a returning run is decided by its replay, and a throwing one
-records nothing and sends the call itself as a hosted run, answering what the deployment answers; its
-writes arrive by pages.
+commits and records nothing and sends the call itself as a hosted run, answering what the deployment
+answers; its writes arrive by pages.
 
 ## Partial
 

@@ -26,8 +26,8 @@ least bracket or comma level and the commas at that level.
 ## Edits
 
 A field's start writes its first value, empty at seq 0; every placement moving it applies, in its
-transaction, the edits of each container its head changed, read off the view pages it changed (a
-shared container one node, passed over).
+transaction, the edits of each container its head changed, read off the view pages it changed
+against the head it opened (a shared container one node, passed over).
 
 ## Spliced
 
@@ -37,9 +37,9 @@ never the value whole.
 
 ## Filed
 
-A minted row's insert files its lineage, and a field's first move past seq 0 files its start (name and
-`fieldRef`) under its row, never rewritten; no push reads them, so only their field's placements and
-hosted reads meet them.
+A minted row's insert files its lineage, and a field's first move past seq 0 (a batch's or a hosted
+write's) files its start (name and `fieldRef`) under its row, of any kind, never rewritten; no push
+reads them, so only their field's placements and hosted reads meet them.
 
 ## Hosted
 

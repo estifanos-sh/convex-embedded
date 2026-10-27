@@ -42,8 +42,8 @@ meets no floor read.
 ## Sweep
 
 Collection below the floor runs in metered slices (`sequencer.collect`, `sweeps.ts`), one sweep per
-field: a floor move starts one unless its `sweeps` row stands, and the last slice carries on below a
-floor moved since.
+field: a floor move starts one unless its `sweeps` row (from its scheduling through its last slice)
+stands, and the last slice carries on below a floor moved since.
 
 ## Slice
 

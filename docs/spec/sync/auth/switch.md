@@ -5,8 +5,9 @@ A mid-session auth change, authenticated in place.
 ## InPlace
 
 The running session sends `Authenticate` with the new token on its socket and reads the identity the
-deployment accepts; connection, queries and reconnect state carry on, counting no connection or
-failure. A socket still opening reopens under the new token, the replaced provider's forgotten.
+deployment accepts; connection, queries and reconnect state carry on, counting no connection
+(`connectionCount`) or failure (`connectionRetries`). A socket still opening reopens under the new
+token, the replaced provider's forgotten.
 
 ## Paused
 
@@ -21,7 +22,8 @@ held answers up, resends what a new connection passed by, and continues.
 ## Ends
 
 An identity in another partition drops them and ends the session, with no backoff or failure; its
-unanswered writes stay queued in their partition, and a session on the new one replaces it.
+unanswered writes stay queued in their partition, and a session on the new one replaces it, as one
+does for a move made any other way.
 
 ## Requests
 

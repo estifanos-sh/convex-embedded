@@ -38,7 +38,8 @@ partition; a query call is a watch's first answer, so no move lands under it.
 The core compares the partition with the one it last judged at every exchange, granting nothing
 against an unjudged one; a move rejudges every provider (admitted when the store holds its token's
 identity, or signed out for one naming no one; else waiting), reruns every watch and tells the host
-(`Effect::Moved`). The driver is fed only while no exclusive call is granted.
+(`Effect::Moved`), which lets go what the runtime scoped to the left partition. The driver is fed
+only while no exclusive call is granted.
 
 ## Fenced
 

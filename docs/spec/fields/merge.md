@@ -50,10 +50,11 @@ kinds merge across bases.
 
 ## Head
 
-Otherwise the run's writes stand: each field's compile, minted under the record's Head writer
-(`0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))`) from clock 0, never renamed, is placed
-on the writer's branch as an entry carrying `headOf` (writer, counter), one per written field (empty
-where `B` stands), and the device archives what it showed once the entry lands.
+Otherwise the run's writes stand: each field's compile, minted under the record's Head writer (`0x02
+‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))`) from clock 0, never renamed, is placed on
+the writer's branch as that writer's own, an entry carrying `headOf` (writer, counter), one per
+written field (empty where `B` stands), and the device archives what it showed as a `rejected`
+revision once the entry lands.
 
 ## None
 
@@ -61,14 +62,17 @@ A run writing nothing new is `none`: its plain writes apply, archived the same w
 
 ## Refused
 
-A throwing handler settles `rejected`, a run past a Convex limit or record bound `EMBEDDED_INADMISSIBLE`
-`limitExceeded`: either writes only the receipt, spends the counter, and is archived.
+A throwing handler settles `rejected`, a run past a Convex limit or record bound
+`EMBEDDED_INADMISSIBLE` `limitExceeded`: either writes only the receipt, spends the record's counter
+(its writer's admission row `readyThrough` moves to it, so later records are admitted), and is
+archived.
 
 ## Unplaceable
 
 A record whose placement alone crosses a Convex limit at the head, or whose batch of one fails
-(fields/sequencer.md, Alone), is placed whole as a Head writing nothing (`place.ts`, `composite.ts`):
-its plain writes stand, its version archived.
+(fields/sequencer.md, Alone), is placed whole as a Head writing nothing (`place.ts`,
+`composite.ts`): its plain writes stand, its version archived, and its counter stays spent from its
+admission.
 
 ## Failure
 

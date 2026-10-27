@@ -53,9 +53,13 @@ held at 0 under a later disclosure, or with no entry past it under a later capab
 
 ## Install
 
-`embedded:push` `open` pins the head under a hold, `embedded:pull` `snapshot` pages it, each answer
-reading only the pages it returns and the path above the first, never the tree again, and `close`
-releases it; an order page carries only the opener's own writers' overrides and marks.
+`embedded:push` `open` pins the head's version under a hold (its seq, root and tops, and which of
+the device's pending records it already holds) and answers its first page, `embedded:pull`
+`snapshot` pages it, each answer reading only the pages it returns and the path above the first,
+never the tree again, and `close` releases it; an order page carries only the opener's own writers'
+overrides and marks. Each page is `key ‖ page` in the engine's page codec: a text's order, view and
+mark view pages, another kind's directory pages and the pages of each container with rows of its
+own, the rest travelling in its directory's entries (`Kinds.snapshot`).
 
 ## Many
 
@@ -75,7 +79,8 @@ in it; then it leaves as a manifest, keeping its refused writes' after-images.
 
 ## Durable
 
-Each disclosure is stored with its row in the page's write, so a crash before the `ack` loses none
+Each disclosure is stored with its row in the page's write, a write changing it only for the rows
+it carries or lets go of, so a crash before the `ack` loses none
 and a reopened or moved store follows every disclosed field again and releases the rest.
 
 ## Taken

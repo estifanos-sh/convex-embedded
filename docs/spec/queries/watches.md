@@ -34,7 +34,8 @@ copy lands or the deployment refuses the query.
 
 ## OwnWrites
 
-A device's own write reads back at once, online and offline.
+A device's own write reads back at once, online and offline, as a Convex optimistic update does; a
+run reads ahead every field it read (`Read::Ahead`) in one `read` call.
 
 ## Pending
 
@@ -88,9 +89,9 @@ error Convex's redaction under `EMBEDDED_REPLICATION`.
 ## Thrown
 
 An application's `ConvexError` reports as Convex's client throws the hosted query's (`[CONVEX
-Q(<path>)] Server Error` and `Called by client`), its `data` dropped where no Convex value, and
-`limitExceeded` instead past Convex's result limit, one budget with the pages' rows, so the call
-never fails.
+Q(<path>)] Server Error` and `Called by client`), its `data` the thrown value travelling as its
+Convex JSON text, dropped where no Convex value within Convex's bounds, and `limitExceeded` instead
+past Convex's result limit, one budget with the pages' rows, so the call never fails.
 
 ## Unplaced
 
@@ -100,8 +101,9 @@ text for a missing function, else `EMBEDDED_UNSUPPORTED`, never failing the call
 ## StoreRefused
 
 A page the store refuses after one whole re-read (a table or shape its bundle does not place, a
-payload the protocol does not allow) stays held with its part cleared, keeping its rows, files and
-fields, and its watch reports the refusal once, since no change of the store can make it holdable.
+payload the protocol does not allow) stays held with its part cleared, so its query loads, keeping
+its rows, files and fields, and its watch reports the refusal once, since no change of the store can
+make it holdable.
 
 ## Reread
 
@@ -129,14 +131,14 @@ and before the settlement of any write that changed it, so hosts check nothing f
 ## Urls
 
 A publication holds the local URLs of the files it names until each subscriber was handed it or
-closed.
+closed, and gives up those no subscriber then holds.
 
 ## Edits
 
 A publication carries edits from the last published answer (objects by field, strings by common
-prefix and suffix in UTF-16 units, arrays by the same window, those of differing length by `_id`, any
-other value set when it differs, a file URL whole); a first answer, a subscriber's first or a new root
-goes whole.
+prefix and suffix in UTF-16 units, arrays by the same window, those of differing length by `_id`,
+any other value set when it differs, a file URL whole); a first answer, a subscriber's first or a
+new root goes whole. An edit names where its payload stands in the new answer.
 
 ## Hosts
 

@@ -10,7 +10,8 @@ with the application's filter (`server/versioned.ts`).
 ## Counts
 
 A ranked version is a hit, counted when its mark stands with no newer one (`sequencer:selected`, one
-call per read's hits) and its row stands with the searched filters and passes `.filter`.
+call per read's hits, reading each hit's mark and the first mark above it) and its row stands with
+the searched filters and passes `.filter`.
 
 ## Final
 
@@ -35,7 +36,8 @@ Needing a version past Convex's 1,024 only to order held rows is `EMBEDDED_INADM
 
 ## Page
 
-`paginate` is Convex's page of versions, answering its counted hits' rows, ties ordered within it.
+`paginate` is Convex's page of versions, its cursor over versions, answering its counted hits' rows,
+ties ordered within it.
 
 ## Mutation
 

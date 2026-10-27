@@ -52,9 +52,10 @@ the log's floor.
 ## Zero
 
 A seq-0 field, unstarted included, is its kind's empty value (a field starts in its first write's
-transaction), so every page of its row discloses it, read or not, without `cap` until the first field
-to start makes the deployment's secret. The device holds it empty, pins it at 0 (a base-0 record
-merges with the log a pin keeps), and follows its feed only while a record of it drains.
+transaction), so every page of its row discloses it, read or not, without `cap` until the first
+field to start makes the deployment's secret. The device holds it empty, pins it at 0 (a base-0
+record merges with the log a pin keeps), and follows its feed, which answers nothing until the field
+starts, only while a record of it drains; the field's start reruns every such page.
 
 ## Started
 
@@ -64,8 +65,9 @@ inserted or pre-reopen included, never reading it empty.
 ## Follow
 
 A push answers each merged or Head'ed record with `{seq, cap}` for every field it writes (`follow`),
-sealed at the write's seq; the replica follows and pins it until the record resolves, then releases
-it unless a held page discloses it. A push mints the secret, sealing fields held unsealed.
+sealed at the write's seq, so the push reads nothing a sequencer batch writes; the replica follows
+and pins it until the record resolves, then releases it unless a held page discloses it. A push
+mints the secret, sealing fields held unsealed.
 
 ## Loaded
 

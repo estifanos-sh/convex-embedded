@@ -10,9 +10,9 @@ calls `EMBEDDED_STORE_ENDED`.
 ## Reopen
 
 The core then reopens the same path on every host: it stops the replication client, opens a new
-instance with the same keys, and gives it what the host asked and has not withdrawn (pack, jobs, token
-providers, replication options, watches, routed once the pack installs); the reopened store decides
-whether the commit landed.
+instance with the same keys, and gives it what the host asked and has not withdrawn (pack, jobs,
+token providers, replication options, watches, routed once the pack installs), so the host serves on
+with no step of its own; the reopened store decides whether the commit landed.
 
 ## Watches
 
@@ -26,7 +26,8 @@ with the `ended` effect.
 
 ## Panic
 
-A panic in a store job ends it the same way: that call answers `EMBEDDED_INVARIANT` naming the panic.
+A panic in a store job ends it the same way: that call answers `EMBEDDED_INVARIANT` naming the
+panic, and nothing waits on the dead job.
 
 ## Unwind
 
@@ -41,10 +42,10 @@ entering the module again, and the store is abandoned.
 
 ## Turn
 
-A host loop turn that throws (the exchange, or performing what it released) ends the core as a trap
-does (`Host.end`): waiting calls reject, open and later watches answer the failure (`EMBEDDED_RUNTIME`
-unless it carries a code), the local connection reads `failed`, and a worker abandons the store and
-fails its pages.
+A host loop turn that throws (the exchange, or reading or performing what it released) ends the core
+as a trap does (`Host.end`): waiting calls reject, open and later watches answer the failure
+(`EMBEDDED_RUNTIME` unless it carries a code), the local connection reads `failed`, and a worker
+abandons the store and fails its pages.
 
 ## Events
 

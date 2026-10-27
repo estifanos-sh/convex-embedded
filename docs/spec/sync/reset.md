@@ -19,9 +19,9 @@ A component holding none of that state is current under any stamp; its first mut
 
 ## Identity
 
-A refused call rolls back and so begins nothing: the identity read answers `resetting` while the
-state is not current, and `stalled` once the stamp's slice has failed, been canceled or gone,
-rerunning as that job's state moves.
+A refused call rolls back and so begins nothing: the identity read (`embedded:pull` `identity`)
+answers `resetting` while the state is not current, and `stalled` once the stamp's slice has failed,
+been canceled or gone, rerunning as that job's state moves.
 
 ## Begin
 
@@ -55,8 +55,8 @@ revisions, the deployment's secret, the row-sync epoch and the driver's row.
 ## Searched
 
 Of the app's tables it empties only searched texts' copies, through the `retire` handle the device's
-`reset` call made and each slice passes on (search/handles.md, Passed), so a release moving or
-removing the app's search functions still resets.
+`reset` call made and each slice passes on (search/handles.md, Passed), never one the cleared state
+names, so a release moving or removing the app's search functions still resets.
 
 ## Moved
 
@@ -81,8 +81,8 @@ writing nothing; a refused query reads the stamp, so its next run is the reset's
 
 ## Loading
 
-A held query so refused is no answer: it stays subscribed, its subscribers keep what they held or
-load, and its next answer is the reset's end.
+A held query so refused, the refusal expecting the device's own contract, is no answer: it stays
+subscribed, its subscribers keep what they held or load, and its next answer is the reset's end.
 
 ## Held
 

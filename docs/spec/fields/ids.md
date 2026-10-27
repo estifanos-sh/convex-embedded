@@ -41,7 +41,7 @@ and last; an unplace's target) and applies only where they hold, never by positi
 ## Containers
 
 A document's nested containers are its schema's, made with the field; an item's or node's is made by
-the op placing it, under its id, and kept for the field's life.
+the op placing it, under its id, and kept for the field's life, its item retracted or not.
 
 ## Mismatch
 

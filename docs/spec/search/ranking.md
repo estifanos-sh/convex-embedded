@@ -35,7 +35,7 @@ field); at most 8 filters.
 Tantivy's `Bm25Weight` in `f32`, summed over a row's terms in byte order: `idf × 2.2 × weight × tf /
 (tf + 1.2 × (0.25 + 0.75 × norm / avg))`, `idf = ln(1 + (N − df + 0.5) / (df + 0.5))`; `N` counts
 every row, `avg` their tokens over `N`, `df` rows holding the term whatever the filters, `norm` the
-token count as a one-byte field norm encodes it (exact to 40).
+token count rounded down to what a one-byte field norm encodes (exact to 40).
 
 ## Order
 

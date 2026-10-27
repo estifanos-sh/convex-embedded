@@ -31,14 +31,14 @@ record queued before; one queued after wakes a fresh driver.
 
 ## Term
 
-Each list carries the row's term; a term seeing a newer one starts no batch, so one term starts
-batches.
+Each list carries the row's term; a term seeing a newer one starts no batch and ends once those it
+started do, so one term starts batches.
 
 ## Handles
 
-Batches call the search handles the wake was handed (search/handles.md, Wake): new handles start the
-next term, and a batch refused `EMBEDDED_DEFINITION` stops its term until the next wake or device call
-hands handles (`revive`).
+Batches call the search handles the wake was handed (search/handles.md, Wake, Refused, Revive): new
+handles start the next term, and a batch refused `EMBEDDED_DEFINITION` stops its term until the next
+wake or device call hands handles (`revive`).
 
 ## Wake
 

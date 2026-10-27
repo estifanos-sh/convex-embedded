@@ -22,8 +22,9 @@ weight of.
 
 ## Rest
 
-So at rest each segment outweighs twice all newer together, hidden bytes are under half the oldest's,
-and segments hold at most twice the live entries' work (key, value and nine bytes each).
+So at rest each segment outweighs twice all newer together, hidden bytes are under half the
+oldest's, and segments hold at most twice the live entries' work (key, value and nine bytes each),
+however many were deleted; deletions still in the logs are folded at the backlog like any commit.
 
 ## Pool
 
@@ -56,8 +57,8 @@ A replaced segment is deleted once no pinned version reads it.
 
 ## Amplification
 
-Each appended byte is written about once per level; a merge orders sources by a heap and reads each
-byte once however many steps it spans.
+Each appended byte is written about once per level; a merge orders sources by a heap (a logarithm of
+them in comparisons per entry) and reads each byte once however many steps it spans.
 
 ## Hot
 

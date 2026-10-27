@@ -27,6 +27,8 @@ touches no index key. A rewrite moves only terms whose frequency changed.
 | `[term]`      | rows holding it                                                          |
 | `[row]`       | id, creation time, length, filter values (varints); no list of its terms |
 
+Every frequency, count, length and width is a varint.
+
 ## Number
 
 A row is its number, taken at insert beside the table's row count (no extra key) and stored after its

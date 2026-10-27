@@ -67,5 +67,6 @@ committed write stands unplaced at 0; a write finding no head starts its field t
 
 ## Batched
 
-A batch names the replica's pending records once; each `B` folds only the batch-mates since the record
+A batch names the replica's pending records once (a record's are those and the batch's records
+before it); each `B` folds only the batch-mates since the record
 before it read the field.

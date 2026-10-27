@@ -8,9 +8,9 @@ A schema change migrates the store in the core, alike on every host (`crates/ker
 
 ## Candidate
 
-Preparation finds the schema active or prepares a candidate generation; units copy the active one in,
-run the queue policy, finalize, bind and hydrate it (dropped tables keeping no rows), check every row
-against the document validator, and cut over in a FULL commit.
+Preparation finds the schema active or prepares a candidate generation; units copy the active one
+in, run the queue policy, finalize, bind and hydrate it (dropped tables keeping no rows), check
+every row against the document validator whole, and cut over in a FULL commit.
 
 ## Policy
 

@@ -16,7 +16,8 @@ authored, at which its `B` places them (the device's `floor`, the deployment's `
 ## Bases
 
 A queued mutation's read floor is its envelope's `bases`, the lowest pin of the field's pending
-records when it ran, held until the mutation is answered.
+records when it ran, held until the mutation is answered, whether or not those records resolved on
+the device since.
 
 ## Table
 

@@ -22,8 +22,9 @@ Each version has a mark (`searchMarks`, by field and `ts`): `snap`, its writer's
 
 ## Author
 
-A placement moving the text (a batch, a hosted write's, a push's starting the field) writes a version
-of the text and the filters its transaction reads (`Search.place`), only while the row exists.
+A placement moving the text (a batch, a hosted write's, a push's starting the field) writes a
+version of the text and the filters its transaction reads (`Search.place`), only while the row
+exists: one finding the row gone writes none and settles nothing.
 
 ## Filter
 
@@ -92,8 +93,9 @@ adopts it.
 ## Collect
 
 A deleted row's pass (`Search.collect`) begins once its `retire` ended, waits for any settlement job
-still able to run, adopts the ended ones, then deletes every version and mark the field's marks name
-before its first slice deletes the head. Adopters serialize on the head or the pass's marker.
+still able to run, woken by that job's end, adopts the ended ones, then deletes every version and
+mark the field's marks name before its first slice deletes the head. Adopters serialize on the head
+or the pass's marker.
 
 ## Rest
 

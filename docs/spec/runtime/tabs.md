@@ -23,7 +23,7 @@ would need a fallback. A `SharedWorker` cannot hold the store (2026-10-08: Chrom
 ## Failover
 
 Delivered linearly however long promotion takes: one `lead` per worker, then each follower's one
-`attach` and replay; no beacons.
+`attach` and replay; no beacons, a follower waiting for the next `lead`.
 
 ## Request
 

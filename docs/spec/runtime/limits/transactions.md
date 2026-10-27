@@ -29,8 +29,8 @@ the rest its next piece.
 ## Predicted
 
 A device's run of a mutation it will push holds its reads and writes plus a prediction of the
-replay's to Convex's limits, so a write the replay would carry past one is refused `limitExceeded`
-with Convex's text on the device and lands nothing.
+replay's to Convex's limits, so a write the replay would carry past one is refused
+`EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text on the device and lands nothing.
 
 ## Terms
 
@@ -75,11 +75,11 @@ retried; a later one ends the call at a record boundary.
 
 A device's replicated run, nested calls included, is also held to the scheduling limits (functions,
 argument bytes) and file limits (files and bytes stored and read; a stored file's replay reads its
-upload row, `uploadBytesRead`), counted as Convex counts, refused with Convex's text from one table
-(`lib/limit.ts`).
+upload row, `uploadBytesRead`), counted as Convex counts, refused `EMBEDDED_INADMISSIBLE`
+`limitExceeded` with Convex's text from one table (`lib/limit.ts`).
 
 ## Execution
 
 A replicated run is held to the 1 s execution limit, counted in QuickJS interrupt polls matched to
-V8's work, never timed: past it the run ends `limitExceeded` (`Function execution timed out (maximum
+V8's work, never timed: past it the run ends `EMBEDDED_INADMISSIBLE` `limitExceeded` (`Function execution timed out (maximum
 duration: 1s)`) and nothing it staged lands.

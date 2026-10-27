@@ -34,8 +34,8 @@ held.
 
 Once nothing at or below the counter is unanswered and no answered record awaits its entries, the
 store rotates in one transaction (`Replica::rotate`): a fresh id under the kept root
-(`ReplicaRecord`), its writer, and every unresolved record moved to it, clocks kept, minted ids renamed
-in records and pending field state.
+(`ReplicaRecord`), its writer, and every unresolved record moved to it, clocks kept, minted ids
+renamed in records and pending field state, and held for the next batch.
 
 ## Base
 
@@ -66,9 +66,9 @@ The retired writer's overrides and marks become the fresh writer's.
 ## Pairs
 
 The device adds its pair at rotation to each field holding a moved record (one holding none keeps
-nothing of the retired writer); the deployment adds it to a field's head at the first batch placing
-the fresh writer, and to its every `B`, from the writers its root pushed as (`ancestry`, filed by each
-writer's first admitted push).
+nothing of the retired writer, its pin there the seq it holds); the deployment adds it to a field's
+head at the first batch placing the fresh writer, and to its every `B`, from the writers its root
+pushed as (`ancestry`, filed by each writer's first admitted push).
 
 ## Cost
 

@@ -5,7 +5,7 @@ Collection inside a text, list or tree, a causal event (`drops.ts`, `sequence/v2
 ## Expire
 
 A batch moving the floor expires every writer's overrides, marks and own runs (`Order::own`,
-fields/conflicts.md, Positions) at or below it.
+fields/conflicts.md, Descent, Expiry) at or below it.
 
 ## Drop
 
@@ -21,8 +21,8 @@ replica holding an ordinal holds every entry at it.
 ## Named
 
 In a text no queued record may name the tombstone (`queueNames`: an insert's left origin, a range's
-ends, rows beside the queue row and gone with it); in a list or tree its delete stands at or below the
-queue's oldest `needs`.
+ends, rows beside the queue row and gone with it); in a list or tree its delete or retraction stands
+at or below the queue's oldest `needs`.
 
 ## Passed
 

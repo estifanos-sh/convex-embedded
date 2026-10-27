@@ -59,7 +59,8 @@ depth (docs/spec/storage/ids.md, Files). Reads answer either id; the deployment 
 ## Delete
 
 `delete` applies at commit, reads answer `null` at once, and a row delete leaves the file. A file
-deleted with its upload held still uploads, so earlier replays reach it; its bytes leave once mapped.
+deleted with its upload held still uploads, so earlier replays reach it and the
+delete's own replay removes it on the deployment; its bytes leave once mapped.
 
 ## Integrity
 

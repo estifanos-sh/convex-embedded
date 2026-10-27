@@ -25,8 +25,8 @@ reading, its errors reading `Temporal error: <message>`.
 
 ## Zones
 
-Time zones are ICU's `zoneinfo64.res`, read at the first call needing one and held for the engine's
-life.
+Time zones are ICU's `zoneinfo64.res` (the pack entry `icu/zoneinfo64.res`, never `temporal_rs`'s
+bundled data), read at the first call needing one and held for the engine's life.
 
 ## Now
 

@@ -80,8 +80,8 @@ A local commit reads `queued` until a turn reports.
 
 ## Fresh
 
-An empty store, a fresh signed-out one included, reaches `idle` once attached and its first pull
-reports.
+An empty store, a fresh signed-out one holding no query included, reaches `idle` once attached and
+its first pull reports.
 
 ## Ready
 

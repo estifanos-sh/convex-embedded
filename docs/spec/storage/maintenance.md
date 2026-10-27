@@ -22,9 +22,10 @@ steps pay it.
 
 ## Locks
 
-Steps run one at a time under the engine's work lock, never the store's, taking the state lock only to
-read what they slice, write the log's zeros, and publish (a freeze past the backlog, a segment a synced
-manifest names, the pinned version), so a commit waits on a publish at most and a read on neither.
+Steps run one at a time under the engine's work lock, never the store's, taking the state lock only
+to read what they slice, write the log's zeros, and publish (a freeze past the backlog, a segment a
+synced manifest names, the pinned version), so a commit or a wake waits on a publish at most and a
+read on neither.
 
 ## Backpressure
 
@@ -52,7 +53,8 @@ Every host call asks for that turn, so a commit's step runs behind its call; the
 ## Gate
 
 While a mutation holds the gate the core runs no replication input or maintenance; a mutation runs
-start to finish inside one exchange, the waiting inputs behind it.
+start to finish inside one exchange, so the gate is released before the host sees the call's answer,
+the waiting inputs running behind it in the same exchange.
 
 ## Called
 
@@ -60,8 +62,9 @@ Only a log past its backlog, or a close, calls for a fold; an idle wake never cr
 
 ## Zeros
 
-A live log with less than a step of zeros past its last frame gets a step more from the next step (one
-write under the state lock, no sync, paying no debt), so a commit never grows the file.
+A live log with less than a step of zeros past its last frame gets a step more from the next step
+(one write under the state lock, no sync, paying no debt, its fold and merge taking what its budget
+leaves), so a commit never grows the file.
 
 ## Growth
 

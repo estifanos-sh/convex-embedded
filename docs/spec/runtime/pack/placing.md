@@ -48,9 +48,9 @@ Node and Bun install `embedded.generated.pack/` in place.
 
 ## Install
 
-A native build whose files nothing maps places them through the core: Android's from its assets
-(compressed or not), a React Native release build's from beside its bundle, each streamed once into a
-directory of the device's own.
+A native build whose files nothing maps places them through the core (`host::place`: C `cem_place`,
+Kotlin `Native.place`): Android's from its assets (compressed or not), a React Native release
+build's from beside its bundle, each streamed once into a directory of the device's own.
 
 ## Part
 
@@ -61,13 +61,15 @@ file is kept.
 ## Metro
 
 A React Native app served by Metro installs the files Metro serves, ICU's among them: the core
-downloads each it lacks the same way, one at a time and the manifest last.
+downloads each it lacks the same way, through the performer's `download` effect, one at a time and
+the manifest last, before installing the pack.
 
 ## Browser
 
-A browser's worker streams each file it lacks from its own URL, never inside the worker's code, into OPFS, never whole in memory,
-sections while the store opens and the manifest after them, each verified chunk by chunk and renamed
-to its digest, or removed `Malformed` on another digest.
+A browser's worker, whose `root` is the manifest's OPFS name, streams each file it lacks from its
+own URL, never inside the worker's code, into OPFS, never whole in memory, sections while the store
+opens and the manifest after them, each verified chunk by chunk and renamed to its digest, or
+removed `Malformed` on another digest.
 
 ## Access
 

@@ -33,10 +33,11 @@ running term's (`sequencers.handles`).
 
 ## Revive
 
-A call handing handles but queueing nothing (`begin`, snapshot `open` and `close`, `unpin`, `remove`,
-`contracts.reset`) checks on a conflict-free stale view whether a term is due with records queued,
-and transactionally whether anything is `owed`, then schedules `revive`, which wakes a due term and
-reruns each owed settlement and pass, each step within Convex's limits.
+A call handing handles but queueing nothing (`begin`, snapshot `open` and `close`, `unpin`,
+`remove`, `contracts.reset`) checks on a conflict-free stale view whether a term is due with records
+queued, and transactionally whether anything is `owed`, then schedules `revive`, which wakes a due
+term and reruns each owed settlement and pass, each step within Convex's limits. Only a refused job
+and `revive` write `owed`, never a push.
 
 ## Unrecognised
 
@@ -48,4 +49,5 @@ a reset slice reads `stalled` (sync/reset.md, Moved).
 ## None
 
 A schema searching no collaborative text hands no handles and needs no `version` or `retire`:
-placements write no version, settlements delete marks only.
+placements write no version, settlements and collections delete marks only, leaving the versions
+they named to the application.

@@ -106,9 +106,10 @@ owes more.
 
 ## Single
 
-A query makes at most one paginated read (`MultiplePaginatedDatabaseQueries`, with Convex's text on
-both sides); a run over an index spends none, streaming it as `queryPage` does, each row read once,
-every cursor it hands on naming the index key of the row a piece ends at.
+A query makes at most one paginated read, a nested query sharing its caller's
+(`MultiplePaginatedDatabaseQueries`, with Convex's text on both sides); a run over an index spends
+none, streaming it as `queryPage` does, each row read once, every cursor it hands on naming the
+index key of the row a piece ends at, so a page opens in one read however many pieces it holds.
 
 ## Split
 

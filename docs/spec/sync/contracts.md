@@ -13,7 +13,7 @@ declaration edit always does, and no version is kept by hand.
 | Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                        |
 | --------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | the wire declaration's transport surface with each endpoint's validators, the limits and digest declarations, the bytes the Rust codec writes for fixed histories, rustdoc of `sequence`'s record, entry and answer items and `remote`'s push, pull, page and upload shapes, the TypeScript codec's declarations |
-| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc of `binding`, `kernel`, `node`, `storage`, `value`; the binding boundary's declarations; the binding, push, limits and digest declarations                                                                                                                                                               |
+| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc of `binding`, `kernel`, `node`, `storage`, `value` (public item paths and signatures); the binding boundary's declarations; the binding, push, limits and digest declarations                                                                                                                            |
 | `host`    | React Native, Swift and Kotlin against the host library                 | rustdoc of `host` with both ABIs, private items too; the React Native side's declarations; the four declarations `storage` digests                                                                                                                                                                               |
 | `browser` | tabs and workers of different bundles coordinating one store            | the coordinator protocol's declarations: its frames and `Channel` layout                                                                                                                                                                                                                                         |
 | `runtime` | a bytecode pack against its engine (`EMBEDDED_DEFINITION`)              | rustdoc of `runtime` and `pack`; the version and bytecode the vendored QuickJS-ng writes for a fixed program; the shim's natives, entry and port declarations; a fixed signed manifest's bytes, so a manifest layout change rotates it                                                                           |
@@ -42,8 +42,8 @@ copy.
 ## Domains
 
 Every hash is `H(domain, framed parts)` under a domain declared once and generated as `Domain` and
-`Keyed`, whose constructor is private to the generated module, so nothing names an unregistered
-domain.
+`Keyed`, whose constructor is private to the generated module in TypeScript and to the `value` crate
+in Rust, so nothing names an unregistered domain.
 
 ## Hasher
 
@@ -72,8 +72,9 @@ derivation `abi-jni`, so JNI signatures digest on the build host.
 
 ## Admit
 
-Every platform hands the library the contracts it was generated with before opening a store, and the
-library refuses a mismatch `EMBEDDED_RUNTIME` alike on every host.
+Every platform hands the library the contracts it was generated with before opening a store
+(`cem_admit`, JNI's `Native.admit`, the TurboModule's `admit`), and the library refuses a mismatch
+`EMBEDDED_RUNTIME` alike on every host.
 
 ## Rebuilt
 

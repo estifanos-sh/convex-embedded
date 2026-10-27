@@ -26,8 +26,8 @@ first push queued for it since the queue was last empty, kept once until it empt
 ## Runtime
 
 A push's runtime is held once among the partition's queued runtimes; only archiving, settling or
-replaying a queued push rebuilds its images whole (the push lane names a row by id alone), so a queued
-keystroke costs what it changed.
+replaying a queued push rebuilds its images whole (the push lane names a row by id alone), so a
+queued keystroke costs what it changed. A read of a queued push names its runtime whole.
 
 ## Outbox
 

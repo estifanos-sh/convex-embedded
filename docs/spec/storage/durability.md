@@ -15,8 +15,8 @@ merge, never a commit a fence returned.
 
 ## Leader
 
-A browser leader's fence is no durability point: only in-browser peers read it, and a power cut ends
-them, so it syncs nothing.
+A browser leader's fence is visible to the origin's peers once written and is no durability point:
+only in-browser peers read it, and a power cut ends them, so it syncs nothing.
 
 ## Atomicity
 

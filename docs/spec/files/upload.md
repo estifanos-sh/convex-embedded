@@ -15,15 +15,16 @@ sent as written. A record naming a file no upload will map settles `EMBEDDED_REJ
 
 ## Reserve
 
-Uploads go through the push endpoint on the one session. `upload` reserves by identity key, replica,
+Uploads go through the push endpoint beside its batches on the one session; there is no upload
+function. `upload` reserves by identity key, replica,
 local id, sha256 and size, answering an upload URL or the file an earlier attempt bound.
 
 ## Bind
 
 `uploaded` binds the stored file once Convex's sha256 and size match, else
 `EMBEDDED_INVALID_ARGUMENT` (bound elsewhere, stored before reserving, unreserved, mismatched),
-deleting nothing; the device retries later. A refused reservation drops the upload, its replays
-settling `EMBEDDED_REJECTED`.
+deleting nothing; the device retries later. A refused reservation (`EMBEDDED_INVALID_ARGUMENT`,
+which reserving again would repeat) drops the upload, its replays settling `EMBEDDED_REJECTED`.
 
 ## One
 
@@ -42,8 +43,9 @@ never an upload or its response.
 
 ## Provenance
 
-A bound reservation answers a retried reserve or bind and is forgotten only by a `ctx.storage` delete
-in a replicated mutation, the device's replay included; nothing else collects a bound file.
+A bound reservation answers a retried reserve or bind and is forgotten only by a `ctx.storage`
+delete in a replicated mutation, the device's replay included; nothing else collects a bound file,
+and binding waits for no row naming it.
 
 ## Elsewhere
 

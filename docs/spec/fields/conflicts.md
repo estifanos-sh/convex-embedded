@@ -19,7 +19,7 @@ releases the claim.
 ## Positions
 
 Text scalars and list or tree placements integrate from the left origin their record resolved: the
-visible item before the insertion point.
+visible item before the insertion point, the only origin a record names.
 
 ## Gap
 
@@ -34,9 +34,10 @@ the first known item or the subtree's end; items a drop at or before its base to
 
 ## Descent
 
-The stop is found by descents over summaries of least depth and least placement seq (`earliest`), and
-the writer's own runs past its base (`Order::own`, kept with the order's top, expiring with its
-overrides) by id; it costs the tree's depth, never the siblings.
+The stop is found by descents over summaries of least depth and least placement seq (`earliest`),
+and the writer's own runs past its base (`Order::own`, kept with the order's top, expiring with its
+overrides) by id; the record stops at the first of these, past the last present item before it, at a
+cost of the tree's depth, never the siblings.
 
 ## Commutes
 

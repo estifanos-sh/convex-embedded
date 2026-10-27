@@ -34,5 +34,5 @@ first checkpoint writes every page and sets no weight, so the next step checkpoi
 
 What removes a record other than its own entry (Head, refusal, reclaim, snapshot), or an entry the
 fold cannot take (another writer moving an item a pending record placed, a count past 2^53, an own
-entry whose tags the fold lacks), refolds the pending records once in counter order; the next step
+entry whose tags the fold lacks), refolds the pending records once in counter order, at what their writes cost; the next step
 writes the changed pages. With none pending the overlay is the canonical version, its pages cleared.
