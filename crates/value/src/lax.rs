@@ -22,12 +22,6 @@ impl<'a> Lax<'a> {
         self.at
     }
 
-    /// The bytes not yet read.
-    #[must_use]
-    pub fn rest(&self) -> &'a [u8] {
-        &self.bytes[self.at..]
-    }
-
     /// A varint within 64 bits.
     pub fn u64(&mut self) -> Option<u64> {
         Self::varint(self.bytes, &mut self.at).ok()

@@ -402,7 +402,6 @@ impl Txn<'_> {
         {
             return Ok(MigrationCandidate {
                 required: true,
-                resumed: true,
                 ..source.candidate(candidate_generation)
             });
         }

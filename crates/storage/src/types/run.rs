@@ -139,6 +139,7 @@ pub struct RunChange {
 /// A run's commit.
 #[derive(Debug, Clone, Default)]
 pub struct RunFinished {
+    #[cfg(feature = "bench")]
     pub commit_seq: i64,
     pub commit_ts: Option<i64>,
     pub changes: Vec<RunChange>,
@@ -153,8 +154,6 @@ pub struct OverlayRow {
     pub id: String,
     pub creation_time: f64,
     pub fields: value::Object,
-    /// Whether the run inserted it: the store holds no row of its id.
-    pub fresh: bool,
 }
 
 /// What a run staged of one table: the rows it wrote, and the ids it deleted. A row of either

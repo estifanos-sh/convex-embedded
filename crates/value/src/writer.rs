@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use sha2::{Digest as _, Sha256};
 
 use crate::{Fault, Message, Parts, Refusal};
@@ -48,6 +46,7 @@ impl<'a> Writer<'a> {
 
     /// Empties the writer, keeping the room its buffer grew to, for an encoder that writes one
     /// value after another.
+    #[cfg(feature = "bench")]
     pub fn clear(&mut self) {
         self.bytes.clear();
         self.pieces.clear();
@@ -309,14 +308,6 @@ impl<'a> Writer<'a> {
     pub fn list<T>(&mut self, values: &[T], write: &mut dyn FnMut(&mut Self, &T)) {
         self.count(values.len());
         for value in values {
-            write(self, value);
-        }
-    }
-
-    pub fn map<T>(&mut self, values: &BTreeMap<String, T>, write: &mut dyn FnMut(&mut Self, &T)) {
-        self.count(values.len());
-        for (key, value) in values {
-            self.str(key);
             write(self, value);
         }
     }

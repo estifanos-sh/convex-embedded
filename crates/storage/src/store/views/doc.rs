@@ -1,11 +1,8 @@
 use super::{scoped, subviews};
-use crate::store::{
-    millis, CommitOptions, CommitResult, Ident, Page, ReadSpec, StorageError, Txn, WriteBatch,
-};
+use crate::store::{Page, ReadSpec, StorageError};
 
 scoped! {
     Doc,
-    Version,
     DocPage,
     DocPlan,
     Count,
@@ -13,7 +10,6 @@ scoped! {
 }
 
 subviews!(Doc {
-    version: Version,
     page: DocPage,
     plan: DocPlan,
     count: Count,
@@ -21,18 +17,6 @@ subviews!(Doc {
 });
 
 impl Doc<'_> {
-    pub fn commit(
-        &self,
-        batch: WriteBatch,
-        options: CommitOptions,
-    ) -> Result<CommitResult, StorageError> {
-        self.store.read(|txn| {
-            let mut result = txn.atomic(|| txn.commit_batch(batch, options))?;
-            result.maintenance = txn.maintenance_owed();
-            Ok(result)
-        })
-    }
-
     /// Reads the documents of `table` that `ids` names, in that order, from one snapshot,
     /// materialising only the merge `fields` the caller discloses (`None` keeps every declared
     /// field); an id no row holds is left out. Undisclosed fields are still hidden from results
@@ -46,17 +30,6 @@ impl Doc<'_> {
     ) -> Result<Page, StorageError> {
         self.store
             .snapshot(|txn| txn.doc_rows_by_id(table, ids, fields, early))
-    }
-
-    /// The rows of `table` that `rows` names by id and creation time, in that order, with the merge
-    /// `fields` rendered: what a query's handler builds on its first read of a field of a page.
-    pub fn rows(
-        &self,
-        table: &str,
-        rows: &[(String, f64)],
-        fields: &[String],
-    ) -> Result<Page, StorageError> {
-        self.store.snapshot(|txn| txn.doc_rows(table, rows, fields))
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
@@ -94,22 +67,6 @@ impl Doc<'_> {
     ) -> Result<Vec<bool>, StorageError> {
         self.store
             .snapshot(|txn| txn.fields_held_many(table, ids, fields))
-    }
-}
-
-fn version(txn: &Txn<'_>, table: &str, id: &str) -> Result<Option<i64>, StorageError> {
-    Ident::decode(table)?;
-    Ok(txn.remote_doc_read(table, id)?.and_then(|state| {
-        state
-            .logical_clock
-            .is_finite()
-            .then_some(millis(state.logical_clock))
-    }))
-}
-
-impl Version<'_> {
-    pub fn read(&self, table: &str, id: &str) -> Result<Option<i64>, StorageError> {
-        self.store.read(|txn| version(txn, table, id))
     }
 }
 
@@ -151,19 +108,5 @@ impl Search<'_> {
         merge: Option<&[String]>,
     ) -> Result<crate::types::SearchRanked, StorageError> {
         self.store.read(|txn| txn.search_read(spec, rows, merge))
-    }
-
-    /// The stored rows of `table` that `rows` names by id and creation time, in that order, read
-    /// only while the store stands at `version`, the state a ranking read: `None` once a commit
-    /// has moved it.
-    pub fn rows(
-        &self,
-        table: &str,
-        rows: &[(String, f64)],
-        version: i64,
-        merge: Option<&[String]>,
-    ) -> Result<Option<Page>, StorageError> {
-        self.store
-            .read(|txn| txn.search_rows(table, rows, version, merge))
     }
 }

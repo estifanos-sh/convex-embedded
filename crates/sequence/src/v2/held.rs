@@ -52,6 +52,7 @@ impl<T> Default for Held<T> {
 
 impl<T: Track> Held<T> {
     /// The heap the entries hold beside the container's own size.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         self.entries.heap() + self.minima.heap() + self.named.heap()

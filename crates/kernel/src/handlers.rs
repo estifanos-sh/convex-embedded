@@ -555,6 +555,7 @@ impl Handlers {
     }
 
     /// The sleeping entries the engine has examined, for the scale gates.
+    #[cfg(feature = "bench")]
     pub(crate) fn visits(&self) -> u64 {
         self.sleeping.visits()
     }

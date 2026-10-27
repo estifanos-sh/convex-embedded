@@ -1,4 +1,4 @@
-use crate::{Reader, Refusal, Value, Writer};
+use crate::{Reader, Refusal, Value};
 
 /// A value held as its canonical encoding, built into a [`Value`] only by a reader that walks it:
 /// a schema's validators stay one block each rather than a tree of them.
@@ -19,10 +19,6 @@ impl Encoded {
         let encoded = Self::read(&mut input)?;
         input.finish()?;
         Ok(encoded)
-    }
-
-    pub fn write(&self, out: &mut Writer) {
-        out.raw(&self.0);
     }
 
     #[must_use]

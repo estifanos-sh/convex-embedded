@@ -106,15 +106,6 @@ impl Summary {
         self.due = self.due.min(other.due);
     }
 
-    #[must_use]
-    pub fn sum<'a>(parts: impl Iterator<Item = &'a Self>) -> Self {
-        let mut out = Self::EMPTY;
-        for part in parts {
-            out.add(part);
-        }
-        out
-    }
-
     /// The summary once `lazy` covers the subtree.
     #[must_use]
     pub fn under(mut self, lazy: &Lazy) -> Self {

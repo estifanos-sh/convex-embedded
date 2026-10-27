@@ -36,6 +36,7 @@ impl<C: Clone> Dir<C> {
 
     /// The heap the directory holds beside what its elements own: its nodes, the elements in
     /// them and the pointers that name the nodes a branch holds.
+    #[cfg(feature = "bench")]
     pub(crate) fn heap(&self) -> usize {
         if self.root.is_none() {
             return 0;

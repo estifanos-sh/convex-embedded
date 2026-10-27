@@ -98,6 +98,7 @@ pub(crate) struct Identity {
     /// The partition of the identity no one holds, which a provider that names no one moves the
     /// store to.
     signed_out: String,
+    #[cfg(feature = "bench")]
     visits: u64,
 }
 
@@ -109,6 +110,7 @@ impl Identity {
             claims: Claims::default(),
             signing: BTreeSet::new(),
             signed_out,
+            #[cfg(feature = "bench")]
             visits: 0,
         }
     }
@@ -199,8 +201,14 @@ impl Identity {
         }
     }
 
+    #[cfg(feature = "bench")]
     pub(crate) fn visits(&self) -> u64 {
         self.visits + self.claims.visits()
+    }
+
+    #[cfg(feature = "bench")]
+    fn visit(&mut self, count: u64) {
+        self.visits += count;
     }
 
     /// Whether a client arrived, set its source or left since the holder was last judged.
@@ -372,7 +380,8 @@ impl Identity {
             return Ok(());
         }
         let signing: Vec<u32> = self.signing.iter().copied().collect();
-        self.visits += signing.len() as u64;
+        #[cfg(feature = "bench")]
+        self.visit(signing.len() as u64);
         let mut written = Err(StorageError::Ended);
         stage
             .store

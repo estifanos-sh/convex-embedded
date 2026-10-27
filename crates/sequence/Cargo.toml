@@ -11,6 +11,10 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+# Measurement and fixtures only `crates/bench` reads; never shipped.
+bench = []
+
 [dependencies]
 rustc-hash = { workspace = true }
 value = { workspace = true }

@@ -88,11 +88,6 @@ impl Inline {
         }
     }
 
-    /// Whether an entry holds pages, its count read and the pages left unread.
-    pub fn holds(reader: &mut value::Reader<'_>) -> Result<bool, value::Refusal> {
-        Ok(reader.count()? > 0)
-    }
-
     pub fn read(reader: &mut value::Reader<'_>) -> Result<Option<Self>, value::Refusal> {
         let count = reader.count()?;
         if count == 0 {

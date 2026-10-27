@@ -510,6 +510,7 @@ impl Operations {
     }
 
     /// Entries outstanding, of every kind.
+    #[cfg(feature = "bench")]
     pub(crate) fn len(&self) -> usize {
         self.host.len()
             + self.queries.len()

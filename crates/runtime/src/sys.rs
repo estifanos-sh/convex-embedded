@@ -155,17 +155,6 @@ pub(crate) struct JSMallocFunctions {
     pub(crate) usable: Option<unsafe extern "C" fn(*const c_void) -> usize>,
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct JSMemoryUsage {
-    pub(crate) malloc_size: i64,
-    pub(crate) malloc_limit: i64,
-    pub(crate) memory_used_size: i64,
-    pub(crate) malloc_count: i64,
-    pub(crate) memory_used_count: i64,
-    pub(crate) rest: [i64; 21],
-}
-
 pub(crate) type JSCFunction =
     unsafe extern "C" fn(*mut JSContext, JSValue, c_int, *mut JSValue) -> JSValue;
 pub(crate) type JSCFunctionMagic =
@@ -234,8 +223,6 @@ unsafe extern "C" {
     ) -> *mut JSRuntime;
     pub(crate) fn JS_FreeRuntime(rt: *mut JSRuntime);
     pub(crate) fn JS_UpdateStackTop(rt: *mut JSRuntime);
-    pub(crate) fn JS_RunGC(rt: *mut JSRuntime);
-    pub(crate) fn JS_ComputeMemoryUsage(rt: *mut JSRuntime, usage: *mut JSMemoryUsage);
     pub(crate) fn JS_SetModuleLoaderFunc(
         rt: *mut JSRuntime,
         normalize: Option<JSModuleNormalize>,

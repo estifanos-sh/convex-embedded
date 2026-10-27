@@ -65,86 +65,6 @@ impl Default for CommitOptions {
 }
 
 impl CommitOptions {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one argument per field of the flat commit options the binding passes"
-    )]
-    #[must_use]
-    pub fn decode(
-        source: Option<&str>,
-        mutation_id: Option<String>,
-        mutation_name: Option<String>,
-        mutation_args: Option<value::Value>,
-        mutation_result: Option<value::Value>,
-        push: Option<Vec<u8>>,
-        push_now_ms: Option<i64>,
-        include_changes: bool,
-    ) -> Option<Self> {
-        let source = match source.unwrap_or("local") {
-            "local" => CommitSource::Local,
-            "remote" => CommitSource::Remote,
-            "device" => CommitSource::Device,
-            _ => return None,
-        };
-        let push = match (push, push_now_ms, mutation_id.as_ref()) {
-            (None, None, _) => None,
-            (Some(bytes), Some(now_ms), Some(mutation_id)) => {
-                let mut input = value::Reader::new(&bytes);
-                let record = super::push::Push::decode(&mut input).ok()?;
-                input.finish().ok()?;
-                Some(CommitPush {
-                    mutation_id: mutation_id.clone(),
-                    record,
-                    now_ms,
-                    after_images_commit_ts: false,
-                })
-            }
-            _ => return None,
-        };
-        let mutation = match (
-            mutation_id,
-            mutation_name,
-            mutation_args,
-            mutation_result,
-            push.is_some(),
-        ) {
-            (None, None, None, None, false) | (Some(_), None, None, None, true) => {
-                CommitMutation::None
-            }
-            (Some(mutation_id), Some(name), Some(args), Some(result), _) => {
-                CommitMutation::Terminal {
-                    call: MutationCall {
-                        args,
-                        mutation_id,
-                        name,
-                    },
-                    result,
-                }
-            }
-            _ => return None,
-        };
-        // A device-placement mutation never pushes, and keeps a receipt like any other call a
-        // worker may replay; a remote commit is no mutation of this device's.
-        let mutates = mutation != CommitMutation::None;
-        if (push.is_some() && source != CommitSource::Local)
-            || (mutates && source == CommitSource::Remote)
-        {
-            return None;
-        }
-        Some(Self {
-            source,
-            mutation,
-            push,
-            changes: if include_changes {
-                CommitChanges::Include
-            } else {
-                CommitChanges::Omit
-            },
-            commit_ts: false,
-            mutation_result_commit_ts: false,
-        })
-    }
-
     #[must_use]
     pub(crate) fn is_local(&self) -> bool {
         self.source == CommitSource::Local
@@ -258,52 +178,6 @@ impl MutationStatus {
             _ => None,
         }
     }
-}
-
-/// The zero-loss lifecycle of one acknowledged local write — a mutation and the field groups its
-/// push envelope carries — decoded from the durable facts that survive a crash. It is the
-/// fault-class contract of `docs/content/features/guarantees/+page.md`:
-///
-/// ```text
-///   call ──accept──▶ (memory only) ──commit──▶ Queued ──apply──▶ Committed ──ack──▶ Absent
-///                         │                    │
-///                         └──fail──▶ Failed    └──reject──▶ Rejected ──ack──▶ Absent
-///   local-only commit, no push envelope ──────────────────────▶ Committed
-/// ```
-///
-/// Acceptance is not durable: a crash before commit leaves `Absent`, and the caller was never
-/// acknowledged. Commit writes rows, the receipt, field groups, and the push envelope in one
-/// transaction, so no crash leaves a partial `Queued`. A receipt (status, result or error, and its
-/// owner) is kept only for a call a worker may replay under its id, and answers that replay until
-/// the worker acknowledges the answer or ends (`ack`, from any state); a call no worker replays
-/// keeps none, and reads `Absent` once its envelope settles. A rejecting settlement rewrites the
-/// receipt as its closed code in the same transaction that re-roots its rows and marks its field
-/// groups `Rejected`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Disposition {
-    /// No durable trace: never acknowledged here, settled with no receipt kept, or acknowledged by
-    /// the worker that could replay it.
-    Absent,
-    /// The handler failed locally; nothing it wrote committed.
-    Failed { error: String },
-    /// Committed locally with its push envelope queued. The deployment has not settled it; after
-    /// a restart the driver sends the same bytes again.
-    Queued { commit_seq: i64 },
-    /// Committed locally and no longer queued, with its receipt kept: applied by the deployment, or
-    /// never replicated, as a device-placement mutation never is.
-    Committed {
-        commit_seq: i64,
-        result: Option<value::Value>,
-    },
-    /// Committed locally, then settled without being applied. `error` is the closed
-    /// [`crate::Rejection`] as [`crate::Rejection::record`] spells it, an inadmissible append's
-    /// refusal included, and `data` the `ConvexError` data its settlement carried; a replay of
-    /// the id answers both instead of the local result.
-    Rejected {
-        commit_seq: i64,
-        error: String,
-        data: Option<value::Value>,
-    },
 }
 
 /// A SHA-256 digest, as a record names it.

@@ -17,6 +17,7 @@ use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 use crate::digest::{Digest, Grammar};
 use crate::error::Error;
 use crate::key::Key;
+#[cfg(feature = "bench")]
 use crate::shared::ARC;
 use crate::values::Values;
 
@@ -139,9 +140,11 @@ pub(super) fn find(
 
 /// The bytes a nested key's leaf holds beside its name twice: the tag, the name's length, and a
 /// slot of a kind and a root.
+#[cfg(feature = "bench")]
 const NESTED: usize = 1 + 4 + 2 + 32;
 
 /// The bytes a plain key's leaves hold beside its name and its value: the lengths and the tag.
+#[cfg(feature = "bench")]
 const PLAIN: usize = 2 * 4 + 2;
 
 /// A map key's leaf name, `lp(key)`, and the key it spells.
@@ -233,6 +236,8 @@ impl Map {
     /// The heap the map holds beside its own size: a leaf for each key, holding its name and its
     /// slot as bytes (a nested key's the root of its container, a plain key's its value, kept
     /// once more beside the one in the object).
+    #[cfg(feature = "bench")]
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         let nested: usize = self
@@ -448,6 +453,7 @@ pub struct Set {
 
 impl Set {
     /// The heap the set holds beside its own size: a leaf for each member.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         self.view.heap(ARC)

@@ -17,6 +17,7 @@ pub struct Aliases {
 
 impl Aliases {
     /// The heap the reclaims hold beside their own size: the map behind its count.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         crate::shared::ARC

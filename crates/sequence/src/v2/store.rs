@@ -2,12 +2,14 @@
 //! and view trees live in memory, linked by handle and by pointer, and a write changes them in
 //! place; at a batch end, a feed page or a snapshot, the trees write the nodes they changed as rows
 //! at their tree position, one version a write. A parent page names its children's exact keys, so
-//! a reader follows keys and a version is a root. `Memory` is the in-memory adapter the harnesses
-//! run on.
+//! a reader follows keys and a version is a root. The bench's `Memory` is the in-memory adapter the
+//! harnesses run on.
 
+#[cfg(feature = "bench")]
 use std::cell::Cell;
 use std::sync::Arc;
 
+#[cfg(feature = "bench")]
 use rustc_hash::FxHashMap;
 
 use crate::error::Error;
@@ -248,6 +250,7 @@ pub trait Nodes {
 }
 
 /// Pages held in memory, every version kept until collected.
+#[cfg(feature = "bench")]
 #[derive(Default)]
 pub struct Memory {
     rows: FxHashMap<Key, Arc<Page>>,
@@ -258,6 +261,7 @@ pub struct Memory {
     writes: u64,
 }
 
+#[cfg(feature = "bench")]
 impl Memory {
     #[must_use]
     pub fn new() -> Self {
@@ -295,6 +299,7 @@ impl Memory {
     }
 }
 
+#[cfg(feature = "bench")]
 impl Nodes for Memory {
     fn read(&self, key: &Key) -> Result<Arc<Page>, Error> {
         self.reads.set(self.reads.get() + 1);

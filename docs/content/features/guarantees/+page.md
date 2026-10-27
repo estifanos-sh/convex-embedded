@@ -11,8 +11,7 @@ evidence of zero loss: a write is accounted for only when it merged, or its vers
 ## Lifecycle of an acknowledged write
 
 A mutation, and the record its push carries for the collaborative fields it wrote, move through
-one lifecycle. `storage::Disposition` (`crates/storage/src/types/mutation.rs`) decodes that
-lifecycle from the durable rows after any restart.
+one lifecycle, which the durable rows hold after any restart.
 
 | State       | Durable facts                                                                 | Meaning after restart                                                                                   |
 | ----------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |

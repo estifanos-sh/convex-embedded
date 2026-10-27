@@ -18,14 +18,6 @@ subviews!(Id {
 });
 
 impl Id<'_> {
-    pub fn write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            Ident::decode(&mapping.table)?;
-            txn.store().validate_id_mapping_table(&mapping.table)?;
-            txn.atomic(|| txn.id_write(mapping))
-        })
-    }
-
     /// The row `id` names in `table`: the id the store files it under and what a push names it
     /// by, a minted id followed through its lineage once its settlement filed the row under its
     /// hosted id (docs/laws/identity.md, References). Every lookup of a row by an id a caller
@@ -134,12 +126,6 @@ impl Hosted<'_> {
             Ident::decode(table)?;
             txn.hosted_length(table)
         })
-    }
-
-    /// The table the deployment's table number `number` names, once a page or settlement carried
-    /// one of its rows.
-    pub fn table(&self, number: u32) -> Result<Option<String>, StorageError> {
-        self.store.snapshot(|txn| txn.hosted_table(number))
     }
 
     /// `table`'s deployment table number, once a page or settlement carried one of its rows.

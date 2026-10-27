@@ -92,18 +92,6 @@ impl Object {
         self.find(name).ok().map(|at| self.fields.remove(at).1)
     }
 
-    /// The field `name`, set to `default()` first when the object lacks it.
-    pub fn entry(&mut self, name: &str, default: impl FnOnce() -> Value) -> &mut Value {
-        let at = match self.find(name) {
-            Ok(at) => at,
-            Err(at) => {
-                self.fields.insert(at, (Arc::from(name), default()));
-                at
-            }
-        };
-        &mut self.fields[at].1
-    }
-
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&str, &Value)> + ExactSizeIterator {
         self.fields.iter().map(|(name, value)| (&**name, value))
     }

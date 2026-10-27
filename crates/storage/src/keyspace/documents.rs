@@ -869,6 +869,7 @@ impl<'t> Keys<'t> {
 
 impl Documents<'_, '_> {
     /// The name of the documents keyspace `tag` names, for a tally of the store's entries.
+    #[cfg(feature = "bench")]
     pub(crate) fn space(tag: u8) -> String {
         match tag {
             ROWS => "Documents rows",

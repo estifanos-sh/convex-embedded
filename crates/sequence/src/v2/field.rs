@@ -15,7 +15,9 @@ use crate::error::{Error, Miss};
 use crate::id::{Id, Writer, ID};
 use crate::op::{Change, Edit as Positional, Path, Step};
 use crate::schema::Kind;
-use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
+#[cfg(feature = "bench")]
+use crate::shared::ARC;
+use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 use crate::values::Values;
 
 use super::held::Held;
@@ -25,6 +27,7 @@ use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{Filing, List, Settle};
 use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
+#[cfg(feature = "bench")]
 use super::run::Run;
 use super::shapes::{Shapes, NONE};
 use super::store::{Key, Nodes, Tree, BUDGET};
@@ -481,6 +484,7 @@ impl Field {
                 Self::keyed(body, edit, Self::claim(placing))?;
                 *op += 1;
                 vec![Placed {
+                    #[cfg(feature = "bench")]
                     visits: 0,
                     op: OpForm::Keyed(edit.clone()),
                     rank: 0,
@@ -796,6 +800,7 @@ impl Field {
     /// The drops collection allows at the head, one op a sequence container: every scalar or
     /// placement taken out (deleted, or retracted) at or below both `floor` and `low` (the
     /// oldest base a queued record stands on), in a run no placement past the floor names.
+    #[cfg(feature = "bench")]
     pub fn drops(&self, floor: u64, low: u64) -> Result<Vec<Op>, Error> {
         let mut out = Vec::new();
         for handle in Self::handles(&self.history) {
@@ -843,6 +848,7 @@ impl Field {
 
     /// The offsets of `run` taken out at or below `bound`: all of a run retracted by then, else
     /// those its delete reached by then, which its slope makes a prefix or a suffix.
+    #[cfg(feature = "bench")]
     fn taken(run: &Run, bound: u64) -> Option<(u32, u32)> {
         if run.retracted().is_some_and(|tag| tag.seq <= bound) {
             return Some((0, run.len));
@@ -859,6 +865,7 @@ impl Field {
 
     /// Every override the sequence containers hold, as its writer and the floor it was placed
     /// on, and the writer of every own-authored-delete mark.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn frames(&self) -> (Vec<(Writer, u64)>, Vec<Writer>) {
         let (mut overrides, mut marks) = (Vec::new(), Vec::new());
@@ -2601,16 +2608,8 @@ impl Field {
         Ok(out)
     }
 
-    /// The list or tree at `path`, to collect.
-    pub fn list_mut(&mut self, path: &[Step]) -> Result<&mut List, Error> {
-        let handle = self.handle(path)?;
-        match &mut self.node(handle).body {
-            Container::List(list) => Ok(list),
-            _ => Err(Error::mismatch("a container that is no list")),
-        }
-    }
-
     /// The list or tree at `path`.
+    #[cfg(feature = "bench")]
     pub fn list(&self, path: &[Step]) -> Result<&List, Error> {
         match &self.held(self.handle(path)?).body {
             Container::List(list) => Ok(list),
@@ -2735,19 +2734,15 @@ impl crate::diff::Base for Field {
 
 impl Field {
     /// Its directory's height, its leaves one.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn height(&self) -> u8 {
         self.directory.height()
     }
 
-    /// Its containers: one per path it holds.
-    #[must_use]
-    pub fn containers(&self) -> usize {
-        self.nodes.len()
-    }
-
     /// The heap the field holds beside its own size, counted from the containers it holds and the
     /// tables that find them: each container with its keys, its body and what the body owns.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         let nodes: usize = self

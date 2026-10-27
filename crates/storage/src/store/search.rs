@@ -1,15 +1,12 @@
-use std::cmp::Ordering;
-
 use super::documents::TableRuntime;
 use super::{StorageError, Txn};
 use std::collections::BTreeMap;
 
-use crate::data::{Records, Sink};
+use crate::data::Sink;
 use crate::keyspace::search::{
     self, rank, sort, Entry, Ranked, Ranking, Terms, Weight, UNIQUE_TERMS,
 };
 use crate::objects::Objects;
-use crate::store::Page;
 use crate::types::{SearchRanked, SearchRow, SearchSpec};
 
 /// The rows a mutation staged over the table, each in id order as the caller sends them: the rows
@@ -68,7 +65,7 @@ fn unsatisfiable(what: &str, name: &str) -> StorageError {
 impl Txn<'_> {
     /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
     /// index's rows with the mutation's staged rows laid over them, the first [`value::Limits::SEARCH_RESULTS`] of that
-    /// order past `spec.after`, with the stored rows of the first `rows` of them and the merge
+    /// order, with the stored rows of the first `rows` of them and the merge
     /// fields `merge` discloses rendered. Ranking and rows are one read, so a row answers as it
     /// stood when it was scored.
     #[inline(never)]
@@ -119,28 +116,8 @@ impl Txn<'_> {
         let (mut ranked, offered) =
             self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
         let capped = offered >= value::Limits::SEARCH_RESULTS;
-        let identity = self.identity_key.read();
-        let hosted = |id: &str| {
-            self.driver
-                .keys(&mut |keys| keys.id_mapping_internal(&identity, &spec.table, id))
-        };
         sort(&mut ranked, &mut rank);
-        let start = spec.after.as_ref().map_or(Ok(0), |after| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "a cursor's score is an f32 score widened"
-            )]
-            let after: Ranked = (
-                after.id.clone(),
-                after.score as f32,
-                after.creation_time,
-                hosted(&after.id)?,
-            );
-            Ok::<_, StorageError>(
-                ranked.partition_point(|held| rank(held, &after) != Ordering::Greater),
-            )
-        })?;
-        let stored = ranked[start..]
+        let stored = ranked
             .iter()
             .take(rows)
             .filter(|(id, _, _, _)| !staged.holds(id))
@@ -149,63 +126,11 @@ impl Txn<'_> {
         let (fields, reader) = super::documents::reading(&runtime.def, merge);
         let mut rows_read = Objects::default();
         self.rows_read(&runtime, &stored, &fields, reader, &mut rows_read)?;
-        let scores = ranked[start..]
-            .iter()
-            .map(|(_, score, _, _)| f64::from(*score))
-            .collect();
-        let times = ranked[start..]
-            .iter()
-            .map(|(_, _, time, _)| *time)
-            .collect();
         Ok(SearchRanked {
-            ids: ranked.drain(start..).map(|(id, _, _, _)| id).collect(),
-            scores,
-            times,
+            ids: ranked.into_iter().map(|(id, _, _, _)| id).collect(),
             capped,
-            version: self.version()?,
             rows: rows_read,
         })
-    }
-
-    /// The stored rows of `table` that `rows` names, read at the state a ranking under `version`
-    /// read, or `None` once a commit has moved the store past it.
-    #[inline(never)]
-    pub(super) fn search_rows(
-        &self,
-        table: &str,
-        rows: &[(String, f64)],
-        version: i64,
-        merge: Option<&[String]>,
-    ) -> Result<Option<Page>, StorageError> {
-        if self.version()? != version {
-            return Ok(None);
-        }
-        let runtime = self.store().runtime(table)?;
-        let (fields, reader) = super::documents::reading(&runtime.def, merge);
-        let mut records = Records::default();
-        self.rows_read(&runtime, rows, &fields, reader, &mut records)?;
-        Ok(Some(self.page_of(&runtime, records, None)))
-    }
-
-    /// The stored rows of `table` that `rows` names by id and creation time, in that order, with
-    /// the merge fields `merge` names rendered; a row gone since is left out.
-    pub(super) fn doc_rows(
-        &self,
-        table: &str,
-        rows: &[(String, f64)],
-        merge: &[String],
-    ) -> Result<Page, StorageError> {
-        let runtime = self.store().runtime(table)?;
-        let fields = super::documents::page_merge_fields(&runtime.def, Some(merge));
-        let mut records = Records::default();
-        self.rows_read(
-            &runtime,
-            rows,
-            &fields,
-            super::dirty::Reader::Caller,
-            &mut records,
-        )?;
-        Ok(self.page_of(&runtime, records, None))
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
@@ -243,10 +168,6 @@ impl Txn<'_> {
             Ok(())
         })?;
         Ok(out)
-    }
-
-    fn version(&self) -> Result<i64, StorageError> {
-        Ok(i64::try_from(self.driver.version()?).unwrap_or(i64::MAX))
     }
 
     /// Writes to `out` the stored rows `rows` names by id and creation time, in that order, with

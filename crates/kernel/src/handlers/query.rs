@@ -679,7 +679,6 @@ impl Session<'_, '_> {
             query: search.query.clone(),
             filters: std::mem::take(&mut inputs.filters),
             filter_values: Some(&inputs.values),
-            after: None,
             staged: inputs
                 .staged
                 .iter()

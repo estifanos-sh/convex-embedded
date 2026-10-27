@@ -30,9 +30,9 @@ rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep
 runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
 
 [dependencies]
-lsm = { workspace = true }
-sequence = { workspace = true }
-value = { workspace = true }
+lsm = { workspace = true, features = ["bench"] }
+sequence = { workspace = true, features = ["bench"] }
+value = { workspace = true, features = ["bench"] }
 
 # The parity driver also runs as `wasm32-wasip1` under Node's WASI, where the store's OPFS imports
 # have no host: only the engine's measures build there.
@@ -49,9 +49,9 @@ jumprope = { workspace = true, optional = true }
 kernel = { workspace = true, optional = true }
 loro = { workspace = true, optional = true }
 pack = { workspace = true, optional = true }
-remote = { workspace = true }
-runtime = { workspace = true, optional = true }
-storage = { workspace = true, features = ["parity"] }
+remote = { workspace = true, features = ["bench"] }
+runtime = { workspace = true, optional = true, features = ["bench"] }
+storage = { workspace = true, features = ["bench"] }
 yrs = { workspace = true, optional = true }
 
 [lints]

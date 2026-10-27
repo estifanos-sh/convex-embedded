@@ -179,19 +179,6 @@ impl Text {
 pub type Purgeable = (u64, Option<(Id, u32)>);
 
 impl Order {
-    /// Whether it holds a dropped run: one descent by the summaries.
-    pub fn dropped(&self) -> Result<bool, Error> {
-        Ok(self
-            .find(
-                0,
-                self.total(),
-                &|summary| summary.dropped > 0,
-                &|run| run.dropped.is_some(),
-                false,
-            )?
-            .is_some())
-    }
-
     /// The first dropped run at or past `from` a purge at `pin` may take: dropped and
     /// named at or below the pin, and no override carrying or naming it (`overrides`).
     /// The descent enters only subtrees holding a run the pin has passed (`Summary::waits`).

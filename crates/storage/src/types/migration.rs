@@ -52,7 +52,7 @@ pub(crate) const ORIGIN_FLAG_QUARANTINED: i64 = 1;
 pub(crate) const ORIGIN_FLAG_DISCARDED: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OriginRecord {
+pub(crate) struct OriginRecord {
     pub identity_key: String,
     pub kind: i64,
     pub record_key: Vec<u8>,
@@ -92,30 +92,6 @@ impl OriginCursor {
             record_key: values.bytes()?.to_vec(),
         })
     }
-}
-
-/// One step of the candidate's queue policy: the thresholds a page of origin records found, the
-/// cursor past that page, and whether collection has read the last page.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct QueuePolicy {
-    pub collect_complete: bool,
-    pub cursor: Option<OriginCursor>,
-    /// Each identity's first queued commit the target cannot accept.
-    pub thresholds: Vec<(String, i64)>,
-}
-
-/// Where the candidate's queue policy stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueuePolicyState {
-    pub done: bool,
-    pub state: String,
-    pub cursor: Option<OriginCursor>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OriginPage {
-    pub records: Vec<OriginRecord>,
-    pub cursor: Option<OriginCursor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +189,6 @@ pub struct MigrationCandidate {
     pub cleanup_generation: Option<i64>,
     pub deleted_generations: Vec<i64>,
     pub required: bool,
-    pub resumed: bool,
 }
 
 /// Result of one crash-durable, bounded candidate lifecycle transaction.

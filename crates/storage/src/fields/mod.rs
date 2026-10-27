@@ -15,6 +15,7 @@ mod paged;
 mod prefix;
 mod records;
 mod renames;
+#[cfg(feature = "bench")]
 mod samples;
 mod shared;
 mod steps;
@@ -30,6 +31,7 @@ pub use meta::Pinned;
 pub(crate) use meta::{Kept, Meta, Replica as Stored, Status, Unsent};
 pub(crate) use prefix::Prefix;
 pub(crate) use renames::Renames;
+#[cfg(feature = "bench")]
 pub(crate) use samples::Samples;
 pub(crate) use writes::Writes;
 
@@ -108,7 +110,7 @@ enum Folding {
 /// The overlay as an operation opened it, `stored` when from the pages the store keeps it in,
 /// and as a fold of every pending record gives it again, each with its root: the bench's check
 /// that the two are one.
-#[cfg(feature = "parity")]
+#[cfg(feature = "bench")]
 #[derive(Clone, Debug)]
 pub struct Parity {
     pub stored: bool,

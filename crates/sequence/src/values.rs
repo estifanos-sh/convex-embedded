@@ -71,10 +71,4 @@ impl Values {
         hasher.value(value);
         hasher.finish()
     }
-
-    /// `val(v)` of a value already encoded.
-    #[must_use]
-    pub fn hash(encoded: &[u8]) -> [u8; 32] {
-        Domain::VISIBLE_VALUE.hash(encoded)
-    }
 }

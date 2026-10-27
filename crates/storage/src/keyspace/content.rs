@@ -141,6 +141,7 @@ impl Tally {
     }
 
     /// The tally's bytes, as the bootstrap table holds them.
+    #[cfg(feature = "bench")]
     pub(crate) fn bytes(self) -> Vec<u8> {
         self.encode()
     }

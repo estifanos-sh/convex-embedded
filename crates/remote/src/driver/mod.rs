@@ -398,6 +398,7 @@ impl RemoteDriver {
     }
 
     /// Operations outstanding in the driver's table.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn outstanding(&self) -> usize {
         self.session.ops.len()
@@ -461,6 +462,7 @@ impl RemoteDriver {
     }
 
     /// The core's stale-completion count, carried across drivers as operation ids are.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn stale(&self) -> usize {
         self.session.ops.stale

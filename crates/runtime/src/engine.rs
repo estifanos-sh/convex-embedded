@@ -84,8 +84,10 @@ pub(crate) struct State {
     outstanding: FxHashMap<u64, u32>,
     next_effect: u64,
     /// Effect entries examined by a lookup, which the scale gate counts.
+    #[cfg(feature = "bench")]
     visits: u64,
     /// Held runs a settle examined, which the scale gate counts.
+    #[cfg(feature = "bench")]
     examined: u64,
     pending: BTreeMap<u64, Held>,
     /// Held runs whose promise settled since the last settle: a held promise reports itself, so a
@@ -224,13 +226,6 @@ impl Random {
             chunk.copy_from_slice(&draw[..chunk.len()]);
         }
     }
-}
-
-/// The engine's heap as QuickJS counts it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Memory {
-    pub bytes: u64,
-    pub blocks: u64,
 }
 
 pub(crate) fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
@@ -401,7 +396,9 @@ impl Engine {
             effects: FxHashMap::default(),
             outstanding: FxHashMap::default(),
             next_effect: 0,
+            #[cfg(feature = "bench")]
             visits: 0,
+            #[cfg(feature = "bench")]
             examined: 0,
             pending: BTreeMap::new(),
             ready: BTreeSet::new(),
@@ -650,7 +647,10 @@ impl Engine {
     ) -> Result<(), ScriptError> {
         let ctx = self.ctx();
         let state = state(ctx);
-        state.visits += 1;
+        #[cfg(feature = "bench")]
+        {
+            state.visits += 1;
+        }
         let Some(Waiting {
             run,
             settle: [resolve, reject],
@@ -711,27 +711,17 @@ impl Engine {
     }
 
     /// Effect entries the engine's lookups have examined.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn visits(&self) -> u64 {
         state(self.ctx()).visits
     }
 
     /// Held runs the engine's settles have examined.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn examined(&self) -> u64 {
         state(self.ctx()).examined
-    }
-
-    /// The heap QuickJS holds now. It walks every object, so it is a measurement's, never a run's.
-    #[must_use]
-    pub fn memory(&self) -> Memory {
-        let mut usage = sys::JSMemoryUsage::default();
-        // SAFETY: the runtime is live; `usage` is the struct it fills.
-        unsafe { sys::JS_ComputeMemoryUsage(self.rt(), &raw mut usage) };
-        Memory {
-            bytes: u64::try_from(usage.malloc_size).unwrap_or(0),
-            blocks: u64::try_from(usage.malloc_count).unwrap_or(0),
-        }
     }
 
     /// What the pack's `__script.describe` answers: every registered function's metadata, as the
@@ -754,12 +744,6 @@ impl Engine {
             .map_err(|unencodable| ScriptError::engine(unencodable.message()));
         state(ctx).encoder = encoder;
         bytes
-    }
-
-    /// Frees every cycle no run reaches.
-    pub fn collect(&mut self) {
-        // SAFETY: the runtime is live and nothing runs.
-        unsafe { sys::JS_RunGC(self.rt()) };
     }
 
     /// The JavaScript string of a function's name, interned once for the engine's life.
@@ -921,7 +905,10 @@ impl Engine {
         let engine = state(ctx);
         engine.ready.insert(again);
         let candidates = std::mem::take(&mut engine.ready);
-        engine.examined += candidates.len() as u64;
+        #[cfg(feature = "bench")]
+        {
+            engine.examined += candidates.len() as u64;
+        }
         let ready: Vec<u64> = candidates
             .into_iter()
             .filter(|run| {

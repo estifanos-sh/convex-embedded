@@ -116,6 +116,7 @@ pub(crate) struct Calls {
     /// A field may have landed, or reachability moved, since the loading mutations last ran.
     landed: bool,
     /// The calls judged against a gate or the partition, which the scale gates count.
+    #[cfg(feature = "bench")]
     visits: u64,
 }
 
@@ -131,6 +132,7 @@ impl Calls {
             loading: VecDeque::new(),
             deferred: VecDeque::new(),
             landed: false,
+            #[cfg(feature = "bench")]
             visits: 0,
         }
     }
@@ -327,12 +329,19 @@ impl Calls {
         }
     }
 
+    #[cfg(feature = "bench")]
     pub(crate) const fn visits(&self) -> u64 {
         self.visits
     }
 
-    fn arrive(&mut self, waiting: Waiting, outbox: &mut Outbox) {
+    #[cfg(feature = "bench")]
+    fn visit(&mut self) {
         self.visits += 1;
+    }
+
+    fn arrive(&mut self, waiting: Waiting, outbox: &mut Outbox) {
+        #[cfg(feature = "bench")]
+        self.visit();
         match self.verdict(&waiting.request.stand) {
             Verdict::Serve => self.ready.push(Ready {
                 call: waiting.call,

@@ -644,7 +644,6 @@ impl Txn<'_> {
                         id: touched.id.clone(),
                         creation_time: write.creation_time,
                         fields: write.data.clone(),
-                        fresh: touched.fresh,
                     }),
                     _ => overlay.deleted.push(touched.id.clone()),
                 }
@@ -1263,6 +1262,7 @@ impl Txn<'_> {
             }
         }
         Ok(RunFinished {
+            #[cfg(feature = "bench")]
             commit_seq: commit.commit_seq,
             commit_ts: commit.commit_ts,
             changes: changed,

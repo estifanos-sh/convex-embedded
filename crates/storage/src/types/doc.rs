@@ -423,15 +423,6 @@ pub struct Page {
     pub next: Option<Vec<ColValue>>,
 }
 
-impl Page {}
-
-/// One document as the row its table stores, framed as [`Page::rows`] frames each of its rows.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Row {
-    pub shape: u32,
-    pub row: value::Parts,
-}
-
 /// A `doc_write`. Mirrors the TS `DocWrite`.
 ///
 /// `data` is the encoding of the document's object without the `_id`/`_creationTime` keys, which
@@ -764,7 +755,7 @@ pub struct ReadSpec {
 }
 
 /// A search read: the rows of `index` matching `query` and every filter, in relevance order,
-/// strictly past `after`, at most `limit`, with a mutation's `staged` rows laid over the store's.
+/// with a mutation's `staged` rows laid over the store's.
 #[derive(Debug, Clone, Default)]
 pub struct SearchSpec<'a> {
     pub table: String,
@@ -775,7 +766,6 @@ pub struct SearchSpec<'a> {
     /// The encoding of an object holding the `n`th filter's value under `f<n>`, absent for a
     /// missing field.
     pub filter_values: Option<&'a [u8]>,
-    pub after: Option<SearchKey>,
     /// The mutation's staged rows of the table, and the ids it staged deletes of.
     pub staged: Vec<SearchRow<'a>>,
     pub deleted: Vec<String>,
@@ -789,96 +779,13 @@ pub struct SearchRow<'a> {
     pub fields: &'a [u8],
 }
 
-/// A result's place in relevance order: its score, then its creation time, then its id.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SearchKey {
-    pub score: f64,
-    pub creation_time: f64,
-    pub id: String,
-}
-
-impl<'a> SearchSpec<'a> {
-    /// Reads a search's `overlay`, the encoding of `{ filters, filterValues, after?, staged,
-    /// deleted }` as the binding carries it: the filter fields and their values, the cursor, and
-    /// the mutation's staged rows (`{ id, creationTime, fields }`) and deleted ids; `None` for any
-    /// other shape.
-    #[must_use]
-    #[inline(never)]
-    pub fn overlaid(mut self, overlay: &'a [u8]) -> Option<Self> {
-        let text = |value: &[u8]| crate::data::Data::text(value).map(std::borrow::Cow::into_owned);
-        let number = |value: &[u8]| {
-            let mut input = value::Reader::new(value);
-            (input.byte().ok()? == value::Tag::FLOAT64).then(|| input.f64().ok())?
-        };
-        let items = |value: &'a [u8]| -> Option<Vec<&'a [u8]>> {
-            let mut input = value::Reader::new(value);
-            (input.byte().ok()? == value::Tag::ARRAY).then_some(())?;
-            (0..input.count().ok()?)
-                .map(|_| value::Value::span(&mut input).ok())
-                .collect()
-        };
-        let texts = |value: &'a [u8]| -> Option<Vec<String>> {
-            items(value)?.into_iter().map(text).collect()
-        };
-        let (mut staged, mut deleted, mut filters) = (None, None, None);
-        for (name, value) in value::Entries::new(overlay).ok()? {
-            match name {
-                "after" => {
-                    let (mut score, mut creation_time, mut id) = (None, None, None);
-                    for (name, value) in value::Entries::new(value).ok()? {
-                        match name {
-                            "score" => score = number(value),
-                            "creationTime" => creation_time = number(value),
-                            "id" => id = text(value),
-                            _ => {}
-                        }
-                    }
-                    self.after = Some(SearchKey {
-                        score: score?,
-                        creation_time: creation_time?,
-                        id: id?,
-                    });
-                }
-                "deleted" => deleted = Some(texts(value)?),
-                "filters" => filters = Some(texts(value)?),
-                "filterValues" => self.filter_values = Some(value),
-                "staged" => staged = Some(items(value)?),
-                _ => {}
-            }
-        }
-        for row in staged? {
-            let (mut id, mut creation_time, mut fields) = (None, None, None);
-            for (name, value) in value::Entries::new(row).ok()? {
-                match name {
-                    "id" => id = text(value),
-                    "creationTime" => creation_time = number(value),
-                    "fields" => fields = Some(value),
-                    _ => {}
-                }
-            }
-            self.staged.push(SearchRow {
-                id: id?,
-                creation_time: creation_time?,
-                fields: fields?,
-            });
-        }
-        self.deleted = deleted?;
-        self.filters = filters?;
-        Some(self)
-    }
-}
-
-/// A search read's answer: every ranked id past the cursor, each with its score and creation
-/// time, and the stored rows of the leading ones, read in the transaction that ranked them.
+/// A search read's answer: every ranked id, and the stored rows of the leading ones, read in the
+/// transaction that ranked them.
 #[derive(Debug, Clone)]
 pub struct SearchRanked {
     pub ids: Vec<String>,
-    pub scores: Vec<f64>,
-    pub times: Vec<f64>,
     /// Whether rows past the ranked cap match too.
     pub capped: bool,
-    /// The store's version the ranking read, which a later read of its rows names.
-    pub version: i64,
     /// The stored rows of the first ranked ids the caller asked for, in rank order, leaving out
     /// the rows the mutation staged.
     pub rows: crate::objects::Objects,

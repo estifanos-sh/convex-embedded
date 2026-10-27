@@ -445,12 +445,6 @@ impl Keys<'_> {
         self.queue_write(&queue, key, download_encode(download))
     }
 
-    /// Whether any hosted file of `identity` waits for its bytes.
-    pub(crate) fn download_has(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let queue = self.downloads(identity)?;
-        self.queue_held(&queue)
-    }
-
     pub(crate) fn download_delete(
         &mut self,
         identity: &str,

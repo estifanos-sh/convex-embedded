@@ -177,6 +177,7 @@ pub struct Tree<U: Unit> {
     free_nodes: Vec<u32>,
     /// Slots emptied since their owner last took them.
     freed: Vec<Slot>,
+    #[cfg(feature = "bench")]
     steps: Steps,
     fault: Fault,
     /// The runs the leaves hold.
@@ -218,9 +219,11 @@ impl Fault {
 
 /// The nodes and leaves descents step onto: a relaxed load and store, never a lock, so a tree is
 /// `Sync` and a field's containers can be shared by the clones its tables hand out.
+#[cfg(feature = "bench")]
 #[derive(Debug, Default)]
 struct Steps(AtomicU64);
 
+#[cfg(feature = "bench")]
 impl Clone for Steps {
     fn clone(&self) -> Self {
         Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
@@ -285,6 +288,7 @@ impl<U: Unit> Tree<U> {
             free_leaves: Vec::new(),
             free_nodes: Vec::new(),
             freed: Vec::new(),
+            #[cfg(feature = "bench")]
             steps: Steps::default(),
             fault: Fault::default(),
             units: 0,
@@ -314,6 +318,7 @@ impl<U: Unit> Tree<U> {
             free_leaves: Vec::new(),
             free_nodes: Vec::new(),
             freed: Vec::new(),
+            #[cfg(feature = "bench")]
             steps: Steps::default(),
             fault: Fault::default(),
             units: 0,
@@ -433,6 +438,7 @@ impl<U: Unit> Tree<U> {
 
     /// The heap the tree holds beside its own size and what its runs own: its slots, the runs'
     /// vectors, the nodes' child lists, its index and its free lists.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         let leaves = self.leaves.len() - self.free_leaves.len();
@@ -448,11 +454,13 @@ impl<U: Unit> Tree<U> {
     }
 
     /// Nodes and leaves descents and walks have stepped onto so far.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn steps(&self) -> u64 {
         self.steps.0.load(Ordering::Relaxed)
     }
 
+    #[cfg(feature = "bench")]
     fn step(&self) {
         let steps = &self.steps.0;
         steps.store(steps.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
@@ -549,6 +557,7 @@ impl<U: Unit> Tree<U> {
     pub fn leftmost(&self) -> Option<u32> {
         let mut node = self.root;
         loop {
+            #[cfg(feature = "bench")]
             self.step();
             if self.hollow(node) {
                 return None;
@@ -619,6 +628,7 @@ impl<U: Unit> Tree<U> {
         let mut tag = self.tag;
         let mut before = U::Sum::ZERO;
         loop {
+            #[cfg(feature = "bench")]
             self.step();
             if self.hollow(node) {
                 return None;
@@ -643,6 +653,7 @@ impl<U: Unit> Tree<U> {
                 node = child;
                 continue;
             }
+            #[cfg(feature = "bench")]
             self.step();
             if self.hollow_leaf(child) {
                 return None;
@@ -673,6 +684,7 @@ impl<U: Unit> Tree<U> {
     /// the tags over its leaf: one walk up the parents.
     #[must_use]
     pub fn prefix(&self, at: At) -> (U::Sum, U::Tag) {
+        #[cfg(feature = "bench")]
         self.step();
         let leaf = &self.leaves[wide(at.leaf)];
         let mut sum = U::Sum::ZERO;
@@ -683,6 +695,7 @@ impl<U: Unit> Tree<U> {
         let mut child = at.leaf;
         let mut node = leaf.parent;
         while node != NIL {
+            #[cfg(feature = "bench")]
             self.step();
             let held = &self.nodes[wide(node)];
             let upto = index_of(&held.children, child);
@@ -1171,6 +1184,7 @@ impl<U: Unit> Tree<U> {
         hit: &dyn Fn(&U) -> bool,
         toward: Toward,
     ) -> Option<u64> {
+        #[cfg(feature = "bench")]
         self.step();
         if self.stub(slot) {
             self.fault.set(slot);
@@ -1537,6 +1551,7 @@ impl<U: Unit> Tree<U> {
         write: &mut Write<'_, U>,
         left: &mut Left,
     ) {
+        #[cfg(feature = "bench")]
         self.step();
         if self.hollow(node) {
             return;
@@ -1589,6 +1604,7 @@ impl<U: Unit> Tree<U> {
         write: &mut Write<'_, U>,
         left: &mut Left,
     ) {
+        #[cfg(feature = "bench")]
         self.step();
         let low = self.place_of(leaf, from);
         let low = self.cut_in(low);

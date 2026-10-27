@@ -111,10 +111,12 @@ impl std::fmt::Debug for Stretches {
 
 impl Stretches {
     /// Steps descents onto the stretches have taken so far.
+    #[cfg(feature = "bench")]
     pub(super) fn steps(&self) -> u64 {
         self.tree.as_ref().map_or(0, Tree::steps)
     }
 
+    #[cfg(feature = "bench")]
     pub(super) fn heap(&self) -> usize {
         self.tree.as_ref().map_or(0, Tree::heap)
     }

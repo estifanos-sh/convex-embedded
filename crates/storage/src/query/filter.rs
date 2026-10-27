@@ -58,15 +58,6 @@ impl<'a> Filters<'a> {
         })
     }
 
-    /// Whether a whole document, `_id` and `_creationTime` among its fields, passes every filter.
-    pub fn admits(&self, document: &Object) -> Result<bool, Refused> {
-        self.all(&Row {
-            system: None,
-            fields: document,
-            filters: self,
-        })
-    }
-
     fn all(&self, row: &Row<'_>) -> Result<bool, Refused> {
         for expression in self.expressions {
             if !expression.passes(row)? {

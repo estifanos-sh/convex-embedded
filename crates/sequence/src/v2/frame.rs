@@ -17,6 +17,7 @@ use crate::error::Error;
 use crate::id::{Id, Writer};
 
 use super::held::{Held, Track};
+#[cfg(feature = "bench")]
 use super::integrate::absent;
 use super::order::{Order, Spot};
 use super::tag::{Tag, Under};
@@ -116,6 +117,7 @@ const WHOLE: [usize; 1] = [0];
 
 impl Frame {
     /// `writer`'s branch of `order`, from the container's overrides.
+    #[cfg(feature = "bench")]
     pub fn new(order: &Order, writer: Writer, overrides: &Held<Override>) -> Result<Self, Error> {
         Self::standing(order, writer, overrides, 0)
     }
@@ -315,6 +317,7 @@ impl Frame {
 
     /// The first branch position at or after `from` whose run `hit` accepts, by the order's
     /// descent over each segment from there.
+    #[cfg(feature = "bench")]
     fn first(&self, order: &Order, from: u64, search: &mut Search<'_>) -> Result<u64, Error> {
         let Some(mut index) = self.by_branch(from) else {
             return Ok(self.total);
@@ -405,6 +408,7 @@ impl Frame {
 
     /// The first branch position at or after `from` that a record at `base` holds: one no drop at
     /// or before `base` took out.
+    #[cfg(feature = "bench")]
     pub fn present(&self, order: &Order, from: u64, base: u64) -> Result<u64, Error> {
         self.first(order, from, &mut |order, start, end, _| {
             order.find(

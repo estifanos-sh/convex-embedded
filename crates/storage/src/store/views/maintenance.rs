@@ -4,15 +4,6 @@ use crate::store::StorageError;
 
 scoped! { Maintenance }
 
-/// Why a host wakes the store's maintenance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MaintenanceWake {
-    /// A commit landed.
-    Commit,
-    /// The host's queue of store jobs drained.
-    Idle,
-}
-
 /// What one maintenance step did: the frames of work it did, the frames of work still under way
 /// or called for, and the budget in frames of the next step the machine asks for, or 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +16,7 @@ pub struct MaintenanceStep {
 impl Maintenance<'_> {
     /// Every entry the store holds, by keyspace or table: how many, and their keys' and values'
     /// bytes, for a report of where a store's bytes go. It reads the whole store.
+    #[cfg(feature = "bench")]
     pub fn tally(&self) -> Result<Vec<(String, u64, u64, u64)>, StorageError> {
         let entries = self
             .store
@@ -45,18 +37,21 @@ impl Maintenance<'_> {
 
     /// Entries the engine's scans stepped onto so far, deletions included: what a queue read from
     /// its prefix rather than its front would multiply, counted for the store's gates.
+    #[cfg(feature = "bench")]
     pub fn steps(&self) -> u64 {
         self.store.driver.steps()
     }
 
     /// The field pages the store decoded so far: of order trees, and of the rest. Counted for
     /// the store's gates, which hold a read off the order tree and an open to its top.
+    #[cfg(feature = "bench")]
     pub fn pages(&self) -> (u64, u64) {
         self.store.driver.pages()
     }
 
     /// Bytes the engine holds in memory, each within its budget: its memtables and its block
     /// cache. What the store holds beside them is what grows with the work it holds.
+    #[cfg(feature = "bench")]
     pub fn held(&self) -> Result<u64, StorageError> {
         self.store.driver.held()
     }
@@ -64,17 +59,6 @@ impl Maintenance<'_> {
     /// What reads cost the engine so far: lookups and scans, entries stepped, blocks cached or decoded.
     pub fn counters(&self) -> lsm::Counters {
         self.store.driver.counters()
-    }
-
-    /// Asks the engine's maintenance machine for a step: the budget in frames of one step the
-    /// host queues at the tail of its store jobs, or 0. A commit's wake hands out at most one
-    /// step at a time; an idle host has no step queued, so its wake may always take one.
-    pub fn wake(&self, wake: MaintenanceWake) -> Result<u64, StorageError> {
-        let wake = match wake {
-            MaintenanceWake::Commit => lsm::Wake::Commit,
-            MaintenanceWake::Idle => lsm::Wake::Idle,
-        };
-        Ok(self.store.driver.wake(wake)?.unwrap_or(0))
     }
 
     /// One bounded step of about `frames` frames of fold and merge work, or of the engine's debt
@@ -98,7 +82,7 @@ impl Maintenance<'_> {
     /// What a host runs when it has no other work: one step when the machine asks for one.
     /// Answers whether it ran, so the host asks again before the next.
     pub fn idle(&self) -> Result<bool, StorageError> {
-        let frames = self.wake(MaintenanceWake::Idle)?;
+        let frames = self.store.driver.wake(lsm::Wake::Idle)?.unwrap_or(0);
         if frames == 0 {
             return Ok(false);
         }

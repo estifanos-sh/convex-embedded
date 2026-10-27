@@ -12,9 +12,8 @@ publish.workspace = true
 doctest = false
 
 [features]
-# The bench's check that the overlay the store keeps is the one a fold of every pending record
-# gives (`Fields::parity`); never shipped.
-parity = []
+# Measurement, layout samples and the overlay parity check only `crates/bench` reads; never shipped.
+bench = []
 
 [dependencies]
 base64 = { workspace = true }

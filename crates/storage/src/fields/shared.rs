@@ -589,21 +589,12 @@ impl Shared {
         Ok(out)
     }
 
-    /// The items the canonical version holds that no longer render.
-    pub(crate) fn tombstones(
-        &mut self,
-        (keys, prefix): (&Keys<'_>, &Prefix),
-    ) -> Result<u64, StorageError> {
-        self.caught((keys, prefix))?;
-        Ok(self.canonical.order.total() - self.canonical.order.visible())
-    }
-
     pub(crate) const fn installing(&self) -> bool {
         self.stage.is_some()
     }
 
     /// The overlay as the field holds it and as a fold of every pending record gives it again.
-    #[cfg(feature = "parity")]
+    #[cfg(feature = "bench")]
     pub(crate) fn parity(
         &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),

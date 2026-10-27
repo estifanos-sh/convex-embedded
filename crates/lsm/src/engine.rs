@@ -73,6 +73,7 @@ pub struct Batch {
     ops: Vec<Op>,
 }
 
+#[cfg(feature = "bench")]
 impl Batch {
     #[must_use]
     pub fn new() -> Self {
@@ -83,18 +84,6 @@ impl Batch {
         self.ops.push(Op::Write(
             key.into().into_boxed_slice(),
             value.into().into_boxed_slice(),
-        ));
-    }
-
-    pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.ops.push(Op::Delete(key.into().into_boxed_slice()));
-    }
-
-    /// Deletes every key in `[lower, upper)`, whatever writes before it in the batch staged.
-    pub fn delete_range(&mut self, lower: impl Into<Vec<u8>>, upper: impl Into<Vec<u8>>) {
-        self.ops.push(Op::Range(
-            lower.into().into_boxed_slice(),
-            upper.into().into_boxed_slice(),
         ));
     }
 }
@@ -262,6 +251,7 @@ impl Engine {
 
     /// Opens the store named `name`: its newest manifest, the segments it names, and the valid
     /// prefix of its log.
+    #[cfg(feature = "bench")]
     pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
         Self::open_with(io, name, Options::default())
     }
@@ -459,10 +449,6 @@ impl Engine {
     /// version read one state. Folds and merges move no value and leave it.
     pub fn version(&self) -> Result<u64, Error> {
         Ok(self.pin()?.commits)
-    }
-
-    pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        Self::owned(&*self.pin()?, key)
     }
 
     /// The live value of `key` in `version`, copied once: from the memtable straight into the
@@ -1357,6 +1343,7 @@ impl Engine {
     /// folds the log to it and finishes the merges under way in bounded steps; the engine takes
     /// no commit after, and once closed lets go of its segments and cache and answers no read.
     /// A close of a closed engine does nothing.
+    #[cfg(feature = "bench")]
     pub fn close(&self) -> Result<(), Error> {
         let maintenance = self.maintenance();
         maintenance.close()?;
@@ -1454,6 +1441,7 @@ impl Transaction {
 
     /// Hands the live value of `key` to `visit`, borrowed from the transaction, the memtable or
     /// a cached block; answers whether there was one.
+    #[cfg(feature = "bench")]
     pub fn read_with(&self, key: &[u8], visit: &mut dyn FnMut(&[u8])) -> Result<bool, Error> {
         self.read_as(key, Admit::Cache, visit)
     }

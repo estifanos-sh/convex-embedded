@@ -170,11 +170,6 @@ impl Run {
         }
     }
 
-    #[must_use]
-    pub fn writer(&self) -> Writer {
-        self.first.writer
-    }
-
     /// The writer whose own the run is: its owner's for a Head's items, else its items' writer.
     #[must_use]
     pub fn author(&self) -> Writer {

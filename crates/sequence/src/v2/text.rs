@@ -24,6 +24,7 @@ use crate::digest::{Digest, Grammar, RICH, TEXT};
 use crate::error::Error;
 use crate::id::{Id, Writer, ID};
 use crate::op::Change;
+#[cfg(feature = "bench")]
 use crate::shared::ARC;
 
 use super::aliases::Aliases;
@@ -78,6 +79,7 @@ pub struct Placed {
     pub rank: u64,
     pub len: u64,
     /// Order-tree nodes its placement's descents stepped onto: its cost, for the cost report.
+    #[cfg(feature = "bench")]
     pub visits: u64,
 }
 
@@ -324,6 +326,7 @@ impl Text {
     }
 
     /// The text it renders: a whole-value read, of a text read whole (`read`).
+    #[cfg(feature = "bench")]
     pub fn render(&self) -> Result<String, Error> {
         self.whole()?;
         Ok(self.content.text())
@@ -445,6 +448,7 @@ impl Text {
     }
 
     /// Steps descents onto the stretches the order changed have taken so far.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn stretches(&self) -> u64 {
         self.stretches.steps()
@@ -1110,6 +1114,7 @@ impl Text {
         self.content.insert(placement.rank, text);
         self.stretches.mark(placement.rank, 0, u64::from(len));
         Ok(vec![Placed {
+            #[cfg(feature = "bench")]
             visits: placement.visits,
             op: OpForm::Text(TextOp::Insert {
                 left: canon,
@@ -1153,6 +1158,7 @@ impl Text {
             let claim = if placing.seq >= FOLD { placing.seq } else { 0 };
             self.mark(&interval, &edit.key, edit.value.as_ref(), claim)?;
             out.push(Placed {
+                #[cfg(feature = "bench")]
                 visits: 0,
                 op: OpForm::Mark(MarkOp {
                     interval,
@@ -1190,6 +1196,7 @@ impl Text {
             };
             let (rank, len) = self.delete(&low, &high, tag)?;
             out.push(Placed {
+                #[cfg(feature = "bench")]
                 visits: 0,
                 op: OpForm::Text(TextOp::Delete(interval)),
                 rank,
@@ -1378,6 +1385,7 @@ impl Text {
     /// The heap the text holds beside its own size, as the structures it is made of count it:
     /// its order, its chunks of text, and, once persisted, the leaves of its view with a copy of
     /// the text each holds.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         let bytes = usize::try_from(self.content.bytes()).unwrap_or(usize::MAX);

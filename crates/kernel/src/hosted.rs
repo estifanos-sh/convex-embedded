@@ -140,6 +140,7 @@ pub(crate) struct Hosted {
     /// stands in moving since may let one go.
     judged: u32,
     /// The waiting entries `send_hosted` has examined, which the scale gates count.
+    #[cfg(feature = "bench")]
     visits: u64,
 }
 
@@ -338,8 +339,14 @@ impl Hosted {
         self.mutations.len() + self.deferred.len()
     }
 
+    #[cfg(feature = "bench")]
     pub(crate) const fn visits(&self) -> u64 {
         self.visits
+    }
+
+    #[cfg(feature = "bench")]
+    fn visit(&mut self) {
+        self.visits += 1;
     }
 
     pub(crate) fn quiet(&self) -> bool {
@@ -389,7 +396,8 @@ impl Core {
             self.hosted.waiting.extend(sessions);
         }
         for asked in std::mem::take(&mut self.hosted.waiting) {
-            self.hosted.visits += 1;
+            #[cfg(feature = "bench")]
+            self.hosted.visit();
             if !open {
                 self.outbox
                     .settle(asked.call, crate::failed(&self.refused().into()));
@@ -489,7 +497,8 @@ impl Core {
     /// they wait for one, as Convex's client holds a mutation until its socket opens.
     fn send_mutations(&mut self, open: bool, deployed: Deployed) {
         for asked in std::mem::take(&mut self.hosted.mutations) {
-            self.hosted.visits += 1;
+            #[cfg(feature = "bench")]
+            self.hosted.visit();
             if !open {
                 self.outbox
                     .settle(asked.call, crate::failed(&self.refused().into()));
@@ -555,7 +564,8 @@ impl Core {
         }
         let unsent = std::mem::take(&mut self.hosted.unsent);
         for watch in unsent {
-            self.hosted.visits += 1;
+            #[cfg(feature = "bench")]
+            self.hosted.visit();
             let Some(query) = self.hosted.queries.get(&watch) else {
                 continue;
             };

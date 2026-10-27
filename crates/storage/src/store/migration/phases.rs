@@ -30,7 +30,6 @@ impl MigrationSource {
             cleanup_generation: None,
             deleted_generations: self.deleted_generations,
             required: false,
-            resumed: false,
         }
     }
 }

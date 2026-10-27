@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use crate::error::Error;
+#[cfg(feature = "bench")]
 use crate::shared::ARC;
 use crate::tree::{At, Total, Tree, Unit, Write};
 
@@ -201,6 +202,7 @@ impl Rope {
     }
 
     /// The heap the rope holds beside its own size: its tree and its chunks' strings.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         self.tree.heap()

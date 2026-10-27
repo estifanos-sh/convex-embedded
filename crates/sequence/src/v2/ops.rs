@@ -137,6 +137,7 @@ impl Op {
     }
 
     /// The op alone, a message of its own.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();

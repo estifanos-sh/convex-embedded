@@ -46,6 +46,7 @@ pub struct Claims {
     hosted: usize,
     /// Something the holder is judged from moved since `moved` was last asked.
     moved: bool,
+    #[cfg(feature = "bench")]
     visits: u64,
 }
 
@@ -78,7 +79,10 @@ impl Claims {
         }
         if let Some(rank) = claimant.rank() {
             self.ranked.remove(&rank);
-            self.visits += 1;
+            #[cfg(feature = "bench")]
+            {
+                self.visits += 1;
+            }
         }
         self.stamps += 1;
         claimant.set = Some(Set {
@@ -87,7 +91,10 @@ impl Claims {
         });
         if let Some(rank) = claimant.rank() {
             self.ranked.insert(rank, provider);
-            self.visits += 1;
+            #[cfg(feature = "bench")]
+            {
+                self.visits += 1;
+            }
         }
         self.moved = true;
     }
@@ -108,11 +115,17 @@ impl Claims {
         }
         if let Some(rank) = before {
             self.ranked.remove(&rank);
-            self.visits += 1;
+            #[cfg(feature = "bench")]
+            {
+                self.visits += 1;
+            }
         }
         if let Some(rank) = after {
             self.ranked.insert(rank, provider);
-            self.visits += 1;
+            #[cfg(feature = "bench")]
+            {
+                self.visits += 1;
+            }
         }
         self.moved = true;
     }
@@ -133,7 +146,10 @@ impl Claims {
         }
         if let Some(rank) = gone.rank() {
             self.ranked.remove(&rank);
-            self.visits += 1;
+            #[cfg(feature = "bench")]
+            {
+                self.visits += 1;
+            }
         }
     }
 
@@ -146,11 +162,15 @@ impl Claims {
     /// The provider the session takes its tokens from: of the replicating clients that set a
     /// source, the highest ranked, the latest of a rank; none while no such client is left.
     pub fn holder(&mut self) -> Option<u32> {
-        self.visits += 1;
+        #[cfg(feature = "bench")]
+        {
+            self.visits += 1;
+        }
         self.ranked.last_key_value().map(|(_, provider)| *provider)
     }
 
     /// The claims examined so far, which the scale gates count.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub const fn visits(&self) -> u64 {
         self.visits

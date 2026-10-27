@@ -13,7 +13,6 @@ pub(crate) mod identity;
 pub(crate) mod maintenance;
 pub(crate) mod migration;
 pub(crate) mod mutation;
-pub(crate) mod origin;
 pub(crate) mod outbox;
 pub(crate) mod remote;
 pub(crate) mod replica;
@@ -59,7 +58,6 @@ macro_rules! receivers {
 
 receivers! {
     remote: remote::Remote,
-    origin: origin::Origin,
     schedule: schedule::Schedule,
     upload: upload::Upload,
     doc: doc::Doc,

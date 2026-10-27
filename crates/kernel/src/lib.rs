@@ -563,12 +563,14 @@ impl Core {
     }
 
     /// The sleeping-action entries the core has examined, which the scale gates count.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn sleeping_visits(&self) -> u64 {
         self.handlers.as_ref().map_or(0, Handlers::visits)
     }
 
     /// The lookups and scans the store was asked so far, which the scale gates count.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn store_operations(&self) -> u64 {
         self.store.maintenance().counters().operations
@@ -576,18 +578,21 @@ impl Core {
 
     /// The providers the core's identity admission and its session holder have examined, which
     /// the scale gates count.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn claimant_visits(&self) -> u64 {
         self.identity.visits()
     }
 
     /// The calls judged against a gate or the partition so far, which the scale gates count.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub const fn call_visits(&self) -> u64 {
         self.calls.visits()
     }
 
     /// The hosted calls `send_hosted` has examined, which the scale gates count.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub const fn hosted_visits(&self) -> u64 {
         self.hosted.visits()

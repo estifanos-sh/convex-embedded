@@ -12,8 +12,8 @@ publish.workspace = true
 doctest = false
 
 [features]
-# The entry points only `crates/bench` drives (`Core::crash`); never shipped.
-bench = []
+# The entry points and counters only `crates/bench` drives (`Core::crash`); never shipped.
+bench = ["remote/bench", "runtime/bench"]
 heap = ["runtime/heap"]
 
 [dependencies]

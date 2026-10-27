@@ -11,6 +11,10 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+# Measurement and fixtures only `crates/bench` reads; never shipped.
+bench = []
+
 [dependencies]
 base64 = { workspace = true }
 sequence = { workspace = true }

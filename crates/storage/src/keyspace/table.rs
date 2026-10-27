@@ -23,6 +23,7 @@ pub(crate) type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<bool, Storage
 pub(crate) type Move<'m> = dyn FnMut(&[u8], Vec<u8>) -> Result<Vec<u8>, StorageError> + 'm;
 
 /// One entry as the layout samples read it: its label, key and value.
+#[cfg(feature = "bench")]
 pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
 
 /// Entries a range reads from the engine at once.
@@ -548,6 +549,7 @@ impl Keys<'_> {
     }
 
     /// Every entry the engine holds, labelled by keyspace, or by table under [`TABLES`].
+    #[cfg(feature = "bench")]
     pub(crate) fn entries(&mut self) -> Result<Vec<Entry>, StorageError> {
         let mut out = Vec::new();
         self.range(

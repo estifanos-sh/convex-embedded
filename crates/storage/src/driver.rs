@@ -266,23 +266,20 @@ impl Driver {
         }
     }
 
-    /// The engine's version, which every commit moves: two reads under one read one state.
-    pub(crate) fn version(&self) -> Result<u64, StorageError> {
-        self.live()?;
-        self.engine.version().map_err(|error| self.failed(error))
-    }
-
     /// Entries the engine's scans stepped onto so far, deletions included.
+    #[cfg(feature = "bench")]
     pub(crate) fn steps(&self) -> u64 {
         self.engine.steps()
     }
 
     /// The field pages decoded so far: of order trees, and of the rest.
+    #[cfg(feature = "bench")]
     pub(crate) fn pages(&self) -> (u64, u64) {
         self.pages.counts()
     }
 
     /// Bytes the engine holds in memory: its memtables and its block cache.
+    #[cfg(feature = "bench")]
     pub(crate) fn held(&self) -> Result<u64, StorageError> {
         self.engine.resident().map_err(|error| self.failed(error))
     }

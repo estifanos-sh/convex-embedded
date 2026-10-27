@@ -9,6 +9,7 @@
 //! are taken when a root is read, each new page hashed once, and `persist` writes the pages made
 //! since as rows.
 
+#[cfg(feature = "bench")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
@@ -18,12 +19,14 @@ use value::{Domain, Value};
 use crate::digest::Digest;
 use crate::error::{Error, Miss};
 use crate::id::ID;
+#[cfg(feature = "bench")]
 use crate::shared::ARC;
 
 use super::store::{Key, Nodes, Page, Position, Span, Tree, BUDGET};
 
 /// Items a page holds on average: a key's level is `⌊clz256(H) / 5⌋`, so a page closes after one
 /// of every `2^5` (`Digest::level`).
+#[cfg(feature = "bench")]
 const FAN: usize = 32;
 
 /// A leaf: its key (which names it and draws its level), its weight (scalars or items) and its
@@ -477,15 +480,18 @@ struct Grouping {
 
 /// The items a view's walks step onto: a relaxed load and store, never a lock, so a view stays
 /// `Sync`.
+#[cfg(feature = "bench")]
 #[derive(Debug, Default)]
 struct Steps(AtomicU64);
 
+#[cfg(feature = "bench")]
 impl Steps {
     fn add(&self, count: u64) {
         self.0.fetch_add(count, Ordering::Relaxed);
     }
 }
 
+#[cfg(feature = "bench")]
 impl Clone for Steps {
     fn clone(&self) -> Self {
         Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
@@ -510,6 +516,7 @@ pub struct View {
     /// and writes again (`unshare`).
     forgotten: Vec<Stub>,
     /// Items a stab, a placement, a search or a span stepped onto so far.
+    #[cfg(feature = "bench")]
     steps: Steps,
 }
 
@@ -638,11 +645,13 @@ impl View {
             loose: Vec::new(),
             cut: Vec::new(),
             forgotten: Vec::new(),
+            #[cfg(feature = "bench")]
             steps: Steps(AtomicU64::new(0)),
         }
     }
 
     /// Items a stab, a placement, a search or a span stepped onto so far.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn steps(&self) -> u64 {
         self.steps.0.load(Ordering::Relaxed)
@@ -690,6 +699,7 @@ impl View {
     /// The heap the view holds beside its own size and the bytes its leaves carry: each leaf
     /// with `leaf` bytes of its own beside its slot, and the pages above them, one for about
     /// every `FAN` items of a level.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self, leaf: usize) -> usize {
         let leaves = usize::try_from(self.leaves()).unwrap_or(usize::MAX);
@@ -711,6 +721,7 @@ impl View {
     }
 
     /// The top page's level, one less than the tree's height.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn height(&self) -> u8 {
         self.top
@@ -808,6 +819,7 @@ impl View {
                 if at >= to {
                     break;
                 }
+                #[cfg(feature = "bench")]
                 self.steps.add(1);
                 if at >= from {
                     if let Held::Leaf(leaf) = &slot.held {
@@ -847,6 +859,7 @@ impl View {
                 .filter(|rest| !rest.is_empty())
                 .ok_or_else(|| Error::mismatch("view pages that do not tile their level"))?;
             for slot in rest {
+                #[cfg(feature = "bench")]
                 self.steps.add(1);
                 let Held::Leaf(leaf) = &slot.held else {
                     return Err(Error::mismatch("a leaf page holding a page"));
@@ -949,6 +962,7 @@ impl View {
         let mut index = 0;
         loop {
             if let Held::Leaf(leaf) = &slot.held {
+                #[cfg(feature = "bench")]
                 self.steps.add(1);
                 return Ok(if before(leaf.key())? {
                     index + 1
@@ -960,6 +974,7 @@ impl View {
             let (mut low, mut high) = (0, slots.len());
             while low < high {
                 let middle = low + (high - low) / 2;
+                #[cfg(feature = "bench")]
                 self.steps.add(1);
                 if before(&slots[middle].first())? {
                     low = middle + 1;
@@ -1429,6 +1444,7 @@ impl View {
         (low, high): (u64, u64),
         out: &mut Stabbed<'_>,
     ) -> Result<(), Error> {
+        #[cfg(feature = "bench")]
         self.steps.add(1);
         if before >= high || before + slot.reach <= low {
             return Ok(());
@@ -1477,6 +1493,7 @@ impl View {
         let scalar = key.get(..ID);
         let mut index = 0;
         for slot in slots {
+            #[cfg(feature = "bench")]
             self.steps.add(1);
             let last = before + slot.weight;
             if last >= start {

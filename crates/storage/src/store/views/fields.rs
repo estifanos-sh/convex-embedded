@@ -43,6 +43,7 @@ impl Fields<'_> {
     }
 
     /// A field a row this device inserts creates: held empty at seq 0.
+    #[cfg(feature = "bench")]
     pub fn create(&self, field: &Field<'_>) -> Result<(), StorageError> {
         self.store.lock().fields_create(field)
     }
@@ -61,13 +62,14 @@ impl Fields<'_> {
 
     /// The overlay: canonical(S) and the pending records, by the rank law. `FieldPending` when the
     /// device does not hold the field, or has not reached the seq its page disclosed.
+    #[cfg(feature = "bench")]
     pub fn read(&self, field: &Field<'_>) -> Result<Value, StorageError> {
         self.store.lock().fields_read(field)
     }
 
     /// The overlay as the store keeps it and as a fold of every pending record gives it again,
     /// each with its root: the bench's parity check, never shipped.
-    #[cfg(feature = "parity")]
+    #[cfg(feature = "bench")]
     pub fn parity(&self, field: &Field<'_>) -> Result<crate::fields::Parity, StorageError> {
         self.store.lock().fields_parity(field)
     }
@@ -95,6 +97,7 @@ impl Fields<'_> {
     /// when every value equals its base or the mutation wrote none. Every replicated mutation
     /// takes one, in commit order, in the transaction that queues its push; `mutation` is the
     /// queued push's mutation id, which pairs them when the replica sends it.
+    #[cfg(feature = "bench")]
     pub fn author(
         &self,
         counter: u64,
@@ -110,6 +113,7 @@ impl Fields<'_> {
     /// Every record the replica holds unresolved, oldest first, as last sent or authored, with
     /// its mutation and whether its push answered it: a record leaves once answered and, merged,
     /// once the feed brought its entries, so until its answer it can be sent again unchanged.
+    #[cfg(feature = "bench")]
     pub fn records(&self) -> Result<Vec<Authored>, StorageError> {
         self.store.lock().fields_records()
     }
@@ -179,14 +183,9 @@ impl Fields<'_> {
         self.store.lock().fields_list()
     }
 
-    /// The items a plain text's canonical version holds that no longer render: its tombstones,
-    /// dropped or not, until a purge takes them out. Every other kind holds none here.
-    pub fn tombstones(&self, field: &Field<'_>) -> Result<u64, StorageError> {
-        self.store.lock().fields_tombstones(field)
-    }
-
     /// Each record of `counters`' after-image of `field` (docs/laws/settlement.md, Archive), what
     /// an archive of it holds: `None` for one that is not pending there.
+    #[cfg(feature = "bench")]
     pub fn images(
         &self,
         field: &Field<'_>,

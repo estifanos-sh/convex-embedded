@@ -714,14 +714,6 @@ impl Entry {
 }
 
 impl Fix {
-    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
-        out.u64(self.after);
-        Step::write(&self.path, out, ids);
-        ids.opt_id(out, self.parent.as_ref());
-        out.u32(self.pos);
-        out.bool(self.retract);
-    }
-
     pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
         Ok(Self {
             after: reader.u64()?,

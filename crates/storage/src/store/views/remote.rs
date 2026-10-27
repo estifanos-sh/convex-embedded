@@ -178,15 +178,6 @@ impl HeldPage<'_> {
             })
         })
     }
-
-    /// The page held under `subscription`, if one is.
-    pub fn read(&self, subscription: &str) -> Result<Option<RemoteHeldPage>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.held_page_read(&identity, subscription))
-        })
-    }
 }
 
 impl Envelope<'_> {

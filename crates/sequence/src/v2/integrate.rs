@@ -42,6 +42,7 @@ pub struct Placement {
     pub depth: u32,
     pub pred: Option<Id>,
     /// Order-tree nodes the placement's descents stepped onto.
+    #[cfg(feature = "bench")]
     pub visits: u64,
 }
 
@@ -132,7 +133,12 @@ impl Integrate<'_> {
     }
 
     /// Integrate an insert whose record resolved its left origin at `left`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one placement is one walk of the order; the bench's counter adds lines to it"
+    )]
     pub fn place(&self, left: Option<&Spot>) -> Result<Placement, Error> {
+        #[cfg(feature = "bench")]
         let reads = self.order.reads();
         let base = self.base;
         let total = self.frame.total();
@@ -237,6 +243,7 @@ impl Integrate<'_> {
             depth: canon.as_ref().map_or(0, |spot| spot.depth() + 1),
             pred: pred.map(|spot| spot.id()),
             cursor: canon,
+            #[cfg(feature = "bench")]
             visits: self.order.reads() - reads,
         })
     }
@@ -259,6 +266,7 @@ pub fn absent(dropped: Option<u64>, base: u64) -> bool {
 }
 
 /// Whether a record of `writer` at `base` knew a placement of `run_writer` at `seq`.
+#[cfg(feature = "bench")]
 #[must_use]
 pub fn known(
     seq: u64,

@@ -87,7 +87,6 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
   once, at its first call.
 - Each port crossing encodes its argument into a reused encoder and builds its answer directly as
   JavaScript values: O(argument + answer).
-- `Engine::memory` walks the whole heap and is for measurement only.
 
 ## Further reading
 

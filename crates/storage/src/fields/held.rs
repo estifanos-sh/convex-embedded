@@ -115,7 +115,7 @@ impl Held {
     }
 
     /// The overlay as the field holds it and as a fold of every pending record gives it again.
-    #[cfg(feature = "parity")]
+    #[cfg(feature = "bench")]
     pub(crate) fn parity(
         &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),
@@ -243,17 +243,6 @@ impl Held {
         match self {
             Self::Text(text) => text.answer(keys, prefix, staged, author, entries, heads),
             Self::Composite(field) => field.answer(keys, prefix, staged, author, entries, heads),
-        }
-    }
-
-    /// The tombstones the canonical version holds.
-    pub(crate) fn tombstones(
-        &mut self,
-        (keys, prefix): (&Keys<'_>, &Prefix),
-    ) -> Result<u64, StorageError> {
-        match self {
-            Self::Text(text) => text.tombstones((keys, prefix)),
-            Self::Composite(field) => field.tombstones((keys, prefix)),
         }
     }
 

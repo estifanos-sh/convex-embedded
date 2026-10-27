@@ -537,7 +537,7 @@ impl Txn<'_> {
         })
     }
 
-    #[cfg(feature = "parity")]
+    #[cfg(feature = "bench")]
     pub(crate) fn fields_parity(
         &self,
         field: &Field<'_>,
@@ -629,16 +629,6 @@ impl Txn<'_> {
         Ok(self
             .take(keys, touched, identity, place, &prefix)?
             .map(|held| (held.meta().name.clone(), held.meta().seq, held.pin())))
-    }
-
-    pub(crate) fn fields_tombstones(&self, field: &Field<'_>) -> Result<u64, StorageError> {
-        let identity = self.identity();
-        let place = Self::place(field);
-        self.fields_run(&mut |txn, keys, touched| {
-            let prefix = Self::prefix(keys, &identity, place)?;
-            txn.take(keys, touched, &identity, place, &prefix)?
-                .map_or(Ok(0), |held| held.tombstones((keys, &prefix)))
-        })
     }
 
     /// Whether any field `places` names holds a record of this replica its feed has not brought
@@ -793,6 +783,7 @@ impl Txn<'_> {
 
     /// Every record the replica holds unresolved, oldest first, each as it was last sent or
     /// authored, with its mutation and whether its push answered it.
+    #[cfg(feature = "bench")]
     pub(crate) fn fields_records(&self) -> Result<Vec<Authored>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {

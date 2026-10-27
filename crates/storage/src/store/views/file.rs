@@ -36,19 +36,6 @@ impl File<'_> {
         })
     }
 
-    /// Whether any hosted file a held page names still waits for its bytes.
-    pub fn waiting(&self) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.download_has(&identity))
-        })
-    }
-
-    pub fn delete(&self, storage_id: &str) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.file_delete(storage_id)))
-    }
-
     /// The bytes the hex digest `sha256` names: their content id, size, and the bytes a chunk
     /// holds; `None` when the store holds none.
     pub fn body(&self, sha256: &str) -> Result<Option<FileBody>, StorageError> {

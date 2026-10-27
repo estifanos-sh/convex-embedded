@@ -24,6 +24,8 @@ compile = []
 # QuickJS's own allocations through Rust's global allocator, so the counting allocator a measured
 # build installs (`crates/heap`) sees them; never packed.
 heap = []
+# Counters only `crates/bench` reads; never shipped.
+bench = []
 
 [dependencies]
 aes = { workspace = true }

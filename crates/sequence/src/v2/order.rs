@@ -17,8 +17,12 @@
 use std::sync::Arc;
 
 use crate::error::{Error, Miss};
-use crate::id::{Id, Writer, ID};
-use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
+#[cfg(feature = "bench")]
+use crate::id::ID;
+use crate::id::{Id, Writer};
+#[cfg(feature = "bench")]
+use crate::shared::ARC;
+use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 use crate::tree::{At, Slot, Tree, Write};
 
 use super::aliases::Aliases;
@@ -28,9 +32,6 @@ use super::pack::Pack;
 use super::run::Run;
 use super::store::{Key, Nodes, Page, Position, Span, BUDGET};
 use super::summary::{Lazy, Summary};
-
-/// Children a page names at most, as the tree's leaves and nodes hold them.
-pub const CAP: usize = 64;
 
 /// A node as its page holds it.
 #[derive(Clone)]
@@ -523,14 +524,9 @@ impl Order {
         self.aliases.of(run.author())
     }
 
-    /// The runs the order holds.
-    #[must_use]
-    pub const fn units(&self) -> usize {
-        self.tree.units()
-    }
-
     /// The heap the order holds beside its own size: its tree, and the page each slot last
     /// stood in, named by an anchor of its own.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         self.tree.heap()
@@ -558,12 +554,14 @@ impl Order {
     }
 
     /// Nodes walks stepped onto so far.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn reads(&self) -> u64 {
         self.tree.steps()
     }
 
     /// The tree's height in levels, its leaves one.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn height(&self) -> u8 {
         self.tree.height()

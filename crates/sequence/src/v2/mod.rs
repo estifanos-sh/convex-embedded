@@ -50,7 +50,9 @@ pub use aliases::Aliases;
 pub use field::{Container, Field};
 pub use frame::{Frame, Override, Segment};
 pub use held::{Held, Track};
-pub use integrate::{absent, known, Integrate, Placement, FOLD};
+#[cfg(feature = "bench")]
+pub use integrate::known;
+pub use integrate::{absent, Integrate, Placement, FOLD};
 pub use keyed::{KeyedEdit, Map, Set};
 pub use list::{Content, List, ListEdit, ListOp, Settle, Sibling};
 pub use marks::{MarkEdit, MarkOp, Rendered};
@@ -59,7 +61,9 @@ pub use ops::{Edit, EditForm, Op, OpForm};
 pub use order::{Body, Child, Order, OrderPage, Spot};
 pub use resolve::{Interval, Range, Resolve};
 pub use run::{Branch, Extra, Run};
-pub use store::{Key, Memory, Nodes, Page, Position, Tree};
+#[cfg(feature = "bench")]
+pub use store::Memory;
+pub use store::{Key, Nodes, Page, Position, Tree};
 pub use summary::{Lazy, Summary};
 pub use tag::{Tag, Under};
 pub use text::{Mark, Placed, Placing, Roots, Text, TextEdit, TextOp};

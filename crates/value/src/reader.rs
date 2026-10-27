@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::{Fault, Lax, Refusal, Writer};
 
 /// The decoder of the call protocol over one message. It admits only the canonical encoding: a
@@ -225,26 +223,6 @@ impl<'a> Reader<'a> {
         let mut values = Vec::with_capacity(count);
         for _ in 0..count {
             values.push(read(self)?);
-        }
-        Ok(values)
-    }
-
-    pub fn map<T>(
-        &mut self,
-        read: &mut dyn FnMut(&mut Self) -> Result<T, Refusal>,
-    ) -> Result<BTreeMap<String, T>, Refusal> {
-        let count = self.count()?;
-        let mut values = BTreeMap::new();
-        let mut last: Option<&'a str> = None;
-        for _ in 0..count {
-            let start = self.at;
-            let key = self.text()?;
-            if last.is_some_and(|last| last >= key) {
-                self.at = start;
-                return self.fault(Fault::NonCanonical, "map keys in ascending order");
-            }
-            last = Some(key);
-            values.insert(key.to_owned(), read(self)?);
         }
         Ok(values)
     }

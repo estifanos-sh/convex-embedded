@@ -24,7 +24,9 @@ use crate::digest::{Digest, Grammar};
 use crate::error::{Error, Miss};
 use crate::id::{Id, Writer, ID};
 use crate::op::Change;
-use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
+#[cfg(feature = "bench")]
+use crate::shared::ARC;
+use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 
 use super::aliases::Aliases;
 use super::codec::{self, Writers};
@@ -407,6 +409,7 @@ struct Runs {
 }
 
 impl Runs {
+    #[cfg(feature = "bench")]
     fn heap(&self) -> usize {
         size_of::<Self>()
             + self.keys.heap()
@@ -428,6 +431,7 @@ impl List {
     /// and held entries, the tables that find them and the items in them, and a plain list's
     /// values. An item's leaf names it and holds its slot's bytes, and a plain value's too: the
     /// one place a plain list holds its values.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         let leaf = ARC + ID + 1 + ID + 32;
@@ -794,23 +798,6 @@ impl List {
         Ok(found(self.tail(item))?.is_some())
     }
 
-    /// Whether a node above `item` has been collected: a node retracted past every record's
-    /// reach takes every node under it out of reach with it.
-    pub fn orphan(&self, item: &Id) -> Result<bool, Error> {
-        let mut seen = HashSet::new();
-        let mut at = *item;
-        while seen.insert(at) {
-            let Some((Some(node), _)) = found(self.tail(&at))? else {
-                break;
-            };
-            if !self.holds(&node)? {
-                return Ok(true);
-            }
-            at = node;
-        }
-        Ok(false)
-    }
-
     /// `item`'s newest placement, where it stands, and its list.
     fn tail(&self, item: &Id) -> Result<(Option<Id>, Spot), Error> {
         let (parent, first) = self.spot(item)?;
@@ -913,11 +900,6 @@ impl List {
         for item in items {
             self.stale.insert(item, ());
         }
-    }
-
-    /// Whether `item`'s newest placement carries a retraction's flag of its own.
-    pub fn flagged(&self, item: &Id) -> Result<bool, Error> {
-        Ok(self.tail(item)?.1.run.retracted().is_some())
     }
 
     /// A list's view changed: its parent node's leaf holds the list's tree.
@@ -1053,6 +1035,7 @@ impl List {
             }
         };
         Ok(Placed {
+            #[cfg(feature = "bench")]
             visits: placement.visits,
             op: OpForm::List(ListOp::Place {
                 parent,
@@ -1081,6 +1064,7 @@ impl List {
             .take(&spot, &spot, tag, retract)?;
         self.hide(parent, spot.visible, spot.visible + 1)?;
         Ok(Some(Placed {
+            #[cfg(feature = "bench")]
             visits: 0,
             op: OpForm::List(ListOp::Unplace {
                 target: *key,
@@ -1195,6 +1179,7 @@ impl List {
             sibling.lane().take(&low, &high, tag, true)?;
             self.hide(parent, from, to)?;
             out.push(Placed {
+                #[cfg(feature = "bench")]
                 visits: 0,
                 op: OpForm::List(ListOp::Retract(interval)),
                 rank: from,
@@ -1364,6 +1349,7 @@ impl List {
         self.link(item, &revert)?;
         self.show(back, rank, &[*item], &mut std::iter::empty())?;
         out.push(Placed {
+            #[cfg(feature = "bench")]
             visits: 0,
             op: OpForm::List(ListOp::Place {
                 parent: back,

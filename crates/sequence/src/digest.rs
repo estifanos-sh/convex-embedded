@@ -58,14 +58,6 @@ impl Grammar {
         self.raw(&id.bytes())
     }
 
-    /// `opt(x)`: `0x00`, or `0x01 ‖ x`.
-    pub fn opt_id(&mut self, id: Option<&Id>) -> &mut Self {
-        match id {
-            None => self.byte(0),
-            Some(id) => self.byte(1).id(id),
-        }
-    }
-
     /// `val(v)`.
     pub fn value(&mut self, value: &Value) -> &mut Self {
         self.raw(&Values::digest(value))
@@ -145,13 +137,5 @@ impl Digest {
     #[must_use]
     pub fn root(parts: &[u8]) -> [u8; 32] {
         Domain::VISIBLE_ROOT.hash(parts)
-    }
-
-    /// A text field's root over the tree whose top is `top`.
-    #[must_use]
-    pub fn text(top: Option<([u8; 32], u8)>) -> [u8; 32] {
-        let mut parts = Grammar::default();
-        parts.byte(TEXT).raw(&Self::tree(top));
-        Self::root(&parts.0)
     }
 }

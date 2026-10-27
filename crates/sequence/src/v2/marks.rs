@@ -36,6 +36,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use crate::digest::{Grammar, CLAIM, MARK, START};
 use crate::error::Error;
 use crate::id::{Id, ID};
+#[cfg(feature = "bench")]
 use crate::shared::ARC;
 use crate::values::Values;
 
@@ -197,6 +198,7 @@ impl Marks {
 
     /// The heap the marks hold beside their own size: for each stretch its leaf in the view with
     /// its name, its bytes and its value, and its leaf in the starts.
+    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         self.view.heap(ARC + 3 * ID) + self.starts.heap(ARC + ID)
