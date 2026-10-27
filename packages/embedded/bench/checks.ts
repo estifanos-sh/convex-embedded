@@ -16,6 +16,7 @@ import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { PagedCheck } from "./paged";
 import { RefusedCheck } from "./refused";
+import { RereadCheck } from "./reread";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
 import { ResetCheck } from "./reset";
@@ -157,6 +158,9 @@ import { Verdict } from "./verdict";
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
+ * - `reread`: docs/laws/pages.md (Held): a row the device inserted, which the deployment's copy of
+ *   a query answered without before the row reached it, is read by every later call of the query,
+ *   online, offline and in a store reopened (`reread.ts`).
  * - `offline` (browsers): `drain` with the returning device's network going down and up
  *   (`context.setOffline`) while its store stays open, which its page hears as `offline` and
  *   `online`: it must report offline, and every keystroke it typed meanwhile lands once it is back.
@@ -282,7 +286,7 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`, `held.ts`, `paged.ts`, `collect.ts`, `unions.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`, `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `unions.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
@@ -322,6 +326,7 @@ const SPECS: Record<string, Spec> = {
   resumed: { devices: 1, notes: 0, into: one },
   priority: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
+  reread: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
   plain: { devices: 2, notes: 0, into: one },
@@ -612,6 +617,8 @@ if (workload === "search") {
   await new PlainCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "structured") {
   await new StructuredCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "reread") {
+  await new RereadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "collect") {
   await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();

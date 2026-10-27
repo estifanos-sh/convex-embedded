@@ -135,6 +135,7 @@ const CHECKS = [
   "resumed",
   "priority",
   "collect",
+  "reread",
   "large",
   "unions",
   "plain",

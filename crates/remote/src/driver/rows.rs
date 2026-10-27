@@ -316,10 +316,12 @@ struct Asking {
 enum Asked {
     /// A watching replica's read through `embedded:pull`.
     Read,
-    /// The `embedded:page` mutation, holding what `read` answered as of `snapshot` when it read.
+    /// The `embedded:page` mutation, holding what `read` answered as of `snapshot` when it read,
+    /// the results then at `seen`.
     Hold {
         read: Option<PageRead>,
         snapshot: Option<f64>,
+        seen: Option<Timestamp>,
     },
 }
 
@@ -1927,6 +1929,7 @@ impl RowsLane {
             Asked::Hold {
                 read: None,
                 snapshot: None,
+                seen: None,
             }
         };
         self.asking = Some(Asking {
@@ -1985,6 +1988,7 @@ impl RowsLane {
                             step: Asked::Hold {
                                 read: Some(read),
                                 snapshot,
+                                seen: Some(session.base.version().ts),
                             },
                             front,
                         });
@@ -1996,7 +2000,11 @@ impl RowsLane {
                     }
                 }
             }
-            Asked::Hold { read, snapshot } => {
+            Asked::Hold {
+                read,
+                snapshot,
+                seen,
+            } => {
                 // A re-run read each page as it stands now: an answer its watch gave from before
                 // the re-run's commit (a pending page's split) is acted on only once the results
                 // reach that commit, so no page is re-run twice for one split.
@@ -2032,10 +2040,12 @@ impl RowsLane {
                     (None, _) => PageAnswer::decode(value)?,
                 };
                 match answered {
-                    Answered::Pages(answers) => answers
-                        .into_iter()
-                        .map(|answer| answer.at(snapshot))
-                        .collect(),
+                    Answered::Pages(answers) => {
+                        let Some(answers) = self.held(&then, answers, snapshot, seen) else {
+                            return Ok(tick);
+                        };
+                        answers
+                    }
                     Answered::Rebase(epoch) => {
                         self.rebase(session, epoch);
                         Vec::new()
@@ -2045,6 +2055,44 @@ impl RowsLane {
         };
         tick.merge(self.then(session, pulls, then, answers, front)?);
         Ok(tick)
+    }
+
+    /// What a hold's `answers` leave to take up, its rows read at `snapshot` with the results at
+    /// `seen`, or `None` when nothing is. A read whose snapshot a push the deployment answered
+    /// since commits after is older than the device's settled write, and no such answer replaces
+    /// what the store holds (docs/laws/pages.md): a re-run's page keeps its answer and an open's
+    /// is held with none, each read whole again.
+    fn held(
+        &mut self,
+        then: &Then,
+        answers: Vec<PageAnswer>,
+        snapshot: Option<f64>,
+        seen: Option<Timestamp>,
+    ) -> Option<Vec<PageAnswer>> {
+        if seen.is_none_or(|seen| self.pushed <= Some(seen)) {
+            return Some(
+                answers
+                    .into_iter()
+                    .map(|answer| answer.at(snapshot))
+                    .collect(),
+            );
+        }
+        if let Then::Rerun { page_id } = then {
+            self.backlog.push_back(page_id.clone());
+            return None;
+        }
+        Some(
+            answers
+                .into_iter()
+                .map(|answer| match answer {
+                    PageAnswer::Rows { page_id, .. } => {
+                        self.backlog.push_back(page_id.clone());
+                        PageAnswer::Pending { page_id }
+                    }
+                    answer => answer,
+                })
+                .collect(),
+        )
     }
 
     /// The pages an open's `answers` hold, each group's under its open: a group the hold refused
@@ -2806,7 +2854,14 @@ impl RowsLane {
             let Some(held) = self.pages.get_mut(page_id) else {
                 continue;
             };
-            if held.fresh.as_ref().is_some_and(|fresh| fresh.stands) {
+            // An open's page held with no answer (`held`) carries no part either: until it is
+            // read again its query has no copy of the deployment's, rather than an empty one.
+            let primary = held.primary();
+            if held
+                .fresh
+                .as_ref()
+                .is_some_and(|fresh| fresh.stands || primary && fresh.result.is_none())
+            {
                 continue;
             }
             parts.entry(scope.clone()).or_default().push(Part {
