@@ -14,6 +14,8 @@ const create = makeFunctionReference<"mutation">("structured:create");
 const rename = makeFunctionReference<"mutation">("structured:rename");
 const retitle = makeFunctionReference<"mutation">("structured:retitle");
 const add = makeFunctionReference<"mutation">("structured:add");
+const place = makeFunctionReference<"mutation">("structured:place");
+const block = makeFunctionReference<"query">("structured:block");
 const snapshot = makeFunctionReference<"query">("structured:snapshot");
 
 type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
@@ -28,6 +30,8 @@ type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
  * 2. `hosted`: the editor types again; once it lands, the deployment renames through the same
  *    mutation, run by no device.
  * 3. `offline`: the editor types offline, comes back, and once it lands the renamer renames.
+ *    Offline it also inserts a block and reads it back in the same mutation and in a later
+ *    query: a row its own device minted resolves at once (docs/laws/identity.md, Row lineage).
  * 4. `concurrent`: the editor types and the renamer renames at once.
  * 5. `insert`: the editor inserts a block and writes its id into the sheet's body; the run
  *    compiles the same bytes, so the record merges and its device archives no revision
@@ -139,6 +143,16 @@ export class PlainCheck {
     editor = new Replica(editorPath, url);
     await editor.open(false);
     await editor.mutation(retitle, { run, at: 0, text: "ef" });
+    try {
+      const answered = await editor.mutation(place, { run, content: "kl" });
+      const placed = typeof answered === "string" ? answered : "";
+      if ((await editor.query(block, { id: placed })) === null)
+        failures.push(
+          `offline: a later query reads the block ${placed} the device inserted as null`,
+        );
+    } catch (error) {
+      failures.push(`offline: an insert read back in its own mutation threw: ${String(error)}`);
+    }
     await editor.close();
     editor = new Replica(editorPath, url);
     await editor.open(true);

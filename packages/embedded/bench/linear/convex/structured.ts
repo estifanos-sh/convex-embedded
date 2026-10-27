@@ -67,6 +67,28 @@ export const add = replicated.mutation({
   },
 });
 
+/** A new block of the sheet, read back in the handler that inserted it, as Convex returns it. */
+export const place = replicated.mutation({
+  args: { run: v.string(), content: v.string() },
+  handler: async (ctx, { run, content }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) throw new Error(`no sheet for ${run}`);
+    const block = await ctx.db.insert("blocks", { run, sheet: sheet._id, content });
+    const placed = await ctx.db.get(block);
+    if (placed === null) throw new Error(`the block ${block} was not read back`);
+    return block;
+  },
+});
+
+/** The block `id` names, or null. */
+export const block = replicated.query({
+  args: { id: v.id("blocks") },
+  handler: async (ctx, { id }) => await ctx.db.get(id),
+});
+
 /** Moves the block at `from` to `to` in the sheet's body. */
 export const move = replicated.mutation({
   args: { run: v.string(), from: v.number(), to: v.number() },

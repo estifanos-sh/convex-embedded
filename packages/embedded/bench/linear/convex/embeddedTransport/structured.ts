@@ -14,8 +14,10 @@ type $Query = RegisteredQuery<"internal", Record<string, unknown>, unknown>;
 
 Transport.complete($app, "structured", [
   "add",
+  "block",
   "create",
   "move",
+  "place",
   "remove",
   "rename",
   "retitle",
@@ -25,9 +27,13 @@ Transport.complete($app, "structured", [
 
 export const add: $Mutation = Reflect.get($app.add, "__embeddedTransport");
 
+export const block: $Query = Reflect.get($app.block, "__embeddedTransport");
+
 export const create: $Mutation = Reflect.get($app.create, "__embeddedTransport");
 
 export const move: $Mutation = Reflect.get($app.move, "__embeddedTransport");
+
+export const place: $Mutation = Reflect.get($app.place, "__embeddedTransport");
 
 export const remove: $Mutation = Reflect.get($app.remove, "__embeddedTransport");
 

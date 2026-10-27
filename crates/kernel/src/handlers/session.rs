@@ -168,7 +168,11 @@ impl<'a> Document<'a> {
 
 /// Where `db.get` reads: a row of a table, or what it answers without reading one.
 enum Located {
-    Row(Arc<TableDef>, String),
+    /// The row's table, the id the store files it under, and whether that id is a minted one no
+    /// mapping files: a row this device minted is read under it, staged by this run or written
+    /// before its mapping, while another replica's lineage whose row has not landed misses, and
+    /// a query's miss waits on the table (docs/laws/identity.md, Row lineage).
+    Row(Arc<TableDef>, String, bool),
     Answered(Value),
 }
 
@@ -490,8 +494,18 @@ impl<'a, 'e> Session<'a, 'e> {
     pub(super) fn get(&mut self, argument: &Value) -> Result<Value, Fault> {
         match self.locate(argument)? {
             Located::Answered(value) => Ok(value),
-            Located::Row(def, local) => self.row_of(&def, &local),
+            Located::Row(def, local, unmapped) => self.found(&def, &local, unmapped),
         }
+    }
+
+    /// [`Self::row_of`] of a located id: a query that misses an unmapped one also waits on the
+    /// table, where the pull that lands another replica's row files it under its hosted id.
+    fn found(&mut self, def: &Arc<TableDef>, id: &str, unmapped: bool) -> Result<Value, Fault> {
+        let row = self.row_of(def, id)?;
+        if unmapped && !self.state.mutation && matches!(row, Value::Null) {
+            self.state.tracker.table(&def.name);
+        }
+        Ok(row)
     }
 
     /// `db.get`'s answer, encoded: `{ row, table, unbuilt }`, the row, the table the core found
@@ -500,13 +514,13 @@ impl<'a, 'e> Session<'a, 'e> {
     fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         let mut handed = Buffer::default();
         let (row, table) = match self.locate(argument)? {
-            Located::Row(def, local) if self.state.mutation => (
+            Located::Row(def, local, _) if self.state.mutation => (
                 self.written(&def, &local)?
                     .map_or(Cow::Borrowed(&[Tag::NULL][..]), Cow::Owned),
                 Some(def),
             ),
-            Located::Row(def, local) => {
-                let row = self.row_of(&def, &local)?.encode();
+            Located::Row(def, local, unmapped) => {
+                let row = self.found(&def, &local, unmapped)?.encode();
                 let end = row.len();
                 handed.replace(row, vec![end]);
                 self.hand(&def, &mut handed)?;
@@ -573,6 +587,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let def = self.def(table)?;
         self.view(&def)?;
         self.state.meter.point(&def.name, id).map_err(typed)?;
+        let mut unmapped = false;
         let local = if minted.is_none() {
             let Some(local) = self.mapped(&def.name, row)? else {
                 self.state.tracker.table(&def.name);
@@ -581,30 +596,21 @@ impl<'a, 'e> Session<'a, 'e> {
             };
             local
         } else if Self::belongs(table, row, &def) {
-            match self
+            let filing = self
                 .env
                 .store
                 .id()
                 .resolve(minted.unwrap_or_default(), row)
-                .map_err(typed)?
-            {
-                // Another replica's lineage whose row has not landed: the pull that lands it files
-                // it under its hosted id, never this one, so the read waits on the table as a
-                // hosted miss does (docs/laws/identity.md, Row lineage).
-                Filing::Unbound { .. } => {
-                    self.state.tracker.table(&def.name);
-                    self.state.tracker.read_point(false, None);
-                    return Ok(Located::Answered(Value::Null));
-                }
-                filing => filing.into_id(),
-            }
+                .map_err(typed)?;
+            unmapped = matches!(filing, Filing::Unbound { .. });
+            filing.into_id()
         } else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("get: id does not belong to table {table}"),
             ));
         };
-        Ok(Located::Row(def, local))
+        Ok(Located::Row(def, local, unmapped))
     }
 
     /// The row `id` of `def` as this run reads it, charged: a mutation reads through what it

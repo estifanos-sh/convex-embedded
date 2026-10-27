@@ -15,12 +15,22 @@ const embedded = new Module({
         placement: "replicated",
         visibility: "public",
       },
+      block: {
+        kind: "query",
+        placement: "replicated",
+        visibility: "public",
+      },
       create: {
         kind: "mutation",
         placement: "replicated",
         visibility: "public",
       },
       move: {
+        kind: "mutation",
+        placement: "replicated",
+        visibility: "public",
+      },
+      place: {
         kind: "mutation",
         placement: "replicated",
         visibility: "public",
