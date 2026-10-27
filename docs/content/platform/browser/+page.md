@@ -9,14 +9,15 @@ description: Build the browser worker, the WASM core and the device pack, and ru
 import { convexEmbedded } from "@estifanos-sh/convex-embedded/vite";
 import { defineConfig } from "vite";
 
-import schema from "./convex/schema";
-
 export default defineConfig({
-  plugins: [convexEmbedded({ schema })],
+  plugins: [convexEmbedded()],
 });
 ```
 
-The adapter discovers device-capable functions and writes, beside the schema:
+The adapter finds the application as Convex's CLI does from Vite's root: the functions directory
+is `convex.json`'s `functions` (default `convex/`), the schema is its `schema.ts`, which the
+adapter evaluates again whenever it changes, and the device-only functions are those under
+`local/` when it exists. It discovers device-capable functions and writes, beside the schema:
 
 - `convex/embedded.generated.ts`, the contract: the schema's layout, the function manifest, the
   module graph's hash, and the `local` builder device-only functions import;
@@ -28,10 +29,10 @@ The adapter discovers device-capable functions and writes, beside the schema:
 Commit them, and never edit them by hand. The adapter reads `convex/_generated`, so the first
 `convex dev --once` comes before the first build.
 
-The adapter takes `schema` (the default export of `convex/schema.ts`), `local` (the device-only
-function directories), and `convexDir`, `schemaPath` and `generatedPath`, which override their
-conventional paths. `generatedPath` is relative to `convexDir`; the adapter refuses a path inside
-`_generated/`, which Convex's code generator empties of every file it did not write. `convexEmbeddedUnplugin.vite` in `/unplugin` is the bare
+Its options override what it finds: `schema` (the default export of `convex/schema.ts`), `local`
+(the device-only function directories), and `convexDir`, `schemaPath` and `generatedPath`.
+`generatedPath` is relative to `convexDir`; the adapter refuses a path inside `_generated/`, which
+Convex's code generator empties of every file it did not write. `convexEmbeddedUnplugin.vite` in `/unplugin` is the bare
 unplugin output without the worker format, worker chunk, function allowance and SSR externals
 this adapter adds, so a Vite application uses `/vite`.
 

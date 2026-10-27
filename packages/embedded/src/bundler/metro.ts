@@ -5,12 +5,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 
 import { ICU_DATA } from "../lib/icu";
-import { record } from "../lib/record";
+import { record, text } from "../lib/record";
 import { PACK_SERVED } from "../lib/served";
 import type { EmbeddedSchema } from "../schema/define";
-import { Bundle } from "./bundle";
-import type { Layout } from "./plugin";
-import { Project } from "./project";
+import type { Layout } from "./application";
+import type { Bundle } from "./bundle";
+import { Plugin } from "./plugin";
 import {
   DEVICE_SERVER_ENTRY,
   MODULE_ENTRY,
@@ -28,10 +28,19 @@ import {
  * project's Metro cache and resolves only sources admitted to that graph.
  */
 export interface ConvexEmbeddedMetroOptions extends Layout {
-  /** Application root used for source and cache resolution. */
+  /**
+   * Application root used for source and cache resolution.
+   *
+   * @defaultValue The Metro configuration's `projectRoot`, else the working directory.
+   */
   root?: string;
-  /** Placement-aware Convex schema used to generate the device graph. */
-  schema: EmbeddedSchema;
+  /**
+   * Placement-aware Convex schema used to generate the device graph.
+   *
+   * @defaultValue The schema the adapter evaluates from the functions directory's `schema.ts`,
+   * again whenever it changes.
+   */
+  schema?: EmbeddedSchema;
   /** How the device pack is built. */
   pack?: {
     /**
@@ -173,6 +182,15 @@ class Metro {
       .pipe(response);
   }
 
+  /**
+   * Replaces the registry with a module that throws `error`, so the app Metro reloads shows why the
+   * bundle could not reopen.
+   */
+  async refuse(error: unknown): Promise<void> {
+    const message = error instanceof Error ? error.message : String(error);
+    await write(this.registryPath, `throw new Error(${JSON.stringify(message)});\n`);
+  }
+
   resolve(context: MetroResolverContext, moduleName: string, platform: string | null): unknown {
     if (moduleName === VIRTUAL_MODULE_ID) return this.forward(context, this.registryPath, platform);
     if (moduleName === VIRTUAL_IDENTITY_MODULE_ID) {
@@ -230,47 +248,96 @@ class Metro {
 }
 
 /**
+ * Metro's view of the application across one process: the bundle reopened, and the generated
+ * modules rewritten, each time Metro's own watcher reports a change to one of its sources, the
+ * schema among them. Metro sees the rewritten modules as changed files and reloads the app.
+ */
+class Live {
+  private reopened: Promise<void> = Promise.resolve();
+
+  private constructor(
+    private readonly plugin: Plugin,
+    private readonly cache: string,
+    private readonly previous: MetroResolveRequest | undefined,
+    private metro: Metro,
+  ) {}
+
+  static async open(
+    plugin: Plugin,
+    cache: string,
+    previous: MetroResolveRequest | undefined,
+  ): Promise<Live> {
+    const metro = await Metro.open(await plugin.open(), cache, previous);
+    return new Live(plugin, cache, previous, metro);
+  }
+
+  serve(request: IncomingMessage, response: ServerResponse, next: () => void): void {
+    this.metro.serve(request, response, next);
+  }
+
+  resolve(context: MetroResolverContext, moduleName: string, platform: string | null): unknown {
+    return this.metro.resolve(context, moduleName, platform);
+  }
+
+  /** Follows the file changes of the development server `server` (Metro's `Server`). */
+  watch(server: unknown): void {
+    const watcher = method(method(method(server, "getBundler"), "getBundler"), "getWatcher");
+    const on = record(watcher)?.on;
+    if (typeof on !== "function") return;
+    on.call(watcher, "change", (event: unknown) => this.change(event));
+  }
+
+  private change(event: unknown): void {
+    const files = changed(event).filter((file) => this.plugin.invalidate(file));
+    if (files.length === 0) return;
+    this.reopened = this.reopened.then(async () => {
+      try {
+        this.metro = await Metro.open(await this.plugin.open(), this.cache, this.previous);
+      } catch (error) {
+        await this.metro.refuse(error);
+      }
+    });
+  }
+}
+
+/**
  * Adds embedded registry resolution to a Metro configuration: writes the generated files every
  * adapter writes (`convex/embedded.generated.ts`, `convex/embeddedTransport/` and
  * `convex/_embedded/`), compiles the device pack, and serves it from the
- * development server. `react-native bundle` and `expo export:embed` must name where the app
- * carries its resources (`--assets-dest` on iOS). Restart Metro after changing the schema or the
- * device function graph. See `/platform/native`.
+ * development server. It finds the application as Convex's CLI does from the project root: the
+ * functions directory `convex.json` names (default `convex/`), its `schema.ts`, and the device-only
+ * functions under `local/` when it exists; each option overrides what it finds. A development
+ * server reopens the bundle when one of its sources or the schema changes. `react-native bundle`
+ * and `expo export:embed` must name where the app carries its resources (`--assets-dest` on iOS).
+ * See `/platform/native`.
  *
  * @typeParam Config Concrete Metro configuration shape.
  * @param config Existing Metro configuration.
- * @param options Embedded schema and source-location settings.
+ * @param options Overrides of what the adapter finds.
  * @returns The configuration with its resolver extended for generated embedded modules.
  * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` when the application cannot be built for
  * the device, or a bundling command names no place for the pack.
  * @example
- * ```ts
- * export default withConvexEmbedded(getDefaultConfig(import.meta.dirname), {
- *   local: "local",
- *   schema,
- * });
+ * ```js
+ * module.exports = withConvexEmbedded(getDefaultConfig(__dirname));
  * ```
  */
 export async function withConvexEmbedded<Config extends MetroConfigShape>(
   config: Config,
-  options: ConvexEmbeddedMetroOptions,
+  options: ConvexEmbeddedMetroOptions = {},
 ): Promise<Config> {
-  const root = path.resolve(options.root ?? config.projectRoot ?? process.cwd());
-  const bundle = await Bundle.open(
-    new Project({ ...options, analysis: options.schema.analysis, root }),
-  );
-  await bundle.generated.write();
-  await bundle.compile(options.pack?.signingKey);
-  await bundle.generated.write();
-  const cache = path.join(root, "node_modules", ".cache", "convex-embedded");
-  const metro = await Metro.open(bundle, cache, installedResolver(config.resolver?.resolveRequest));
+  const { pack, ...input } = options;
+  const plugin = new Plugin(input, config.projectRoot ?? process.cwd(), pack?.signingKey);
+  const cache = path.join(plugin.application.root, "node_modules", ".cache", "convex-embedded");
+  const live = await Live.open(plugin, cache, installedResolver(config.resolver?.resolveRequest));
   const resolveRequest: MetroResolveRequest = (context, moduleName, platform) =>
-    metro.resolve(context, moduleName, platform);
+    live.resolve(context, moduleName, platform);
   const enhance = installedEnhance(config.server?.enhanceMiddleware);
   const enhanceMiddleware: MetroEnhance = (middleware, server) => {
+    live.watch(server);
     const inner = enhance === undefined ? middleware : enhance(middleware, server);
     return (request, response, next) =>
-      metro.serve(request, response, () => inner(request, response, next));
+      live.serve(request, response, () => inner(request, response, next));
   };
   // Metro resolves only files under its project root and watch folders.
   const watched = [config.projectRoot ?? process.cwd(), ...(config.watchFolders ?? [])].some(
@@ -282,6 +349,35 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
     resolver: { ...config.resolver, resolveRequest },
     server: { ...config.server, enhanceMiddleware },
   };
+}
+
+/** The value `name` of `value` returns when it is a method, else `undefined`. */
+function method(value: unknown, name: string): unknown {
+  const found = record(value)?.[name];
+  return typeof found === "function" ? found.call(value) : undefined;
+}
+
+/**
+ * The files a Metro watcher's change event names: its `changes`' added, modified and removed
+ * files, each a `[path, metadata]` pair whose path is relative to the event's `rootDir`.
+ */
+function changed(event: unknown): string[] {
+  const fields = record(event);
+  const changes = record(fields?.changes);
+  const root = text(fields?.rootDir) ?? "";
+  return ["addedFiles", "modifiedFiles", "removedFiles"].flatMap((key) =>
+    [...items(changes?.[key])].flatMap((entry) => {
+      const file = Array.isArray(entry) ? text(entry[0]) : undefined;
+      return file === undefined ? [] : [path.resolve(root, file)];
+    }),
+  );
+}
+
+/** The items of `value` when it is iterable, else none. */
+function items(value: unknown): Iterable<unknown> {
+  if (typeof value !== "object" || value === null || !(Symbol.iterator in value)) return [];
+  const iterate = value[Symbol.iterator];
+  return typeof iterate === "function" ? { [Symbol.iterator]: () => iterate.call(value) } : [];
 }
 
 /**

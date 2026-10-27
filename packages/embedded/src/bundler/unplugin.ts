@@ -1,9 +1,9 @@
-import { EmbeddedDefinitionError } from "../lib/error";
 import { createUnplugin, type UnpluginInstance } from "unplugin";
 
 import type { EmbeddedSchema } from "../schema/define";
+import type { Layout } from "./application";
 import { Executable, type BunBuild } from "./executable";
-import { Plugin, type Host, type Layout } from "./plugin";
+import { Plugin, type Host } from "./plugin";
 import { Shell } from "../browser/shell";
 import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
 
@@ -28,8 +28,13 @@ interface EmitContext {
  * instance to both the application and worker graphs so they share that scan.
  */
 export interface ConvexEmbeddedPluginOptions extends Layout {
-  /** The default export of `convex/schema.ts`, from `defineEmbeddedSchema`. */
-  schema: EmbeddedSchema;
+  /**
+   * The default export of `convex/schema.ts`, from `defineEmbeddedSchema`.
+   *
+   * @defaultValue The schema the plugin evaluates from the functions directory's `schema.ts`,
+   * again whenever it changes.
+   */
+  schema?: EmbeddedSchema;
   /** How the device pack is built. */
   pack?: {
     /**
@@ -44,18 +49,14 @@ export interface ConvexEmbeddedPluginOptions extends Layout {
 
 /** Bundler adapter methods supported by {@link convexEmbeddedUnplugin}. */
 export type ConvexEmbeddedUnplugin = Pick<
-  UnpluginInstance<ConvexEmbeddedPluginOptions>,
+  UnpluginInstance<ConvexEmbeddedPluginOptions | undefined>,
   "bun" | "esbuild" | "rollup" | "rolldown" | "rspack" | "vite" | "webpack"
 >;
 
-const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => {
-  if (options?.schema === undefined) {
-    throw new EmbeddedDefinitionError(
-      "convexEmbedded requires the schema option so its generated contract is current",
-    );
-  }
+const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefined, meta) => {
   const name = "convex-embedded";
-  const plugin = new Plugin(options.schema, options, options.pack?.signingKey);
+  const { pack, ...input } = options ?? {};
+  const plugin = new Plugin(input, process.cwd(), pack?.signingKey);
   const { shell } = plugin;
   const executable = new Executable(plugin);
   const open = () => {
@@ -113,8 +114,8 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
       buildApp: { order: "pre" as const, handler: async () => shell.start() },
       api: { shell },
       configureServer(server) {
-        server.watcher.add(plugin.project.convexDir);
-        for (const dir of plugin.project.localDirs) server.watcher.add(dir);
+        server.watcher.add(plugin.application.convexDir);
+        for (const dir of plugin.application.localDirs) server.watcher.add(dir);
       },
       handleHotUpdate(ctx) {
         if (!plugin.invalidate(ctx.file)) return;
@@ -130,7 +131,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
     rolldown: rollup,
 
     webpack(compiler) {
-      plugin.configure(compiler.context || plugin.project.root);
+      plugin.configure(compiler.context || plugin.application.root);
       // webpack reads a `virtual:` request as a URI scheme before any resolver sees it: a source
       // id names its real file, and every other id is read from the plugin.
       compiler.hooks.compilation.tap(name, (compilation, { normalModuleFactory }) => {
@@ -150,7 +151,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
     },
 
     rspack(compiler) {
-      plugin.configure(compiler.context || plugin.project.root);
+      plugin.configure(compiler.context || plugin.application.root);
       shell.rspack(compiler);
     },
 
@@ -180,8 +181,11 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
  * Bundler adapters that generate the embedded registry and identity modules, and write the
  * checked-in generated files beside the schema (`convex/embedded.generated.ts`,
  * `convex/embeddedTransport/`, `convex/_embedded/`); commit them and never edit them. The
- * adapter reads `convex/_generated`, so the first `convex dev --once` comes before the first
- * build. A build of an application it cannot compile for the device throws `EMBEDDED_DEFINITION`.
+ * adapter finds the application as Convex's CLI does from the bundler's root: the functions
+ * directory `convex.json` names (default `convex/`), its `schema.ts`, and the device-only
+ * functions under `local/` when it exists; each option overrides what it finds. It reads
+ * `convex/_generated`, so the first `convex dev --once` comes before the first build. A build of
+ * an application it cannot compile for the device throws `EMBEDDED_DEFINITION`.
  *
  * @returns The adapter for Vite, Rollup, Rolldown, Webpack, Rspack, esbuild, or `Bun.build`; a
  * `Bun.build` that compiles an executable also embeds the store's worker thread and the

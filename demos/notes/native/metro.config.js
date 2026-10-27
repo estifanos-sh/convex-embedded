@@ -1,25 +1,20 @@
-import path from "node:path";
+const path = require("node:path");
 
-import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
-import { getDefaultConfig } from "expo/metro-config";
+const { withConvexEmbedded } = require("@estifanos-sh/convex-embedded/metro");
+const { getDefaultConfig } = require("expo/metro-config");
 
-import benchSchema from "../../../packages/embedded/bench/linear/convex/schema.ts";
-import demoSchema from "../convex/schema.ts";
-
-const projectRoot = import.meta.dirname;
-const workspaceRoot = path.resolve(projectRoot, "../../..");
+const workspaceRoot = path.resolve(__dirname, "../../..");
 // The memory diagnostics' build (`node packages/embedded/bench/native/diagnose.ts`) bundles the
 // bench's application under its own entry (`packages/embedded/bench/native/index.tsx`), so the
 // device runs the bench's workloads.
 const diagnostics = process.env.CONVEX_EMBEDDED_DIAGNOSTICS === "1";
 const appDir = diagnostics
   ? path.resolve(workspaceRoot, "packages/embedded/bench/linear")
-  : path.resolve(projectRoot, "..");
+  : path.resolve(__dirname, "..");
 const convexDir = path.join(appDir, "convex");
 const localDir = path.join(appDir, "local");
-const libDir = path.resolve(projectRoot, "../lib");
-const schema = diagnostics ? benchSchema : demoSchema;
-const config = getDefaultConfig(projectRoot);
+const libDir = path.resolve(__dirname, "../lib");
+const config = getDefaultConfig(__dirname);
 
 // Expo discovers pnpm workspace packages automatically, but the shared demo backend, its
 // device-only sources and the demos' shared client code are not workspace packages. Add only those
@@ -38,10 +33,6 @@ if (diagnostics)
     ),
   });
 
-export default withConvexEmbedded(config, {
-  convexDir,
-  generatedPath: "embedded.generated.ts",
-  local: localDir,
-  root: workspaceRoot,
-  schema,
-});
+// The demos share the repository's `convex.json`, and the notes app's device-only functions sit
+// beside its functions rather than at the root.
+module.exports = withConvexEmbedded(config, { convexDir, local: localDir, root: workspaceRoot });

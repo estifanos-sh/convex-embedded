@@ -5,11 +5,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import schema from "../convex/schema";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const convexDir = fileURLToPath(new URL("../convex", import.meta.url));
-const generatedPath = "embedded.generated.ts";
 const localDir = join(repoRoot, "demos/notes/local");
 const embeddedViteEntry = fileURLToPath(
   new URL("../../../packages/embedded/dist/vite.mjs", import.meta.url),
@@ -156,19 +154,14 @@ export default defineConfig(async ({ mode }) => {
       watch: {
         // This file is an output of the Embedded plugin. Schema and function
         // sources already invalidate the virtual modules that consume it.
-        ignored: [resolve(convexDir, generatedPath)],
+        ignored: [resolve(convexDir, "embedded.generated.ts")],
       },
     },
     plugins: [
       watchEmbeddedWorkspaceBuild(),
       react(),
       tailwindcss(),
-      convexEmbedded({
-        convexDir,
-        generatedPath,
-        local: localDir,
-        schema,
-      }),
+      convexEmbedded({ convexDir, local: localDir }),
       preloadRuntimeAssets(),
       precompressAssets(),
     ],

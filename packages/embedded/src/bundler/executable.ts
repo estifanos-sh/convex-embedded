@@ -43,7 +43,7 @@ export class Executable {
     const embedded = [
       // Relative to the package's built `dist/`, where this module's code lands.
       fileURLToPath(new URL("./bun/worker.mjs", import.meta.url)),
-      this.plugin.project.generatedPath,
+      bundle.project.generatedPath,
       ...Object.values(bundle.localModules).map(({ file }) => file),
     ].map((file) => realpathSync(file));
     const entrypoints = config.entrypoints.map((entry) => realpathSync(path.resolve(entry)));

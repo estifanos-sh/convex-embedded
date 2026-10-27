@@ -1,8 +1,8 @@
 import path from "node:path";
 
-import type { EmbeddedSchema } from "../schema/define";
+import { Application, type ApplicationInput } from "./application";
 import { Bundle } from "./bundle";
-import { Project, type ProjectInput } from "./project";
+import type { Project } from "./project";
 import { ShellWorker } from "./shell";
 import {
   MODULE_ENTRY,
@@ -24,9 +24,6 @@ export interface Bundler {
   load(id: string, host?: Host): Promise<string | null> | string | null;
 }
 
-/** Where the application's sources live, as a bundler configuration names them. */
-export type Layout = Omit<ProjectInput, "analysis" | "root">;
-
 type State =
   | { kind: "idle" }
   | { kind: "pending"; bundle: Promise<Bundle> }
@@ -43,22 +40,26 @@ const RESOLVED_FACADE_PREFIX = `\0${Virtual.facade.prefix}`;
  * under a watched root changes.
  */
 export class Plugin implements Bundler {
-  project: Project;
+  application: Application;
+  /** The project the last bundle opened, its schema evaluated as it opened. */
+  project: Project | undefined;
   readonly shell = new ShellWorker();
   private state: State = { kind: "idle" };
 
   constructor(
-    schema: EmbeddedSchema,
-    private readonly layout: Layout,
+    private readonly input: ApplicationInput,
+    root: string,
     private readonly signingKey?: string,
   ) {
-    this.project = new Project({ ...layout, analysis: schema.analysis });
+    this.application = new Application(input, root);
   }
 
-  /** Re-roots the project when the host resolves a root other than the working directory. */
+  /** Re-roots the application when the host resolves a root other than the working directory. */
   configure(root: string): void {
-    if (this.project.root === path.resolve(root)) return;
-    this.project = new Project({ ...this.layout, analysis: this.project.analysis, root });
+    const application = new Application(this.input, root);
+    if (application.root === this.application.root) return;
+    this.application = application;
+    this.project = undefined;
     this.state = { kind: "idle" };
   }
 
@@ -66,22 +67,32 @@ export class Plugin implements Bundler {
   open(): Promise<Bundle> {
     if (this.state.kind === "ready") return Promise.resolve(this.state.bundle);
     if (this.state.kind === "pending") return this.state.bundle;
-    const bundle = Bundle.open(this.project).then(async (opened) => {
+    const bundle = this.application.project().then(async (project) => {
+      this.project = project;
+      const opened = await Bundle.open(project);
       // The device bundle the compile builds imports the contract, which a fresh project lacks.
       await opened.generated.write();
       await opened.compile(this.signingKey);
       await opened.generated.write();
-      this.state = { bundle: opened, kind: "ready" };
+      if (this.state.kind === "pending" && this.state.bundle === bundle)
+        this.state = { bundle: opened, kind: "ready" };
       return opened;
     });
     this.state = { bundle, kind: "pending" };
     return bundle;
   }
 
-  /** Forgets the open bundle when `file` is a source of it; says whether it was. */
+  /**
+   * Forgets the open bundle when `file` is a source of it, the schema among them; says whether it
+   * was. The files the bundle writes are none: writing them reopens nothing.
+   */
   invalidate(file: string): boolean {
+    const { project } = this;
+    if (project === undefined) return false;
+    const resolved = path.resolve(file);
+    if (resolved === project.generatedPath || project.generates(resolved)) return false;
     const source =
-      this.project.source(file) ||
+      project.source(resolved) ||
       (this.state.kind === "ready" && this.state.bundle.files.has(path.normalize(file)));
     if (source) this.state = { kind: "idle" };
     return source;
@@ -131,8 +142,8 @@ export class Plugin implements Bundler {
       return null;
     }
     return this.use((bundle) => {
-      host.addWatchFile?.(this.project.convexDir);
-      for (const dir of this.project.localDirs) host.addWatchFile?.(dir);
+      host.addWatchFile?.(bundle.project.convexDir);
+      for (const dir of bundle.project.localDirs) host.addWatchFile?.(dir);
       for (const file of bundle.files) host.addWatchFile?.(file);
       if (id === RESOLVED_REGISTRY) return bundle.virtual.registry();
       if (id === RESOLVED_IDENTITY) return bundle.virtual.identity(this.shell.url);
@@ -147,6 +158,7 @@ export class Plugin implements Bundler {
 
   /** Vite's dev import analysis probes a directory import; a project root answers its schema. */
   private probe(id: string): string | null {
+    if (this.project === undefined) return null;
     const directory = path.resolve(id);
     const { convexDir, localDirs, schemaPath } = this.project;
     return directory === convexDir || localDirs.includes(directory) ? schemaPath : null;

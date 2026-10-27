@@ -47,12 +47,11 @@ client names must be inside it too. Compile with `Bun.build` and the Bun plugin,
 
 ```ts
 import { convexEmbeddedUnplugin } from "@estifanos-sh/convex-embedded/unplugin";
-import schema from "./convex/schema";
 
 await Bun.build({
   entrypoints: ["./app.ts"],
   compile: { outfile: "./app" },
-  plugins: [convexEmbeddedUnplugin.bun({ schema, local: "local" })],
+  plugins: [convexEmbeddedUnplugin.bun()],
 });
 ```
 

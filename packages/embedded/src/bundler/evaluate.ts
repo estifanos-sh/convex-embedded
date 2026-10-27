@@ -7,8 +7,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import { record } from "../lib/record";
+import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import type { Project } from "./project";
-import type { Resolver } from "./resolver";
+import { Resolver } from "./resolver";
 
 /** One Convex function: replicated when an embedded builder stamped it, hosted otherwise. */
 export interface Registration {
@@ -20,6 +21,8 @@ export interface Registration {
 /** One Convex module as evaluating it found it. */
 export interface EvaluatedModule {
   registrations: Record<string, Registration>;
+  /** The placement analysis of the module's default export, when it is an embedded schema. */
+  analysis?: EmbeddedSchemaAnalysis;
 }
 
 type WorkerResult = { file: string; module: EvaluatedModule } | { file: string; failure: string };
@@ -125,6 +128,11 @@ function workerMain(): void {
       try {
         const namespace: Record<string, unknown> = await load(url);
         const module: EvaluatedModule = { registrations: {} };
+        const exported = namespace.default;
+        if (typeof exported === "object" && exported !== null) {
+          const analysis = Reflect.get(exported, "analysis");
+          if (analysis !== undefined) module.analysis = analysis;
+        }
         for (const [name, value] of Object.entries(namespace)) {
           const found = registration(value);
           if (found !== undefined) module.registrations[name] = found;
@@ -158,23 +166,47 @@ export class Evaluator {
   readonly failures = new Map<string, string>();
   private readonly esbuild: Esbuild;
   private readonly realRoot: string;
-  private readonly generated: string;
   /** Marks a resolution the hook asks esbuild for itself, which the hook then passes on. */
   private readonly nested = {};
 
+  /**
+   * @param project The project whose modules are evaluated, which names the generated contract
+   * and builders they import; none for the schema, which imports neither.
+   */
   private constructor(
-    private readonly project: Project,
+    private readonly root: string,
     private readonly resolver: Resolver,
+    private readonly project?: Project,
   ) {
-    this.esbuild = Evaluator.esbuild(project.root);
-    this.realRoot = realpathSync.native(project.root);
-    this.generated = stem(project.generatedPath);
+    this.esbuild = Evaluator.esbuild(root);
+    this.realRoot = realpathSync.native(root);
   }
 
   static async open(project: Project, resolver: Resolver, files: string[]): Promise<Evaluator> {
-    const evaluator = new Evaluator(project, resolver);
+    const evaluator = new Evaluator(project.root, resolver, project);
     if (files.length > 0) await evaluator.evaluate(files);
     return evaluator;
+  }
+
+  /**
+   * The placement analysis of the schema at `file`, evaluated as the modules are, so it may import
+   * what a deployment's bundle of it may.
+   *
+   * @throws `EMBEDDED_DEFINITION` if it fails to evaluate or its default export is not a
+   * `defineEmbeddedSchema` schema.
+   */
+  static async schema(root: string, file: string): Promise<EmbeddedSchemaAnalysis> {
+    const evaluator = new Evaluator(root, new Resolver());
+    await evaluator.evaluate([file]);
+    const failure = evaluator.failures.get(file);
+    if (failure !== undefined)
+      throw new EmbeddedDefinitionError(`Convex schema ${file} failed to evaluate:\n${failure}`);
+    const analysis = evaluator.modules.get(file)?.analysis;
+    if (analysis === undefined)
+      throw new EmbeddedDefinitionError(
+        `Convex schema ${file} must export the schema defineEmbeddedSchema returns as its default`,
+      );
+    return analysis;
   }
 
   /**
@@ -218,7 +250,7 @@ export class Evaluator {
     outdir: string,
     write: boolean,
   ): Promise<{ metafile: Metafile }> {
-    const { root } = this.project;
+    const { root } = this;
     return this.esbuild.build({
       absWorkingDir: root,
       bundle: true,
@@ -251,13 +283,13 @@ export class Evaluator {
           !input.startsWith(`${CONTRACT}:`) &&
           !input.startsWith(`${BUILDERS}:`),
       )
-      .map(([input]) => this.spelled(path.resolve(this.project.root, input)))
-      .filter((file) => file.startsWith(this.project.root) && !file.includes(NODE_MODULES));
+      .map(([input]) => this.spelled(path.resolve(this.root, input)))
+      .filter((file) => file.startsWith(this.root) && !file.includes(NODE_MODULES));
   }
 
   /** Each entry a written bundle holds, by the project file it was built from. */
   private entries({ outputs }: Metafile): Entry[] {
-    const { root } = this.project;
+    const { root } = this;
     return Object.entries(outputs).flatMap(([output, { entryPoint }]) =>
       entryPoint === undefined
         ? []
@@ -276,12 +308,14 @@ export class Evaluator {
       const { importer, kind, resolveDir, path: specifier } = args;
       if (specifier.startsWith("data:") || nodeModule().isBuiltin(specifier))
         return { external: true, path: specifier };
-      if (specifier.startsWith(".") || path.isAbsolute(specifier)) {
+      const { project } = this;
+      if (project !== undefined && (specifier.startsWith(".") || path.isAbsolute(specifier))) {
         const target = this.spelled(path.resolve(resolveDir, specifier));
+        const generated = stem(project.generatedPath);
         // `./embedded.generated` names the contract with no extension, which `stem` would strip.
-        if (target === this.generated || stem(target) === this.generated)
-          return { namespace: CONTRACT, path: this.project.generatedPath };
-        if (this.project.builders(importer, specifier) !== undefined)
+        if (target === generated || stem(target) === generated)
+          return { namespace: CONTRACT, path: project.generatedPath };
+        if (project.builders(importer, specifier) !== undefined)
           return { namespace: BUILDERS, path: target };
       }
       const { covered, file } = this.resolver.locate(importer, specifier);
@@ -304,20 +338,22 @@ export class Evaluator {
     }));
     // A module's generated builders, which the bundler writes from what this evaluation finds:
     // the builders over the schema alone, which register a function as the generated ones do.
+    const { project } = this;
+    if (project === undefined) return;
     build.onLoad({ filter: /.*/, namespace: BUILDERS }, () => ({
       contents: `import { Module } from "@estifanos-sh/convex-embedded/internal/replicated";
-import schema from ${JSON.stringify(this.project.schemaPath)};
+import schema from ${JSON.stringify(project.schemaPath)};
 export const { replicated, revisions } = new Module({ component: {}, schema });
 `,
       loader: "js",
-      resolveDir: this.project.convexDir,
+      resolveDir: project.convexDir,
     }));
   }
 
   /** esbuild names a file by its real path; the project names it by the root it was given. */
   private spelled(file: string): string {
     return file.startsWith(this.realRoot)
-      ? `${this.project.root}${file.slice(this.realRoot.length)}`
+      ? `${this.root}${file.slice(this.realRoot.length)}`
       : file;
   }
 

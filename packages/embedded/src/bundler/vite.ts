@@ -24,7 +24,8 @@ type Plugin = NonNullable<UnpluginOptions["vite"]> & VitePlugin;
  * files beside the schema, compile the device pack, bundle the store's worker and, in a build,
  * emit the app-shell service worker the client registers. See `/platform/browser`.
  *
- * @param options Embedded schema and source-location settings.
+ * @param options Overrides of what the plugin finds from Vite's root: the functions directory
+ * `convex.json` names (default `convex/`), its `schema.ts`, and `local/` when it exists.
  * @returns Vite plugins for generation and worker resolution.
  * @remarks
  * Install the returned array in the main Vite config; the config plugin hands the same graph
@@ -32,11 +33,11 @@ type Plugin = NonNullable<UnpluginOptions["vite"]> & VitePlugin;
  * @example
  * ```ts
  * export default defineConfig({
- *   plugins: [convexEmbedded({ schema })],
+ *   plugins: [convexEmbedded()],
  * });
  * ```
  */
-export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[] {
+export function convexEmbedded(options?: ConvexEmbeddedPluginOptions): VitePlugin[] {
   // unplugin's Vite output is a Vite plugin; it declares its own copy of the plugin type.
   const plugin = convexEmbeddedUnplugin.vite(options) as Plugin & {
     api: { shell: ShellWorker };

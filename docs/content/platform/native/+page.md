@@ -18,32 +18,26 @@ runs on its own thread; the JavaScript thread posts it one batched call a turn a
 answer through React Native's call invoker. The socket and file transfers are the platform's
 (URLSession on iOS, OkHttp on Android).
 
-Write the Metro config as `metro.config.mts`. Metro loads it as an ES module with Node's own type
-stripping, so its relative imports name their files with the extension, and a package without an
-`exports` map is imported by its file:
+Wrap the Metro config:
 
-```ts
-import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
-import { getDefaultConfig } from "@react-native/metro-config";
+```js
+const { withConvexEmbedded } = require("@estifanos-sh/convex-embedded/metro");
+const { getDefaultConfig } = require("@react-native/metro-config");
 
-import schema from "./convex/schema.ts";
-
-export default withConvexEmbedded(getDefaultConfig(import.meta.dirname), {
-  local: "local",
-  schema,
-});
+module.exports = withConvexEmbedded(getDefaultConfig(__dirname));
 ```
 
-An Expo app takes `getDefaultConfig` from `expo/metro-config` instead. Importing
-`./convex/schema.ts` by its extension needs `allowImportingTsExtensions` in the app's
-`tsconfig.json`. The adapter takes the Vite adapter's options and `root`.
+An Expo app takes `getDefaultConfig` from `expo/metro-config` instead. The adapter finds the
+application as the [Vite adapter](/platform/browser) does, from Metro's `projectRoot`, and takes
+its options and `root`.
 
 When Metro loads, the adapter writes the generated files every adapter writes
 ([Browser and Vite](/platform/browser)) and compiles the device pack. The development server
-serves the pack to the app; `react-native bundle` and `expo export:embed` put it where the app
-carries its resources (`--assets-dest` on iOS, the bundle's directory on Android), and refuse a
-command that names no such place. Restart Metro after changing the schema or the device function
-graph, and rebuild the native app after changing the package version.
+serves the pack to the app, and reopens the bundle when Metro's watcher reports a change to the
+schema or a device function's sources, so the app reloads without a restart; `react-native
+bundle` and `expo export:embed` put the pack where the app carries its resources
+(`--assets-dest` on iOS, the bundle's directory on Android), and refuse a command that names no
+such place. Rebuild the native app after changing the package version.
 
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
