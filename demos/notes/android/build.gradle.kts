@@ -8,12 +8,15 @@ plugins {
 }
 
 // The deployment the app replicates with: `-PdeploymentUrl=...`, else the repository's
-// `.env.local`, as the Swift demo's build reads it; empty is a device with no deployment.
+// `.env.local`, as the Swift demo's build reads it; empty is a device with no deployment. Inside
+// the emulator the host's loopback is 10.0.2.2, so a local backend needs no `adb reverse`.
 val deploymentUrl = providers.gradleProperty("deploymentUrl").orElse(
     providers.fileContents(rootProject.layout.projectDirectory.file("../../../.env.local")).asText.map { text ->
         Properties().apply { load(text.reader()) }.getProperty("VITE_CONVEX_URL").orEmpty().trim('"')
     },
-).orElse("")
+).orElse("").map { url ->
+    Regex("^(https?://)(127\\.0\\.0\\.1|localhost)(?=[:/]|$)").replace(url) { it.groupValues[1] + "10.0.2.2" }
+}
 
 android {
     namespace = "dev.convex.embedded.notes"
