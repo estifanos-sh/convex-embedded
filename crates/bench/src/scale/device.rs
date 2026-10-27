@@ -178,13 +178,34 @@ impl Driven {
     }
 
     /// A core over `pack` placed at `path` whose store nothing laid out, as a host's first open
-    /// finds it, and the root it installs, not yet asked.
+    /// finds it, keeping its sockets, and the root it installs, not yet asked.
     pub(super) fn fresh(pack: &str, path: &Path) -> Result<(Self, String), String> {
         std::fs::remove_dir_all(path).ok();
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
         let placed = placing(pack, None, &path.join("pack"))?;
         let db = path.join("device.db").to_string_lossy().into_owned();
-        Ok((Self::core(&db, false)?, placed.root))
+        Ok((Self::core(&db, true)?, placed.root))
+    }
+
+    /// Answers each socket the core asked for as connected, until it asks for none; drops every
+    /// frame it sent.
+    pub(super) fn connect(&mut self) -> Result<(), String> {
+        loop {
+            let connected: Vec<CoreInput> = std::mem::take(&mut self.wire)
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    CoreEffect::Connect { socket, .. } => Some(CoreInput::Connected {
+                        socket,
+                        failure: None,
+                    }),
+                    _ => None,
+                })
+                .collect();
+            if connected.is_empty() {
+                return Ok(());
+            }
+            self.drive(connected)?;
+        }
     }
 
     fn core(db: &str, plays: bool) -> Result<Self, String> {

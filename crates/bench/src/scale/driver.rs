@@ -93,6 +93,17 @@ fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy),
     Ok((Arc::new(store), entropy))
 }
 
+/// A store as a host hands the driver one: its setup laid out for the bench schema
+/// (docs/spec/storage/migration.md, Setup).
+fn laid(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
+    let (store, entropy) = store(dir, name)?;
+    store
+        .migration()
+        .prepare(&schema())
+        .map_err(|error| error.to_string())?;
+    Ok((store, entropy))
+}
+
 fn open(
     store: Arc<EmbeddedStore>,
     entropy: value::Entropy,
@@ -116,7 +127,7 @@ fn connected(effects: &[Effect]) -> Option<u32> {
 /// What `n` sessions leave: the operations outstanding, the driver's live bytes, the
 /// allocations the last session's inputs took, and the stale completions dropped.
 fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
-    let (store, mut entropy) = store(dir, &format!("sessions-{n}"))?;
+    let (store, mut entropy) = laid(dir, &format!("sessions-{n}"))?;
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -172,7 +183,7 @@ fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
 
 /// The operations outstanding once a scope of `n` entries asked for its first page.
 fn scope(dir: &Path, n: usize) -> Result<usize, String> {
-    let (store, mut entropy) = store(dir, &format!("scope-{n}"))?;
+    let (store, mut entropy) = laid(dir, &format!("scope-{n}"))?;
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -1775,7 +1786,7 @@ fn watching(
 }
 
 fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
-    let (store, mut entropy) = store(dir, &format!("owners-{n}"))?;
+    let (store, mut entropy) = laid(dir, &format!("owners-{n}"))?;
     let mut operations = Operations::default();
     let mut previous = 0;
     let mut stale = 0;
@@ -2283,7 +2294,7 @@ fn shared(
     sharers: usize,
     rows: usize,
 ) -> Result<(heap::Usage, i64, heap::Usage), String> {
-    let (store, mut entropy) = store(dir, &format!("shared-{sharers}-{rows}"))?;
+    let (store, mut entropy) = laid(dir, &format!("shared-{sharers}-{rows}"))?;
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),

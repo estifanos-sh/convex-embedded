@@ -3,6 +3,7 @@ import { RuntimeSchema } from "../schema/runtime";
 import type { Bundle } from "./bundle";
 import type { Packed } from "./packer";
 import { VirtualId } from "./id";
+import type { Trusted } from "../../../../docs/spec/runtime/pack/signing.md";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";
 export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";
@@ -94,7 +95,6 @@ const embeddedLocalModule = (moduleId, load) => {
       .join("\n");
     return `import * as source from ${source};
 import { localFacade } from "@estifanos-sh/convex-embedded/internal/local";
-import type { Trusted } from "../../../../docs/spec/runtime/pack/signing.md";
 
 const embeddedLocal = localFacade(${JSON.stringify(moduleId)}, ${JSON.stringify(
       this.bundle.moduleGraphHash,

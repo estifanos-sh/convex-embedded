@@ -27,11 +27,12 @@ export class QueueCost {
   }
 
   static async #list(deployment: Deployment): Promise<{ listing: Listing; read: number }> {
-    const { result, spent } = await deployment.call<Listing>("list", queued, {
-      limit: LIMITS.sequencerBatch,
-      after: [],
-    });
-    return { listing: result, read: spent.documentsRead };
+    const { result, spent } = await deployment.call<{ term: number; listing: Listing }>(
+      "list",
+      queued,
+      { limit: LIMITS.sequencerBatch, after: [], resting: [] },
+    );
+    return { listing: result.listing, read: spent.documentsRead };
   }
 
   /** The documents the first listing reads. */

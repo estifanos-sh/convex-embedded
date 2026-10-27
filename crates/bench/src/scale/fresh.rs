@@ -1,21 +1,34 @@
 //! `fresh <pack> [dir]`: a host's first open of a store nothing laid out, installed through
 //! `CoreInput::Install` as the host gives it, once the pack is placed (docs/spec/storage/migration.md,
-//! Install):
+//! Install), after each input a host can hand the core before the install arrives
+//! (docs/spec/storage/migration.md, Setup):
 //!
 //! - `at once`: the install is the core's first input;
-//! - `after a reachability turn`: the platform's reachability reaches the core first, as Android's
-//!   network callback does while the pack is still being placed, and the core idles before the
-//!   install arrives.
+//! - `after a reachability turn`, and offline: the platform's reachability reaches the core first,
+//!   as Android's network callback does while the pack is still being placed;
+//! - `after jobs`: the host says whether jobs run here, and the core idles to its next wake;
+//! - `after an auth`: a provider's auth state reaches the partition;
+//! - `after a start`: replication starts and its socket connects, its client reading the store's
+//!   remote state and dispatching under the store's replica;
+//! - `after a fence`, `a reset`, `a flush`: the store's own calls a leader or the host asks;
+//! - `after a watch`, `a call`: a query watched and a mutation called before any handler;
+//! - `after a stage`, `an open`: file storage asked before the install;
+//! - `after a turn of each`: all of them in one turn.
 //!
-//! Each installs, its store standing bootstrapped, and a mutation of the pack runs.
+//! Each installs, its store standing bootstrapped, and a mutation of the pack runs; and nothing
+//! the core answered before the install was a refusal the store's setup owed (a layout every
+//! setup refuses, `EMBEDDED_STORE_INCOMPATIBLE`, or a write the unset store refused,
+//! `EMBEDDED_INVARIANT`) but a leader fence's: a fence is the store's own write, which every host
+//! asks only once its install has set the store up (`packages/embedded/src/node/thread.ts`,
+//! `packages/embedded/src/browser/coordinator/runtime.ts`).
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreInput, RemoteOptions};
 use value::{Object, Value};
 
-use super::device::Driven;
+use super::device::{request, Driven};
 use super::gate;
 
 pub(super) fn run(args: &[String]) -> ExitCode {
@@ -39,19 +52,112 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// The first call a case's inputs name, past every call the harness mints.
+const ASKED: u32 = 1_000_000;
+
+const CASES: [&str; 14] = [
+    "at once",
+    "after a reachability turn",
+    "after an offline turn",
+    "after jobs",
+    "after an auth",
+    "after a start",
+    "after a fence",
+    "after a reset",
+    "after a flush",
+    "after a watch",
+    "after a call",
+    "after a stage",
+    "after an open",
+    "after a turn of each",
+];
+
+/// The inputs `case` hands the core before the install, its call numbered `call`.
+fn first(case: &str, call: u32) -> Vec<CoreInput<'static>> {
+    let empty = || Value::Object(Object::new());
+    match case {
+        "after a reachability turn" => vec![CoreInput::Network { online: true }],
+        "after an offline turn" => vec![CoreInput::Network { online: false }],
+        "after jobs" => vec![CoreInput::Jobs { local: true }],
+        "after an auth" => vec![CoreInput::Auth {
+            call,
+            provider: 1,
+            source: true,
+            fresh: true,
+        }],
+        "after a start" => vec![
+            CoreInput::Start {
+                call,
+                options: RemoteOptions {
+                    url: "http://127.0.0.1:9".to_owned(),
+                    convex_client_header: None,
+                    schema_hash: String::new(),
+                    module_graph_hash: String::new(),
+                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
+                },
+            },
+            CoreInput::Network { online: true },
+        ],
+        "after a fence" => vec![CoreInput::Fence {
+            call,
+            floor: None,
+            leader: "leader".to_owned(),
+        }],
+        "after a reset" => vec![CoreInput::Reset { call }],
+        "after a flush" => vec![CoreInput::Flush { call }],
+        "after a watch" => vec![CoreInput::Watch {
+            watch: call,
+            provider: 0,
+            request: request(CallKind::Query, "notes:list", &empty()),
+            hosted: false,
+        }],
+        "after a call" => vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "notes:create", &empty()),
+        }],
+        "after a stage" => vec![CoreInput::Stage { call, url: None }],
+        "after an open" => vec![CoreInput::Open {
+            call,
+            sha256: "0".repeat(64),
+        }],
+        "after a turn of each" => (ASKED..)
+            .zip(CASES)
+            .filter(|(_, case)| *case != "after a turn of each")
+            .flat_map(|(call, case)| first(case, call))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The message of `answer` when it is a refusal the store's setup owed.
+fn unset(answer: &CoreAnswer) -> Option<&str> {
+    let (CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) = answer else {
+        return None;
+    };
+    let owed = match failure.code.as_deref() {
+        Some("EMBEDDED_STORE_INCOMPATIBLE") => true,
+        // A call before the install is refused as no handler is installed: not the store's.
+        Some("EMBEDDED_INVARIANT") => failure.message.contains("laid out"),
+        _ => false,
+    };
+    owed.then_some(failure.message.as_str())
+}
+
 fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
-    let cases: [(&str, Vec<CoreInput<'static>>); 2] = [
-        ("at once", Vec::new()),
-        (
-            "after a reachability turn",
-            vec![CoreInput::Network { online: true }],
-        ),
-    ];
     let mut held = true;
-    for (case, first) in cases {
+    for (call, case) in (ASKED..).zip(CASES) {
         let (mut driven, root) = Driven::fresh(pack, &dir.join(case.replace(' ', "-")))?;
-        if !first.is_empty() {
-            driven.drive(first)?;
+        let inputs = first(case, call);
+        let mut refusals = Vec::new();
+        if !inputs.is_empty() {
+            if let Err(error) = driven.drive(inputs).and_then(|()| driven.connect()) {
+                refusals.push(error);
+            }
+        }
+        for asked in ASKED..=call {
+            if let Some(refused) = driven.settled(asked).as_ref().and_then(unset) {
+                refusals.push(refused.to_owned());
+            }
         }
         let refused = driven.install(root, None, Vec::new())?;
         let ran = refused.is_none()
@@ -62,7 +168,6 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
                     &Value::Object(Object::new()),
                 )?
                 .is_some();
-        held &= ran;
         let count = u64::from(ran);
         println!(
             "{}",
@@ -76,8 +181,26 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
                 ran
             )
         );
+        let owed = u64::try_from(refusals.len()).unwrap_or(u64::MAX);
+        let fences = u64::from(matches!(case, "after a fence" | "after a turn of each"));
+        println!(
+            "{}",
+            gate(
+                "fresh store",
+                &format!("{case} refuses only a fence before the setup"),
+                "refusals",
+                (1, 1),
+                (owed, owed),
+                &format!("= {fences}"),
+                owed == fences
+            )
+        );
+        held &= ran && owed == fences;
         if let Some(failure) = refused {
             eprintln!("{case}: install refused: {}", failure.message);
+        }
+        for refusal in refusals {
+            eprintln!("{case}: refused before the install: {refusal}");
         }
     }
     Ok(held)

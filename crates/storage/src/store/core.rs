@@ -363,6 +363,7 @@ impl Txn<'_> {
         }
         self.active_contract()?;
         self.driver.generation_write(self.active_generation()?);
+        self.driver.laid();
         Ok(())
     }
 
@@ -412,7 +413,8 @@ impl Txn<'_> {
         schema_manifest: &[u8],
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
-        self.transaction_begin()?;
+        self.pending_clear();
+        self.driver.begin_setup()?;
         let written = (|| -> Result<(), StorageError> {
             self.driver.keys(&mut |keys| {
                 keys.documents_drop_all();
@@ -764,9 +766,13 @@ impl Txn<'_> {
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
+        self.pending_clear();
+        self.driver.begin()
+    }
+
+    fn pending_clear(&self) {
         *self.store().creation_time_pending.lock() = 0.0;
         *self.store().commit_seq_pending.lock() = 0;
-        self.driver.begin()
     }
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {

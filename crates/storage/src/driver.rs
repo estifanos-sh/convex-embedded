@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::arena::Arenas;
@@ -13,6 +13,19 @@ use crate::outbox::{Frame, Outbox};
 fn not_run() -> StorageError {
     StorageError::Unsatisfiable("keyspace work did not run".to_owned())
 }
+
+#[cold]
+#[inline(never)]
+fn unset() -> StorageError {
+    StorageError::Invariant("a write reached a store its setup has not laid out".to_owned())
+}
+
+// How far a store stands from its setup (docs/spec/storage/migration.md, Setup): nothing laid
+// out, where keyspace work reads and a write is refused; the setup's transaction open, the one
+// write an unset store takes; laid out.
+const UNSET: u8 = 0;
+const SETTING: u8 = 1;
+const LAID: u8 = 2;
 
 // The engine's blocks as they lie are held within `CACHE` bytes, evicted by CLOCK, one whose
 // reference bit is clear first (`lsm` `Cache`); beside them the engine's memtables, the keys and
@@ -74,6 +87,7 @@ pub(crate) struct Driver {
     /// every commit wakes the machine, so whatever committed, its debt is owed a queued step.
     due: AtomicU64,
     outbox: Guarded<Outbox>,
+    setup: AtomicU8,
 }
 
 struct Open {
@@ -252,6 +266,7 @@ impl Driver {
             full: AtomicBool::new(false),
             due: AtomicU64::new(0),
             outbox: Guarded::new(outbox),
+            setup: AtomicU8::new(UNSET),
         })
     }
 
@@ -452,6 +467,32 @@ impl Driver {
         self.ended.store(true, Ordering::Release);
     }
 
+    /// The store holds its bootstrap layout.
+    pub(crate) fn laid(&self) {
+        self.setup.store(LAID, Ordering::Release);
+    }
+
+    /// Begins the setup's transaction, which lays an unset store out once it commits.
+    pub(crate) fn begin_setup(&self) -> Result<(), StorageError> {
+        self.begin()?;
+        self.setup
+            .compare_exchange(UNSET, SETTING, Ordering::AcqRel, Ordering::Acquire)
+            .ok();
+        Ok(())
+    }
+
+    fn writable(&self) -> bool {
+        self.setup.load(Ordering::Acquire) != UNSET
+    }
+
+    /// Ends the setup's transaction: committed, the store is laid out; else it stands unset.
+    fn set_up(&self, committed: bool) {
+        let to = if committed { LAID } else { UNSET };
+        self.setup
+            .compare_exchange(SETTING, to, Ordering::AcqRel, Ordering::Acquire)
+            .ok();
+    }
+
     pub(crate) fn transaction_active(&self) -> bool {
         self.open.lock().txn.is_some()
     }
@@ -475,19 +516,26 @@ impl Driver {
             StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
         })?;
         let frames = std::mem::take(&mut open.frames);
+        if !self.writable() && staged.staged() {
+            self.names.lock().rollback();
+            return Err(unset());
+        }
         // The outbox takes the transaction's calls before the log does, and is synced first by
         // every fence, so a write the log holds durably the outbox holds too.
         if let Err(error) = self.outbox_write(&frames) {
             self.names.lock().rollback();
+            self.set_up(false);
             return Err(error);
         }
         let wrote = staged.staged();
         if let Err(error) = staged.commit(self.durable()) {
             self.names.lock().rollback();
+            self.set_up(false);
             self.outbox_cancel(&frames);
             return Err(self.failed(error));
         }
         self.names.lock().commit();
+        self.set_up(true);
         if wrote {
             self.owe();
         }
@@ -504,6 +552,7 @@ impl Driver {
             ));
         }
         self.names.lock().rollback();
+        self.set_up(false);
         Ok(())
     }
 
@@ -577,18 +626,22 @@ impl Driver {
         self.live()?;
         let mut open = self.open.lock();
         let generation = self.generation();
+        let writable = self.writable();
         if let Some(txn) = &mut open.txn {
-            let mut keys = Keys::new(txn, &self.names, &self.pages, generation);
+            let mut keys = Keys::new(txn, &self.names, &self.pages, generation, writable);
             let done = work(&mut keys);
             keys.names_flush();
             return done;
         }
         let mut alone = self.engine.transaction();
-        let mut keys = Keys::new(&mut alone, &self.names, &self.pages, generation);
+        let mut keys = Keys::new(&mut alone, &self.names, &self.pages, generation, writable);
         let done = work(&mut keys);
         keys.names_flush();
         let wrote = alone.staged();
         let done = done.and_then(|()| {
+            if wrote && !writable {
+                return Err(unset());
+            }
             if wrote && self.durable() {
                 self.outbox.lock().sync()?;
             }

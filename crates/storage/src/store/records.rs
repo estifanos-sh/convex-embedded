@@ -1041,6 +1041,9 @@ impl Samples {
     fn entries() -> Result<Vec<Entry>, StorageError> {
         let driver = Driver::open(":memory:", Driver::outbox(":memory:")?)?;
         driver.generation_write(1);
+        // The samples stand for a store its setup laid out: each table's own writer, the
+        // bootstrap's among them.
+        driver.laid();
         driver.keys(&mut |keys| {
             for table in Table::FROZEN.into_iter().chain(Table::GENERATION) {
                 write(keys, table)?;

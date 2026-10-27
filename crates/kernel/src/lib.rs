@@ -627,12 +627,7 @@ impl Core {
     /// a wall-clock step is corrected at the next.
     fn wake(&mut self, now: Time) -> Result<Option<Wake>, StorageError> {
         let scheduled = [
-            // Not before an install has set the store up: the read names the partition, a write
-            // that would precede the setup's bootstrap and leave a layout every setup refuses.
-            match self.handlers {
-                Some(_) => self.schedule.wake(now, &self.store)?,
-                None => None,
-            },
+            self.schedule.wake(now, &self.store)?,
             self.handlers.as_ref().and_then(Handlers::wake),
         ]
         .into_iter()

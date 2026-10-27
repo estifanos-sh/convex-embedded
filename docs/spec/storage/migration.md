@@ -6,6 +6,12 @@ A schema change migrates the store in the core, alike on every host (`crates/ker
 
 `install` reads its pack's schema and answers once the store stands on it.
 
+## Setup
+
+A store nothing laid out is written only by the setup of its first install. Before that setup
+commits, keyspace work reads it as empty and assigns no name an ordinal, and any other write is
+refused `EMBEDDED_INVARIANT`, writing nothing.
+
 ## Candidate
 
 Preparation finds the schema active or prepares a candidate generation; units copy the active one

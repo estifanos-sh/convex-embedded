@@ -107,13 +107,14 @@ impl<'t> Keys<'t> {
         names: &'t Guarded<names::Names>,
         pages: &'t Pages,
         generation: i64,
+        writable: bool,
     ) -> Self {
         Self {
             txn,
             names,
             pages,
             generation,
-            writable: true,
+            writable,
         }
     }
 
