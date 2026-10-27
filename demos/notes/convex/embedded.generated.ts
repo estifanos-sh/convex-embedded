@@ -8,155 +8,47 @@ export { schema };
 
 export const embeddedManifest = {
   documents: {
-    blocks: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    del: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    editTitle: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    list: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    outline: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    read: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    saveBody: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    search: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    write: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
+    blocks: { kind: "query", placement: "replicated", visibility: "public" },
+    del: { kind: "mutation", placement: "replicated", visibility: "public" },
+    editTitle: { kind: "mutation", placement: "replicated", visibility: "public" },
+    list: { kind: "query", placement: "replicated", visibility: "public" },
+    outline: { kind: "query", placement: "replicated", visibility: "public" },
+    read: { kind: "query", placement: "replicated", visibility: "public" },
+    saveBody: { kind: "mutation", placement: "replicated", visibility: "public" },
+    search: { kind: "query", placement: "replicated", visibility: "public" },
+    write: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   files: {
-    attach: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    generateUploadUrl: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    list: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    read: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    remove: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    resolve: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
+    attach: { kind: "mutation", placement: "replicated", visibility: "public" },
+    generateUploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
+    list: { kind: "query", placement: "replicated", visibility: "public" },
+    read: { kind: "query", placement: "replicated", visibility: "public" },
+    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    resolve: { kind: "query", placement: "replicated", visibility: "public" },
   },
   meta: {
-    get: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    updateLikes: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    updateTags: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
+    get: { kind: "query", placement: "replicated", visibility: "public" },
+    updateLikes: { kind: "mutation", placement: "replicated", visibility: "public" },
+    updateTags: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   remote: {
-    hostedUrl: {
-      kind: "query",
-      placement: "remote",
-      visibility: "public",
-    },
-    serve: {
-      kind: "query",
-      placement: "remote",
-      visibility: "internal",
-    },
+    hostedUrl: { kind: "query", placement: "remote", visibility: "public" },
+    serve: { kind: "query", placement: "remote", visibility: "internal" },
   },
   rev: {
-    create: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    get: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    list: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    remove: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    restore: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
+    create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    get: { kind: "query", placement: "replicated", visibility: "public" },
+    list: { kind: "query", placement: "replicated", visibility: "public" },
+    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    restore: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   review: {
-    get: {
-      kind: "query",
-      placement: "replicated",
-      visibility: "public",
-    },
-    update: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
+    get: { kind: "query", placement: "replicated", visibility: "public" },
+    update: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
 } as const;
 
-export const moduleGraphHash = "c93c79d52191bf237d2a848e89539b35b45adbd096fd7fbe5314911ddf475814";
+export const moduleGraphHash = "4ed6c0eb0a5e9a965c2d537cd7d16411f6318f52b93f109a21483ab00d22043d";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
