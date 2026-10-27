@@ -259,15 +259,25 @@ class Writer(capacity: Int = 64) {
   }
 
   companion object {
+    /**
+     * The order of the two texts' UTF-8 bytes, which is their code points' order; a lone surrogate
+     * counts as the `?` `str` writes for it.
+     */
     fun compareUtf8(left: String, right: String): Int {
-      val a = left.toByteArray(Charsets.UTF_8)
-      val b = right.toByteArray(Charsets.UTF_8)
-      for (index in 0 until minOf(a.size, b.size)) {
-        val difference = (a[index].toInt() and 0xff) - (b[index].toInt() and 0xff)
+      var a = 0
+      var b = 0
+      while (a < left.length && b < right.length) {
+        val x = left.codePointAt(a)
+        val y = right.codePointAt(b)
+        val difference = written(x) - written(y)
         if (difference != 0) return difference
+        a += Character.charCount(x)
+        b += Character.charCount(y)
       }
-      return a.size - b.size
+      return (left.length - a) - (right.length - b)
     }
+
+    private fun written(code: Int): Int = if (code in 0xd800..0xdfff) '?'.code else code
   }
 }
 
@@ -350,17 +360,57 @@ class Reader(private val message: ByteArray) {
     return slice
   }
 
+  /**
+   * Well-formed UTF-8 as `str::from_utf8` accepts it: no overlong form, surrogate or code point
+   * past U+10FFFF. Decoded here rather than by a `CharsetDecoder`, which costs an ICU converter
+   * and several buffers a string.
+   */
   fun str(): String {
     val length = count()
     val start = at
-    at += length
-    val decoder = Charsets.UTF_8.newDecoder()
-    try {
-      return decoder.decode(ByteBuffer.wrap(message, start, length)).toString()
-    } catch (_: java.nio.charset.CharacterCodingException) {
-      at = start
-      refuse("UTF-8 text")
+    val end = start + length
+    val text = CharArray(length)
+    var written = 0
+    while (at < end) {
+      val lead = message[at].toInt() and 0xff
+      if (lead < 0x80) {
+        text[written++] = lead.toChar()
+        at++
+        continue
+      }
+      val follow = when (lead) {
+        in 0xc2..0xdf -> 1
+        in 0xe0..0xef -> 2
+        in 0xf0..0xf4 -> 3
+        else -> malformed(start)
+      }
+      if (at + follow >= end) malformed(start)
+      var code = lead and (0x3f ushr follow)
+      for (index in 1..follow) {
+        val next = message[at + index].toInt() and 0xff
+        if (next and 0xc0 != 0x80) malformed(start)
+        code = (code shl 6) or (next and 0x3f)
+      }
+      if (code < LEAST[follow] || code > 0x10ffff || code in 0xd800..0xdfff) malformed(start)
+      if (code >= 0x10000) {
+        text[written++] = Character.highSurrogate(code)
+        text[written++] = Character.lowSurrogate(code)
+      } else {
+        text[written++] = code.toChar()
+      }
+      at += follow + 1
     }
+    return String(text, 0, written)
+  }
+
+  private companion object {
+    /** The least code point each count of continuation bytes may spell. */
+    val LEAST = intArrayOf(0, 0x80, 0x800, 0x10000)
+  }
+
+  private fun malformed(start: Int): Nothing {
+    at = start
+    refuse("UTF-8 text")
   }
 
   inline fun <T> list(read: () -> T): List<T> {

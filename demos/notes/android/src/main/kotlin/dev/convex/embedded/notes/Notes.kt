@@ -564,7 +564,7 @@ fun Loading(label: String) {
 fun PerfReadout(perf: Perf, kinds: List<Perf.Kind>, modifier: Modifier = Modifier) {
     val shown = kinds.mapNotNull { kind ->
         val last = perf.last(kind) ?: return@mapNotNull null
-        val median = perf.percentile(kind, 0.5) ?: return@mapNotNull null
+        val median = perf.median(kind) ?: return@mapNotNull null
         "${kind.label} ${ms(last)} (p50 ${ms(median)})"
     }
     Text(

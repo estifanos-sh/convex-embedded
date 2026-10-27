@@ -3,8 +3,8 @@ package dev.convex.embedded.notes
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.setValue
 import dev.convex.android.ClientException
 import dev.convex.android.ConvexClient
@@ -14,6 +14,7 @@ import dev.convex.android.InternalError
 import dev.convex.android.ServerError
 import dev.convex.android.WebSocketState
 import dev.convex.android.toError
+import java.util.PriorityQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -281,28 +282,45 @@ class Perf {
         Update("write→list"),
     }
 
-    private val samples = mutableStateMapOf<Kind, kotlin.collections.List<Double>>()
+    /**
+     * One kind's spans: every one for the summary, and the running median the readout shows each
+     * frame, held in two heaps so a span costs a logarithm, never a sort of all before it.
+     */
+    private class Samples {
+        val all = ArrayList<Double>()
+        private val lower = PriorityQueue<Double>(reverseOrder())
+        private val upper = PriorityQueue<Double>()
+        var last by mutableStateOf<Double?>(null, neverEqualPolicy())
+
+        val median: Double?
+            get() = last?.let { upper.peek() }
+
+        fun add(ms: Double) {
+            all.add(ms)
+            if (upper.isEmpty() || ms >= upper.peek()) upper.add(ms) else lower.add(ms)
+            if (upper.size > lower.size + 1) lower.add(upper.poll()) else if (lower.size > upper.size) upper.add(lower.poll())
+            last = ms
+        }
+    }
+
+    private val samples = Kind.entries.associateWith { Samples() }
     val launched = SystemClock.elapsedRealtimeNanos()
 
     fun record(kind: Kind, since: Long) {
         val ms = (SystemClock.elapsedRealtimeNanos() - since) / 1e6
-        samples[kind] = samples[kind].orEmpty() + ms
+        samples.getValue(kind).add(ms)
         Log.i(TAG, "perf ${kind.label} ${"%.2f".format(ms)} ms")
     }
 
-    fun last(kind: Kind): Double? = samples[kind]?.lastOrNull()
+    fun last(kind: Kind): Double? = samples.getValue(kind).last
 
-    fun percentile(kind: Kind, fraction: Double): Double? {
-        val values = samples[kind]?.sorted()?.takeIf { it.isNotEmpty() } ?: return null
-        return values[minOf(values.size - 1, (values.size * fraction).toInt())]
-    }
+    fun median(kind: Kind): Double? = samples.getValue(kind).median
 
     fun summary(): String =
         Kind.entries.mapNotNull { kind ->
-            val count = samples[kind]?.size ?: return@mapNotNull null
-            val median = percentile(kind, 0.5) ?: return@mapNotNull null
-            val p95 = percentile(kind, 0.95) ?: return@mapNotNull null
-            "%s n=%d median=%.2f p95=%.2f".format(kind.label, count, median, p95)
+            val values = samples.getValue(kind).all.sorted().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val at = { fraction: Double -> values[minOf(values.size - 1, (values.size * fraction).toInt())] }
+            "%s n=%d median=%.2f p95=%.2f".format(kind.label, values.size, at(0.5), at(0.95))
         }.joinToString("; ")
 
     fun report() {

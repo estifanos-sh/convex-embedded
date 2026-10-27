@@ -136,17 +136,23 @@ internal class Device private constructor(
       }
     }
 
+  /**
+   * The direct buffer every `give` hands the core, which reads it before `give` returns: only the
+   * host thread gives.
+   */
+  private var inputs = ByteBuffer.allocateDirect(256)
+
   /** Queues `input` for the core's next turn; the number the core gave a call or watch it opens. */
   fun give(input: CoreInput): Long {
     if (state is State.Closed) return 0L
     val out = Writer()
     writeInput(out, input)
     val bytes = out.finish()
-    val buffer = ByteBuffer.allocateDirect(bytes.size)
-    buffer.put(bytes)
-    buffer.flip()
+    if (inputs.capacity() < bytes.size) inputs = ByteBuffer.allocateDirect(maxOf(bytes.size, inputs.capacity() * 2))
+    inputs.clear()
+    inputs.put(bytes)
     return try {
-      Native.give(handle, buffer, bytes.size)
+      Native.give(handle, inputs, bytes.size)
     } catch (error: IllegalStateException) {
       fail(StoreFailure.bridge(error.message ?: "the store failed"))
       0L
@@ -330,8 +336,8 @@ internal class Device private constructor(
   private suspend fun start() {
     ask { CoreInput.Install(it, app.root, emptyList(), key = key) }
     identity.arrive()
-    give(CoreInput.Jobs(local = deployment != null))
-    replicate()
+    withContext(host) { give(CoreInput.Jobs(local = deployment != null)) }
+    scope.launch { replicate() }
   }
 
   companion object {

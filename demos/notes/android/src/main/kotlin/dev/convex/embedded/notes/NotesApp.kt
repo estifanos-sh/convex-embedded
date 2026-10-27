@@ -15,7 +15,9 @@ import dev.convex.android.ConvexClient
 import dev.convex.android.Float64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -48,7 +50,7 @@ class NotesApplication : android.app.Application() {
 
 /** The app's one composition root: the client, the list and search, and each opened note. */
 class AppModel(val client: ConvexClient) {
-    val scope: CoroutineScope = MainScope()
+    val scope: CoroutineScope = MainScope() + Dispatchers.Main.immediate
     val connection = Connection(scope, client)
     val perf = Perf()
     val path = mutableStateListOf<String>()

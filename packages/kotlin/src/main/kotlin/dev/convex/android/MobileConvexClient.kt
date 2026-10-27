@@ -16,6 +16,7 @@ import dev.convex.embedded.wire.WireFailure
 import dev.convex.embedded.wire.Writer
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,6 +42,7 @@ class MobileConvexClient(
     private val store: EmbeddedStore = EmbeddedStore.default(),
 ) : MobileConvexClientInterface {
     private val opening = Mutex()
+    @Volatile
     private var device: Device? = null
     private var closed = false
     private var monitor: NetworkMonitor? = null
@@ -48,6 +50,20 @@ class MobileConvexClient(
     private suspend fun opened(): Device = opening.withLock {
         if (closed) throw coded("EMBEDDED_CLOSED", "method called after shutdown began")
         device ?: open().also { device = it }
+    }
+
+    /**
+     * Runs [block] on the device's thread, the first call opening the device off the caller's
+     * thread on its way there: no step of the open, nor the first call itself, waits on the frames
+     * a main thread is drawing.
+     */
+    private suspend fun <T> hosted(block: suspend (Device) -> T): T {
+        val held = device
+        if (held != null) return withContext(held.host) { block(held) }
+        return withContext(Dispatchers.IO) {
+            val opened = opened()
+            withContext(opened.host) { block(opened) }
+        }
     }
 
     private suspend fun open(): Device {
@@ -101,13 +117,8 @@ class MobileConvexClient(
         args: Map<String, String>,
         subscriber: QuerySubscriber,
     ): SubscriptionHandle {
-        val device = opened()
-        val request = try {
-            encode(args)
-        } catch (error: Exception) {
-            throw failure(error)
-        }
-        return withContext(device.host) {
+        return hosted { device ->
+            val request = encode(args)
             val watch = device.watch(Watcher(subscriber)) { id ->
                 CoreInput.Watch(
                     watch = id,
@@ -141,9 +152,8 @@ class MobileConvexClient(
     }
 
     private suspend fun install(source: TokenSource?) {
-        val device = opened()
         try {
-            withContext(device.host) { device.identity.install(source) }
+            hosted { device -> device.identity.install(source) }
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }
@@ -151,9 +161,8 @@ class MobileConvexClient(
 
     /** Returns once every write committed before it is durable on the device, surviving a power cut. */
     override suspend fun flush() {
-        val device = opened()
         try {
-            withContext(device.host) { device.flush() }
+            hosted { device -> device.flush() }
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }
@@ -178,13 +187,8 @@ class MobileConvexClient(
     }
 
     private suspend fun run(kind: CallKind, name: String, args: Map<String, String>): String {
-        val device = opened()
-        val request = try {
-            encode(args)
-        } catch (error: Exception) {
-            throw failure(error)
-        }
-        return withContext(device.host) {
+        return hosted { device ->
+            val request = encode(args)
             val (call, answered) = device.open { id -> CoreInput.Call(id, device.request(kind, name, request)) }
             val answer = try {
                 answered.await()
@@ -239,7 +243,11 @@ class MobileConvexClient(
                 if (text.length > 1) text.append(',')
                 text.append(JsonPrimitive(name)).append(':').append(json)
             }
-            return Native.jsonRead(text.append('}').toString())
+            return try {
+                Native.jsonRead(text.append('}').toString())
+            } catch (error: Exception) {
+                throw failure(error)
+            }
         }
 
         /** The Convex JSON of the value `bytes` encodes, written by the core. */
