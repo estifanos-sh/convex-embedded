@@ -11,6 +11,7 @@ import type { Row } from "./linear/measure";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
+import type { Release } from "../../../docs/spec/sync/pages.md";
 
 /** The notes demo as the session drives it: its deployment, its build, and the hop's port. */
 export interface Demo {
@@ -514,7 +515,7 @@ export class SessionCheck {
 
   /**
    * The session's documents held as the application's view of them holds them: the device keeps
-   * only what a watch it holds disclosed (docs/laws/pages.md, Held), so a page that loads holds
+   * only what a watch it holds disclosed ({@link Release}), so a page that loads holds
    * them again.
    */
   private async view(device: BrowserReplica): Promise<string[]> {

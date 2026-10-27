@@ -1,10 +1,5 @@
-//! The host's subscribers of the watched queries (docs/laws/pages.md, "Watched answers"). A
-//! subscriber names a provider and a query request; every subscriber of the same pair shares the
-//! one watch the core runs, which reads the deployment's copy while any of them asks it to and
-//! closes with the last of them. The core runs and encodes each answer once, and hands it to the
-//! subscribers it reaches with the edits from the answer they hold; a subscriber that joins a
-//! watch with an answer is handed that answer whole at once. A store reopened under the core
-//! opens the same watches again under the same ids.
+//! The host's subscribers of the watched queries (docs/spec/queries/watches.md, Fan). A store
+//! reopened under the core opens the same watches again under the same ids.
 
 use std::collections::BTreeMap;
 

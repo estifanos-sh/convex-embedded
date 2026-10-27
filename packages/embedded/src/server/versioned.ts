@@ -21,6 +21,7 @@ import { Expression } from "./expression";
 import type { Installation } from "./installation";
 import { SearchCopy } from "./search";
 import { Terms } from "./terms";
+import type { Split } from "../../../../docs/spec/queries/pagination.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">;
 /** A `withSearchIndex` filter as the application writes it. */
@@ -106,9 +107,8 @@ export class Versioned implements OrderedQuery<GenericTableInfo> {
   }
 
   /**
-   * A page over the versions: Convex pages the ranked versions, the page answers the rows its
-   * hits count for, and its cursor stays the versions' (docs/laws/pages.md). Equal scores are
-   * ordered by their rows within the page.
+   * A page over the versions ({@link Split}). Equal scores are ordered by their rows within the
+   * page.
    */
   async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
     const read = await this.#page(options.cursor, options.numItems);

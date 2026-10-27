@@ -14,6 +14,8 @@ import type { FunctionReference } from "./functions";
 import { functionName } from "./service";
 import { Value as RuntimeValue } from "./value";
 import type { StopOnUpdate } from "./watch";
+import type { Journal } from "../../../../docs/spec/queries/pagination.md";
+import type { Held } from "../../../../docs/spec/sync/pages.md";
 
 /** What subscribes a query on the client's runner or its hosted session. */
 export interface QuerySource {
@@ -182,7 +184,7 @@ class QueryHandle implements Watch<unknown> {
 
   /**
    * The device keeps no query journal: a page watch's end is pinned by the core for as long as
-   * its query is subscribed (docs/laws/pages.md), which is what Convex's journal carries.
+   * its query is subscribed ({@link Journal}), which is what Convex's journal carries.
    */
   journal(): undefined {
     return undefined;
@@ -318,7 +320,7 @@ export class QueryWatch {
   /**
    * Ends delivery as the client closes, leaving the subscription to the runner's close, which ends
    * it with the store: an unsubscribe would reach the core first as the app dropping the query,
-   * and release its pages (docs/laws/pages.md, Held).
+   * and release its pages ({@link Held}).
    */
   end(): void {
     this.subscription = undefined;

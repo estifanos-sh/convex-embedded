@@ -1,8 +1,7 @@
-//! What a watch answers while its store replicates (docs/laws/pages.md): online, the deployment's
-//! copy of what it reads, loading until that copy lands; offline, the store, which is then the
-//! device's whole truth. The core forms each watch's hosted subscription from its arguments and
-//! the ends its paginated reads pinned, holds the scope those subscriptions make with the
-//! replication client, and reads each answer back from the retained result the client lands.
+//! What a watch answers while its store replicates (docs/spec/queries/watches.md, Online;
+//! docs/spec/queries/watches.md, Offline). The core forms each watch's hosted subscription from its
+//! arguments and the ends its paginated reads pinned, holds the scope those subscriptions make with
+//! the replication client, and reads each answer back from the retained result the client lands.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -78,9 +77,8 @@ pub(super) struct View {
     args: Value,
     /// The pagination cursor its arguments carry, at its pointer; `Err` for more than one.
     cursor: Result<Option<(String, Cursor)>, ()>,
-    /// The `endCursor` its arguments pin their paginated read at, as Convex's client asks each
-    /// page of a split, at the pointer of the pagination options naming it: the deployment's page
-    /// ends there too, or it holds only `numItems` rows of a page the device reads to its end.
+    /// The `endCursor` its arguments pin their paginated read at, at the pointer of the pagination
+    /// options naming it (docs/spec/queries/pagination.md, Halves).
     end: Option<(String, Cursor)>,
     described: Option<Described>,
     /// The retained result the last run decoded, under the digest the store held it at.
@@ -680,6 +678,7 @@ impl Watches {
         if others.is_some() {
             return Ok(None);
         }
+        // docs/spec/queries/pagination.md, Ends
         if let Some((at, _)) = &view.end {
             let apart = cursor
                 .as_ref()
@@ -892,11 +891,9 @@ impl Watches {
             .map(Ok)
     }
 
-    /// Whether the run read a row a write of this device still stands on, or one the deployment
-    /// never received: the device's own commit answers it then, over the deployment's copy and its
-    /// refusal alike, as Convex invalidates a read on any write to a document it read
-    /// (docs/laws/pages.md). A refusal the deployment gave before that write refused what the
-    /// write since changed, so it is dropped, never handed again once the write settles. Each row
+    /// Whether the device's own commit answers the run (docs/spec/queries/watches.md, Overlay).
+    /// A refusal the deployment gave before the write refused what the write since changed, so it
+    /// is dropped, never handed again once the write settles. Each row
     /// is asked of the store once, then again only once a write of this device reaches it, or
     /// while it is an edit.
     fn own(&mut self, watch: Watch, reads: &Reads, lens: &Lens<'_>) -> Result<bool, StorageError> {
@@ -1176,15 +1173,13 @@ impl Watches {
         }
     }
 
-    /// A served page with the device's cursor at its end, never the deployment's: the
-    /// `endCursor` its arguments asked, once its subscription was formed with that end, as
-    /// Convex's `paginate` answers a page read to one; its provisional end once it is done (the
-    /// end it pinned, once it has); or else the cursor just past its last row, which a page
-    /// chained from it resolves to the deployment's own cursor through that row. `None`, so the
-    /// watch loads while connected, when no row the device holds names that end, or when the
-    /// watch pinned its read at another end. A value that paginated nothing is served as it is;
-    /// one that paginated and answers no page is not served, since a deployment cursor may sit
-    /// anywhere in it.
+    /// A served page with the device's cursor at its end, never the deployment's
+    /// (docs/spec/queries/pagination.md, Unnamed): the `endCursor` its arguments asked, once its
+    /// subscription was formed with that end; its provisional end once it is done (the end it
+    /// pinned, once it has); or else the cursor just past its last row, which a page chained from
+    /// it resolves to the deployment's own cursor through that row. A value that paginated nothing
+    /// is served as it is; one that paginated and answers no page is not served, since a
+    /// deployment cursor may sit anywhere in it.
     fn end(
         &self,
         watch: Watch,
@@ -1200,9 +1195,9 @@ impl Watches {
         if !matches!(fields.get("continueCursor"), Some(Value::String(_))) {
             return Ok(None);
         }
-        // The deployment counts a pinned page's rows to the end's position, not to its row, so a
-        // copy whose end row it deleted or moved ends before that row and is still its page. An
-        // end re-anchored at another page's pin formed the subscription at that pin instead.
+        // A copy whose end row was deleted or moved is still its page
+        // (docs/spec/queries/pagination.md, Position). An end re-anchored at another page's pin
+        // formed the subscription at that pin instead.
         let asked = self.watched.get(&watch).and_then(|entry| {
             let (_, end) = entry.view.end.as_ref()?;
             let whole = entry.view.described.as_ref()?.whole;
@@ -1434,8 +1429,7 @@ impl Watches {
                 self.hosts.moving.remove(&table);
             }
         }
-        // The retained result stays: its pages are held until a scope write drops the query, and
-        // the rows lane deletes it with the last of them (docs/laws/pages.md, Held).
+        // The retained result stays (docs/spec/sync/pages.md, Closing).
         if let Some(key) = key {
             if self.hosts.scope.holders(&key).next().is_none() {
                 self.hosts.refusals.remove(&key);

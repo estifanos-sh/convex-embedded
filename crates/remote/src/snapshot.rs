@@ -1,6 +1,5 @@
-//! A collaborative field's snapshot (docs/laws/pages.md): `open` through `embedded:push` pins the
-//! head under a hold and answers which of the opener's pending records it holds, each `read`
-//! through `embedded:pull` is one answer page of it, and `close` releases the hold once installed.
+//! A collaborative field's snapshot (docs/spec/fields/feeds.md, Snapshot), whose `open` also
+//! answers which of the opener's pending records the pinned version holds.
 
 use crate::{
     codec::Object,

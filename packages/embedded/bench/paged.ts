@@ -11,6 +11,7 @@ import { Hop } from "./reload";
 import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -53,7 +54,7 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *
  * - `paged`: the device holds `scale` rows of `watch:paged` in pages of `PAGE`, each page watched
  *   from the previous page's cursor as a paginated list loads them, and as many of `watch:wrapped`,
- *   whose items wrap their rows. Each page's rows cross the wire once (docs/laws/pages.md, Held):
+ *   whose items wrap their rows. Each page's rows cross the wire once ({@link Held}):
  *   the report counts every `embedded:pull` open by the page it opens, the opens whose answer
  *   carried rows (a replica's first open, made before it holds a grant, is answered closed),
  *   whether it carried a pinned `end`, and the bytes its answers carried. It then opens the
@@ -67,7 +68,7 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   the report counts the `ack`s and their round trips.
  * - `resumed`: the device holds `paged`'s two lists, closes, and opens again as an application
  *   starts, loading each list page by page from the cursors it answers: unchanged, no row body
- *   crosses the wire (pages.md, Catch-up); with 1% of each list's rows rewritten meanwhile, only
+ *   crosses the wire ({@link CatchUp}); with 1% of each list's rows rewritten meanwhile, only
  *   those. It then signs in as a user of its own, whose partition reads them whole, closes,
  *   opens, signs out and signs in again as an application's login does: neither partition it
  *   held receives a row body (identity.md, Identity partition). The report holds each phase's
@@ -78,7 +79,7 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   its pages, a replicated query's first
  *   page, a replicated and a plain mutation, a plain query and a second first page are each
  *   issued and timed, and the page requests sent while each waited are counted: a first page
- *   waits behind at most one page request of the hold, a read and its hold (pages.md, Order).
+ *   waits behind at most one page request of the hold, a read and its hold ({@link Order}).
  *
  * It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
  */
@@ -469,7 +470,7 @@ export class PagedCheck {
    * Opens what a note's screen subscribes in one render, as the notes demo's document does (its
    * row, outline, first page of blocks, meta and review): five queries the device holds no page
    * of, each answered once its page lands. Counts the page reads and holds sent until every one
-   * answered, each a round trip of the lane's one request on the wire (pages.md, Order).
+   * answered, each a round trip of the lane's one request on the wire ({@link Order}).
    */
   private static async opened(
     device: Replica,

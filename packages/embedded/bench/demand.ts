@@ -8,6 +8,7 @@ import { Replica } from "./linear/replica";
 import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Ack, CatchUp, Held } from "../../../docs/spec/sync/pages.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -30,8 +31,8 @@ type Row = { n: number; body: string };
  * - `overlap-open`: holding `[0, P)`, the device opens `[P/2, 3P/2)`, half of whose rows it holds.
  * - `overlap-change`: holding both, the deployment rewrites a row both read.
  * - `reopen`: holding `[0, P)`, the device stops its watch of the window and watches it again at
- *   once, and the window answers a hosted change; closes with the watch open and reopens online, and the window answers again (pages.md,
- *   Held and Catch-up); then it closes, the deployment rewrites a held row, and the reopened watch
+ *   once, and the window answers a hosted change; closes with the watch open and reopens online,
+ *   and the window answers again ({@link Held} and {@link CatchUp}); then it closes, the deployment rewrites a held row, and the reopened watch
  *   answers the change. Its counts are all three's.
  */
 export class DemandCheck {
@@ -307,7 +308,7 @@ class Traffic {
     return `${String(path)}${kind === "" ? "" : ` ${kind}`}`;
   }
 
-  /** The pages an ack applied: one ack names every page the device owes (docs/laws/pages.md). */
+  /** The pages an ack applied ({@link Ack}). */
   private static acknowledged(result: unknown): number {
     return record(result) && typeof result.acknowledged === "number" ? result.acknowledged : 0;
   }

@@ -35,7 +35,6 @@ import { Value } from "../client/value";
 import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
-import type { EmbeddedSchemaPlacements } from "../schema/define";
 import { Capture } from "./capture";
 import { Heads } from "./heads";
 import { Identities } from "./identities";
@@ -753,7 +752,7 @@ export function unplaced(
  * app query the manifest places as replicated, run through `call`.
  */
 export function replicatedRunQuery<DataModel extends GenericDataModel>(
-  { placements, tableNames, manifest }: Installation,
+  { tableNames, manifest }: Installation,
   lineages: Lineages,
   call: (
     reference: Reference<"query">,
@@ -784,7 +783,6 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
               },
             };
       return projectComponentQueryResult(
-        placements,
         tableNames,
         component,
         await call(reference, bound, options),
@@ -834,12 +832,11 @@ async function disclosedRevisions(
 }
 
 export function projectComponentQueryResult(
-  placements: EmbeddedSchemaPlacements,
   tableNames: string[],
   path: string,
   result: unknown,
 ): unknown {
-  if (path.endsWith("/rev/get")) return projectRevision(placements, tableNames, result);
+  if (path.endsWith("/rev/get")) return projectRevision(tableNames, result);
   if (path.endsWith("/rev/list")) {
     if (
       typeof result !== "object" ||
@@ -854,17 +851,13 @@ export function projectComponentQueryResult(
     }
     return {
       ...result,
-      page: result.page.map((revision) => projectRevision(placements, tableNames, revision)),
+      page: result.page.map((revision) => projectRevision(tableNames, revision)),
     };
   }
   return result;
 }
 
-export function projectRevision(
-  placements: EmbeddedSchemaPlacements,
-  tableNames: string[],
-  revision: unknown,
-): unknown {
+export function projectRevision(tableNames: string[], revision: unknown): unknown {
   if (revision === null) return null;
   const fields = record(revision);
   if (fields === undefined) {

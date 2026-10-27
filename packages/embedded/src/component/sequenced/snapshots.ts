@@ -5,9 +5,10 @@ import { Detached } from "./detached";
 import type { Head } from "./fields";
 import { Retention } from "./retention";
 import type { Handles } from "./search";
+import type { Install } from "../../../../../docs/spec/fields/feeds.md";
 
 /**
- * The snapshot holds a device pages through (docs/laws/pages.md), each under its own capability:
+ * The snapshot holds a device pages through ({@link Install}), each under its own capability:
  * one a replica and field, so a replica's open replaces the hold its earlier open of the field
  * left, and a retried or abandoned open pins nothing past the replica's next.
  */

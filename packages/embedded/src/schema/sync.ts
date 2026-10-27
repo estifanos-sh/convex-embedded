@@ -1,7 +1,8 @@
 import { v } from "convex/values";
+import type { Disclose } from "../../../../docs/spec/fields/feeds.md";
 
 /**
- * A replicated row's sync state as a page carries it (docs/laws/pages.md): its lineage id (the id
+ * A replicated row's sync state as a page carries it ({@link Disclose}): its lineage id (the id
  * the replica that inserted it offline minted, else its hosted id), and for each collaborative
  * field its `fieldRef`, and for one the page's run built, the seq its head stands at and the
  * capability the page discloses, which the field's feed and snapshot require: none for a field at

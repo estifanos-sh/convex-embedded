@@ -286,7 +286,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   render of the collaborative fields of the rows a run read is its own work, which the device's
   store does not do, and counts toward Convex's limits alone too; each run is handed what its
   transaction has left of Convex's limits, and a pinned page's run ends at the last row that left
-  room for, its rest the next piece ("Pages") (`Meter::pages`,
+  room for, its rest the next piece ("Pagination", Split) (`Meter::pages`,
   `crates/kernel/src/handlers/meter.rs`): a query the deployment refuses `limitExceeded` for what
   its handler reads is refused so on the device, offline included, over the rows the device
   holds. A local function's run is held to none.

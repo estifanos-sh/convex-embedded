@@ -10,6 +10,8 @@ read.
 A law that cites another section by its quoted title, `("Fields")` or `("Retention and
 recovery")`, names the page of that title below. A change that moves a behaviour a law states
 updates the law in the same change; a law the code no longer holds is a bug in one of the two.
+The laws are moving to `docs/spec`, by the Convex concept an app author knows, as typed rules a
+citation in code names (`tsconfig.spec.json`); the table links each moved file where it now is.
 
 | Section                                      | Holds                                                                                                     |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -28,7 +30,10 @@ updates the law in the same change; a law the code no longer holds is a bug in o
 | [Function metadata](function-metadata.md)    | `ctx.meta` on the device                                                                                  |
 | [Engine](engine.md)                          | the device's JavaScript engine against Convex's runtime: the gate, no WebAssembly                         |
 | [Tabs](tabs.md)                              | one store per origin: leader, followers, channels, failover                                               |
-| [Pages](pages.md)                            | paginated reads, pins, retained results, feeds and snapshots, watched pages                               |
+| [Pagination](../spec/queries/pagination.md)  | paginated reads, pins, cursors, tiling, retained results                                                  |
+| [Watches](../spec/queries/watches.md)        | what a watch or a call answers online and offline, own writes, refusals, publications                     |
+| [Pages](../spec/sync/pages.md)               | how a device holds pages: transport, watch, `ack`, base, hold, release, order                             |
+| [Feeds](../spec/fields/feeds.md)             | a page's disclosure of fields, feeds and snapshots, held fields                                           |
 | [Files](files.md)                            | file storage on the device: store, upload, delete, hosted files                                           |
 | [Offline shell](offline-shell.md)            | the service worker every web build emits                                                                  |
 | [Retention and recovery](retention.md)       | the sequencer driver, versions, floors, pins, collection, reclaim                                         |

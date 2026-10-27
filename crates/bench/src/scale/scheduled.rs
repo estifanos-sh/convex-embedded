@@ -14,9 +14,9 @@
 //! - A replicated query of the deployment's own table is refused `EMBEDDED_UNSUPPORTED` in the
 //!   deployment's words, not as an unknown table.
 //!
-//! A query call is the first answer of a watch (docs/laws/pages.md): online it waits for its page,
-//! which lands only once no push is on the wire, so the job's state before its push is read with
-//! the socket closed, from the store.
+//! A query call waits for its page online (docs/spec/queries/watches.md, Call), which lands only
+//! once no push is on the wire, so the job's state before its push is read with the socket
+//! closed, from the store.
 //!
 //! Counted: records pushed and the schedule ordinals each carried, and the allocations of `defer`
 //! beside those of `plain`, the same insert without the schedule, each with the session attached.

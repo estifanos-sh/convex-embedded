@@ -66,6 +66,7 @@ import {
   query,
   type QueryCtx,
 } from "./server";
+import type { Disclose, Feed, Install } from "../../../../docs/spec/fields/feeds.md";
 
 // The sequencer's functions (docs/laws/retention.md): the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
@@ -804,9 +805,11 @@ export const reject = internalMutation({
   },
 });
 
-// A sequenced field's disclosure and feed (docs/laws/disclosure.md, docs/laws/pages.md): what a
-// page answer mints for a field it read, and the canonical entries a device follows from there,
-// each answer minting the capability of the seq it reaches.
+/**
+ * A sequenced field's disclosure and feed (docs/laws/disclosure.md, {@link Feed}): what a page
+ * answer mints for a field it read, and the canonical entries a device follows from there, each
+ * answer minting the capability of the seq it reaches.
+ */
 
 /**
  * The capability of a field its caller's page discloses: the head's seq and `cap(I, F, seq)`.
@@ -826,7 +829,7 @@ export const disclose = query({
 /**
  * The collaborative fields of `rows` as a hosted read renders them: each row's lineage, and each
  * field's `fieldRef` with, for each field `built` names, its head's seq, its value and the
- * capability for `identity` a page that reads it discloses (docs/laws/pages.md). A field it does
+ * capability for `identity` a page that reads it discloses ({@link Disclose}). A field it does
  * not build answers its seq only while it stands at 0, its kind's empty value, which discloses
  * nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A
  * field with no head yet stands at seq 0, and has a capability once the deployment holds a secret,
@@ -975,8 +978,10 @@ export const feed = query({
   },
 });
 
-// A sequenced field's snapshot (docs/laws/pages.md): `open` pins the head under a hold, `read`
-// pages its visible tree, `close` releases it, each under the capability of the field's caller.
+/**
+ * A sequenced field's snapshot ({@link Install}): `open` pins the head under a hold, `read` pages
+ * its visible tree, `close` releases it, each under the capability of the field's caller.
+ */
 
 /**
  * One answer page of the snapshot `hold` holds from `after`, and where to go on: the pinned

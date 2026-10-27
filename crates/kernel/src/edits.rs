@@ -1,11 +1,8 @@
-//! The edits that turn the answer a watch last published into its next (docs/laws/pages.md,
-//! "Watched answers"), so a host hands its subscribers what changed rather than the answer. One
-//! rule decides every edit: objects are compared field by field; strings by their common prefix
-//! and suffix in UTF-16 units, a host's string positions; arrays by the same window, whose items
-//! are compared pairwise when both sides have as many and otherwise matched by `_id`, so only the
-//! rows that came, went or changed are edited; and any other value is set when it differs. A file
-//! URL is set whole, since a host swaps it for a local URL of its own. An edit carries no payload:
-//! it names where its value stands in the new answer, which the host decoded once.
+//! The edits that turn the answer a watch last published into its next
+//! (docs/spec/queries/watches.md, Edits). Strings are compared in UTF-16 units, a host's string
+//! positions, and an array's items pairwise when both sides have as many. A file URL is set whole,
+//! since a host swaps it for a local URL of its own. An edit carries no payload: it names where
+//! its value stands in the new answer, which the host decoded once.
 
 use std::collections::BTreeSet;
 

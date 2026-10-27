@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseSync, Visitor } from "vite-plus";
+import { Citations, Spec } from "../spec/spec.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const SOURCES = new Set([".ts", ".mts", ".cts", ".tsx", ".rs"]);
@@ -275,6 +276,55 @@ const cited = async (files: string[]): Promise<string[]> => {
       ];
 };
 
+const CITED = /import type \{([^}]*)\} from "[^"]*docs\/spec\/([a-z/]+)\.md"/g;
+
+// What `vp run spec` fails on, for the files just edited: a rule cited that its spec file does not
+// hold, and a spec file whose headings are not rules.
+const specified = (files: string[]): string[] => {
+  const read = new Map<string, Spec | undefined>();
+  const spec = (file: string): Spec | undefined => {
+    if (!read.has(file)) {
+      const path = join(ROOT, `docs/spec/${file}.md`);
+      read.set(file, existsSync(path) ? new Spec(readFileSync(path, "utf8")) : undefined);
+    }
+    return read.get(file);
+  };
+  const findings: string[] = [];
+  for (const file of files) {
+    const source = readFileSync(join(ROOT, file), "utf8");
+    if (file.startsWith("docs/spec/")) {
+      for (const problem of new Spec(source).problems) {
+        findings.push(`${file} spec: ${problem.messageText}`);
+      }
+      continue;
+    }
+    const cited = file.endsWith(".rs")
+      ? new Citations(source).found.map(({ file, rule }) => ({ file, rule }))
+      : [...source.matchAll(CITED)].flatMap(([, names = "", file = ""]) =>
+          names
+            .split(",")
+            .map((name) => name.trim().split(/\s+/)[0] ?? "")
+            .filter((rule) => rule !== "")
+            .map((rule) => ({ file, rule })),
+        );
+    for (const { file: cites, rule } of cited) {
+      const held = spec(cites);
+      if (held === undefined) {
+        findings.push(`${file} spec: cites docs/spec/${cites}.md, which does not exist.`);
+      } else if (
+        rule !== undefined &&
+        rule !== Citations.title(cites) &&
+        !held.rules.some(({ id }) => id === rule)
+      ) {
+        findings.push(
+          `${file} spec: cites \`${rule}\`, which docs/spec/${cites}.md does not hold.`,
+        );
+      }
+    }
+  }
+  return findings;
+};
+
 const main = async (): Promise<number> => {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
@@ -294,6 +344,9 @@ const main = async (): Promise<number> => {
         `${file} generated: \`node tools/generate.ts\` writes this file; change its source and regenerate.`,
     ),
     ...groups.flat(),
+    ...specified(
+      files.filter((file) => sources.includes(file) || /^docs\/spec\/.+\.md$/.test(file)),
+    ),
   ];
   if (findings.length === 0) return 0;
   const skills = new Set(

@@ -1,0 +1,21 @@
+{
+  "extends": "./packages/embedded/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "emitDeclarationOnly": false
+  },
+  "include": [
+    "packages/embedded/src",
+    "packages/embedded/specs",
+    "packages/embedded/bench",
+    "crates/**/*.rs",
+    "docs/spec/**/*.md"
+  ],
+  "exclude": [
+    "packages/embedded/bench/native",
+    "packages/embedded/**/*.md",
+    "packages/embedded/src/spec.d.ts"
+  ],
+  "contentMappers": [{ "package": "spec-mapper", "extensions": [".md", ".rs"] }]
+}

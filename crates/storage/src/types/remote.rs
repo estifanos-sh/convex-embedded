@@ -116,9 +116,8 @@ pub struct ResultRow {
     pub row_id: String,
 }
 
-/// One collaborative value a retained result names by reference (docs/laws/pages.md): at `path`
-/// in its skeleton goes the value at `at` in the field `field` of the hosted row, rendered at
-/// exactly `seq`, which the device reads from its own field store.
+/// One collaborative value a retained result names by reference (docs/spec/fields/feeds.md,
+/// References): at `path` in its skeleton goes the value at `at` in `field` at `seq`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultField {
     pub path: String,
@@ -370,15 +369,13 @@ impl ResultEntry {
 pub enum Membership {
     /// An open or a re-run, which reads the page whole: every row it holds.
     Whole(Vec<RemoteMember>),
-    /// A watch's answer, made against the members the device last acknowledged
-    /// (docs/laws/pages.md): every row the write carries is a member, these rows are not any
-    /// longer, and every other member stays.
+    /// A watch's answer (docs/spec/sync/pages.md, Watch): these rows are members no longer.
     Changed { removed: Vec<RemoteMember> },
 }
 
-/// A row a page write carries, with what its page holds under it besides its body
-/// (docs/laws/pages.md): the `fieldRef` of each collaborative field the page discloses of it, and
-/// the hosted files it names. A row the write does not carry keeps what it held.
+/// A row a page write carries, with the `fieldRef` of each field its page discloses of it
+/// (docs/spec/fields/feeds.md, Durable) and the hosted files it names. A row the write does
+/// not carry keeps what it held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Holding {
     pub member: RemoteMember,
@@ -466,9 +463,8 @@ pub struct RemoteHeldPage {
     /// The retained result the page's query answers into, which leaves with the query's last
     /// page when the query leaves the scope, even one it left while no driver ran.
     pub result_key: String,
-    /// The base the deployment holds the page's members and part at once this write's answer is
-    /// acknowledged (docs/laws/pages.md): a watch's answer is taken up only over the base it was
-    /// made against. None while no answer the deployment holds a base for stands.
+    /// The page's base once this write's answer is acknowledged (docs/spec/sync/pages.md, Base);
+    /// None while no answer the deployment holds a base for stands.
     pub base: Option<i64>,
 }
 

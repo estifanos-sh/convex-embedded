@@ -37,7 +37,7 @@ admitted record runs its replicated mutation once, through the mutation's transp
 `ctx.runMutation` of its own, under what
 the call has left less what settling a refusal spends (`Meter.SETTLE`). A mutation's transport is an internal mutation
 the bundler generates for each replicated mutation (`embeddedTransport/<module>`, beside its
-queries' transports, `pages.md`), which takes the mutation's own arguments and the reserved
+queries' transports, ("Pages", Transport)), which takes the mutation's own arguments and the reserved
 `embeddedTransport` (a record's replay, or a nested call's join) and runs the same handler, whose
 `ctx.meta.getFunctionMetadata()` answers the mutation's own name and visibility: so the
 mutation's own function registers exactly the arguments and return value its definition declares,
@@ -369,7 +369,7 @@ a `stop` does. One failure ends replication, reported once by the `ended` effect
 this build cannot speak to (`EMBEDDED_PROTOCOL_MISMATCH`). It is decided once a connection: the socket closes and no reconnect
 clock runs for it, and only an event connects again, the host's next `start` or its network coming
 back up after it went down, each reading the identity once more. Until one is accepted, every
-answer that waits on the deployment is that error (`pages.md`), and every write the device commits
+answer that waits on the deployment is that error ("Watches", Mismatch), and every write the device commits
 stays in its outbox, unsent and counted in flight, until a session the deployment accepts carries
 it, which for a deployment on another contract is the store opened by a build of that contract.
 The error's `data` is the deployment's: `expected` names the contracts the deployment speaks and
@@ -574,7 +574,7 @@ replica's next batch, so replication reads `queued` until they land
 or re-run, queued or held by the lane's pass (a page restored at open whose entry no scope names
 among them, so a host closed or reloaded on `idle` never leaves it held), and an `ack`, re-run or
 push until the results reach its commit, after which the page's watch answers again
-(`pages.md`), read `queued` too (`RemotePending.scope`); and a local commit reads `queued` until a
+("Pages", Ack), read `queued` too (`RemotePending.scope`); and a local commit reads `queued` until a
 turn reports. Each of these ends on its own event, so a store holding nothing, a fresh one signed
 out and holding no query among them, reaches `idle` once its session attaches and its first pull's
 turn reports. A `ready`

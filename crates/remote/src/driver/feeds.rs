@@ -1,7 +1,6 @@
-//! The feed lane (docs/laws/pages.md, docs/laws/disclosure.md): one `embedded:pull` subscription
-//! per collaborative field a held page discloses, keyed by the `{seq, cap}` it disclosed, whose
-//! answers the device's field store applies; the snapshot a field installs when its feed cannot
-//! continue the seq the device holds; and the release of a field once no held page discloses it.
+//! The feed lane (docs/spec/fields/feeds.md, Feed; docs/laws/disclosure.md): one `embedded:pull`
+//! subscription per held field, keyed by the `{seq, cap}` a page disclosed, its snapshot and its
+//! release.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,8 +78,7 @@ struct Held {
     feed: Feed,
 }
 
-/// The feeds a replica follows: a field is held exactly while a held page discloses it (Pages,
-/// "Held"), or, past that, while a record of this replica is still pending in it.
+/// The feeds a replica follows (docs/spec/fields/feeds.md, `HeldFields`).
 #[derive(Default)]
 pub(crate) struct Feeds {
     /// Every field the device holds, by `fieldRef`.
@@ -235,9 +233,8 @@ impl Feeds {
         std::mem::take(&mut self.stale)
     }
 
-    /// Rebuilds the feeds, once per partition, from what the store holds: every field it keeps
-    /// under a page's capability, each held by the pages whose record of their rows names it
-    /// (docs/laws/pages.md, Held) and followed again, and released once none does.
+    /// Rebuilds the feeds, once per partition, from what the store holds
+    /// (docs/spec/fields/feeds.md, Durable).
     pub(crate) fn restore(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if self.partition.is_some() {

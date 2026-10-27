@@ -4,7 +4,7 @@
  * by `Promise.all` over `ctx.db.get`, past the fewest calls the rows fit in, `LIMITS.arrayItems`
  * rows a call. A `for await` over the table
  * is not gated: it stays one call a row, since Convex's read set covers only the rows a stream has
- * yielded and a read ahead would widen it (docs/laws/pages.md).
+ * yielded and a read ahead would widen it ({@link Batch}, {@link Stream}).
  */
 import { Capture } from "../../src/server/capture";
 import { Heads } from "../../src/server/heads";
@@ -12,6 +12,7 @@ import type { Installation } from "../../src/server/installation";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
 import { Spent } from "./deployment";
+import type { Batch, Stream } from "../../../../docs/spec/fields/feeds.md";
 
 export class RowsCost {
   static async run(rows: number): Promise<number> {

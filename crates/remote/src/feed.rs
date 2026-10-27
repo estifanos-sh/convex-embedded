@@ -1,5 +1,5 @@
-//! A collaborative field's feed (docs/laws/pages.md): the canonical entries past the seq the
-//! replica holds, one answer page a result of its `embedded:pull` subscription.
+//! A collaborative field's feed (docs/spec/fields/feeds.md, Feed), one answer page a result of its
+//! `embedded:pull` subscription.
 
 use std::collections::BTreeMap;
 

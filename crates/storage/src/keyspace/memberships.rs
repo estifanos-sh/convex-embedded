@@ -1,12 +1,11 @@
 //! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → the
-//! `fieldRef` of each collaborative field the page discloses of the row (docs/laws/pages.md,
-//! Held), and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds
-//! whether a subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is
-//! the subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the
-//! ordinal assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` →
-//! the next ordinal: a subscription is a 32-byte digest, which every membership would otherwise
-//! repeat. A page's part of its query's result holds no copy of these: its members are its
-//! page's membership.
+//! `fieldRef` of each collaborative field the page discloses of the row (docs/spec/fields/feeds.md,
+//! Durable), and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds
+//! whether a subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
+//! subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the ordinal
+//! assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` → the next
+//! ordinal: a subscription is a 32-byte digest, which every membership would otherwise repeat. A
+//! page's part of its query's result holds no copy of these: its members are its page's membership.
 
 use super::key::Key;
 use super::record::{Record, Values};

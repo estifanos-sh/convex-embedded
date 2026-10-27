@@ -10,6 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Call } from "../../../docs/spec/queries/watches.md";
 
 const enroll = makeFunctionReference<"mutation">("signin:enroll");
 const read = makeFunctionReference<"query">("signin:read");
@@ -19,7 +20,7 @@ const window = makeFunctionReference<"query">("watch:window");
 type Caller = { subject: string; row: { _id: string } | null } | null;
 
 /**
- * The `signin` product check: docs/laws/pages.md and Principle 4 for a row the device never held,
+ * The `signin` product check: {@link Call} and Principle 4 for a row the device never held,
  * read online by a query call and by a watch, as an application reads its caller right after a
  * sign-in. One device on the addon opens online signed out; then the deployment's
  * sign-in (`linear/convex/signin.ts`, `enroll`) inserts a row the device holds no page of.

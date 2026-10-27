@@ -1,5 +1,5 @@
 /**
- * The publish gates (docs/laws/pages.md, Cost): one watched answer of `n` rows, each naming a file,
+ * The publish gates ({@link Cost}): one watched answer of `n` rows, each naming a file,
  * is published and then published again with two rows changed, through the runtime's `Watch` over a
  * counting store. Each gate counts what the second publish spends at `n` and `10n`: the decodes of
  * the answer, which stay one; the bytes of the patch the core's edits for it make, which stay with
@@ -25,6 +25,7 @@ import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
 import type { CallRequest, CoreAnswer, WatchEdit } from "../../src/storage/call";
 import type { BlobUrlSurface, FileMetadata, WatchHandler } from "../../src/storage/types";
+import type { Cost } from "../../../../docs/spec/sync/pages.md";
 
 interface Counts {
   decodes: number;

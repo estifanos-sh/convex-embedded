@@ -8,6 +8,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { StoreRefused } from "../../../docs/spec/queries/watches.md";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const set = makeFunctionReference<"mutation">("refused:set");
@@ -17,7 +18,7 @@ type Json = Record<string, unknown>;
 type Row = { n: number; body: string };
 
 /**
- * The `refused` product check: docs/laws/pages.md (a page the store refuses) and Principle 3 on
+ * The `refused` product check: {@link StoreRefused} (a page the store refuses) and Principle 3 on
  * one device. No value a deployment holds makes the store refuse a page (it keys every value
  * Convex indexes), so the bench's tamper (`linear/tamper.ts`) breaks each page answer the device
  * receives while armed (its first changed row carried twice), which the store refuses as the

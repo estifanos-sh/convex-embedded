@@ -7,6 +7,9 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Halves, Position, Unnamed } from "../../../docs/spec/queries/pagination.md";
+import type { Refused } from "../../../docs/spec/queries/watches.md";
+import type { Cost } from "../../../docs/spec/sync/pages.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -24,18 +27,18 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
 type Json = Record<string, unknown>;
 
 /**
- * The `watch` product check: docs/laws/pages.md (Cost) on one device. It holds one page of
+ * The `watch` product check: {@link Cost} on one device. It holds one page of
  * `scale` rows, the deployment changes each row once, and the device waits for each change before
  * the next, so every change is its own transition. A watch must send the body of the row that
  * changed and no other: the row bytes it sent grow with the changes, not with their square.
  *
- * Then docs/laws/pages.md (refusals) and Principle 3: the deployment refuses the page while it is
+ * Then {@link Refused} and Principle 3: the deployment refuses the page while it is
  * reachable, and the device writes `operations` rows of its own, each settled, so its session
  * stays busy with events while the page stays refused. A refused page is asked again only on its
  * event, as Convex's client never retries a failed query: no page read goes out until the
  * deployment answers the page again, and exactly one, the re-run that reads it whole, after.
  *
- * Then `split` (docs/laws/pages.md, Paginated queries): the device holds the first half of a
+ * Then `split` ({@link Halves}, {@link Position}, {@link Unnamed}): the device holds the first half of a
  * `SPLIT`-row page, watched at `{ numItems, cursor, endCursor }` as `usePaginatedQuery` splits a
  * page, and the deployment deletes the row its `endCursor` names. Every answer after the delete is
  * the page before it or the deployment's page to that `endCursor` (`SPLIT - 1` rows, its

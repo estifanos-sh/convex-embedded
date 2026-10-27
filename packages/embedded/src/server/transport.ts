@@ -8,9 +8,10 @@ import {
 } from "convex/server";
 
 import { EmbeddedDefinitionError } from "../lib/error";
+import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.md";
 
 /**
- * Where a replicated function's transport lives (docs/laws/pages.md, docs/laws/settlement.md): the
+ * Where a replicated function's transport lives ({@link TransportLaw}, docs/laws/settlement.md): the
  * internal function the bundler generates for it, which runs the same handler and answers what the
  * device's protocol needs beside its result. A query's carries a page's run and a nested query
  * inside one; a mutation's carries a device's record and a nested call inside another replicated

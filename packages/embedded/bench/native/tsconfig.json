@@ -2,8 +2,10 @@
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["**/*.ts", "**/*.tsx", "../../src/virtual.d.ts"]
+  "include": ["**/*.ts", "**/*.tsx", "../../src/virtual.d.ts", "../../src/spec.d.ts"]
 }

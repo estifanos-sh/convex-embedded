@@ -8,6 +8,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Settled } from "../../../docs/spec/queries/watches.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const window = makeFunctionReference<"query">("watch:window");
@@ -17,7 +18,7 @@ const ROWS = 2000;
 const BODY = 16;
 
 /**
- * The `reread` product check: docs/laws/pages.md (no answer older than the device's settled
+ * The `reread` product check: {@link Settled} (no answer older than the device's settled
  * write replaces it) and Principle 4. One Node device, registered with the deployment, inserts
  * `ROWS` rows in one write and calls a query of its first: the call answers the device's own row
  * while the write is pending, and the open the call made reads the deployment before the write

@@ -26,14 +26,21 @@ import {
   watchRequestValidator,
   watchedValidator,
 } from "./page";
+import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.md";
+import type { Tiling } from "../../../../docs/spec/queries/pagination.md";
+import type { Watch } from "../../../../docs/spec/sync/pages.md";
 
+/**
+ * What `embedded:pull` reads: the identity, a field's feed ({@link Feed}) or snapshot
+ * ({@link Snapshot}), or a page's watch, open or re-run ({@link Watch}, {@link Tiling}).
+ */
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
     contractIds: v.array(v.string()),
   }),
-  // A field's feed (docs/laws/pages.md): the canonical entries past `after`, one answer page, under
-  // the capability of a seq a page disclosed, or a feed answer since.
+  // A field's feed: the canonical entries past `after`, one answer page, under the capability of a
+  // seq a page disclosed, or a feed answer since.
   v.object({
     kind: v.literal("feed"),
     runtime: runtimeRequestValidator,

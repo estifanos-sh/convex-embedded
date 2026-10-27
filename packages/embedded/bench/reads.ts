@@ -9,6 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Fan, OwnWrites } from "../../../docs/spec/queries/watches.md";
 
 const insert = makeFunctionReference<"mutation">("reads:insert");
 const bulk = makeFunctionReference<"mutation">("reads:bulk");
@@ -62,7 +63,7 @@ class Answers {
 }
 
 /**
- * The `reads` product check: Principle 1 and docs/laws/pages.md (Watched answers, a device's own
+ * The `reads` product check: Principle 1 and {@link Fan} and {@link OwnWrites} (a device's own
  * write reads back at once) and identity.md (Bounds) on one device on the addon, its network cut
  * and raised, against the private backend `run.ts --venue backend` deployed the bench's
  * application to (`linear/convex/reads.ts`).

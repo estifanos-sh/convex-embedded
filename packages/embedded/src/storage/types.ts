@@ -14,6 +14,7 @@ import type {
   WatchChange,
   WatchEdit,
 } from "./call";
+import type { Publish } from "../../../../docs/spec/queries/watches.md";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -332,7 +333,7 @@ export interface WatchHandler {
 /**
  * The watched queries the core keeps: which commit reaches which watch, which watch owes a run,
  * what each answers, and the order the answers to a commit leave in (`settlement.md`,
- * `pages.md`).
+ * {@link Publish}).
  */
 export interface WatchSurface {
   /**

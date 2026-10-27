@@ -22,10 +22,9 @@ pub(crate) struct PendingRemoteWrite {
 /// A row by its table and hosted id.
 pub(crate) type Row = (String, String);
 
-/// What a page write changes of the collaborative fields its page discloses (docs/laws/pages.md,
-/// Held): each row it carries with that row's merge manifests, which replace what the page
-/// disclosed of it, the rows it lets go of, and, for a write that names every row the page holds,
-/// those rows, the page letting go of every other.
+/// What a page write changes of the fields its page discloses (docs/spec/fields/feeds.md,
+/// HeldFields): each row it carries with its merge manifests, the rows it lets go of, and, for a
+/// write that names every row the page holds, those rows, the page letting go of every other.
 #[derive(Default)]
 pub(crate) struct Disclosure {
     pub members: Option<std::collections::BTreeSet<Row>>,

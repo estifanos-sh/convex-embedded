@@ -9,9 +9,8 @@ use crate::{fields::Fields, sync::Value, RemoteError, RemoteResult};
 pub struct PullChange {
     pub row: RowChange,
     pub plain_hash: String,
-    /// The deployment's member hash of the row (docs/laws/pages.md): its body's hash, its merge
-    /// manifest and what the deployment holds of the files it names, which the `ack` names it by.
-    /// None for a row with neither manifest nor files, whose member hash is its body's.
+    /// The row's member hash (docs/spec/sync/pages.md, Hash), which the `ack` names it by; None
+    /// for a row with neither manifest nor files, whose member hash is `plain_hash`.
     pub hash: Option<String>,
     /// The hosted files the row names.
     pub files: Vec<String>,
@@ -259,17 +258,14 @@ fn result_fields(value: Value) -> RemoteResult<Vec<storage::ResultField>> {
 pub enum PullMembers {
     /// An open or a re-run reads the page whole: every row it holds.
     Whole(Vec<PullMember>),
-    /// A watch answers against the members the device last acknowledged (docs/laws/pages.md):
-    /// each row its changes carry is a member, these rows are not any longer, and every other
-    /// member stays.
+    /// A watch's answer (docs/spec/sync/pages.md, Watch): these rows are members no longer.
     Changed { removed: Vec<PullMember> },
 }
 
 /// One complete authorized result from the app-defined retained pull query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
-    /// The base of the deployment's page record (docs/laws/pages.md): the one a watch's answer
-    /// was made against, or the one an open or a re-run writes.
+    /// The page record's base (docs/spec/sync/pages.md, Base).
     pub base: i64,
     pub members: PullMembers,
     pub changes: Vec<PullChange>,

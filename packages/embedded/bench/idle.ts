@@ -9,6 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Ack } from "../../../docs/spec/sync/pages.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -28,8 +29,7 @@ type Session = { session: { hasInflightRequests: boolean } };
  * 0. `empty`: a fresh store, signed out and holding no query, must reach `online` and `idle`.
  * 1. `ack`: one device watches a page of `ROWS` rows while the deployment rewrites one row
  *    `scale` / 10 times (at least 5), the device waiting for each change to show. Each change
- *    owes the deployment an `embedded:page` `ack`, and docs/laws/pages.md holds the page until the
- *    `ack` is answered and the watch has answered again after it, so `idle` after each change must
+ *    owes the deployment an `embedded:page` `ack` ({@link Ack}), so `idle` after each change must
  *    find the change's `ack` sent and answered and no request of the session in flight.
  *
  * Counted: the replication states the empty store reported until it went idle; per change, the

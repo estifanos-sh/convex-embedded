@@ -2,6 +2,7 @@ packages:
   - packages/*
   - demos/notes/native
   - demos/notes/web
+  - tools/spec
 
 catalogMode: prefer
 
@@ -80,6 +81,12 @@ catalog:
   # bundles (`npm-packages/udf-runtime/package.json`), so the classes behave alike.
   web-streams-polyfill: ~3.3.0
   abortcontroller-polyfill: 1.7.6
+
+catalogs:
+  # The spec check alone (`tools/spec`): content mappers are TypeScript 7.1's, and `vp check`'s
+  # tsgolint is built on 7.0, so the rest of the repository stays on the default catalog's.
+  spec:
+    typescript: 7.1.0-beta
 
 overrides:
   vite: "catalog:"

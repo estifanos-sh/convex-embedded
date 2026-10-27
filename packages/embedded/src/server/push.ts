@@ -37,7 +37,12 @@ import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
+import type { Install } from "../../../../docs/spec/fields/feeds.md";
 
+/**
+ * What `embedded:push` takes: a batch, an upload and its landing, a snapshot's `open` and `close`
+ * ({@link Install}), and a reset.
+ */
 const pushRequestValidator = v.union(
   batchValidator,
   v.object({
@@ -55,9 +60,9 @@ const pushRequestValidator = v.union(
     storageId: v.string(),
     runtime: runtimeRequestValidator,
   }),
-  // Snapshots of fields (docs/laws/pages.md): `open` pins each field's head under a hold for the
-  // device whose records `pending` are still in flight, and `close` releases each once installed;
-  // each answers its fields in order, as many as the transaction holds room for.
+  // Snapshots of fields: `open` pins each field's head under a hold for the device whose records
+  // `pending` are still in flight, and `close` releases each once installed; each answers its
+  // fields in order, as many as the transaction holds room for.
   v.object({
     kind: v.literal("open"),
     deployment: v.string(),

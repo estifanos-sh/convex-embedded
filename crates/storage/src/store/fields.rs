@@ -1389,9 +1389,9 @@ impl Txn<'_> {
         keys.field_replica_write(identity, &replica)
     }
 
-    /// One snapshot answer page for `field` (docs/laws/pages.md). Answers, on the last page, the
-    /// records the snapshot holds; a root that does not check clears what was staged and drops the
-    /// resident field.
+    /// One snapshot answer page for `field` (docs/spec/fields/feeds.md, Snapshot). Answers, on the
+    /// last page, the records the snapshot holds; a root that does not check clears what was
+    /// staged and drops the resident field.
     pub(crate) fn fields_stage(
         &self,
         field: &Field<'_>,

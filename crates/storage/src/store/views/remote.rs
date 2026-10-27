@@ -375,9 +375,8 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// Whether the device changed the row since the deployment last answered it: a row never
-    /// projected, or one a write of this device still pending stands over, whatever value that
-    /// write left (docs/laws/pages.md).
+    /// Whether the device changed the row since the deployment last answered it, or never
+    /// projected it (docs/spec/queries/watches.md, Pending).
     pub fn changed(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
@@ -388,8 +387,7 @@ impl RemoteDoc<'_> {
 
     /// The rows a write of this device left pending since the commit `since`, by table and local
     /// id, and the commit to ask from next, which with no `since` is the last any pending write
-    /// took: a reader that keeps what [`Self::changed`] answered asks again only of these rows
-    /// (docs/laws/pages.md).
+    /// took (docs/spec/queries/watches.md, Readback).
     pub fn dirtied(&self, since: Option<i64>) -> Result<(i64, Vec<RowKey>), StorageError> {
         self.store.read(|txn| txn.dirty_since(since))
     }

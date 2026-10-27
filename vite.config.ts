@@ -150,6 +150,13 @@ export default defineConfig({
         rules: { "typescript/unbound-method": "off" },
       },
       {
+        // TypeScript holds unused names in the package's project (`noUnusedLocals`,
+        // `noUnusedParameters`), and counts the `{@link}` that cites a spec rule as a use of its
+        // import, which this rule does not (oxc-project/oxc#24996).
+        files: ["packages/embedded/src/**", "packages/embedded/bench/**"],
+        rules: { "eslint/no-unused-vars": "off" },
+      },
+      {
         // The worker runs this function's own source, so its native import is built from text.
         files: ["packages/embedded/src/bundler/evaluate.ts"],
         rules: { "typescript/no-implied-eval": "off" },
@@ -187,6 +194,24 @@ export default defineConfig({
       },
       lint: { command: "vp check" },
       generated: { command: "node tools/generate.ts --check" },
+      // The spec's citations (`tools/spec`): TypeScript 7.1 maps each spec file to its rules, so a
+      // rule a `.ts` import or a `.rs` comment cites and the spec does not hold fails here.
+      spec: {
+        command: "tools/spec/node_modules/.bin/tsc -p tsconfig.spec.json --runExternalCode",
+        cache: {
+          input: [
+            "tsconfig.spec.json",
+            "pnpm-lock.yaml",
+            "docs/spec/**",
+            "tools/spec/*.ts",
+            "crates/**/*.rs",
+            "packages/embedded/tsconfig.json",
+            "packages/embedded/src/**",
+            "packages/embedded/specs/**",
+            "packages/embedded/bench/**",
+          ],
+        },
+      },
       rustfmt: { command: "cargo fmt --check" },
       // Diamond Types, Loro, Automerge and yrs are `crates/bench`'s `rivals` feature alone, which
       // runs ours beside them (`bench/run.ts --race merge`); no shipped crate may depend on them.
@@ -210,7 +235,17 @@ export default defineConfig({
       // The definition of done (AGENTS.md, "Checks"): its parts run concurrently and cache apart.
       checks: {
         command: "true",
-        dependsOn: ["lint", "shape", "dead", "generated", "rustfmt", "engines", "clippy", "bans"],
+        dependsOn: [
+          "lint",
+          "shape",
+          "dead",
+          "generated",
+          "spec",
+          "rustfmt",
+          "engines",
+          "clippy",
+          "bans",
+        ],
       },
       // Unused files, exports and types, layer boundaries, and the production graph.
       dead: {

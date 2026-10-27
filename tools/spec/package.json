@@ -1,0 +1,17 @@
+{
+  "name": "spec-mapper",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "typescript": "catalog:spec"
+  },
+  "typescript": {
+    "contentMapper": {
+      "exec": [
+        "node",
+        "mapper.ts"
+      ]
+    }
+  }
+}

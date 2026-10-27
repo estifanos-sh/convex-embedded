@@ -1,0 +1,79 @@
+# Feeds
+
+How pages disclose collaborative fields and the device follows them.
+
+## References
+
+A result holds a collaborative value by reference (place, field, seq S), never its bytes; the device
+reads it at exactly S without pending records, loading until the field reaches S.
+
+## Batch
+
+A page reads its fields' heads in one call per read batch: reads made while a call is in flight
+(`Promise.all` over `ctx.db.get`) go together in the next.
+
+## Stream
+
+A stream (`for await`) costs a call a row and reads none ahead, as Convex's read set covers only
+yielded rows.
+
+## Moves
+
+These reads are the run's, so its watch reruns when a field it read moves or another field of its
+rows starts.
+
+## Disclose
+
+A page discloses exactly, for each row it carries, its lineage and each field's kind and `fieldRef`
+with `{seq, cap}`, or a lazy manifest for a field no run read.
+
+## Feed
+
+A device follows each disclosed field through its feed (`embedded:pull` `feed`): entries past its
+seq, a page at a time, under the newest capability it holds, each answer handing the next.
+
+## CapabilityRefused
+
+A feed or snapshot read under no capability, another caller's or field's, one below the log's floor,
+or of a collected field is refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`,
+`capabilityForeign`, `capabilityStale`).
+
+## Unrevoked
+
+The device reports such a refusal, keeps the snapshot owed until a page discloses the field again,
+and stays online; any other feed or snapshot failure is the session's.
+
+## Snapshot
+
+A field installs a snapshot when its feed cannot continue its seq: never held, collected past it,
+held at 0 under a later disclosure, or with no entry past it under a later capability.
+
+## Install
+
+`embedded:push` `open` pins the head under a hold, `embedded:pull` `snapshot` pages it, and `close`
+releases it; an order page carries only the opener's own writers' overrides and marks.
+
+## Many
+
+Fields owing snapshots install at once, each step of every install in one request as Convex's
+argument limits allow, so many fields cost one install's round trips and one function per step.
+
+## Installed
+
+The field answers from the snapshot once its last page is staged, then follows its feed from the
+hold's seq.
+
+## HeldFields
+
+A field is held, and followed, exactly while a held page discloses it or a device record is pending
+in it; then it leaves as a manifest, keeping its refused writes' after-images.
+
+## Durable
+
+Each disclosure is stored with its row in the page's write, so a crash before the `ack` loses none
+and a reopened store follows every disclosed field.
+
+## Taken
+
+A disclosure is held only once its page's rows land, and a feed answer is taken up only once its
+entries are applied in one transaction.

@@ -42,6 +42,7 @@ import {
 } from "./query";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
+import type { Cut, Together } from "../../../../docs/spec/sync/pages.md";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
@@ -64,7 +65,7 @@ const openingValidator = v.object({
 
 /**
  * Every page a replica opens at once, read at one snapshot in order, as many as the transaction
- * holds back as much as the largest one spent, the first always (docs/laws/pages.md, Order).
+ * holds back as much as the largest one spent, the first always ({@link Together}, {@link Cut}).
  */
 export const openValidator = v.object({
   kind: v.literal("open"),

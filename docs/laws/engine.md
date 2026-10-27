@@ -37,10 +37,10 @@ answer one effect. Nothing about a run crosses to the host between them.
   disclosed fields) the core matches against each commit to rerun only the watches it reaches,
   and what it answers the core decides (`crates/kernel/src/watches/hosted.rs`): while the store
   replicates, online from the deployment's copy of what it read, loading until that copy lands,
-  and offline from the store (`pages.md`). The core forms each watch's hosted subscription and
+  and offline from the store ("Watches", Online). The core forms each watch's hosted subscription and
   its pins, holds the scope they make with the replication client, and publishes an answer only
   when it moved, once for every subscriber of the watch, with the edits from the answer they hold
-  ("Pages", Watched answers); every host hands what it publishes to the subscribers it names.
+  ("Watches", Fan, Edits); every host hands what it publishes to the subscribers it names.
 - The embedded component's `rev` functions run here as the pack's module `_component/embedded/rev`
   (`src/component/local.ts`): a nested call by a component reference runs one in the component's
   scope, where its table names address the store's own, held under the `__e_` prefix.

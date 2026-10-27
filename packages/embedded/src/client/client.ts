@@ -50,6 +50,8 @@ import {
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { Once } from "../lib/once";
 import { UnsavedWarning } from "./unsaved";
+import type { Experimental } from "../../../../docs/spec/queries/pagination.md";
+import type { Offline, Online } from "../../../../docs/spec/queries/watches.md";
 
 /**
  * One traced unit of client or runtime work.
@@ -511,7 +513,7 @@ export class EmbeddedClient implements QuerySource {
    * Convex's `watchQuery`: a stateless watch of a query. The client subscribes the query once
    * however many watches listen, and any watch of the same query reads its latest result while
    * one listens: online the deployment's copy once it landed, offline the store's
-   * (docs/laws/pages.md). Watching opens the client if it was not opened.
+   * ({@link Online}, {@link Offline}). Watching opens the client if it was not opened.
    *
    * @typeParam Query Query reference or public local query declaration.
    * @param query Callable query reference.
@@ -558,7 +560,7 @@ export class EmbeddedClient implements QuerySource {
 
   /**
    * The paginated watch Convex's `usePaginatedQuery_experimental` reads, which splits and merges
-   * pages in Convex's client; the device's pages are the core's (docs/laws/pages.md), read through
+   * pages in Convex's client; the device's pages are the core's ({@link Experimental}), read through
    * `usePaginatedQuery`.
    * @internal
    */

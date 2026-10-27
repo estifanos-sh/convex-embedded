@@ -105,8 +105,8 @@ lock's release arrive as inputs (Tabs, `docs/laws/tabs.md`).
 ## Invariants
 
 - **Order of answers**: one FIFO, and a commit's settlement leaves after the publications it
-  caused (Pages, "Watched answers"; enforced by `.ast-grep/rules/outbox-only.yml`).
-- **One watch per provider and request**, closed with its last subscriber (Pages).
+  caused (Watches, Publish; enforced by `.ast-grep/rules/outbox-only.yml`).
+- **One watch per provider and request**, closed with its last subscriber (Watches, Fan).
 - **A query or mutation runs to its end within the turn; a mutation holds the gate; an action
   holds none between effects** (Engine, "Handlers").
 - **Replicated runs are metered to Convex's limits; local runs are not** (Identity and lifecycle,

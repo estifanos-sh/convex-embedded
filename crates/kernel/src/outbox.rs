@@ -149,9 +149,8 @@ impl Outbox {
         }
     }
 
-    /// Hands `subscriber`, which just joined a watch that reads the deployment's copy from now
-    /// on, loading in place of the answer that watch last published, which was not that copy
-    /// (docs/laws/pages.md, Principle 4). The watch's next answer goes whole to every subscriber.
+    /// Hands `subscriber` loading in place of the store's answer of a watch that reads the
+    /// deployment's copy from now on (docs/spec/queries/watches.md, Joined; Principle 4).
     pub(crate) fn rescoped(&mut self, subscriber: u32) {
         if let Some((watch, at)) = self.fan.forget(subscriber) {
             CoreEffect::Publish {

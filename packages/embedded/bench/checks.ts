@@ -53,6 +53,8 @@ import { SessionCheck } from "./session";
 import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
+import type { OwnWrites, Settled, StoreRefused } from "../../../docs/spec/queries/watches.md";
+import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.md";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
@@ -116,7 +118,7 @@ import { Verdict } from "./verdict";
  * - `refs`: docs/laws/identity.md (References): an id a device minted offline, held in an
  *   argument validated `v.string()` and stored as a string, reaches the deployment as the row's
  *   hosted id, whether its row settled before the write naming it or queued with it (`refs.ts`).
- * - `reads`: Principle 1 and docs/laws/pages.md (a device's own write reads back at once): offline,
+ * - `reads`: Principle 1 and {@link OwnWrites} (a device's own write reads back at once): offline,
  *   a held watch, a query call and a store reopened answer the device's commit, a built view
  *   joined with a rewritten row, an unindexed read with an inserted row and a refused watch with
  *   the row that lifts its refusal, and keep answering it once healed; and identity.md (Bounds):
@@ -137,16 +139,16 @@ import { Verdict } from "./verdict";
  *   than one record, and every call of one poisoned record): each record a failed call carried goes
  *   alone, the poisoned one is refused through its stub and archived, and no failed call goes
  *   again as it was (`untyped.ts`).
- * - `held`: docs/laws/pages.md (Held): a note never leaves the store while one watch hands it to
+ * - `held`: {@link Held} and {@link Release}: a note never leaves the store while one watch hands it to
  *   the next, nor while the device's own write to it is pending after its page drops it, and it
  *   leaves once that write settled and no held query lists it; the settlement of a write of a
  *   collaborative field alone carries its row, and a row the device inserted that the deployment's
  *   run did not make leaves once its writes settle (`held.ts`).
- * - `refused`: docs/laws/pages.md (a page the store refuses): a held page whose row the device's
+ * - `refused`: {@link StoreRefused}: a held page whose row the device's
  *   store cannot key reports the store's refusal once, with its code, after one whole re-read,
  *   answers no stand-in, is read again on no device write, once on a change of the page, and
  *   once more when the row is fixed, which it then answers (`refused.ts`).
- * - `withheld`: docs/laws/pages.md (a hold the deployment refuses): a query whose `embedded:page`
+ * - `withheld`: {@link Withheld}: a query whose `embedded:page`
  *   hold matches no grant reports the deployment's refusal once, typed, after one read and one
  *   hold, goes out again on no device write, and opens once more on a reconnect, which it then
  *   answers (`withheld.ts`).
@@ -162,7 +164,7 @@ import { Verdict } from "./verdict";
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
- * - `reread`: docs/laws/pages.md (Held): a row the device inserted, which the deployment's copy of
+ * - `reread`: {@link Settled}: a row the device inserted, which the deployment's copy of
  *   a query answered without before the row reached it, is read by every later call of the query,
  *   online, offline and in a store reopened (`reread.ts`).
  * - `offline` (browsers): `drain` with the returning device's network going down and up

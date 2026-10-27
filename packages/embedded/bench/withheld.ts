@@ -8,6 +8,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Alone, Cut, Withheld } from "../../../docs/spec/sync/pages.md";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
@@ -17,7 +18,7 @@ type Row = { n: number; body: string };
 type Counts = { connects: number; reads: number; holds: number };
 
 /**
- * The `withheld` product check: docs/laws/pages.md (a hold the deployment refuses), Principles 3,
+ * The `withheld` product check: {@link Withheld} (a hold the deployment refuses), Principles 3,
  * 5 and 8 on one device. No registration a device rebuilds honestly fails its grant, so the
  * bench's tamper (`linear/tamper.ts`, `members`) names each page answer's first member twice
  * while armed; the device sends the members back in its `embedded:page` hold, which the
@@ -32,11 +33,11 @@ type Counts = { connects: number; reads: number; holds: number };
  * 4. `batched`: armed for one query's page answers alone, the device opens it beside two others
  *    at once: one read and one hold carry all three, the deployment refuses that query's group
  *    alone, its watch reports the refusal once, typed, and the other two answer every row and
- *    no error, as Convex fails one query of many alone (docs/laws/pages.md, Order).
+ *    no error, as Convex fails one query of many alone ({@link Alone}).
  * 5. `heavy`: the device opens 15 queries of one 1 MB row each and a last of two, whose run is
  *    heavier than any before it and than the transaction has left once they are read: the read
  *    drops that open with no group, no query is refused, and the last answers both rows from the
- *    next read, which gives it the whole budget (docs/laws/pages.md, Order).
+ *    next read, which gives it the whole budget ({@link Cut}).
  */
 export class WithheldCheck {
   constructor(private readonly setting: Setting) {}

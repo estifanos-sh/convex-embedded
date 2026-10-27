@@ -5,11 +5,12 @@ import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import type { QueryCtx } from "../server";
 import { CAPABILITY_CODES } from "./capabilities";
+import type { Many } from "../../../../../docs/spec/fields/feeds.md";
 
 type Refused = Infer<typeof Fieldwise.refusedValidator>;
 
 /**
- * One snapshot request's fields (docs/laws/pages.md), answered in order, as many as the
+ * One snapshot request's fields ({@link Many}), answered in order, as many as the
  * transaction holds room for, at least the first; the device asks again for the rest. A field
  * whose capability is refused is answered refused, and the others go on: every capability is
  * checked before a field's first write, so a refused field wrote nothing.

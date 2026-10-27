@@ -34,9 +34,9 @@
 //! - `ack` and `answer`: one watched page of `n` rows answering again with one row changed: its
 //!   acknowledgement's frame is the same bytes whatever `n` is, and the turn that takes the
 //!   answer up, writes the page and sends the acknowledgement, and the decoding of the answer
-//!   within it, cost within 1.2x of what they did at `n` (docs/laws/pages.md: an answer and an
-//!   `ack` cost what changed, never the page); an answer made against an older base is then
-//!   never applied or acknowledged, and the page is read whole again.
+//!   within it, cost within 1.2x of what they did at `n` (docs/spec/sync/pages.md, Ack); an
+//!   answer made against an older base is then never applied or acknowledged, and the page is
+//!   read whole again (docs/spec/sync/pages.md, Base).
 //! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
 //!   and while each queued mutation wrote a row of `d` bytes: the bytes allocated grow with what
 //!   the call carries (Convex's argument bound cuts it), never with what else is queued, and not

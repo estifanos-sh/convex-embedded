@@ -1,11 +1,6 @@
-//! The rows lane's interactive class: the scope entries whose first page an application waits on,
-//! opened ahead of the hold's own traffic (later pages, re-runs, acknowledgements, closes). The
-//! hold still progresses under steady interactive load: an entry goes ahead of the hold only once
-//! a hold round trip has answered since it arrived, so the hold sends one request for each batch
-//! of entries that arrived while the one before was on the wire, and an entry waits for at most
-//! one hold round trip, whether in flight when it arrived or sent after its batch. Every entry
-//! that may go goes in the same open (docs/laws/pages.md, Order). Counted by the answers, never by
-//! a clock.
+//! The rows lane's interactive class (docs/spec/sync/pages.md, Order): the scope entries whose
+//! first page an application waits on. An entry goes ahead of the hold only once a hold round trip
+//! has answered since it arrived, so the hold sends one request for each batch of entries.
 
 use std::collections::{BTreeMap, VecDeque};
 

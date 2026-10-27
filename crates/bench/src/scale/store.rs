@@ -1339,7 +1339,7 @@ pub(super) fn files(path: &str) -> u64 {
 /// The bytes the store writes for a settlement answering `n` rows the replica already holds as
 /// a pull left them, beside the device's own one written row: a known row is probed, never
 /// written again. The answer names no deployment time for them, so the rows a run wrote, which
-/// wait for release at that time (`docs/laws/pages.md`), are not what is counted.
+/// wait for release at that time (docs/spec/sync/pages.md, Applied), are not what is counted.
 fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let label = format!("scale-pull-written-{n}");
     let store = open_notes(dir, &label)?;

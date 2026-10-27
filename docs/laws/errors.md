@@ -28,7 +28,7 @@ deployment's log keeps it whole. A replay settled
 settlement (`error.data`), as Convex sends a client `errorData`; the device keeps it on the
 mutation's receipt beside its code, and the `EmbeddedError` a replay of the id fails with exposes
 it as `data`, the value a Convex client reads as `ConvexError.data`. It stays a Convex value
-inside the system and is JSON only on the Convex wire. A page refused because its query's handler threw a `ConvexError` carries that error's data the same way, and its watch throws the `ConvexError` a Convex client throws for the hosted query, `data` and all ("Pages"). No other code carries data. A function cannot learn whether its
+inside the system and is JSON only on the Convex wire. A page refused because its query's handler threw a `ConvexError` carries that error's data the same way, and its watch throws the `ConvexError` a Convex client throws for the hosted query, `data` and all ("Watches", RefusalCodes). No other code carries data. A function cannot learn whether its
 deployment redacts, so every deployment does. `lib/error.ts` is the one place that constructs an `Error`; `vp check` refuses one
 anywhere else in the package (`shape/no-untyped-error`, `tools/lint/shape.ts`) but at a site that rebuilds
 an application's own error crossing a boundary, or source that imports nothing, which carries
@@ -113,7 +113,7 @@ ignoring it: the options that configure a socket or a token clock the device doe
 `authRefreshTokenLeewaySeconds`, `expectAuth`, `initialAuthTokenReuse`; the replication socket is
 opened where the store runs, and the core fetches a token when the deployment asks for one),
 `prewarmQuery`'s `extendSubscriptionFor` (a prewarmed query is held until its first answer, not for
-a time), and the paginated watch of `usePaginatedQuery_experimental` ("Pages"). A browsing
+a time), and the paginated watch of `usePaginatedQuery_experimental` ("Pagination", Paginated). A browsing
 context without OPFS is refused `EMBEDDED_UNSUPPORTED` naming OPFS: the store is durable or it
 does not open ("Settlement and durability"). A device-only
 client's `url` is `EMBEDDED_OFFLINE`: it has no deployment. A device's run of `ctx.auth.signJwt` is refused

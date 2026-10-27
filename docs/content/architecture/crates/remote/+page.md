@@ -106,7 +106,7 @@ core combines them.
 - **The session is fenced to its identity partition**: a job for an old partition is refused
   (Identity and lifecycle, "Identity partition", "Partition switch").
 - **A field is held while a held page discloses it or an own record is pending in it**
-  (Pages, "Held"; Disclosure).
+  (Feeds, HeldFields; Disclosure).
 - **An upload POST outlives the driver**: a close answers once none is unanswered (Files,
   "Durable").
 

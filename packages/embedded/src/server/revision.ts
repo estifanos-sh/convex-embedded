@@ -200,7 +200,7 @@ export class RevisionCapture {
   }
 
   private project(result: unknown): unknown {
-    return projectRevision(this.installation.placements, this.installation.tableNames, result);
+    return projectRevision(this.installation.tableNames, result);
   }
 
   private row(args: Record<string, unknown>): RevisionRow {

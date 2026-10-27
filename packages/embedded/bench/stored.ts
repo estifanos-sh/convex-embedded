@@ -16,6 +16,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Release } from "../../../docs/spec/sync/pages.md";
 
 const store = makeFunctionReference<"mutation">("attachments:store");
 const storeNested = makeFunctionReference<"mutation">("attachments:storeNested");
@@ -159,7 +160,7 @@ export class StoredCheck {
     const digest = (n: number) => createHash("sha256").update(held(n)).digest("base64");
     const same = (answer: ArrayBuffer | null, n: number) =>
       answer !== null && Buffer.from(answer).equals(Buffer.from(held(n)));
-    // The run's rows stay on the device while it holds the page that lists them (pages.md).
+    /** Holds the run's rows on the device ({@link Release}). */
     const unwatch = device.watch<Listed[]>(list, { run }, () => {});
     await bounded("the device to come online", device.idle());
 

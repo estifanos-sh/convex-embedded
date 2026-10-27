@@ -209,11 +209,7 @@ impl Core {
         self.setup.as_ref().is_some_and(|setup| !setup.answered())
     }
 
-    /// Answers the query call `call` with the first answer of a watch of it the core opens for
-    /// itself, as Convex's client answers a query with its subscription's first result: the
-    /// deployment's for one of its own queries; for a replicated one, online, once the
-    /// deployment's copy of what it reads has landed, a row the device never held included, and
-    /// offline the store's (docs/laws/pages.md).
+    /// Answers the query call `call` (docs/spec/queries/watches.md, Call).
     fn first_answer(&mut self, call: u32, request: CallRequest) {
         self.next_first = self.next_first.wrapping_add(1) & !FIRST;
         let watch = FIRST | self.next_first;

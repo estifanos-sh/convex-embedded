@@ -452,7 +452,7 @@ export const BINDING_DECLARATION = {
         // turn reaches what it read, and answers it with \`publish\`: while the store replicates
         // and its deployment is reachable, a watch that reads the deployment's copy (\`hosted\`)
         // answers once that copy has landed and loads until then; offline it answers from the
-        // store (docs/laws/pages.md). The core keeps the hosted subscriptions the watches form,
+        // store (docs/spec/queries/watches.md, Online). The core keeps the hosted subscriptions the watches form,
         // where each pinned its paginated reads, and the retained results it answers from.
         // \`watch\` names one subscriber, which the core files under the one watch of its
         // provider and request however many subscribe; that watch reads the deployment's copy

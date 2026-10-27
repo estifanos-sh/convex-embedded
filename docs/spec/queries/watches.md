@@ -1,0 +1,145 @@
+# Watches
+
+What a watched query or a query call answers.
+
+## Online
+
+While connected, a hosted watch answers only once the deployment's copy of what it reads has landed,
+`undefined` until then.
+
+## Connected
+
+A replicating device is connected until replication reports `offline`, `error` or `closed`, since no
+earlier event says the deployment is out of reach.
+
+## Offline
+
+Offline, a watch answers from the store, then the device's whole truth; a local-only query always
+does.
+
+## Mismatch
+
+On `EMBEDDED_PROTOCOL_MISMATCH` every hosted watch, and every watch, call and mutation of the
+deployment's own, answers that error, never the store's rows, until an identity is accepted.
+
+## Call
+
+A query call answers with the first answer of a watch opened for it, so online it loads until the
+deployment's copy lands, even for a row never held.
+
+## Throws
+
+A run that throws waits as one that returns: online, its error answers only once the deployment's
+copy lands or the deployment refuses the query.
+
+## OwnWrites
+
+A device's own write reads back at once, online and offline.
+
+## Pending
+
+A row counts as changed while a write of this device to it is pending, whatever value it left.
+
+## Overlay
+
+A run that read such a row, a field with this replica's unplaced record, or its own insert answers
+over the deployment's copy and refusal; it shows an edit only where its output's bytes differ.
+
+## Settled
+
+Once a write settles no older answer replaces it: an answer from before the push's commit is taken
+up only once results reach that commit.
+
+## Stale
+
+A read whose hold is answered after the push is as old: a re-run's page keeps its answer and is read
+whole again, and an open holds none of its pages and opens again.
+
+## Writer
+
+Each such read again follows one push answered in the round trip before it, so a writer pushing
+every round trip delays the page until its writes pause.
+
+## Readback
+
+Reading a retained result back asks the store only of the rows this device's writes reached since
+the last read back and of its pending edits, decoding the value once.
+
+## Refused
+
+A page the deployment refuses reports it once and is asked again only when its watch would run
+again: what the run read changes, or a push changes the deployment's functions.
+
+## Loads
+
+A refused page keeps its rows, files and fields with its part cleared, so its query loads and its
+next rows are read whole; the session's other work goes on.
+
+## RefusalCodes
+
+A run past Convex's limits (`PAGE_LIMITS`, nested calls included) reports `EMBEDDED_INADMISSIBLE`
+`limitExceeded` with Convex's text, another Embedded error its own code, and another application
+error Convex's redaction under `EMBEDDED_REPLICATION`.
+
+## Thrown
+
+An application's `ConvexError` reports as Convex's client throws the hosted query's, its `data`
+dropped where no Convex value, and `limitExceeded` instead past Convex's result limit, one budget with
+the pages' rows.
+
+## Unplaced
+
+A query the deployment does not place as replicated reports `EMBEDDED_INVALID_ARGUMENT` with Convex's
+text for a missing function, else `EMBEDDED_UNSUPPORTED`, never failing the call carrying it.
+
+## StoreRefused
+
+A page the store refuses after one whole re-read stays held with its part cleared, keeping its rows,
+files and fields, and its watch reports the refusal once.
+
+## Reread
+
+It is read whole again only when its watch answers at another base, the session reconnects or the
+store reopens; a write of it carrying no row is the store's own failure.
+
+## Fan
+
+The core runs one watch per provider and query request on every host, whatever its subscribers,
+reading the deployment's copy while any asks for it and closing with the last.
+
+## Joined
+
+A subscriber asking for the deployment's copy that joins a store-only watch is handed loading, and
+the next answer goes whole to every subscriber.
+
+## Publish
+
+Each answer leaves as one publication naming its subscribers, after every earlier commit's answers
+and before the settlement of any write that changed it, so hosts check nothing for staleness.
+
+## Urls
+
+A publication holds the local URLs of the files it names until each subscriber was handed it or
+closed.
+
+## Edits
+
+A publication carries edits from the last published answer (objects by field, strings and arrays by
+common prefix and suffix, arrays of differing length by `_id`); a first answer, a subscriber's
+first or a new root goes whole.
+
+## Hosts
+
+Swift and Kotlin hand each subscriber the whole answer; a browser page applies its leader's edits.
+
+## Shared
+
+A changed answer is run and encoded once, however many subscribers watch it.
+
+## Race
+
+A watch reads at a snapshot and never loses an OCC race to a writer.
+
+## Converge
+
+Once writes stop, every watched page lists exactly its span's rows as the deployment holds them.

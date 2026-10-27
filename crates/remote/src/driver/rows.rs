@@ -1269,8 +1269,7 @@ impl RowsLane {
     /// The lane's work the deployment has yet to see through: a page request on the wire, each
     /// `ack` owed, each page to close or re-run, queued or held by the pass, and, until the
     /// results reach the newest fence, the transition after a re-run or an `ack`
-    /// (docs/laws/pages.md: the device takes up no later answer of a page until its `ack` is
-    /// answered and the watch has run again after it), or after the newest push, as Convex's
+    /// (docs/spec/sync/pages.md, Await), or after the newest push, as Convex's
     /// client counts a mutation in flight until a transition reaches its commit. A scope entry
     /// with no page, or with a page the deployment has not answered, counts in `pending`.
     #[must_use]
@@ -1689,9 +1688,9 @@ impl RowsLane {
             waiting.extend(std::mem::take(&mut self.blocked).into_values().flatten());
             opening.late = Some(waiting.into());
         }
-        // Every late open goes in this request even when it continues another's page: opened alone
-        // from its cursor it reads the same rows and re-anchors in place when its predecessor is
-        // held (docs/laws/pages.md), where holding back would cost a round trip for each page of a chain.
+        // Every late open goes in this request even when it continues another's page, which it
+        // re-anchors in place (docs/spec/queries/pagination.md, Provisional): holding it back would
+        // cost a round trip for each page of a chain.
         let late = opening.late.get_or_insert_with(VecDeque::new);
         let mut batch = Batch::open(session, self.epoch)?;
         while let Some(key) = late.pop_front() {
@@ -2078,10 +2077,8 @@ impl RowsLane {
     }
 
     /// What a hold's `answers` leave to take up, its rows read at `snapshot` with the results at
-    /// `seen`, or `None` when nothing is. A read whose snapshot a push the deployment answered
-    /// since commits after is older than the device's settled write, and no such answer replaces
-    /// what the store holds (docs/laws/pages.md): a re-run's page keeps its answer and is read
-    /// again, and an open holds none of its pages (`behind`).
+    /// `seen`, or `None` when nothing is; a read older than a push answered since is `behind`
+    /// (docs/spec/queries/watches.md, Stale).
     fn held(
         &mut self,
         then: &Then,

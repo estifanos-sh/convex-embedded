@@ -8,6 +8,7 @@ import { posix } from "node:path";
 
 const SITE = "docs/content/";
 const LAWS = "docs/laws/";
+const SPEC = "docs/spec/";
 const SKILLS = ".agents/skills/";
 const LINK = /\]\((?!https?:|mailto:|#)([^)#\s]+)(?:#[^)]*)?\)/g;
 const SAMPLE = /<!-- sample: (\S+) -->\s*```[a-z]*\n(.*?)```/gs;
@@ -33,6 +34,7 @@ const harness = [
 const pages = [
   ...markdown(SITE),
   ...markdown(LAWS),
+  ...markdown(SPEC),
   ...harness,
   "docs/AGENTS.md",
   "README.md",
