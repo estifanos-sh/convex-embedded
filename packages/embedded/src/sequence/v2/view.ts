@@ -1,5 +1,5 @@
 /**
- * A container's view tree (docs/laws/component.md): its visible leaves in order, with their
+ * A container's view tree ({@link ViewLaw}): its visible leaves in order, with their
  * content, in the visible digest's content-defined pages. A level-`j` page closes after an item
  * whose key's level exceeds `j`, pages of pages up to the first level that closes none, so the
  * shape is a function of the leaves alone and the top digest is the old grammar's tree digest.
@@ -23,6 +23,7 @@ import { ID } from "../id";
 import { Values } from "../values";
 import { Codec } from "./codec";
 import { BUDGET, Key, Need, type Nodes, Position, type Tree } from "./store";
+import type { View as ViewLaw } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**
  * A leaf: its key (which names it and draws its level), its weight (scalars or items) and its

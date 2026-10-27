@@ -1,6 +1,7 @@
 import type { ValidatorJSON } from "convex/values";
 
 import { fieldsJson, validatorJson } from "../schema/meta";
+import type { Lazy } from "../../../../docs/spec/runtime/modules.md";
 
 /** What kind of function a registration is, as Convex names it. */
 export type Kind = "query" | "mutation" | "action";
@@ -112,7 +113,7 @@ export type Described = Record<string, unknown>;
 /**
  * The pack's functions by Convex path: `module:export`, a default export at `module`. A module
  * evaluates at the first call that names one of its functions, as Convex loads only the called
- * function's module (`docs/laws/engine.md`, "Modules").
+ * function's module ({@link Lazy}).
  */
 export class Registry {
   private readonly functions = new Map<string, Registered>();

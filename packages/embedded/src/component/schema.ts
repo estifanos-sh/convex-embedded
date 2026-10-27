@@ -20,11 +20,19 @@ import {
 } from "../contract/revision";
 import type { Refused } from "../../../../docs/spec/search/handles.md";
 import type { Mark } from "../../../../docs/spec/search/versions.md";
+import type { Head } from "../../../../docs/spec/storage/component/heads.md";
+import type { Copy } from "../../../../docs/spec/storage/component/rendered.md";
+import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
+import type { Ids, Pages } from "../../../../docs/spec/storage/component/versions.md";
 
-/** The component's tables; `searchMarks` holds {@link Mark}, `owed` what {@link Refused} records. */
+/**
+ * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies
+ * ({@link Copy}), the id index ({@link Ids}) and pages ({@link Pages}); `searchMarks` holds
+ * {@link Mark}, `owed` what {@link Refused} records.
+ */
 export default defineSchema({
   /**
-   * The sequenced fields (docs/laws/component.md, `sequenced/`). A field's head row holds its
+   * The sequenced fields (`sequenced/`). A field's head row holds its
    * kind, its seq, the writers of its newest entries and its version's tops, whose pages
    * (`orderPages`, `viewPages`) and versions (`versions`) are documents of their own. Its log and
    * each writer's admission cursor and receipts are documents of their own. Only the sequencer and
@@ -35,7 +43,7 @@ export default defineSchema({
     .index("by_table_and_rowid_and_name", ["table", "rowId", "name"]),
   /**
    * Each replicated row's collaborative fields as a hosted read renders them
-   * (docs/laws/component.md, `sequenced/rendered.ts`): a field's value as a string (a text's own, any
+   * (`sequenced/rendered.ts`): a field's value as a string (a text's own, any
    * other value's Convex JSON) in the nodes of a tree (`sequenced/rope.ts`), each a leaf of its
    * scalars or an interior node naming its children's parts, scalar counts and JSON shapes, its root (part 0)
    * holding the head's seq and the next free part; for a row a replica inserted, the lineage id it
@@ -67,7 +75,7 @@ export default defineSchema({
     .index("by_table_and_rowid_and_field_and_part", ["table", "rowId", "field", "part"])
     .index("by_ref_and_part", ["ref", "part"]),
   /**
-   * A text's id index (docs/laws/component.md), one for every version: a row is one bucket of a
+   * A text's id index, one for every version: a row is one bucket of a
    * writer's clocks at one level (`sequenced/segments.ts`) as the version `from` left it, every
    * piece of the writer's clocks there and the position of the order leaf page holding it. A
    * version writes a row for each bucket whose pieces it changed and never changes one; the row
@@ -91,7 +99,7 @@ export default defineSchema({
     "from",
   ]),
   /**
-   * A text's pages (docs/laws/component.md): every version of a node of its order tree
+   * A text's pages: every version of a node of its order tree
    * (`orderPages`) or view tree (`viewPages`) is a row at its tree position, written once at the
    * seq `from` of the version that made it and never written again. A parent names its children's
    * exact keys (position and `from`), so a reader follows keys from a version's root and reads no

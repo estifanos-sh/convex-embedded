@@ -1,9 +1,10 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { reply } from "../storage/call";
 import type { WasmInstance } from "./instance";
+import type { Browser } from "../../../../docs/spec/runtime/pack/placing.md";
 
 /**
- * The core's verification of one pack file the worker is placing (`docs/laws/engine.md`, "Pack"):
+ * The core's verification of one pack file the worker is placing ({@link Browser}):
  * each chunk is handed over as it is written, so the file is hashed once, as it streams in, and
  * never read back. The core's slot is freed by `finish`, or by `abandon` when the placing fails.
  */

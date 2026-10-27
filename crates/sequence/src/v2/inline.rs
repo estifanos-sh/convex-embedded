@@ -1,11 +1,11 @@
-//! A container's pages held in its directory entry (docs/laws/component.md): while a container's
-//! level-0 pages hold at most `BUDGET` bytes, its trees persist into the entry that files its
-//! tops, and the directory's own grouping packs those entries into its rows, so a field of many
-//! small containers is as many rows as its bytes fill, not one a container. Past it, the
-//! container's trees take rows of their own. An entry holds every page its trees reach, written
+//! A container's pages held in its directory entry (docs/spec/storage/component/trees.md, Inline):
+//! while a container's level-0 pages hold at most `BUDGET` bytes, its trees persist into the entry
+//! that files its tops, and the directory's own grouping packs those entries into its rows, so a
+//! field of many small containers is as many rows as its bytes fill, not one a container. Past it,
+//! the container's trees take rows of their own. An entry holds every page its trees reach, written
 //! whole each time the container changes, so its pages stand on nothing a clone of the field
-//! shares: `count (key lp(page))*` in key order.
-//! `packages/embedded/src/sequence/v2/inline.ts` is the same.
+//! shares: `count (key lp(page))*` in key order. `packages/embedded/src/sequence/v2/inline.ts` is
+//! the same.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};

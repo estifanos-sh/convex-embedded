@@ -1,0 +1,38 @@
+# Versions
+
+A field's documents beside its head, written once and never changed, and its one rewritten row.
+
+## Immutable
+
+Versions (`versions`, one a batch: a text's `roots`, other kinds' `tops` and `lists`), order and view
+pages, the id index, retirement entries and logs are never changed once written.
+
+## Pages
+
+Each version of an order or view node (`orderPages`, `viewPages`) is a row at
+`(field, space, position, from)`, its parent naming its children's exact keys, so a reader follows
+keys from a root and reads no range a batch writes.
+
+## Ids
+
+The id index (`ids`, for every order any version writes) is a row per writer's bucket of clocks at one
+level, naming each piece's page, so an id at a version is one read a level.
+
+## Retired
+
+Each version's entry in `pageRetirements` names the rows it replaced.
+
+## Log
+
+A field's log is `logPages`, one page a sequencer batch.
+
+## Fold
+
+A writer's fold cursor (`folds`) is the one rewritten row: a call extending it replaces it in place,
+and one of another base or `since` replaces the row, its old space's pages left to collection
+(`foldSpaces`).
+
+## View
+
+A text's value is its head's view, whose tree holds the visible content with its digest: a placement
+splices the leaves it changes and rehashes their path, and nothing holds the value twice.

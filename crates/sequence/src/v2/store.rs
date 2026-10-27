@@ -1,9 +1,9 @@
-//! The page store's port (docs/laws/component.md): the persistence boundary. A container's order
-//! and view trees live in memory, linked by handle and by pointer, and a write changes them in
-//! place; at a batch end, a feed page or a snapshot, the trees write the nodes they changed as rows
-//! at their tree position, one version a write. A parent page names its children's exact keys, so
-//! a reader follows keys and a version is a root. The bench's `Memory` is the in-memory adapter the
-//! harnesses run on.
+//! The page store's port (docs/spec/storage/component/versions.md, Pages): the persistence
+//! boundary. A container's order and view trees live in memory, linked by handle and by pointer,
+//! and a write changes them in place; at a batch end, a feed page or a snapshot, the trees write
+//! the nodes they changed as rows at their tree position, one version a write. A parent page names
+//! its children's exact keys, so a reader follows keys and a version is a root. The bench's
+//! `Memory` is the in-memory adapter the harnesses run on.
 
 #[cfg(feature = "bench")]
 use std::cell::Cell;

@@ -5,6 +5,7 @@ import { type Locator, Position } from "../../sequence/v2/store";
 import type { QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Segments } from "./segments";
+import type { Ids as IdsLaw } from "../../../../../docs/spec/storage/component/versions.md";
 
 /** An id the index has not been asked for yet: `Ids.fetch` reads it. */
 export class Lookup {
@@ -19,7 +20,7 @@ export class Lookup {
 }
 
 /**
- * A version's id index as a placement's `Locator` (docs/laws/component.md, `ids`): the leaf page
+ * A version's id index as a placement's `Locator` ({@link IdsLaw}): the leaf page
  * holding an id at version `version`, which the loaded tree does not reach. The id's piece is in
  * one bucket at one level, so a lookup reads, a level at a time, the newest row of the id's bucket
  * at or below the version until one holds it: at most one document a level, and a batch writes rows

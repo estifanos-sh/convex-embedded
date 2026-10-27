@@ -2,8 +2,9 @@
 //! assets, compressed or not, an application bundle, a development server's URLs) into a directory
 //! of the device's own, where [`crate::Folder`] maps them. Each file streams into a sibling `.part`, is
 //! verified as it streams against the digest its name spells ([`Verifier`]) and only then renamed
-//! to that name, so a file under a trusted name is always whole and its own (`docs/laws/engine.md`,
-//! "Pack"). The manifest is written last, so a directory holding it holds every section it names.
+//! to that name, so a file under a trusted name is always whole and its own
+//! (docs/spec/runtime/pack/placing.md, Part). The manifest is written last, so a directory holding
+//! it holds every section it names.
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write as _};
@@ -224,7 +225,8 @@ impl Install {
 
 /// The files a directory of packs keeps when it prunes: the pack the application bundled, which
 /// is the floor a device that never connects runs; the current one; and the one before it, so a
-/// deployment that names it again (a rollback) needs no download (`docs/laws/engine.md`, "Pack").
+/// deployment that names it again (a rollback) needs no download
+/// (docs/spec/runtime/pack/placing.md, Kept).
 /// Each pack keeps its sections and its manifest, the bundled one under `manifest` and every
 /// other under `<digest>.manifest`.
 pub struct Kept {

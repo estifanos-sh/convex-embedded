@@ -1,5 +1,5 @@
 //! The calls the outbox carried past a store that was reset, or past a commit that did not reach
-//! it, queued again under this version (docs/laws/contracts.md, "The outbox").
+//! it, queued again under this version (docs/spec/storage/outbox.md, Reconcile).
 
 use storage::{EmbeddedStore, Replayed, StorageError};
 

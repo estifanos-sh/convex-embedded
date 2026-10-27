@@ -293,7 +293,8 @@ impl<'a> Rows<'a> {
 }
 
 /// The code and words a refusal's `ConvexError` data carries, which the deployment's redaction of
-/// its reason (`[Request ID: <id>] Server Error`) leaves out (docs/laws/errors.md).
+/// its reason (`[Request ID: <id>] Server Error`) leaves out (docs/spec/errors/redaction.md,
+/// Message).
 fn described(data: &value::Value) -> Option<(&str, &str)> {
     let value::Value::Object(fields) = data else {
         return None;

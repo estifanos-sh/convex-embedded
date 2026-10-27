@@ -45,7 +45,7 @@ carried file no upload bound rejects the record `EMBEDDED_INVALID_ARGUMENT`.
 
 ## Outbox
 
-An outbox replay carries no files (docs/laws/contracts.md, "The outbox"): a file its old store
+An outbox replay carries no files (storage/outbox.md, Dropped): a file its old store
 uploaded stays bound beside the replay's copy, which its rows name; one not uploaded has only the
 replay's.
 

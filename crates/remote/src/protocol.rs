@@ -38,8 +38,8 @@ pub(crate) fn identity_args(contract_ids: &[&str]) -> ConvexArgs {
 }
 
 /// Whether a refusal is the deployment's state being reset to the contract this build speaks
-/// (docs/laws/contracts.md, Reset): `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, which a
-/// query answers until the reset's last slice re-runs it.
+/// (docs/spec/sync/reset.md, Refused): `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, which
+/// a query answers until the reset's last slice re-runs it.
 pub(crate) fn resetting(error: &ConvexError) -> bool {
     let Value::Object(data) = &error.data else {
         return false;

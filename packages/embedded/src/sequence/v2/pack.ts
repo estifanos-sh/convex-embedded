@@ -1,5 +1,5 @@
 /**
- * A stored order page's runs, packed against each other (docs/laws/component.md): a page names its
+ * A stored order page's runs, packed against each other ({@link Pages}): a page names its
  * writers once, and each run spells its ids, depth and tags as differences from the run before it,
  * so a run of a fragmented text costs a few bytes rather than its ids' 50. Only a stored leaf page
  * is packed.
@@ -27,6 +27,7 @@ import { Extra, Run } from "./run";
 import { Key, Position } from "./store";
 import { Lazy, Summary } from "./summary";
 import { Tag, type Under } from "./tag";
+import type { Pages } from "../../../../../docs/spec/storage/component/versions.md";
 
 const PARENT = 0b11;
 const BEFORE = 1;

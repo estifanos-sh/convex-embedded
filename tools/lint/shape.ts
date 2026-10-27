@@ -33,7 +33,7 @@ function literal(node: ESTree.Expression | null): ESTree.ObjectExpression | unde
   return undefined;
 }
 
-// A caller branches on a code, never on a message (docs/laws/errors.md). `lib/error.ts` is the
+// A caller branches on a code, never on a message (`docs/spec/errors/codes.md`). `lib/error.ts` is the
 // one place that constructs an Error; a site that must rebuild an error untyped (an application's
 // own error crossing a boundary) carries `oxlint-disable-next-line shape/no-untyped-error` and
 // its reason.

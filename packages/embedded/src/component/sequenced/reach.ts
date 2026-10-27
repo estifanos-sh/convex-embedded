@@ -4,9 +4,10 @@ import { type Key, Need, Pages, type Page, type Position } from "../../sequence/
 import type { QueryCtx } from "../server";
 import { type Ids, Lookup } from "./ids";
 import { Missing, Store } from "./store";
+import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 
 /**
- * A field of any kind but text as a batch, a `B` or a compile reads it (docs/laws/component.md):
+ * A field of any kind but text as a batch, a `B` or a compile reads it ({@link Lazy}):
  * opened in part (`Field.lazy`), each piece of work run again once what it signalled for is read,
  * so it reads the directory entries, view and order pages its steps touch and the path above each,
  * never the whole field. A page an open in part lacks is a `Need`: the page at its key, or the

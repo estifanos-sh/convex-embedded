@@ -38,10 +38,11 @@ import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
 import type { Install } from "../../../../docs/spec/fields/feeds.md";
+import type { Begin } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * What `embedded:push` takes: a batch, an upload and its landing, a snapshot's `open` and `close`
- * ({@link Install}), and a reset.
+ * ({@link Install}), and a reset ({@link Begin}).
  */
 const pushRequestValidator = v.union(
   batchValidator,
@@ -82,8 +83,6 @@ const pushRequestValidator = v.union(
     runtime: runtimeRequestValidator,
     holds: v.array(v.object({ hold: v.string(), cap: v.optional(v.string()) })),
   }),
-  // The reset of the component's state to this contract (docs/laws/contracts.md, Reset), which a
-  // device whose identity read answered `resetting` begins.
   v.object({ kind: v.literal("reset"), runtime: runtimeRequestValidator }),
 );
 

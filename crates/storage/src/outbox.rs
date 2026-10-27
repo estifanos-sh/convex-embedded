@@ -1,5 +1,5 @@
 //! The outbox: every replicated write the deployment has not answered, as the plain Convex call
-//! it was, in a format frozen for good (docs/laws/contracts.md, "The outbox"). It lives in two
+//! it was, in a format frozen for good (docs/spec/storage/outbox.md, Frozen). It lives in two
 //! files beside the store's pool and never in the engine, so no change to the store's layout, the
 //! engine's files, the wire or the pack can make it unreadable: a version that cannot read the
 //! store reads its outbox, resets the store and replays each call. Only this module reads or

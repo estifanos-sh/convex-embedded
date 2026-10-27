@@ -43,7 +43,7 @@ reruns each owed settlement and pass, each step within Convex's limits.
 A refusal not recognised as `FunctionHandleNotFound` fails its batch: the field shrinks to one
 record, which fails and stays queued, two failed calls a term. Meanwhile an ended `retire` is adopted
 (`search/versions.md`, Adoption), an ended `reap` rescheduled by its pass's wake (`detached.job`), and
-a reset slice reads `stalled` (docs/laws/contracts.md, Reset).
+a reset slice reads `stalled` (sync/reset.md, Moved).
 
 ## None
 

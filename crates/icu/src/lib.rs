@@ -3,7 +3,7 @@
 //! It knows nothing of JavaScript: a service of [`Icu`] takes resolved options and answers plain
 //! values, and the engine's natives adapt them (`crates/runtime/src/native/intl`).
 //!
-//! Its rules (`docs/laws/engine.md`, "Intl"):
+//! Its rules (docs/spec/runtime/intl.md):
 //!
 //! - ICU's data is read an item at a time from the host's [`Pack`], synchronously, at the item's
 //!   first open and never before: an engine that never touches `Intl` holds none of it. The

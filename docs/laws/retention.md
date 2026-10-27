@@ -8,7 +8,7 @@ batches: a query lists every queue at once (a snapshot read that meets no push, 
 records and no batch running starts one, and each batch is one transaction that places its records
 at the head, each merged on its writer's branch, writes one immutable log page, the field's own
 state and its head row once for the batch, and deletes the replica records below a release point
-its records carried ("App tables and the component"). The driver stops only by clearing its row under its
+its records carried (`storage/component/records.md`, Release). The driver stops only by clearing its row under its
 term, then lists once more, and resumes for a record queued before its stop; a record queued after
 it wakes a fresh driver. Its batches call the search handles its wake was handed ("Search",
 Handles): a wake whose handles are not the running term's starts the next term, and a term a batch
@@ -185,7 +185,7 @@ is refused as `EMBEDDED_REPLAY_RECLAIMED`, and the replica settles those records
 a fresh `replicaId`, and pushes the rest. The copy's pushes reach admission because the copy's
 Convex session is its own: a store's files hold no session, so a reopened copy never sends a push
 under a request id its original sent, which the deployment would answer with the original's
-outcome without running it ("Errors", `EMBEDDED_HOSTED_INDETERMINATE`). Precisely (`driver/dispatch.rs` `reclaim`,
+outcome without running it (`sync/hosted.md`, Unwritten). Precisely (`driver/dispatch.rs` `reclaim`,
 `store/fields.rs` `fields_rotate`), each record the copy holds unresolved under the old writer ends
 one way, and none is lost or pushed twice:
 
@@ -239,7 +239,7 @@ A replica's pages are collected in metered slices: a page's stale generations (`
 retired epoch or replica's pages (`Collection`, through the pages' own indexes), each page's
 members forgotten with it.
 
-A rotation of the wire contract collects every table above at once ("Contracts", Reset): the
+A rotation of the wire contract collects every table above at once (`sync/reset.md`, Cleared): the
 reset's slices delete every field's state, every replica's pins, holds, pages and admission and
 every pass's marker, a meter at a time, heads first, and no pass, push or read runs on what they
 leave until the last slice stamps the state current. It waits for nothing: no pin, hold or queued

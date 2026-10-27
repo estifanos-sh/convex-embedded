@@ -57,7 +57,7 @@
 //!   whose document is large, each a replicated mutation the store queues, counted in the bytes
 //!   the store holds a keystroke once they are queued: a queued write holds what it changed, so a
 //!   keystroke holds well under the document. `outbox per keystroke` counts the same writes in
-//!   the outbox's files (`docs/laws/contracts.md`), at `k` and `10k` keystrokes and at a
+//!   the outbox's files (docs/spec/storage/outbox.md, Append), at `k` and `10k` keystrokes and at a
 //!   document of `d` and `10d` bytes: a call holds what its write changed against its row's base.
 //! - `held row` (B4, B8): one page holding `n` rows, its retained result splicing each in, counted
 //!   in the bytes the store holds a row once it lands: a row's document, its id mapping and head,

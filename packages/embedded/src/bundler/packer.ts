@@ -20,6 +20,8 @@ import { CURRENT_RUNTIME_CONTRACT_ID } from "./contract";
 import { DEVICE_ENTRY, Device } from "./device";
 import type { Registration } from "./evaluate";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
+import type { Owned } from "../../../../docs/spec/runtime/handlers.md";
+import type { Signed } from "../../../../docs/spec/runtime/pack/signing.md";
 
 const run = promisify(execFile);
 
@@ -99,7 +101,7 @@ export interface Packed {
  * schema hashes. The compiler ships with the package beside its Node addon
  * (`dist/native/<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an
  * absolute path, names another build of it. The core runs every handler from the pack
- * (`docs/laws/engine.md`).
+ * ({@link Owned}).
  */
 export class Packer {
   /** The pack compiler the package carries for this platform, or the one the operator named. */
@@ -116,7 +118,7 @@ export class Packer {
 
   /**
    * The pack `bundle` compiles to, written to the directory `dir`, its manifest signed with
-   * `signingKey` when one is given (`docs/laws/engine.md`, "Pack").
+   * `signingKey` when one is given ({@link Signed}).
    */
   static async pack(bundle: Bundle, dir: string, signingKey?: string): Promise<Packed> {
     const signing = signingKey === undefined ? undefined : Packer.#signing(signingKey);

@@ -1,8 +1,9 @@
 import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
+import type { Release as ReleaseLaw } from "../../../../../docs/spec/storage/component/records.md";
 
 /**
- * The collection of a replica's record rows its pushes no longer read (docs/laws/component.md):
+ * The collection of a replica's record rows its pushes no longer read ({@link ReleaseLaw}):
  * those below its release point, the lowest counter its device still named pending. A device names
  * every merged or Head'ed record whose entry it has not yet held canonical, and holds one canonical
  * only once the batch that placed it committed, so a record below the point is placed; one still

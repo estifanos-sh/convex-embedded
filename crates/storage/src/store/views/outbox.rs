@@ -1,4 +1,4 @@
-//! The store's side of the outbox (docs/laws/contracts.md, "The outbox"): what the current
+//! The store's side of the outbox (docs/spec/storage/outbox.md, Reconcile): what the current
 //! partition's queue and its outbox each hold that the other does not, and the commit that queues
 //! a carried call again.
 

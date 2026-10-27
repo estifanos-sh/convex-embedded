@@ -25,7 +25,7 @@ Two things deliberately sit beside the engine rather than in it. File bytes go t
 arenas, written before the commit that names them and cleaned by copying the live records out of
 a sealed arena, so large values never pass through the engine's log and merges. And the writes a
 device has not yet sent go to the outbox, a small write-ahead file whose format is frozen for good
-(Contracts, "The outbox"), so a later build that cannot read the store can still replay them.
+(`docs/spec/storage/outbox.md`), so a later build that cannot read the store can still replay them.
 
 A queue in an ordered store has a classic trap: popping from the front leaves deletion markers
 that every later read of the front steps over, until a merge drops them, so K pops cost O(K²).
@@ -104,7 +104,7 @@ is a refusal, never a deletion.
   transaction (Settlement and durability, `docs/laws/settlement.md`; Shape, `docs/laws/shape.md`).
 - **The outbox.** A call's frame is written ahead of its commit, every fence syncs the outbox
   before the log, compaction rewrites the live frames when dead bytes reach live bytes, and the
-  format never changes (Contracts, "The outbox").
+  format never changes (`docs/spec/storage/outbox.md`, Frozen).
 - **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
   the store (Settlement and durability).
 - **A field is decoded per operation**: no decoded field is cached, so a read costs what it

@@ -10,6 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Speaks } from "./linear/tamper";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Identities } from "../../../docs/spec/sync/contracts.md";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
@@ -43,7 +44,7 @@ interface Observed {
 }
 
 /**
- * The `mismatch` product check: docs/laws/contracts.md (a device against a deployment of another
+ * The `mismatch` product check: {@link Identities} (a device against a deployment of another
  * wire contract), Principles 1, 3, 4, 5 and 8 on one device, in each direction: the device built
  * against another contract (`device`: every contract id it sends names a foreign one, which the
  * deployment refuses), and the deployment built against another (`deployment`: the identity

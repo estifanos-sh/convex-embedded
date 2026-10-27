@@ -4,10 +4,11 @@ import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contrac
 import { Reset } from "./reset";
 import type { Handles } from "./sequenced/search";
 import type { MutationCtx, QueryCtx } from "./server";
+import type { Stamp as StampLaw } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * Where the component's state stands against the wire contract this build speaks
- * (docs/laws/contracts.md, Reset): written under it (or none held at all), being reset to it, or
+ * ({@link StampLaw}): written under it (or none held at all), being reset to it, or
  * written under another (or before any contract was stamped) with no reset begun.
  */
 export type Standing = "current" | "resetting" | "stale";

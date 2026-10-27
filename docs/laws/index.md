@@ -13,46 +13,65 @@ updates the law in the same change; a law the code no longer holds is a bug in o
 The laws are moving to `docs/spec`, by the Convex concept an app author knows, as typed rules a
 citation in code names (`tsconfig.spec.json`); the table links each moved file where it now is.
 
-| Section                                             | Holds                                                                                                     |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| [Lexicon](lexicon.md)                               | the naming contract: entity and storage verbs, receivers, getters, decoders                               |
-| [Fields](fields.md)                                 | collaborative fields as plain values, the write law per kind, the base `B`, model A (Merge, Head, Hosted) |
-| [Conflicts](conflicts.md)                           | how the canonical order decides a merged value: keyed slots, positions, branches, placements, marks       |
-| [Identity and lifecycle laws](identity.md)          | ids, writers, lineage, partitions and auth switches, row deletion, references, bounds, widths             |
-| [Admission laws](admission.md)                      | a record's verdict: writer, counter, clock, claim, receipts                                               |
-| [App tables and the component](component.md)        | what the component stores: heads, versions, pages, `rendered`, search copies, hosted reads                |
-| [Errors](errors.md)                                 | typed codes, refusals, redaction, `ConvexError` data                                                      |
-| [Settlement and durability](settlement.md)          | pushes, settlement, revisions and restore, `flush` and `close`, maintenance, power-cut laws               |
-| [Commit timestamps](commit-timestamps.md)           | `commitTs` and `getSnapshotTs` on the device                                                              |
-| [Function metadata](function-metadata.md)           | `ctx.meta` on the device                                                                                  |
-| [Engine](engine.md)                                 | the device's JavaScript engine against Convex's runtime: the gate, no WebAssembly                         |
-| [Pagination](../spec/queries/pagination.md)         | paginated reads, pins, cursors, tiling, retained results                                                  |
-| [Watches](../spec/queries/watches.md)               | what a watch or a call answers online and offline, own writes, refusals, publications                     |
-| [Pages](../spec/sync/pages.md)                      | how a device holds pages: transport, watch, `ack`, base, hold, release, order                             |
-| [Feeds](../spec/fields/feeds.md)                    | a page's disclosure of fields, feeds and snapshots, held fields                                           |
-| [Disclosure](../spec/fields/disclosure.md)          | fields built on first read, capabilities, manifests, `EMBEDDED_FIELD_PENDING`                             |
-| [Search ranking](../spec/search/ranking.md)         | `withSearchIndex` on the device as Convex runs it: terms, matches, BM25, order                            |
-| [Search consistency](../spec/search/consistency.md) | one store state an answer; a mutation's search under the store's gate                                     |
-| [Search cost](../spec/search/cost.md)               | what a search and a searched write read and write; the index's keys                                       |
-| [Search text](../spec/search/text.md)               | a searched collaborative text indexed on the device                                                       |
-| [Search parity](../spec/search/parity.md)           | where a device search and the deployment's part                                                           |
-| [Search versions](../spec/search/versions.md)       | a searched text's hosted versions, marks, settlement, adoption                                            |
-| [Search handles](../spec/search/handles.md)         | the function handles that reach versions, and what a moved one refuses                                    |
-| [Hosted search](../spec/search/hosted.md)           | what a hosted search answers through versions, and where it parts                                         |
-| [Field cost](../spec/storage/fields/cost.md)        | a field read costs what it returns; no field cached                                                       |
-| [Field open](../spec/storage/fields/open.md)        | a field opens at its tops and reads where a walk steps                                                    |
-| [Field marks](../spec/storage/fields/marks.md)      | a rich text's mark view and starts                                                                        |
-| [Field overlay](../spec/storage/fields/overlay.md)  | when an overlay and checkpoint are written again                                                          |
-| [Store reads](../spec/storage/reads.md)             | system table reads and read counts                                                                        |
-| [Tabs](../spec/runtime/tabs.md)                     | one store per origin: leader, followers, channels, failover                                               |
-| [Files](../spec/files/storage.md)                   | file storage on the device: store, ids, delete, upload URLs                                               |
-| [File reads](../spec/files/reads.md)                | `getUrl` and `get` from the bytes a device holds                                                          |
-| [Uploads](../spec/files/upload.md)                  | a file's upload, its order before replays, its lane                                                       |
-| [Transfers](../spec/files/transfer.md)              | how a host moves a file's bytes in and out of the store                                                   |
-| [Hosted files](../spec/files/hosted.md)             | files reaching a device through the rows that name them                                                   |
-| [Offline shell](../spec/runtime/shell.md)           | the service worker every web build emits                                                                  |
-| [Retention and recovery](retention.md)              | the sequencer driver, versions, floors, pins, collection, reclaim                                         |
-| [Identities](identities.md)                         | `runnerId`, `replicaId`, writer, `mutationId`                                                             |
-| [Contracts](contracts.md)                           | the derived contract identities, the store's layout identity, and the frozen outbox                       |
-| [Shape](shape.md)                                   | the design system both languages hold (by example: the `code-patterns` and `rust-patterns` skills)        |
-| [Size](size.md)                                     | how shipped artifacts are built and kept small (by example: the `rust-patterns` skill)                    |
+| Section                                                 | Holds                                                                                                     |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| [Lexicon](lexicon.md)                                   | the naming contract: entity and storage verbs, receivers, getters, decoders                               |
+| [Fields](fields.md)                                     | collaborative fields as plain values, the write law per kind, the base `B`, model A (Merge, Head, Hosted) |
+| [Conflicts](conflicts.md)                               | how the canonical order decides a merged value: keyed slots, positions, branches, placements, marks       |
+| [Identity and lifecycle laws](identity.md)              | ids, writers, lineage, partitions and auth switches, row deletion, references, bounds, widths             |
+| [Admission laws](admission.md)                          | a record's verdict: writer, counter, clock, claim, receipts                                               |
+| [Handlers](../spec/runtime/handlers.md)                 | how the core runs device functions: the gate, the port, actions, budgets, watches                         |
+| [Modules](../spec/runtime/modules.md)                   | when application modules evaluate: import phase, failed imports, top-level await                          |
+| [Globals](../spec/runtime/globals.md)                   | no WebAssembly, eval or environment on a device; `Temporal`                                               |
+| [Intl](../spec/runtime/intl.md)                         | ICU4C over Convex's data, loaded an item at a time                                                        |
+| [Pack manifest](../spec/runtime/pack/manifest.md)       | a pack's manifest, sections and reads                                                                     |
+| [Pack signing](../spec/runtime/pack/signing.md)         | a pack's Ed25519 signature and the key the app carries                                                    |
+| [Pack placing](../spec/runtime/pack/placing.md)         | how the packer and each host place a pack's files                                                         |
+| [Contracts](../spec/sync/contracts.md)                  | the derived contract identities, limits, domains, header, admit                                           |
+| [Reset](../spec/sync/reset.md)                          | a `wire` rotation's reset of the component's state                                                        |
+| [Hosted calls](../spec/sync/hosted.md)                  | the core's one session, hosted calls, `EMBEDDED_HOSTED_INDETERMINATE`                                     |
+| [Layout](../spec/storage/layout.md)                     | the store's layout identity, emptied on change                                                            |
+| [Outbox](../spec/storage/outbox.md)                     | the frozen file of unsent writes: format, compaction, replay                                              |
+| [Component tables](../spec/storage/component/tables.md) | what the component holds, and app tables do not                                                           |
+| [Heads](../spec/storage/component/heads.md)             | a field's head row, tops and standing tracks                                                              |
+| [Versions](../spec/storage/component/versions.md)       | immutable versions, pages, id index, logs, fold cursors                                                   |
+| [Trees](../spec/storage/component/trees.md)             | a non-text field's directory, inline containers, partial open                                             |
+| [Records](../spec/storage/component/records.md)         | what a push writes and rereads; record release                                                            |
+| [Rendered](../spec/storage/component/rendered.md)       | `rendered` copies, the rope, hosted reads of fields                                                       |
+| [Searched](../spec/storage/component/searched.md)       | a searched text's copy in `embeddedSearch_<table>`                                                        |
+| [Error codes](../spec/errors/codes.md)                  | typed codes, refusals, who is at fault                                                                    |
+| [Redaction](../spec/errors/redaction.md)                | what of an application error reaches a device; `ConvexError` data                                         |
+| [Error names](../spec/errors/names.md)                  | `error.name`, `Failure` and `HostFailure` records                                                         |
+| [Unsupported](../spec/errors/unsupported.md)            | the Convex surface a device refuses `EMBEDDED_UNSUPPORTED`                                                |
+| [Settlement and durability](settlement.md)              | pushes, settlement, revisions and restore, `flush` and `close`, maintenance, power-cut laws               |
+| [Commit timestamps](commit-timestamps.md)               | `commitTs` and `getSnapshotTs` on the device                                                              |
+| [Function metadata](function-metadata.md)               | `ctx.meta` on the device                                                                                  |
+| [Pagination](../spec/queries/pagination.md)             | paginated reads, pins, cursors, tiling, retained results                                                  |
+| [Watches](../spec/queries/watches.md)                   | what a watch or a call answers online and offline, own writes, refusals, publications                     |
+| [Pages](../spec/sync/pages.md)                          | how a device holds pages: transport, watch, `ack`, base, hold, release, order                             |
+| [Feeds](../spec/fields/feeds.md)                        | a page's disclosure of fields, feeds and snapshots, held fields                                           |
+| [Disclosure](../spec/fields/disclosure.md)              | fields built on first read, capabilities, manifests, `EMBEDDED_FIELD_PENDING`                             |
+| [Search ranking](../spec/search/ranking.md)             | `withSearchIndex` on the device as Convex runs it: terms, matches, BM25, order                            |
+| [Search consistency](../spec/search/consistency.md)     | one store state an answer; a mutation's search under the store's gate                                     |
+| [Search cost](../spec/search/cost.md)                   | what a search and a searched write read and write; the index's keys                                       |
+| [Search text](../spec/search/text.md)                   | a searched collaborative text indexed on the device                                                       |
+| [Search parity](../spec/search/parity.md)               | where a device search and the deployment's part                                                           |
+| [Search versions](../spec/search/versions.md)           | a searched text's hosted versions, marks, settlement, adoption                                            |
+| [Search handles](../spec/search/handles.md)             | the function handles that reach versions, and what a moved one refuses                                    |
+| [Hosted search](../spec/search/hosted.md)               | what a hosted search answers through versions, and where it parts                                         |
+| [Field cost](../spec/storage/fields/cost.md)            | a field read costs what it returns; no field cached                                                       |
+| [Field open](../spec/storage/fields/open.md)            | a field opens at its tops and reads where a walk steps                                                    |
+| [Field marks](../spec/storage/fields/marks.md)          | a rich text's mark view and starts                                                                        |
+| [Field overlay](../spec/storage/fields/overlay.md)      | when an overlay and checkpoint are written again                                                          |
+| [Store reads](../spec/storage/reads.md)                 | system table reads and read counts                                                                        |
+| [Tabs](../spec/runtime/tabs.md)                         | one store per origin: leader, followers, channels, failover                                               |
+| [Files](../spec/files/storage.md)                       | file storage on the device: store, ids, delete, upload URLs                                               |
+| [File reads](../spec/files/reads.md)                    | `getUrl` and `get` from the bytes a device holds                                                          |
+| [Uploads](../spec/files/upload.md)                      | a file's upload, its order before replays, its lane                                                       |
+| [Transfers](../spec/files/transfer.md)                  | how a host moves a file's bytes in and out of the store                                                   |
+| [Hosted files](../spec/files/hosted.md)                 | files reaching a device through the rows that name them                                                   |
+| [Offline shell](../spec/runtime/shell.md)               | the service worker every web build emits                                                                  |
+| [Retention and recovery](retention.md)                  | the sequencer driver, versions, floors, pins, collection, reclaim                                         |
+| [Identities](identities.md)                             | `runnerId`, `replicaId`, writer, `mutationId`                                                             |
+| [Shape](shape.md)                                       | the design system both languages hold (by example: the `code-patterns` and `rust-patterns` skills)        |
+| [Size](size.md)                                         | how shipped artifacts are built and kept small (by example: the `rust-patterns` skill)                    |

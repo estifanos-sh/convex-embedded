@@ -29,6 +29,7 @@ import {
 import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.md";
 import type { Tiling } from "../../../../docs/spec/queries/pagination.md";
 import type { Watch } from "../../../../docs/spec/sync/pages.md";
+import type { Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * What `embedded:pull` reads: the identity, a field's feed ({@link Feed}) or snapshot
@@ -68,15 +69,15 @@ const pullRequestValidator = v.union(
   rerunValidator,
 );
 
+/** What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}). */
 const pullReturnsValidator = v.union(
   v.object({
     identity: v.any(),
     identityKey: v.string().optional(),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
     /**
-     * The component's state is another contract's, or being reset to this one (docs/laws/contracts.md,
-     * Reset), `stalled` once the reset's slice ended without scheduling the next: the device sends
-     * `reset` on each such answer and waits for this read to answer again.
+     * The component's state is another contract's, or being reset to this one, `stalled` once the
+     * reset's slice ended without scheduling the next.
      */
     resetting: v.optional(v.union(v.literal(true), v.literal("stalled"))),
     deployment: v.object({

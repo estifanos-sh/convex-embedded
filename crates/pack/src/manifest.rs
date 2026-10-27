@@ -19,12 +19,12 @@
 //!
 //! The engine digest comes first and is the format's version: a reader refuses a manifest of any
 //! other engine before it reads on, since QuickJS reads bytecode unchecked and a change to this
-//! layout rotates the contract (`docs/laws/contracts.md`). A section is verified whole once, when
-//! the host places it; reads never hash.
+//! layout rotates the contract (docs/spec/runtime/pack/manifest.md, Engine). A section is verified
+//! whole once, when the host places it; reads never hash.
 //!
 //! The signature binds a pack to the application: a device built with a key installs a pack only
 //! when [`Manifest::verify`] accepts it under the public key its build wrote into the application's
-//! own code, never one read from a pack (`docs/laws/engine.md`, "Pack").
+//! own code, never one read from a pack (docs/spec/runtime/pack/signing.md, Trusted).
 
 use std::rc::Rc;
 

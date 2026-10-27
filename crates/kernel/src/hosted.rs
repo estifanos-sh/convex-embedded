@@ -2,9 +2,9 @@
 //! and never on the device, so one socket carries all of an application's traffic. An action is
 //! Convex's `client.action` (`remote::Command::Action`), which the device never replays. A local id
 //! in the arguments of an action, a mutation or a watched query is sent as the hosted id it maps
-//! to; an id whose pending write may still map it waits for the commit or the settlement that
-//! does, and one that never will is refused `EMBEDDED_DEPENDENCY_FAILED`. With no deployment, or
-//! none the session reaches, the action is refused `EMBEDDED_OFFLINE` (docs/laws/errors.md).
+//! to; an id whose pending write may still map it waits for the commit or the settlement that does,
+//! and one that never will is refused `EMBEDDED_DEPENDENCY_FAILED`. With no deployment, or none the
+//! session reaches, the action is refused `EMBEDDED_OFFLINE` (docs/spec/sync/hosted.md, Action).
 //!
 //! A query a watch names that the application's pack does not hold joins the session's query set
 //! (`remote::Command::Subscribe`) while the store stands in the identity the watch is made as, and
@@ -638,7 +638,7 @@ enum Deployed {
 /// The answer a deployment's function's end is to the call or watch that made it: the
 /// deployment's value or error, the error Convex's client gives an action whose socket went, or
 /// `EMBEDDED_HOSTED_INDETERMINATE` when the store's close took the socket, or `closing` says what
-/// was lost may have committed (docs/laws/errors.md).
+/// was lost may have committed (docs/spec/sync/hosted.md, Indeterminate).
 pub(crate) fn answer(path: &str, end: Result<ActionEnd, RemoteError>, closing: bool) -> CoreAnswer {
     match end {
         Ok(ActionEnd::Answered(result)) => answered(path, &result, None),

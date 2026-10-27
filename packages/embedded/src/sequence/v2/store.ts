@@ -1,5 +1,5 @@
 /**
- * The page store's port (docs/laws/component.md): the persistence boundary. A container's order and
+ * The page store's port ({@link PagesLaw}): the persistence boundary. A container's order and
  * view trees live in memory, linked by handle and by pointer, and a write changes them in place; at
  * a batch end, a feed page or a snapshot, the trees write the nodes they changed as rows at their
  * tree position, one version a write. A parent page names its children's exact keys, so a reader
@@ -13,6 +13,7 @@ import type { Id } from "../id";
 import { Codec } from "./codec";
 import type { OrderPage } from "./order";
 import type { ViewPage } from "./view";
+import type { Pages as PagesLaw } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**
  * A page's tree: a container's order, its view, a rich text's mark view, a field's directory, or a

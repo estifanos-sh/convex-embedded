@@ -1,7 +1,6 @@
 //! The application's functions, run in the core: QuickJS-ng holds the pack's modules warm, and
 //! every handler's reads and writes are answered here, in process, from the store
-//! (`docs/laws/engine.md`). A call is one input and its answer one effect: a query or a mutation
-//! runs to its end inside the call, an action runs until it awaits an effect the host performs.
+//! (docs/spec/runtime/handlers.md, Port; docs/spec/runtime/handlers.md, Action).
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -217,7 +216,7 @@ pub(crate) struct Handlers {
 /// worker placed it under in a browser, and the ICU data file a host maps as its `icu` section in
 /// place of a copy beside the manifest (the package's own, on Node and Bun); and the public key
 /// the application's build wrote into its code, which every pack it installs is signed with, none
-/// for an application built without one (`docs/laws/engine.md`, "Pack").
+/// for an application built without one (docs/spec/runtime/pack/signing.md, Unsigned).
 #[derive(Clone)]
 pub(crate) struct Root {
     pub(crate) manifest: String,

@@ -715,7 +715,7 @@ impl Session {
 
     /// Whether `embedded:pull identity` answered that the deployment's state is another wire
     /// contract's, or being reset to this one, its reset running or stalled
-    /// (docs/laws/contracts.md, Reset).
+    /// (docs/spec/sync/reset.md, Identity).
     pub(crate) fn resetting(result: Option<&FunctionResult>) -> bool {
         matches!(result, Some(FunctionResult::Value(value)) if value.get("resetting").is_some_and(|resetting| *resetting != Value::Null))
     }

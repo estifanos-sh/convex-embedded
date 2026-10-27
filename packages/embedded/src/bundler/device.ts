@@ -5,6 +5,7 @@ import { build, type BuildOptions, type Plugin } from "esbuild";
 import { parseSync } from "oxc-parser";
 
 import { EmbeddedDefinitionError } from "../lib/error";
+import type { Wasm } from "../../../../docs/spec/runtime/globals.md";
 
 /**
  * What the deployment holds that the pack names and never holds: its functions by Convex path
@@ -47,9 +48,7 @@ const APP = "app";
  * function's text, a callee's printed name and every name an error carries are the same in both
  * runtimes. The shim is bundled apart, so it never changes them.
  *
- * A device runs no WebAssembly (`docs/laws/engine.md`, "No WebAssembly"): an application whose
- * device graph imports a `.wasm` file or reads the `WebAssembly` global is refused here,
- * `EMBEDDED_DEFINITION`, before anything is written.
+ * A device runs no WebAssembly ({@link Wasm}).
  */
 export class Device {
   /** The shim's root module (`dist/runtime/root.mjs`, built from `src/runtime`). */

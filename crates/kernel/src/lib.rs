@@ -1155,7 +1155,7 @@ impl Core {
 
     /// Queues again the calls the outbox carried for the partition the store is in: those a
     /// store that was reset left, or a commit that did not reach the store
-    /// (docs/laws/contracts.md, "The outbox").
+    /// (docs/spec/storage/outbox.md, Reconcile).
     fn carry(&mut self) {
         let Some(handlers) = &mut self.handlers else {
             return;

@@ -46,7 +46,7 @@ impl From<Failure> for BridgeError {
 
 /// Admits a platform whose generated contracts are `bridge`, `wire` and `storage` only when this
 /// library was built from the same package: every platform refuses a mismatch alike,
-/// `EMBEDDED_RUNTIME` (`docs/laws/errors.md`).
+/// `EMBEDDED_RUNTIME` (docs/spec/sync/contracts.md, Admit).
 fn admit(bridge: &str, wire: &str, storage: &str) -> Result<(), Failure> {
     let parts = [
         ("bridge", bridge, storage::CURRENT_HOST_BRIDGE_CONTRACT_ID),

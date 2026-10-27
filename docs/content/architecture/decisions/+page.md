@@ -59,8 +59,8 @@ abstract file interface. For one day the store ran a transitional SQL layer over
 area moved to typed keyspaces and the SQL layer (parser, planner, executor and catalog) was
 deleted on 2026-09-26, 81 files changed, 1,162 lines added and 5,063 removed. Turso left the build
 the same day. There was no switch between the two backends and no migration: a store written by
-the old layout opens empty, as every layout change does before release (Contracts,
-`docs/laws/contracts.md`).
+the old layout opens empty, as every layout change does before release (`docs/spec/storage/layout.md`,
+Emptied).
 
 **What it gave.** Measured after the move:
 
@@ -115,8 +115,8 @@ Cold start and memory were the criteria, then per-operation cost; QuickJS-ng led
 builds as C for every target the core does, `wasm32-wasip1` included, so one engine runs inside
 the core on every host, and V8's Rust embedding had no prebuilt for Android's aarch64. QuickJS-ng was
 chosen on 2026-10-17, and two days later the core took over running every handler: the hosts hold
-no realm of the application's, no `ctx` and no entropy or clock swap (Engine, `docs/laws/engine.md`,
-"Handlers").
+no realm of the application's, no `ctx` and no entropy or clock swap (`docs/spec/runtime/handlers.md`,
+Hostless).
 
 **What we changed in QuickJS-ng.** The engine is QuickJS-ng 0.17.0, fetched by digest
 (`tools/sources.ts`) and patched by `crates/runtime/quickjs/convex-embedded.patch`. The patch makes

@@ -9,6 +9,10 @@ import type { Mark, Text } from "../../sequence/v2/text";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes as Buffers } from "./bytes";
 import { Tracks } from "./tracks";
+import type {
+  Outside as OutsideLaw,
+  Tracks as TracksLaw,
+} from "../../../../../docs/spec/storage/component/heads.md";
 
 /** Whether an entry of a writer not loaded names any of `first..first + len`, not asked yet. */
 export class Named {
@@ -41,7 +45,7 @@ export class Least {
 
 /**
  * A text's standing overrides and own-authored-delete marks as rows of their own
- * (docs/laws/component.md, `tracks`), a row an entry: a placement loads the writers it places and
+ * ({@link TracksLaw}, {@link OutsideLaw}), a row an entry: a placement loads the writers it places and
  * those its floor expires into its text's index (`Held`), each entry it read once, and asks the
  * rest only what reads across every writer, through `Outside`: whether any names a run's ids, and
  * their least floor. Its publish writes the entries the batch added and deletes those it took, so a

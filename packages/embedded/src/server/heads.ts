@@ -11,6 +11,7 @@ import { emptyMergeValue } from "../schema/field";
 import type { Kind } from "../sequence/schema";
 import type { Installation } from "./installation";
 import type { Capability, Started } from "../../../../docs/spec/fields/disclosure.md";
+import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
 
 /** One collaborative field of a row as a read answers it. */
 export interface Held {
@@ -59,7 +60,7 @@ interface Ask {
 }
 
 /**
- * Hosted reads as a query or a page reads them (docs/laws/component.md): every collaborative field
+ * Hosted reads as a query or a page reads them ({@link Hosted}, {@link Answers}): every collaborative field
  * at its head, the value of each the read builds, with the seq and capability the page discloses to
  * `identity`.
  *

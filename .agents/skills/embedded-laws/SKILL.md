@@ -40,7 +40,7 @@ Rules:
 | `place.ts`, `batch.ts`, `driver.ts`, `log.ts`                                                                   | `fields.md` (Merge, Refusal), `retention.md` (the driver, batches)   |
 | `standing.ts`, `tracks.ts`                                                                                      | `conflicts.md` (Branches: overrides and marks), `retention.md` (expiry) |
 | `drops.ts`, `sweeps.ts`, `detached.ts`, `floors.ts`, `pins.ts`, `release.ts`, `snapshots.ts`, `held.ts`, `folds.ts`, `retention.ts`, `named.ts`, `ancestry.ts` | `retention.md`; `identity.md` (Row deletion) for `detached.ts`; `docs/spec/fields/feeds.md` (Snapshot) for `snapshots.ts`, `held.ts` |
-| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `reach.ts`, `rendered.ts`, `rope.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `component.md`; `docs/spec/search/versions.md` for `search.ts`; `identity.md` (Row lineage) for `lineage.ts` |
+| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `reach.ts`, `rendered.ts`, `rope.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `docs/spec/storage/component/`; `docs/spec/search/versions.md` for `search.ts`; `identity.md` (Row lineage) for `lineage.ts` |
 | `replicas.ts`, `claim.ts`, `answers.ts`, `owns.ts`                                                              | `admission.md`                                                      |
 | `capabilities.ts`, `secret.ts`                                                                                  | `docs/spec/fields/disclosure.md`, `docs/spec/fields/feeds.md`                   |
 
@@ -58,10 +58,10 @@ Rules:
   `settlement.md` (the revision laws: Archive, One id, Restore, Retention).
 - `server/lineage.ts`, `identities.ts`, `allocation.ts`, `numbers.ts`, `component/replicas.ts`:
   `identity.md` (lineage, owners, Bounds for table numbers).
-- `server/search.ts`: `docs/spec/search/versions.md`, `docs/spec/search/handles.md`, `docs/spec/search/hosted.md`, `component.md` (the searched copy).
+- `server/search.ts`: `docs/spec/search/versions.md`, `docs/spec/search/handles.md`, `docs/spec/search/hosted.md`, `docs/spec/storage/component/searched.md`.
 - `server/expression.ts`: `shape.md` (`.filter`, two hosts and no third).
 - `component/uploads.ts`: `docs/spec/files/upload.md`; `component/meter.ts`, `bounds.ts`: `identity.md`
-  (Bounds), `errors.md`.
+  (Bounds), `docs/spec/errors/codes.md`.
 - `server/device/`, `server/replicated.ts`: `size.md` (what a device bundles), `lexicon.md`.
 
 ### Client: `packages/embedded/src/client/`, `schema/`, `lib/`
@@ -69,7 +69,7 @@ Rules:
 - `scan.ts`, `schema/disclosure.ts`: `docs/spec/fields/disclosure.md`, `docs/spec/storage/fields/cost.md`, `docs/spec/search/consistency.md` (a search's
   chunks).
 - `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `identity.md` (Bounds).
-- `core-runner.ts`, `described.ts`, `answers.ts`: `engine.md` ("Handlers"), the host's shell over the
+- `core-runner.ts`, `described.ts`, `answers.ts`: `docs/spec/runtime/handlers.md`, the host's shell over the
   core's runs.
 - `client.ts`, `connection.ts`, `runner.ts`: `identity.md` (Identity partition,
   Partition switch), `settlement.md` (`flush`, `close`, connection status).
@@ -78,7 +78,7 @@ Rules:
 - `tick.ts`, `change.ts`: `settlement.md`, `fields.md`.
 - `file.ts`, `upload.ts`, `upload-token.ts`: `docs/spec/files/storage.md`. `crates/kernel/src/schedule.rs`:
   `identity.md` (fenced jobs).
-- `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.
+- `lib/error.ts`, `lib/refusal.ts`: `docs/spec/errors/`. `lib/digest.ts`, `lib/domain.ts`: `docs/spec/sync/contracts.md`.
 - `schema/define.ts`, `schema/field.ts`: `fields.md` (kinds), `lexicon.md`.
 
 ### Hosts: `packages/embedded/src/browser/`, `worker/`, `node/`, `storage/`, `native/`, `bundler/`
@@ -91,11 +91,11 @@ Rules:
   pacing, store ends by events, OPFS durability, inbound frames).
 - `browser/shell.ts`, `bundler/shell.ts`: `docs/spec/runtime/shell.md`.
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.md`, `docs/spec/files/transfer.md`.
-- `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `contracts.md` (storage contract),
+- `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.md` (storage contract),
   `shape.md` (the binding port).
 - `bundler/generated.ts`: `docs/spec/sync/pages.md` (Transport) and `settlement.md` (the generated `embeddedTransport/` and
   `_embedded/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.md`,
-  `component.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
+  `docs/spec/storage/component/searched.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
   `unplugin.ts`, `metro.ts`: `size.md`, `docs/spec/runtime/shell.md`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`
@@ -118,7 +118,7 @@ Rules:
   `settlement.md`. `remote.rs`, `result.rs`: `docs/spec/sync/pages.md`, `docs/spec/queries/pagination.md`, `settlement.md`. `dirty.rs`, `id.rs`:
   `identity.md` (References, Row lineage). `file.rs`, `upload.rs`, `content.rs`,
   `crates/storage/src/arena.rs`, `chunks.rs`: `docs/spec/files/storage.md`. `records.rs`, `keyspace/`:
-  `contracts.md` (layout identity). `core.rs` (`job`): `settlement.md` (panics end a store).
+  `docs/spec/storage/layout.md`. `crates/storage/src/outbox.rs`: `docs/spec/storage/outbox.md`. `core.rs` (`job`): `settlement.md` (panics end a store).
 - `crates/storage/src/query/`: `shape.md` (`.filter`), `docs/spec/search/ranking.md`.
 - `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `settlement.md`,
   `admission.md`, `retention.md` (reclaim). `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:
@@ -127,7 +127,7 @@ Rules:
   `docs/spec/files/upload.md`, `docs/spec/files/hosted.md`. `session.rs`, `crates/remote/src/store.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
   `settlement.md` (inbound frames).
 - `crates/lsm/`: `settlement.md` (maintenance, Fence, Atomicity, Order, the file pool).
-- `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `engine.md` ("Handlers"). In
+- `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `docs/spec/runtime/handlers.md`. In
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
   `docs/spec/queries/watches.md`, `docs/spec/fields/disclosure.md`, `docs/spec/search/ranking.md`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`: `identity.md`
   (Bounds), `function-metadata.md`; `ids.rs`: `identity.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
@@ -135,18 +135,18 @@ Rules:
   `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read
   back): `docs/spec/queries/watches.md`. `fan.rs`, `edits.rs` and `outbox.rs` (the subscribers a watch is shared
   among, the edits its publications carry, their order before settlements): `docs/spec/queries/watches.md` (Fan,
-  Edits, Publish). `hosted.rs` (the deployment's actions on the session): `errors.md`.
+  Edits, Publish). `hosted.rs` (the deployment's actions on the session): `docs/spec/sync/hosted.md`.
 
 ### Shared foundations and builds
 
 - `crates/value/` (codec, `Value`, `digest.rs`, `limits.rs`, `domain.rs`), `crates/binding/`,
-  `packages/embedded/src/contract/`, `tools/contract/`, `tools/generate.ts`: `contracts.md`;
+  `packages/embedded/src/contract/`, `tools/contract/`, `tools/generate.ts`: `docs/spec/sync/contracts.md`;
   `identity.md` (Bounds for `limits`).
 - `crates/node/`, `crates/host/`: `settlement.md` (store jobs and panics), `docs/spec/files/reads.md` (Android
-  heap), `contracts.md` (`host`).
+  heap), `docs/spec/sync/contracts.md` (`host`).
 - `Cargo.toml` profiles, `tools/build.ts`: `size.md`.
 - `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/runtime/`,
-  `src/bundler/device.ts`, `src/bundler/packer.ts`, `packages/embedded/bench/compat/`, `tools/icu.ts`: `engine.md`.
+  `src/bundler/device.ts`, `src/bundler/packer.ts`, `packages/embedded/bench/compat/`, `tools/icu.ts`: `docs/spec/runtime/`.
 - `packages/embedded/bench/`: `bench/SPEC.md` names the law each product check holds; the
   checks' doc comments cite it.
 
@@ -157,12 +157,12 @@ Rules:
 | What does a write to a collaborative field author?                | `fields.md`                              |
 | Why did a record merge, Head, or settle `none`?                   | `fields.md`, `admission.md`              |
 | What does a concurrent edit render as?                            | `conflicts.md`                           |
-| Which error code or refusal do I return?                          | `errors.md`, `identity.md` (Bounds)      |
+| Which error code or refusal do I return?                          | `docs/spec/errors/`, `identity.md` (Bounds) |
 | Why is a watch `undefined`, or a field `EMBEDDED_FIELD_PENDING`?  | `docs/spec/queries/watches.md`, `docs/spec/fields/disclosure.md` |
 | When does a row, field or file leave the device?                  | `docs/spec/sync/pages.md` (Held), `docs/spec/files/hosted.md`, `retention.md` |
 | What happens to a refused write?                                  | `settlement.md` (the revision laws)      |
 | What survives a crash, a closed tab, a power cut?                 | `settlement.md`, `docs/spec/runtime/tabs.md` |
 | What may the deployment collect, and when?                        | `retention.md`                           |
-| Does this change rotate a contract?                               | `contracts.md`                           |
+| Does this change rotate a contract?                               | `docs/spec/sync/contracts.md`, `docs/spec/sync/reset.md` |
 | What may a device bundle, and how are artifacts built?            | `size.md`                                |
 | How should this be named?                                         | `lexicon.md`, `identities.md`            |

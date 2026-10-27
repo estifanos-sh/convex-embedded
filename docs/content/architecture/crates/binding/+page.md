@@ -63,11 +63,11 @@ refuse each other rather than misread each other.
 
 - **Both sides are generated from one declaration**, so a host and the core cannot drift. The
   storage and host contract identities digest the declaration and the compiled surfaces, so a
-  change rotates them (Contracts, `docs/laws/contracts.md`).
+  change rotates them (`docs/spec/sync/contracts.md`).
 - **A panic crosses as nothing.** A store call runs as a store job: a panic ends the instance and
   answers `EMBEDDED_INVARIANT` (Settlement and durability, `docs/laws/settlement.md`).
 - **Every failure is typed.** A `Failure` carries the lexicon code and refusal of the `StorageError`
-  or `RemoteError` it came from (Errors, `docs/laws/errors.md`).
+  or `RemoteError` it came from (`docs/spec/errors/names.md`, Failure).
 
 ## Where the cost lives
 

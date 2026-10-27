@@ -1,0 +1,163 @@
+# Outbox
+
+The writes a store has not sent, kept outside the store in a format frozen for good, since a
+replicated write is kept until answered and the store's layout rotates freely.
+
+## Frozen
+
+The outbox is Principle 9's one exception: every later version reads each of its versions, a change
+to what it holds is a new version, and no layout, engine, wire, pack or contract change can make it
+unreadable.
+
+## Call
+
+Each entry is the plain Convex call: the mutation's id, its identity partition, the function's path,
+its arguments as Convex JSON, the device ids of rows its run inserted, and the plain values it left
+in each row it wrote.
+
+## Files
+
+It is two files, the store's path plus `-outbox-0` and `-outbox-1`, beside the pool (in a browser,
+two OPFS files opened with it); `client.reset` deletes them with the store, and an open emptying an
+unreadable store leaves them.
+
+## Version
+
+This version reads and writes format 3 alone (1 and 2 were never released): big-endian integers,
+checksums the low 32 bits of XXH64 seed 0, a 36-byte header, then frames.
+
+| Bytes | Header field                                                       |
+| ----- | ------------------------------------------------------------------ |
+| 0–7   | `CEOUTBOX`                                                         |
+| 8     | the version, `0x03`                                                |
+| 9–11  | zero                                                               |
+| 12–19 | the file's epoch, `u64`                                            |
+| 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
+| 28–31 | the region's checksum, `u32`                                       |
+| 32–35 | the checksum of bytes 0–31, `u32`                                  |
+
+## Frame
+
+A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and one UTF-8 JSON
+object of one kind:
+
+| Payload                                                                                        | Holds                                                                                      |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...]}` | a committed write                                                                          |
+| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a row's base, `VALUE` its plain fields                                                     |
+| `{"settled":[ID,...]}`                                                                         | calls never to replay: answered, cancelled by a failed commit, or dropped with a partition |
+| `{"bound":[[FROM,TO],...]}`                                                                    | renames: a device id to its insert's hosted id, or a recorded insert id to its replay's    |
+
+## Args
+
+`ARGS` is `convexToJson` of the arguments, an argument already mapped written as its hosted id;
+`inserts` lists inserted rows in order; every id is named as `ARGS` names one.
+
+## Images
+
+An image is `[TABLE,ID,CREATION,SET,UNSET]` for each row written outside the component's tables, or
+`[TABLE,ID]` for a delete: the newest earlier `base` of its `KEY`, `TABLE` and `ID` less each `UNSET`
+name and with each `SET` field, plain fields as Convex JSON without `_id`, `_creationTime` or
+collaborative values.
+
+## Base
+
+An image of a row with no base in its partition is first written whole as the base, then sets and
+removes nothing, so a write costs what it changed.
+
+## Renames
+
+An id reads through every rename chaining from it.
+
+## Current
+
+The current file is the higher epoch whose header and region checksums hold; a header that does not
+hold is no file.
+
+## Tail
+
+Frames are read through the region until the first whose length or checksum fails: a torn tail.
+
+## Live
+
+A call is live from its frame until a `settled` names it, a second frame for it is dead, and a base
+lives while a live call stands on it.
+
+## Incompatible
+
+A holding header of another version, or a holding frame of another kind, refuses the open
+`EMBEDDED_STORE_INCOMPATIBLE`, every byte left.
+
+## Append
+
+A commit appends its frames in one write, O(1) a call, so k writes of one d-byte row hold k·Δ + d.
+
+## Compact
+
+Once dead bytes (settled calls, unused bases, `settled` and `bound` frames) match live ones, the next
+append writes the live calls, each after its bases, renames applied, as the other file's region
+under the next epoch, header last: at most about twice the live calls, each byte copied a constant
+number of times.
+
+## Synced
+
+With a call live, a compaction runs only after a sync made the current file durable, since it
+overwrites the file a power cut falls back to; the file it leaves keeps everything until the next.
+
+## Order
+
+A transaction's frames are written just before its commit (a call with its push, a `settled` with
+its settlement, a `bound` with the settlement mapping its rows), none on rollback, and every fence (a
+flush, a close, a FULL commit) syncs the outbox before the log.
+
+## Invariant
+
+After any power cut every queued push is live in the outbox, and a live call the store lacks is one
+whose commit never reached the store (its caller answered a failure or nothing) or whose store was
+emptied.
+
+## Recovery
+
+The outbox is read before the store, and a store this layout cannot read is emptied and opened afresh,
+once.
+
+## Reconcile
+
+With the application's functions and a partition, a queued push the outbox lacks is appended, and each
+live call of the partition the store lacks is queued again in written order as a push of no device
+run.
+
+## Replay
+
+A replayed call reads its ids through every rename; each row it inserted gets a newly minted id,
+recorded as a rename, and each hosted row an image names takes the id this store gives it, the one a disclosing page binds.
+
+## Validator
+
+Its id paths come from the function's current validator, none when the function is gone; its seed is
+its id; its after-images are its images of tables still replicated, writing no row and read only by a
+refusal.
+
+## Decided
+
+The deployment's run decides what it writes, as for a record of no field (docs/laws/fields.md, Head).
+
+## Rejected
+
+A refusal settles it `rejected` with one `rejected` revision per image (docs/laws/settlement.md,
+Archive): its `mutationId`, the plain values its run left, the refusal's `code` and `data`.
+
+## Hidden
+
+Offline after such an open, no replayed write shows until the deployment answers it.
+
+## Twice
+
+A write sent before the change and answered after may run twice: the deployment does not deduplicate
+by mutation id.
+
+## Dropped
+
+Not carried: local tables, device-only mutations, device-only revisions, collaborative values, read
+state, unuploaded files (an argument naming one is refused at replay), and files a run stored (the
+replay stores its own, so an uploaded file is kept twice: files/storage.md, Stored).

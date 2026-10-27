@@ -82,7 +82,7 @@ impl EmbeddedStore {
     /// A store this build cannot read (another layout wrote it, or its bytes hold no store) is
     /// emptied and opened afresh: its outbox, which lies outside it in a format no version
     /// changes, keeps every write it had not sent, and the core replays them
-    /// (docs/laws/contracts.md, "The outbox"). An outbox this build cannot read refuses the open
+    /// (docs/spec/storage/outbox.md, Recovery). An outbox this build cannot read refuses the open
     /// and leaves every byte.
     pub fn open(
         path: &str,

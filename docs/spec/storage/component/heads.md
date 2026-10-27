@@ -1,0 +1,37 @@
+# Heads
+
+A collaborative field's head row (`heads`) and the standing entries beside it.
+
+## Head
+
+A head holds the field's kind and seq, the row and name it renders under, its version's tops, and
+`pages`, the stored pages a `B` at the head reads whole (a text's view pages; any other kind's every
+page its tops reach).
+
+## Tops
+
+A text's tops are `roots`: the order's, the view's, a rich text's mark view's and starts', and its
+aliases. Any other kind's are `tops` (its directory's top and next page container) and `lists` (the
+reclaims it took, and each history container's overrides and own-authored-delete marks by its order's
+page container).
+
+## Tracks
+
+A text's standing overrides and own-authored-delete marks are rows (`tracks`), each with the seq it
+was placed at, its floor and an override's ids: written by the placement placing it, deleted or
+rewritten by the one whose floor expires it or a reclaim renaming it.
+
+## Outside
+
+A placement reads the writers it places and those its floor may expire, and of other writers only
+whether an entry names a dropped run's ids (an index range per override id) and their least override
+floor (one range): a batch costs the entries it changes, and no head read carries them.
+
+## Own
+
+A `B` reads its own writer's entries placed at or below its version.
+
+## Placement
+
+Only a placement moves a head and writes versions past seq 0: a sequencer batch, a hosted write in its
+own transaction, or a push placing a write of a field its run starts.

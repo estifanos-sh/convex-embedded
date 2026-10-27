@@ -1,0 +1,118 @@
+# Reset
+
+A `wire` rotation resets the deployment's state: nothing a component holds is read across contracts.
+
+## Stamp
+
+The component stamps the contract its state was written under (`contracts`, one row), and the store's
+layout names the `wire` identity, so a release's devices open emptied stores, their outboxes carrying
+every unsent write.
+
+## Detected
+
+Under a stamp naming another contract or none, every call reading or writing that state is refused
+(Refused), so no device reads the older state and no write lands on state the reset clears.
+
+## Current
+
+A component holding none of that state is current under any stamp; its first mutation stamps it.
+
+## Identity
+
+A refused call rolls back and so begins nothing: the identity read answers `resetting` while the
+state is not current, and `stalled` once the stamp's slice has failed, been canceled or gone,
+rerunning as that job's state moves.
+
+## Begin
+
+On each such answer a device sends `embedded:push` `reset`, which begins the reset or reschedules its
+slice, and keeps its identity read subscribed until it answers otherwise, when the last slice moves
+the stamp.
+
+## Unreached
+
+Convex gives a component no deploy hook, so a deployment no device of the release reaches stays
+refused.
+
+## Slices
+
+The reset is metered mutations, each deleting what its meter allows and scheduling the next until no
+cleared table holds a row, finding the rest by the same read, with no cursor.
+
+## Cleared
+
+It clears, heads first, every table a contract shaped: the sequenced fields' heads, rendered values
+and starts, floors, sweeps, detached markers, what refused handles left owed, snapshot holds, pins,
+queue and its names, records, placements, log pages, versions, standing tracks, fold cursors and
+spaces, id index, retirement entries and pages; each writer's admission, receipts and ancestry; every
+replica's pages, members and redemptions; uploads; every pass's marker; and the joins.
+
+## Kept
+
+It keeps each row's lineage (`insertions`, `mints`, `minters`, `rendered`'s lineage rows), the
+revisions, the deployment's secret, the row-sync epoch and the driver's row.
+
+## Searched
+
+Of the app's tables it empties only searched texts' copies, through the `retire` handle the device's
+`reset` call made and each slice passes on (search/handles.md, Passed), so a release moving or
+removing the app's search functions still resets.
+
+## Moved
+
+A slice whose handle names no function is refused `EMBEDDED_DEFINITION`, writing nothing: the reset
+reads `stalled` and the device's next `reset` schedules a slice with its own handles; no slice reruns
+itself.
+
+## Unsearched
+
+An app no longer searching a collaborative text hands no handle: slices delete the marks and leave
+the versions in `embeddedSearch_<table>`, unread by any index, for the application to delete.
+
+## Job
+
+The stamp names the scheduled slice (`job`), telling a stalled reset apart.
+
+## Refused
+
+Until the reset ends, every component call on that state (a hosted read or write, a page, a hold, a
+push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract,
+writing nothing; a refused query reads the stamp, so its next run is the reset's end.
+
+## Loading
+
+A held query so refused is no answer: it stays subscribed, its subscribers keep what they held or
+load, and its next answer is the reset's end.
+
+## Held
+
+A page, push or other round trip of the device's own so refused is held and resent under a new
+request number once an identity read answers that no reset runs; an application's hosted mutation
+is answered the refusal.
+
+## Restamped
+
+Such a refusal while no identity read is outstanding, the last having said no reset runs, means the
+stamp moved: the device reads its identity once more for it and any refusals arriving before the
+answer.
+
+## Late
+
+This catches a reset begun after the identity read answered, and a refusal sent after the reset's
+end, since Convex sends a failed mutation's answer, untimestamped, apart from the transitions.
+
+## Passes
+
+The background passes (batches, floors, sweeps, detached and page passes) wait for the reset's end.
+
+## Ended
+
+At the end the stamp is current, every collaborative field is its kind's empty value at seq 0 under
+its lineage's `fieldRef` with no head (fields/disclosure.md), every plain column unchanged, and
+every revision kept.
+
+## Replayed
+
+A device reads that state from its emptied store's first pages; a replayed write is a push like any
+other, starting a collaborative field it writes from that value, and a record reading such a field at
+seq 0 reads its `B` as the empty value on no version, as for a field no head ever held.

@@ -154,7 +154,7 @@ boundary (a JSON body, a message frame, a store answer): decode it.
 (`EmbeddedInvalidArgumentError`, `EmbeddedInadmissibleError(refusal)`, `EmbeddedInvariantError`);
 deployment code throws the `ConvexError` its helpers build (`hostedError`, `inadmissible`,
 `capabilityRefused`). Where Convex answers the same input with a documented error, keep Convex's
-text. A new error code is the owner's decision (`docs/laws/errors.md`). A site that must rebuild an
+text. A new error code is the owner's decision (`docs/spec/errors/codes.md`). A site that must rebuild an
 untyped error carries `// oxlint-disable-next-line shape/no-untyped-error` under a comment giving
 its reason.
 

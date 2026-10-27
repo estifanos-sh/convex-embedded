@@ -19,6 +19,7 @@ import { Ids } from "./ids";
 import type { Shown } from "./rendered";
 import { Store } from "./store";
 import { Standing } from "./standing";
+import type { View } from "../../../../../docs/spec/storage/component/versions.md";
 
 const decoder = new TextDecoder();
 
@@ -30,7 +31,7 @@ export interface Walked {
 
 /**
  * A text's version as a hosted read, a snapshot and the field's counts read it
- * (docs/laws/component.md): its value from its view's leaves, its root from its view's top, and its
+ * ({@link View}): its value from its view's leaves, its root from its view's top, and its
  * pages.
  */
 export class Texts {

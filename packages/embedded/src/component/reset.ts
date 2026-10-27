@@ -4,6 +4,7 @@ import { Meter } from "./meter";
 import { type Handles, Search } from "./sequenced/search";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type { Passed } from "../../../../docs/spec/search/handles.md";
+import type { Slices } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * Every table holding state a wire contract wrote, heads first, so a field a slice has begun reads
@@ -55,8 +56,7 @@ const CLEARED = [
 type Cleared = (typeof CLEARED)[number];
 
 /**
- * The reset of the component's state to the wire contract this build speaks (docs/laws/contracts.md,
- * Reset): metered slices, each a mutation that deletes what its meter allows and schedules the
+ * The reset of the component's state to the wire contract this build speaks ({@link Slices}): metered slices, each a mutation that deletes what its meter allows and schedules the
  * next, until no table it clears holds a row. A slice that stops inside a table leaves the rest for
  * the next to find by the same read, so no cursor is kept, and a release that lands while it runs
  * changes nothing but the contract its last slice stamps. The stamp names the slice scheduled

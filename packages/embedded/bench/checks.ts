@@ -60,6 +60,8 @@ import type {
   Failover as FailoverRule,
   Handoff as HandoffRule,
 } from "../../../docs/spec/runtime/tabs.md";
+import type { Identities } from "../../../docs/spec/sync/contracts.md";
+import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
@@ -157,11 +159,11 @@ import type {
  *   hold matches no grant reports the deployment's refusal once, typed, after one read and one
  *   hold, goes out again on no device write, and opens once more on a reconnect, which it then
  *   answers (`withheld.ts`).
- * - `mismatch`: docs/laws/contracts.md (a deployment of another wire contract), in both
+ * - `mismatch`: {@link Identities} (a deployment of another wire contract), in both
  *   directions: every held query and query call answers `EMBEDDED_PROTOCOL_MISMATCH`, a write is
  *   kept unsent, one connection and one identity read per connection event, and the write lands
  *   once the store opens on a build of the deployment's contract (`mismatch.ts`).
- * - `reset`: docs/laws/contracts.md (Reset): the component's stamp names another wire contract;
+ * - `reset`: {@link Begin}, {@link Slices}, {@link Ended}: the component's stamp names another wire contract;
  *   a fresh device begins the reset once and holds its identity read until it ends, the reset runs
  *   in counted slices, a hosted watch answers no mix of old and reset state, every collaborative
  *   field reads empty and every plain column stands, the search finds no title, and a held reset

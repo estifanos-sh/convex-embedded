@@ -16,6 +16,7 @@ import type { Instruments } from "./linear/threaded";
 import { FOREIGN } from "./linear/tamper";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
@@ -78,7 +79,7 @@ class Sent {
 }
 
 /**
- * The `reset` product check: docs/laws/contracts.md (Reset), docs/laws/retention.md, Principles 3,
+ * The `reset` product check: {@link Begin}, {@link Slices}, {@link Ended}, docs/laws/retention.md, Principles 3,
  * 4 and 8. A device writes rows of every kind (a text, a count, a set, a map, a list and a tree,
  * and a searched title), the deployment writes bulk texts past what one slice of the reset reads,
  * and then the component's stamp names another wire contract (`convex import` of the `contracts`

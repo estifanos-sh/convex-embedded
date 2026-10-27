@@ -12,6 +12,8 @@ import { Ids } from "./ids";
 import { Reach } from "./reach";
 import { Store } from "./store";
 import { Texts, type Walked } from "./texts";
+import type { Directory } from "../../../../../docs/spec/storage/component/trees.md";
+import type { Immutable } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**
  * A version of a field of any kind but text: its seq, its tops, the lists beside them
@@ -26,7 +28,7 @@ export interface Version {
 }
 
 /**
- * A field of any kind but text as the deployment stores it (docs/laws/component.md): one version a
+ * A field of any kind but text as the deployment stores it ({@link Directory}, {@link Immutable}): one version a
  * batch, a `versions` row naming its tops (`Field.persist`) and the overrides and marks of its
  * history containers beside them (`Field.lists`), over the field's order, view and directory
  * pages, rows written once at their tree position and its order leaves filed in `ids`, as a

@@ -1,5 +1,5 @@
 //! An application's modules, evaluated when a call first reaches one of their functions: Convex
-//! loads only the called function's module (`docs/laws/engine.md`, "Modules"), so opening a pack
+//! loads only the called function's module (docs/spec/runtime/modules.md, Lazy), so opening a pack
 //! costs the shim alone and a device holds the state of the modules its calls reached.
 
 use super::{entry, Call, Entry, Fault, Text};

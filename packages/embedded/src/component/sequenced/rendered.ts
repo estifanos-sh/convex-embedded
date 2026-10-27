@@ -3,6 +3,7 @@ import { type Infer, type JSONValue, jsonToConvex, v, type Value } from "convex/
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { type Node, Rope } from "./rope";
+import type { Copy, Rope as RopeLaw } from "../../../../../docs/spec/storage/component/rendered.md";
 
 /** The row a field belongs to and the field's name in it: where its rendered value is filed. */
 export const placeValidator = v.object({ table: v.string(), rowId: v.string(), field: v.string() });
@@ -22,7 +23,7 @@ const missing = () => new EmbeddedInvariantError("sequencer: a field's rendered 
 
 /**
  * Each replicated row's collaborative fields as a hosted read renders them
- * (docs/laws/component.md): a field's head seq and value, written beside the head by the transaction
+ * ({@link Copy}, {@link RopeLaw}): a field's head seq and value, written beside the head by the transaction
  * that starts the field and by every sequencer batch that moves it, and, for a row a replica
  * inserted, the lineage id it minted. A field's value is a string in the nodes of a tree
  * (`Rope`), a text's own and any other value's Convex JSON, so a batch rewrites the nodes its

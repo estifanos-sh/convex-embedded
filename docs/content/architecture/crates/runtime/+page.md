@@ -21,7 +21,7 @@ The engine is QuickJS-ng, the maintained fork of Fabrice Bellard's QuickJS: a sm
 written in C, with no JIT, that compiles JavaScript to bytecode and can run that bytecode without
 its parser. The runtime keeps one engine warm per store and gives each run a fresh `ctx`, rather
 than an isolate per run; Convex's runtime remains the specification, and the compatibility gate
-compares the two row by row (Engine, `docs/laws/engine.md`). Why QuickJS-ng and not V8, Hermes or
+compares the two row by row (`docs/spec/runtime/handlers.md`, Gate). Why QuickJS-ng and not V8, Hermes or
 JavaScriptCore, and what we changed in it, is told on [design history](/architecture/decisions).
 
 ## Where it sits
@@ -74,7 +74,7 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
 ## Invariants
 
 - **The handler port, the budget, lazy modules, the pack check, `Intl` and `Temporal`**: Engine
-  (`docs/laws/engine.md`: "Handlers", "Modules", "Pack", "Intl", "Temporal"). A pack compiled for
+  (`docs/spec/runtime/`: handlers, modules, `pack/`, intl, globals). A pack compiled for
   another engine is refused before anything runs.
 - **No WebAssembly** on the device (Engine).
 - **The 1 s execution limit holds only replicated runs** (Identity and lifecycle, "Bounds"). The

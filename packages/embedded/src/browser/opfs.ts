@@ -8,6 +8,7 @@ import { record } from "../lib/record";
 import type { Attributes } from "../client/trace";
 import type { WasmInstance } from "./instance";
 import { Verifier } from "./verifier";
+import type { Files } from "../../../../docs/spec/storage/outbox.md";
 
 interface SyncAccessHandle {
   close(): void;
@@ -51,7 +52,7 @@ const PACK_SUFFIX = ".pack";
  * instantiates the module: the engine's pool of manifest, both logs, a fold's segment, and four
  * segments and merge outputs per level, so the engine's file bound covers a store of ten levels
  * (3^9 folds of 8 MiB) before the pool caps it; and the outbox's two files
- * (docs/laws/contracts.md, "The outbox").
+ * ({@link Files}).
  */
 const DATABASE_SUFFIXES = [
   "",

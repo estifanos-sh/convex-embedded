@@ -27,7 +27,7 @@ nothing. In a mutation a taken row that does not stand is `EMBEDDED_INVARIANT`.
 ## Gate
 
 A mutation holds the store's gate from start to finish (`store.run`, `crates/storage/src/store/run.rs`;
-`views/gate.rs`), all of it in one exchange on the core's thread (docs/laws/engine.md, "Handlers"):
+`views/gate.rs`), all of it in one exchange on the core's thread (runtime/handlers.md, Staged):
 replication inputs wait in order in the core's queue, maintenance until the finish, and the waiting
 inputs run in the exchange the finish releases.
 

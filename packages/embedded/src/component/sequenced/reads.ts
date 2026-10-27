@@ -9,9 +9,10 @@ import type { Folded } from "./branch";
 import { Fields } from "./fields";
 import { Lineage } from "./lineage";
 import { Tops } from "./tops";
+import type { Seqs } from "../../../../../docs/spec/storage/component/rendered.md";
 
 /**
- * What a record's handler reads of collaborative fields (docs/laws/component.md): each row's
+ * What a record's handler reads of collaborative fields ({@link Seqs}): each row's
  * lineage, and each field's `B` at the seq the device's run read it at (`bases`, by `fieldRef`),
  * with the writer's pending records folded on: reads of immutable documents. A field the device's
  * run did not read, which only a run reading otherwise than its device's reads, stands at its head,

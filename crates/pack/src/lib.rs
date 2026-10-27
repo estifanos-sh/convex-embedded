@@ -6,9 +6,9 @@
 //! [`Lease`] it answers for as long as it uses the bytes.
 //!
 //! A read is never lazy over the network: the host placed every section the manifest names before
-//! the device counts as ready (`docs/laws/engine.md`, "Pack"), so a read either answers the bytes,
-//! answers that the installed section holds no such item ([`Error::Absent`]), or fails because no
-//! section is the name's, which is a packaging bug.
+//! the device counts as ready (docs/spec/runtime/pack/manifest.md, Lease), so a read either answers
+//! the bytes, answers that the installed section holds no such item ([`Error::Absent`]), or fails
+//! because no section is the name's, which is a packaging bug.
 //!
 //! Architecture: `docs/content/architecture/crates/pack/+page.md`.
 
@@ -220,7 +220,7 @@ impl Error {
     /// The code a caller sees: an incomplete pack is a bug in the build that made it, never a
     /// state a function can recover from, a device that cannot write its files is a storage
     /// failure, and a pack its application's key did not sign is a definition the device refuses
-    /// to run (`docs/laws/errors.md`).
+    /// to run (docs/spec/errors/codes.md, Definition).
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {

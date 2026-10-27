@@ -25,7 +25,7 @@ protocols, and tool configuration keep their native spelling.
   a stage, `release` lets a transfer go; and a searched text's hosted versions (`docs/laws/search.md`): the
   `version` that `convex/embedded.ts` exports writes one and `retire` deletes versions, a
   version is settled once, and a stale view older than its transaction is `EMBEDDED_SNAPSHOT_STALE`; and the store's outbox (`store.outbox`,
-  `docs/laws/contracts.md`; "outbox" means the frozen file of unsent writes alone, and the core's
+  [`storage/outbox.md`](../spec/storage/outbox.md); "outbox" means the frozen file of unsent writes alone, and the core's
   queue of answers and effects, `Outbox` in `crates/kernel/src/outbox.rs`, is its release queue
   in prose): `carry` reconciles the queue with the outbox and answers the calls the
   store does not hold, `replay` queues one again.

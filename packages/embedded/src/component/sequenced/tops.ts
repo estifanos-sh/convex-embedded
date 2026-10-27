@@ -8,9 +8,10 @@ import type { MutationCtx, QueryCtx } from "../server";
 import type { stoodValidator } from "./answers";
 import { Bytes } from "./bytes";
 import { Segments } from "./segments";
+import type { Immutable } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**
- * A field's versions (docs/laws/component.md, `versions`): one a batch, by seq. A version is
+ * A field's versions ({@link Immutable}): one a batch, by seq. A version is
  * immutable, so each row is read once a `Tops`, found again by the seq asked for or its own.
  */
 export class Tops {

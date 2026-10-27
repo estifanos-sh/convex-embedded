@@ -9,6 +9,7 @@ import { ViewPage } from "../../sequence/v2/view";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes as Buffers } from "./bytes";
 import { type Filed, type Piece, Segments } from "./segments";
+import type { Pages } from "../../../../../docs/spec/storage/component/versions.md";
 
 type Table = "orderPages" | "viewPages";
 
@@ -29,7 +30,7 @@ interface Held {
 }
 
 /**
- * A text's pages as the engine reads and writes them (docs/laws/component.md): each node
+ * A text's pages as the engine reads and writes them ({@link Pages}): each node
  * version is a row at its tree position (`orderPages`, `viewPages`), written at the seq `from` of
  * the version that made it and stamped `until` by the one that replaced it. The engine reads and
  * writes synchronously, so a read is served from the rows fetched before it ran (`fetch`, `load`)

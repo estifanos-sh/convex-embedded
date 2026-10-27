@@ -8,7 +8,7 @@ with the other.
 
 For each table a `searchIndex` names a collaborative text of, the bundler adds `embeddedSearch_<table>`
 of versions `{ row, ts, <text field>, <filter fields> }`, written whole, never patched, each such index
-declared again on it (docs/laws/component.md); `ts` is the commit timestamp (`v.commitTs()`).
+declared again on it (storage/component/searched.md, Declared); `ts` is the commit timestamp (`v.commitTs()`).
 
 ## Mark
 

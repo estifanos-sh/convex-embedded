@@ -34,6 +34,7 @@ import { Sweeps } from "./sweeps";
 import { Rope } from "./rope";
 import { Store } from "./store";
 import { Tops } from "./tops";
+import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 
 /** A record a batch places, and the queue entry it leaves: none for a hosted write's. */
 interface Waiting {
@@ -44,7 +45,7 @@ interface Waiting {
 }
 
 /**
- * A field of any kind but text on the v2 `Field` (docs/laws/component.md), as the deployment
+ * A field of any kind but text on the v2 `Field` ({@link Lazy}), as the deployment
  * reads and places it: opened in part (`Reach`), so a batch reads the pages its records touch.
  * `B` is the version at the record's base, its directory and views read whole and its orders where
  * its steps reach, the log stepped to it and the writer's records folded on (`read`), handed to the

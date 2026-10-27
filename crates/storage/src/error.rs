@@ -33,7 +33,7 @@ pub enum StorageError {
 
     /// The store holds bytes this engine cannot read: a corrupt manifest, a missing contract or
     /// generation, a record no codec decodes. An open empties such a store and opens it afresh,
-    /// its outbox kept (`docs/laws/contracts.md`, "The outbox").
+    /// its outbox kept (docs/spec/storage/layout.md, Emptied).
     #[error("incompatible store: {0}")]
     IncompatibleStore(String),
 

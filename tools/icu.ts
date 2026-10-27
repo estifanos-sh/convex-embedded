@@ -1,5 +1,5 @@
 // Convex's ICU data as the `icu` section of a device's pack (`crates/pack`, `crates/icu`,
-// `docs/laws/engine.md`, "Intl"). The data is the `icudtl.dat` Convex's runtime hands V8:
+// `docs/spec/runtime/intl.md`). The data is the `icudtl.dat` Convex's runtime hands V8:
 // deno_core_icudata 0.77.0, ICU 77 with Chromium's filter and tz 2025b, pinned by `Cargo.lock` as
 // a build dependency of `crates/icu`, whose build checks its digest. Each item of the common data
 // file is the entry `icu/<name>` with its bytes unchanged. Hosts place the file whole beside a pack's

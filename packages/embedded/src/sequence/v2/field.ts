@@ -49,6 +49,7 @@ import {
 import { Tag } from "./tag";
 import { type Lists, type Placed, type Placing, type Roots, Text } from "./text";
 import { Hashes, Item, type Leaf, Row, View } from "./view";
+import type { Json } from "../../../../../docs/spec/storage/component/rendered.md";
 
 /** A container's content. */
 export type Container =
@@ -1726,7 +1727,7 @@ export class Field implements Base {
   }
 
   /**
-   * The field's value as its rendered copy holds it (docs/laws/component.md): its Convex JSON, a
+   * The field's value as its rendered copy holds it ({@link Json}): its Convex JSON, a
    * map's members in its keys' order, each list item's `_id` after its map's members and each tree
    * node's `children` after that, so a member's place is its key's or its item's rank.
    */

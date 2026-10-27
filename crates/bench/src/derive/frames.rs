@@ -1,8 +1,8 @@
-//! The sequenced protocol's wire fixtures (`wire` contract, docs/laws/contracts.md): fixed messages
-//! of every form, written by the shipped codec, and the digests both languages derive, one line
-//! each as `name hex`. `tools/generate.ts` digests this output; `bench/walker.ts frames` prints
-//! the same lines from the TypeScript port, so a codec or digest the two ports part on shows as a
-//! line.
+//! The sequenced protocol's wire fixtures (`wire` contract, docs/spec/sync/contracts.md,
+//! Identities): fixed messages of every form, written by the shipped codec, and the digests both
+//! languages derive, one line each as `name hex`. `tools/generate.ts` digests this output;
+//! `bench/walker.ts frames` prints the same lines from the TypeScript port, so a codec or digest
+//! the two ports part on shows as a line.
 use sequence::v2::{
     self, Content, EditForm, Interval, KeyedEdit, ListEdit, ListOp, MarkEdit, MarkOp, OpForm,
     Range, TextEdit, TextOp,
