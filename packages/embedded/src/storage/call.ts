@@ -359,7 +359,7 @@ export type CoreInput =
   | { kind: "commit"; call: number; change: WatchChange }
   | { kind: "call"; call: number; request: CallRequest }
   | { kind: "abandon"; call: number }
-  | { kind: "install"; call: number; root: string; files: PackFile[]; icu?: string }
+  | { kind: "install"; call: number; root: string; files: PackFile[]; icu?: string; key?: string }
   | { kind: "fetched"; op: number; reply?: FetchReply; failure?: HostFailure }
   | { kind: "arrive"; call: number; hosted: boolean }
   | {
@@ -1549,6 +1549,11 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       else {
         out.byte(1);
         out.str(value.icu);
+      }
+      if (value.key === undefined || value.key === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.key);
       }
       return;
     case "fetched":

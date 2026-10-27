@@ -45,9 +45,9 @@ export interface ConvexEmbeddedMetroOptions extends Layout {
   pack?: {
     /**
      * The developer's Ed25519 private key as PKCS #8 PEM, read from an environment variable in
-     * CI. The pack's manifest is signed with it and carries its public half, the key a device
-     * checks every pack it downloads against; a pack built without one is installed only as the
-     * app bundles it.
+     * CI. The pack's manifest is signed with it, and its public half is written into the
+     * application's code: the key a device verifies every pack it installs under before any of
+     * it runs. An application built without one installs its pack unverified.
      */
     signingKey?: string;
   };

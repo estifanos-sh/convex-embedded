@@ -475,13 +475,18 @@ export const BINDING_DECLARATION = {
         // The application's installed pack, which the core runs every handler from: \`root\` is its
         // manifest, a path natively and the OPFS file's name in a browser, beside the sections it
         // names. The manifest's hashes are the ones its calls' pushes name. \`files\`, from a
-        // development server, are placed beside \`root\` first, the manifest last, each it does not
-        // hold yet streamed by a \`download\` effect and verified against its digest name. The
-        // store is set up for the schema the pack holds first, migrating it in bounded units when
-        // that schema changed, and the install is answered once the store stands on it. \`icu\`,
-        // on Node and Bun, is the package's own ICU data file, mapped as the pack's \`icu\` section
-        // in place of a copy beside the manifest, so every application shares the one copy.
-        install: { call: "u32", root: "str", files: "PackFile[]", icu: "str?" },
+        // development server, are placed beside \`root\` first: the manifest first, verified
+        // before any section is fetched, and sealed last, each file it does not hold yet streamed
+        // by a \`download\` effect and verified against its digest name. \`key\` is the Ed25519
+        // public key, in hexadecimal, the application's build wrote into its code: the manifest
+        // is verified under it, refused \`EMBEDDED_DEFINITION\` unsigned, another key's or
+        // changed, before the store is set up or any of the pack runs; an application built
+        // without one names none. The store is set up for the schema the pack holds first,
+        // migrating it in bounded units when that schema changed, and the install is answered
+        // once the store stands on it. \`icu\`, on Node and Bun, is the package's own ICU data
+        // file, mapped as the pack's \`icu\` section in place of a copy beside the manifest, so
+        // every application shares the one copy.
+        install: { call: "u32", root: "str", files: "PackFile[]", icu: "str?", key: "str?" },
         // What the host's fetch answered for the action effect \`op\`.
         fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
         // The token providers: one per client of the store (a page, or the host's one client).

@@ -21,6 +21,8 @@ export interface GeneratedGraph {
   readonly moduleGraphHash: string;
   /** The function references each device-capable module's import closure spells. */
   readonly reach: Readonly<Record<string, ReadonlyArray<readonly string[]>>>;
+  /** The compiled device pack, once there is one: the public key a signed build's is signed with. */
+  readonly pack?: { readonly key?: string };
 }
 
 /**
@@ -76,7 +78,14 @@ export { schema };
 export const embeddedManifest = ${literal(graph.manifest)} as const;
 
 export const moduleGraphHash = ${JSON.stringify(graph.moduleGraphHash)};
-
+${
+  graph.pack?.key === undefined
+    ? ""
+    : `
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = ${JSON.stringify(graph.pack.key)};
+`
+}
 // Device-only modules by their specifiers from this module, never as \`import()\`: a bundler
 // follows a literal \`import()\` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.

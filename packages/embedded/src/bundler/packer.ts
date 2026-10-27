@@ -82,6 +82,12 @@ export interface Packed {
    * never copied into `dir`, so no application's tree holds one.
    */
   readonly icu: { readonly name: string; readonly file: string };
+  /**
+   * The public half of the key the manifest is signed with, 64 hexadecimal digits, which the build
+   * writes into the application's code for every pack it installs to be verified under; none for
+   * a pack built without a key.
+   */
+  readonly key?: string;
 }
 
 /**
@@ -113,7 +119,8 @@ export class Packer {
    * `signingKey` when one is given (`docs/laws/engine.md`, "Pack").
    */
   static async pack(bundle: Bundle, dir: string, signingKey?: string): Promise<Packed> {
-    const seed = signingKey === undefined ? undefined : Packer.#seed(signingKey);
+    const signing = signingKey === undefined ? undefined : Packer.#signing(signingKey);
+    const seed = signing?.seed;
     const schema = RuntimeSchema.join(bundle.project.analysis.storeSchema);
     if (schema.hash === undefined)
       throw new EmbeddedDefinitionError("A device pack requires the store schema's hash.");
@@ -169,18 +176,31 @@ export class Packer {
     await copyFile(path.join(dir, "manifest"), path.join(dir, named));
     await writeFile(path.join(dir, ".gitignore"), "*\n");
     placed[named] = { file: path.join(dir, named), size: manifest.length };
-    return { dir, digest, root: named, files: placed, icu: { name: ICU_DATA.file, file: data } };
+    return {
+      dir,
+      digest,
+      root: named,
+      files: placed,
+      icu: { name: ICU_DATA.file, file: data },
+      ...(signing === undefined ? {} : { key: signing.key }),
+    };
   }
 
-  /** The 32-byte seed of the Ed25519 private key `signingKey` spells as PKCS #8 PEM. */
-  static #seed(this: void, signingKey: string): Uint8Array {
+  /**
+   * The 32-byte seed of the Ed25519 private key `signingKey` spells as PKCS #8 PEM, and its public
+   * half in hexadecimal.
+   */
+  static #signing(this: void, signingKey: string): { seed: Uint8Array; key: string } {
     const key = Packer.#key(signingKey);
-    const { d } = key.export({ format: "jwk" });
-    if (key.asymmetricKeyType !== "ed25519" || d === undefined)
+    const { d, x } = key.export({ format: "jwk" });
+    if (key.asymmetricKeyType !== "ed25519" || d === undefined || x === undefined)
       throw new EmbeddedDefinitionError(
         `The pack's signingKey is a ${key.asymmetricKeyType ?? "secret"} key; packs are signed with Ed25519.`,
       );
-    return Buffer.from(d, "base64url");
+    return {
+      seed: Buffer.from(d, "base64url"),
+      key: Buffer.from(x, "base64url").toString("hex"),
+    };
   }
 
   static #key(this: void, signingKey: string): KeyObject {

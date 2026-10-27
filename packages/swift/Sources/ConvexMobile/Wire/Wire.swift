@@ -752,7 +752,7 @@ extension Wire {
     case commit(call: UInt32, change: WatchChange)
     case call(call: UInt32, request: CallRequest)
     case abandon(call: UInt32)
-    case install(call: UInt32, root: String, files: [PackFile], icu: String? = nil)
+    case install(call: UInt32, root: String, files: [PackFile], icu: String? = nil, key: String? = nil)
     case fetched(op: UInt32, reply: FetchReply? = nil, failure: HostFailure? = nil)
     case arrive(call: UInt32, hosted: Bool)
     case attach(call: UInt32, worker: String, hosted: Bool, local: Bool = false, held: Bool = false, reset: Bool = false, carried: [Carried])
@@ -2075,12 +2075,13 @@ extension Wire {
       case .abandon(let f_call):
       out.u32(10)
       out.u32(f_call)
-      case .install(let f_call, let f_root, let f_files, let f_icu):
+      case .install(let f_call, let f_root, let f_files, let f_icu, let f_key):
       out.u32(11)
       out.u32(f_call)
       out.str(f_root)
       try out.list(f_files) { v0 in try Wire.writePackFile(out, v0) }
       try out.option(f_icu) { o0 in out.str(o0) }
+      try out.option(f_key) { o0 in out.str(o0) }
       case .fetched(let f_op, let f_reply, let f_failure):
       out.u32(12)
       out.u32(f_op)
@@ -2219,7 +2220,8 @@ extension Wire {
       let f_root = try input.str()
       let f_files = try input.list { try Wire.readPackFile(input) }
       let f_icu = try input.option { try input.str() }
-      return .install(call: f_call, root: f_root, files: f_files, icu: f_icu)
+      let f_key = try input.option { try input.str() }
+      return .install(call: f_call, root: f_root, files: f_files, icu: f_icu, key: f_key)
       case 12:
       let f_op = try input.u32()
       let f_reply = try input.option { try Wire.readFetchReply(input) }

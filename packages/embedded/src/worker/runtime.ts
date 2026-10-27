@@ -19,6 +19,8 @@ export interface WorkerBundle {
   root: string;
   /** On Node and Bun, the package's ICU data file, which no pack's directory holds. */
   icu?: string;
+  /** The public key the build signed the pack with, which the core verifies it under. */
+  key?: string;
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
   storeSchema: StoreSchema;
@@ -91,6 +93,7 @@ export class Worker {
           root: bundle.root,
           files: [],
           ...(bundle.icu === undefined ? {} : { icu: bundle.icu }),
+          ...(bundle.key === undefined ? {} : { key: bundle.key }),
         },
         remote,
         trace,

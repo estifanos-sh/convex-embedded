@@ -78,6 +78,7 @@ export class Application {
     const exports = record(input);
     const schema = EmbeddedSchema.decode(exports?.schema);
     const moduleGraphHash = text(exports?.moduleGraphHash);
+    const key = text(exports?.packKey);
     const localModules = decodeLocalModules(exports?.localModules, url);
     const manifest = decodeManifest(exports?.embeddedManifest);
     if (
@@ -97,6 +98,7 @@ export class Application {
         moduleGraphHash,
         root: "",
         storeSchema,
+        ...(key === undefined ? {} : { key }),
       },
       schemaHash,
     );

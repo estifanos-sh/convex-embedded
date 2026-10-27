@@ -13,9 +13,17 @@ use binding::{CoreInput, PackFile, RemoteOptions};
 /// The call id the core's own replay of an input is answered under, which no host hears.
 pub(crate) const REPLAYED: u32 = u32::MAX - 2;
 
+/// The pack the host installed, as `CoreInput::Install` named it.
+struct Install {
+    root: String,
+    files: Vec<PackFile>,
+    icu: Option<String>,
+    key: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct Journal {
-    install: Option<(String, Vec<PackFile>, Option<String>)>,
+    install: Option<Install>,
     jobs: Option<bool>,
     /// The providers of the clients that arrived and have not left, numbered in the order they
     /// arrived, with whether each replicates.
@@ -42,9 +50,18 @@ impl Journal {
     pub(crate) fn note(&mut self, input: &CoreInput<'_>) {
         match input {
             CoreInput::Install {
-                root, files, icu, ..
+                root,
+                files,
+                icu,
+                key,
+                ..
             } => {
-                self.install = Some((root.clone(), files.clone(), icu.clone()));
+                self.install = Some(Install {
+                    root: root.clone(),
+                    files: files.clone(),
+                    icu: icu.clone(),
+                    key: key.clone(),
+                });
             }
             CoreInput::Jobs { local } => self.jobs = Some(*local),
             CoreInput::Start { options, .. } => self.start = Some(options.clone()),
@@ -92,12 +109,19 @@ impl Journal {
     /// providers and their sources, then the pack, its jobs, and replication.
     pub(crate) fn replay(self) -> Replay {
         let mut inputs = Vec::new();
-        if let Some((root, files, icu)) = self.install {
+        if let Some(Install {
+            root,
+            files,
+            icu,
+            key,
+        }) = self.install
+        {
             inputs.push(CoreInput::Install {
                 call: REPLAYED,
                 root,
                 files,
                 icu,
+                key,
             });
         }
         if let Some(local) = self.jobs {

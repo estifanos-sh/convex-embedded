@@ -285,7 +285,7 @@ sealed interface CoreInput {
   data class Commit(val call: Long, val change: dev.convex.embedded.wire.WatchChange) : CoreInput
   data class Call(val call: Long, val request: dev.convex.embedded.wire.CallRequest) : CoreInput
   data class Abandon(val call: Long) : CoreInput
-  data class Install(val call: Long, val root: String, val files: List<dev.convex.embedded.wire.PackFile>, val icu: String? = null) : CoreInput
+  data class Install(val call: Long, val root: String, val files: List<dev.convex.embedded.wire.PackFile>, val icu: String? = null, val key: String? = null) : CoreInput
   data class Fetched(val op: Long, val reply: dev.convex.embedded.wire.FetchReply? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Arrive(val call: Long, val hosted: Boolean) : CoreInput
   data class Attach(val call: Long, val worker: String, val hosted: Boolean, val carried: List<dev.convex.embedded.wire.Carried>, val local: Boolean = false, val held: Boolean = false, val reset: Boolean = false) : CoreInput
@@ -1663,6 +1663,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.str(value.root)
       out.list(value.files) { v0 -> writePackFile(out, v0) }
       out.option(value.icu) { o0 -> out.str(o0) }
+      out.option(value.key) { o0 -> out.str(o0) }
     }
     is CoreInput.Fetched -> {
       out.u32(12L)
@@ -1833,7 +1834,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_root = input.str()
       val f_files = input.list { readPackFile(input) }
       val f_icu = input.option { input.str() }
-      CoreInput.Install(call = f_call, root = f_root, files = f_files, icu = f_icu)
+      val f_key = input.option { input.str() }
+      CoreInput.Install(call = f_call, root = f_root, files = f_files, icu = f_icu, key = f_key)
     }
     12 -> {
       val f_op = input.u32()

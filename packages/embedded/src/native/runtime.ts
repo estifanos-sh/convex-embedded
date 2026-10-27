@@ -70,18 +70,19 @@ export class MobileRuntime {
    */
   async place(
     dir: string,
-    pack: { root: string; files: Record<string, unknown> },
+    pack: { root: string; files: Record<string, unknown>; key?: string },
   ): Promise<Placed> {
     try {
       const bundle = TurboModuleRegistry.get<SourceCode>("SourceCode")?.getConstants().scriptURL;
       const server = bundle === undefined ? undefined : /^https?:\/\/[^/]+/.exec(bundle)?.[0];
+      const key = pack.key === undefined ? {} : { key: pack.key };
       if (server === undefined)
-        return { root: await this.native.place(dir, pack.root, ICU_DATA.file), files: [] };
+        return { root: await this.native.place(dir, pack.root, ICU_DATA.file), files: [], ...key };
       const files = [...Object.keys(pack.files), ICU_DATA.file].map((file) => ({
         file,
         url: `${server}${PACK_SERVED}${file}`,
       }));
-      return { root: `${this.native.resolve(dir)}/${pack.root}`, files };
+      return { root: `${this.native.resolve(dir)}/${pack.root}`, files, ...key };
     } catch (error) {
       throw storageError(error);
     }

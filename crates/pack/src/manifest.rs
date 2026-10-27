@@ -22,10 +22,9 @@
 //! layout rotates the contract (`docs/laws/contracts.md`). A section is verified whole once, when
 //! the host places it; reads never hash.
 //!
-//! The signature is what lets a device run a pack its platform did not sign: a pack downloaded
-//! over the air is switched to only when [`Manifest::verify`] accepts it under the key of the
-//! pack the application bundled, which the platform's signature of the application covers
-//! (`docs/laws/engine.md`, "Pack").
+//! The signature binds a pack to the application: a device built with a key installs a pack only
+//! when [`Manifest::verify`] accepts it under the public key its build wrote into the application's
+//! own code, never one read from a pack (`docs/laws/engine.md`, "Pack").
 
 use std::rc::Rc;
 
@@ -76,6 +75,15 @@ impl Section {
 /// An Ed25519 public key, the half of a developer's signing key a bundled manifest carries.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Key(pub [u8; 32]);
+
+impl Key {
+    /// The key 64 lowercase hexadecimal digits spell, as a build writes it into the application,
+    /// or `None` for any other text.
+    #[must_use]
+    pub fn decode(hex: &str) -> Option<Self> {
+        Digest::decode(hex).map(|digest| Self(digest.0))
+    }
+}
 
 /// The key a manifest names and its signature of the bytes before it.
 struct Signed {
@@ -142,8 +150,8 @@ impl Manifest {
         self.signed.as_ref().map(|signed| &signed.key)
     }
 
-    /// Whether `key` signed the manifest: the one check a pack the platform did not sign passes
-    /// before any of its sections is trusted.
+    /// Whether `key` signed the manifest: the check every pack of an application built with a key
+    /// passes before any of its bytes runs.
     ///
     /// # Errors
     /// [`Error::Unsigned`] for a manifest with no signature, one signed with another key, or a

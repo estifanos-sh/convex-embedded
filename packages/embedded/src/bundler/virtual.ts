@@ -127,7 +127,8 @@ export const embeddedShell = ${JSON.stringify(shell)};
 
 /**
  * The device pack as the registry module names it: `root`, and each file a host places by name
- * with its length and, for a browser, the URL the bundler serves it from.
+ * with its length and, for a browser, the URL the bundler serves it from; and the public `key` its
+ * manifest is signed with, which the core verifies it under (`docs/laws/engine.md`, "Pack").
  */
 function packed(
   pack: Packed | undefined,
@@ -142,7 +143,9 @@ function packed(
   });
   return {
     imports,
-    literal: `{ root: ${JSON.stringify(pack.root)}, files: { ${entries.join(", ")} } }`,
+    literal: `{ root: ${JSON.stringify(pack.root)}, files: { ${entries.join(", ")} }${
+      pack.key === undefined ? "" : `, key: ${JSON.stringify(pack.key)}`
+    } }`,
   };
 }
 

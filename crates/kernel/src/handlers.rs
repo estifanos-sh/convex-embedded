@@ -215,7 +215,9 @@ pub(crate) struct Handlers {
 
 /// Where the application's installed pack lies: its manifest, a path natively and the name the
 /// worker placed it under in a browser, and the ICU data file a host maps as its `icu` section in
-/// place of a copy beside the manifest (the package's own, on Node and Bun).
+/// place of a copy beside the manifest (the package's own, on Node and Bun); and the public key
+/// the application's build wrote into its code, which every pack it installs is signed with, none
+/// for an application built without one (`docs/laws/engine.md`, "Pack").
 #[derive(Clone)]
 pub(crate) struct Root {
     pub(crate) manifest: String,
@@ -224,16 +226,42 @@ pub(crate) struct Root {
         expect(dead_code, reason = "a browser's worker places ICU's section in OPFS")
     )]
     pub(crate) icu: Option<String>,
+    pub(crate) key: Option<pack::Key>,
 }
 
 impl Root {
-    pub(crate) const fn new(manifest: String, icu: Option<String>) -> Self {
-        Self { manifest, icu }
+    /// # Errors
+    /// `EMBEDDED_DEFINITION` for a key that is not 64 lowercase hexadecimal digits.
+    pub(crate) fn new(
+        manifest: String,
+        icu: Option<String>,
+        key: Option<&str>,
+    ) -> Result<Self, Failure> {
+        let key = match key {
+            Some(hex) => Some(pack::Key::decode(hex).ok_or_else(unkeyed)?),
+            None => None,
+        };
+        Ok(Self { manifest, icu, key })
     }
 }
 
-/// The installed pack `root` names.
+#[cold]
+#[inline(never)]
+fn unkeyed() -> Failure {
+    definition("the application's pack key is not an Ed25519 public key in hexadecimal")
+}
+
+/// The installed pack `root` names, its manifest verified under the application's key before
+/// anything reads the pack.
 fn installed(root: &Root) -> Result<pack::Installed, pack::Error> {
+    let opened = opened(root)?;
+    if let Some(key) = &root.key {
+        opened.manifest().verify(key)?;
+    }
+    Ok(opened)
+}
+
+fn opened(root: &Root) -> Result<pack::Installed, pack::Error> {
     #[cfg(unix)]
     let (place, root) = {
         let (folder, file) = pack::Folder::of(&root.manifest);
@@ -280,7 +308,14 @@ pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
     let root = install.root().to_string_lossy().into_owned();
     let store = pack::Name::decode(STORE_SCHEMA)
         .ok_or_else(|| pack::Error::Malformed(STORE_SCHEMA.to_owned()))
-        .and_then(|name| pack::Pack::read(&mut installed(&Root::new(root.clone(), None))?, &name))
+        .and_then(|name| {
+            let bundled = Root {
+                manifest: root.clone(),
+                icu: None,
+                key: None,
+            };
+            pack::Pack::read(&mut opened(&bundled)?, &name)
+        })
         .map_err(|error| refused(&error))?
         .to_vec();
     Ok(Placed {

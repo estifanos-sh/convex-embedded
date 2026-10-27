@@ -128,21 +128,29 @@ contract (`contracts.md`).
 
 A manifest may be signed. A build given the developer's Ed25519 signing key (the bundler plugin's
 option `pack: { signingKey }`, a PKCS #8 PEM read from an environment variable in CI; the same
-option on the unplugin, Vite and Metro adapters) appends the key's public half and its signature
-of every byte before it, the public half included (`Manifest::sign`); a build given none writes a
-manifest that says it is unsigned and carries neither. The bundled pack needs no signature: the
-platform signed the application that carries it (an iOS code signature, a signed APK or bundle, the
-origin a page and its pack come from), and its manifest is what the device trusts. That makes the
-bundled manifest's key the trust root for every other pack: a device switches to a pack it
-downloaded only when `Manifest::verify` accepts it under the key its bundled manifest names, so a
-pack the developer did not sign never reaches QuickJS's unchecked reader. A downloaded manifest
-with no signature, another key's, or bytes that changed since it was signed (a section's digest or
-the signature itself) is refused, `EMBEDDED_DEFINITION`, before any of its sections is fetched; an
-application bundled without a key has no trust root and runs only the pack it bundled. No host has
-an option for any of this; the key travels with the bundle, and changing it takes a store release.
-The packer reads the key's seed from a file it is named, never an argument, and the bundler deletes
-that file when the packer ends. Verifying costs one encoding of the manifest (one allocation of
-its length) and one Ed25519 verification (`bench sign`).
+option on the unplugin, Vite and Metro adapters, and `Bundle.compile(signingKey)`) appends the
+key's public half and its signature of every byte before it, the public half included
+(`Manifest::sign`); a build given none writes a manifest that says it is unsigned and carries
+neither. The trusted key is the public half the build writes into the application's own code,
+never one read from a pack or fetched with one: the registry module a JavaScript bundle carries
+(`pack.key`, the browser's and React Native's), and the generated contract a Node or Bun worker
+imports (`packKey`). The host hands it to the core with the pack it installs (`CoreInput::Install`'s
+`key`), and the core verifies the manifest under it (`Manifest::verify`) at every open of the pack,
+so before the store is set up for the pack's schema and before any of its bytes runs: a manifest
+with no signature, another key's, or bytes that changed since it was signed (a hash, a section's
+digest, the key or the signature itself) is refused `EMBEDDED_DEFINITION`, the install answers that
+refusal, and no handler is installed, so every call answers that the application's pack is not
+installed. A pack a development server serves is verified the same way before any of its
+sections is fetched: its manifest streams first and is renamed into place last. One path serves
+every host, the core's; an application built without a key hands none and its device installs
+the pack its build named unverified, as the platform delivered it (an iOS code signature, a signed
+APK or bundle, the origin a page and its pack come from). The Swift and Gradle plugins' builds
+take no key, so a Swift or Kotlin application hands none. No host has an option for any of this;
+the key travels with the application's code, and changing it takes a new build. The packer reads
+the key's seed from a file it is named, never an argument, and the bundler deletes that file when
+the packer ends. Verifying costs one encoding of the manifest (one allocation of its length) and
+one Ed25519 verification, twice an install (the schema's read and the handlers' open each open the
+pack) (`bench scale sign`).
 
 A directory of packs keeps three when it prunes (`pack::Kept`): the pack the application bundled,
 which a device that never connects runs and which is never deleted; the current one; and the one

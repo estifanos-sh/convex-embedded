@@ -60,9 +60,21 @@ const ICU: &str = concat!(
 );
 
 pub(super) fn place(pack: &str, to: &Path) -> Result<kernel::Placed, String> {
+    placing(pack, None, to)
+}
+
+/// Places `pack` as `place` does, its manifest read from the file `manifest` when one is named.
+fn placing(pack: &str, manifest: Option<&Path>, to: &Path) -> Result<kernel::Placed, String> {
     let icu = pack::Section::new("icu", runtime::ICU, 0).ok_or("no icu section")?;
+    let mut files = vec![(icu.file(), ICU.to_owned())];
+    if let Some(manifest) = manifest {
+        files.push((
+            "manifest".to_owned(),
+            manifest.to_string_lossy().into_owned(),
+        ));
+    }
     let origin = pack::Renamed {
-        files: vec![(icu.file(), ICU.to_owned())],
+        files,
         rest: Box::new(pack::Directory::new(pack)),
     };
     kernel::place(&origin, &to.to_string_lossy()).map_err(|failure| failure.message)
@@ -109,9 +121,40 @@ impl Driven {
         prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
         with: Vec<CoreInput<'static>>,
     ) -> Result<Self, String> {
+        let (mut driven, root) = Self::prepared(pack, None, path, plays, prepare)?;
+        if let Some(failure) = driven.install(root, None, with)? {
+            return Err(format!("install: {}", failure.message));
+        }
+        let call = driven.next_call();
+        driven.drive(vec![
+            CoreInput::Jobs { local: true },
+            CoreInput::Start {
+                call,
+                options: RemoteOptions {
+                    url: "http://127.0.0.1:9".to_owned(),
+                    convex_client_header: None,
+                    schema_hash: String::new(),
+                    module_graph_hash: String::new(),
+                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
+                },
+            },
+        ])?;
+        Ok(driven)
+    }
+
+    /// A core over `pack` placed at `path`, its manifest read from `manifest` when one is named,
+    /// its store laid out for the pack's schema and handed to `prepare`, and the root it installs,
+    /// not yet asked.
+    pub(super) fn prepared(
+        pack: &str,
+        manifest: Option<&Path>,
+        path: &Path,
+        plays: bool,
+        prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
+    ) -> Result<(Self, String), String> {
         std::fs::remove_dir_all(path).ok();
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
-        let placed = place(pack, &path.join("pack"))?;
+        let placed = placing(pack, manifest, &path.join("pack"))?;
         let db = path.join("device.db").to_string_lossy().into_owned();
         // The store laid out for the pack's schema before the core opens it, as a host does.
         {
@@ -132,7 +175,7 @@ impl Driven {
             prepare(&store).map_err(|error| error.to_string())?;
         }
         let core = Core::open(&db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
-        let mut driven = Self {
+        let driven = Self {
             core,
             step: 1,
             call: 0,
@@ -141,35 +184,33 @@ impl Driven {
             plays,
             published: None,
         };
-        let call = driven.next_call();
+        Ok((driven, placed.root))
+    }
+
+    /// Installs the pack at `root` under the application's `key`, handed `with` in the same
+    /// exchange: the core's refusal, or `None` when it refused nothing.
+    pub(super) fn install(
+        &mut self,
+        root: String,
+        key: Option<String>,
+        with: Vec<CoreInput<'static>>,
+    ) -> Result<Option<binding::Failure>, String> {
+        let call = self.next_call();
         let mut install = vec![CoreInput::Install {
             call,
-            root: placed.root,
+            root,
             files: Vec::new(),
             icu: None,
+            key,
         }];
         install.extend(with);
-        driven.drive(install)?;
-        if let Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) =
-            driven.settled(call)
-        {
-            return Err(format!("install: {}", failure.message));
+        self.drive(install)?;
+        match self.settled(call) {
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                Ok(Some(failure))
+            }
+            _ => Ok(None),
         }
-        let call = driven.next_call();
-        driven.drive(vec![
-            CoreInput::Jobs { local: true },
-            CoreInput::Start {
-                call,
-                options: RemoteOptions {
-                    url: "http://127.0.0.1:9".to_owned(),
-                    convex_client_header: None,
-                    schema_hash: String::new(),
-                    module_graph_hash: String::new(),
-                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-                },
-            },
-        ])?;
-        Ok(driven)
     }
 
     pub(super) const fn next_call(&mut self) -> u32 {

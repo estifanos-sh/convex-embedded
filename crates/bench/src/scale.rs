@@ -25,6 +25,8 @@
 //!   `device` feature).
 //! - `failover [dir]`: what a leader change costs the new leader's core with `n` workers and `k`
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
+//! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
+//!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
 
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
@@ -58,6 +60,8 @@ mod runs;
 mod scheduled;
 #[cfg(not(target_arch = "wasm32"))]
 mod search;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod sign;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -261,6 +265,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("schedule") => scheduled::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("sign") => sign::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
@@ -268,7 +274,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack>"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack> | sign <pack> [dir]"
             );
             ExitCode::FAILURE
         }

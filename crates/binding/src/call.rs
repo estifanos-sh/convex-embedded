@@ -2228,6 +2228,7 @@ pub enum CoreInput<'a> {
         root: String,
         files: Vec<PackFile>,
         icu: Option<String>,
+        key: Option<String>,
     },
     Fetched {
         op: u32,
@@ -2389,6 +2390,7 @@ impl<'a> CoreInput<'a> {
                 root,
                 files,
                 icu,
+                key,
             } => {
                 out.u64(11);
                 out.u32(*call);
@@ -2397,6 +2399,9 @@ impl<'a> CoreInput<'a> {
                     v0.encode(out);
                 });
                 out.option(icu.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.option(key.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
@@ -2592,6 +2597,7 @@ impl<'a> CoreInput<'a> {
                 root: input.str()?,
                 files: input.list(&mut |input| PackFile::decode(input))?,
                 icu: input.option(&mut |input| input.str())?,
+                key: input.option(&mut |input| input.str())?,
             },
             12 => Self::Fetched {
                 op: input.u32()?,
@@ -2719,11 +2725,13 @@ impl<'a> CoreInput<'a> {
                 root,
                 files,
                 icu,
+                key,
             } => CoreInput::Install {
                 call,
                 root,
                 files,
                 icu,
+                key,
             },
             Self::Fetched { op, reply, failure } => CoreInput::Fetched { op, reply, failure },
             Self::Arrive { call, hosted } => CoreInput::Arrive { call, hosted },

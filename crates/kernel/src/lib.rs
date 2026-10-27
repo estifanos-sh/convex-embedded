@@ -838,7 +838,8 @@ impl Core {
                 root,
                 files,
                 icu,
-            } => self.installs(now, call, Root::new(root, icu), files),
+                key,
+            } => self.installs(now, call, Root::new(root, icu, key.as_deref()), files),
             #[cfg(unix)]
             CoreInput::Downloaded {
                 op,
@@ -1314,7 +1315,17 @@ impl Core {
             reason = "only a unix host places the files it is handed"
         )
     )]
-    fn installs(&mut self, now: Time, call: u32, root: Root, files: Vec<binding::PackFile>) {
+    fn installs(
+        &mut self,
+        now: Time,
+        call: u32,
+        root: Result<Root, Failure>,
+        files: Vec<binding::PackFile>,
+    ) {
+        let root = match root {
+            Ok(root) => root,
+            Err(failure) => return self.outbox.settle(call, failed(&failure)),
+        };
         if files.is_empty() {
             return self.install(now, call, root);
         }

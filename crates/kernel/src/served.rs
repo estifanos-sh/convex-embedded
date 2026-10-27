@@ -1,8 +1,9 @@
 //! A device pack a development server serves, placed by the core before it installs it: each file
 //! the directory does not hold streams in through the performer's `download` effect, the transfer
 //! file storage uses, into a part that is verified against its digest name and only then renamed
-//! to it (`pack::Install`), one file at a time and the manifest last (`docs/laws/engine.md`,
-//! "Pack").
+//! to it (`pack::Install`), one file at a time. The manifest streams first and is verified under
+//! the application's key before any section is fetched, and is renamed last, so a directory
+//! holding it holds every section it names (`docs/laws/engine.md`, "Pack").
 
 use std::collections::VecDeque;
 
@@ -20,8 +21,10 @@ pub(crate) struct Served {
     call: u32,
     root: Root,
     install: pack::Install,
-    /// The files still to place, the manifest last.
+    /// The files still to place, the manifest first.
     files: VecDeque<PackFile>,
+    /// The manifest's file, fetched and verified, renamed once every section is placed.
+    manifest: Option<pack::Part>,
     /// Every file the pack names, which a placing keeps.
     named: FxHashSet<String>,
     current: Option<Current>,
@@ -32,6 +35,8 @@ struct Current {
     file: PackFile,
     part: pack::Part,
     refused: Option<pack::Error>,
+    /// The manifest's bytes as they arrive, read once whole; `None` for a section.
+    manifest: Option<Vec<u8>>,
 }
 
 impl Served {
@@ -56,16 +61,17 @@ impl Core {
             Err(error) => return self.outbox.settle(call, failed(&refused(&error))),
         };
         let named = files.iter().map(|file| file.file.clone()).collect();
-        let (last, mut files): (VecDeque<_>, VecDeque<_>) = files
+        let (mut files, sections): (VecDeque<_>, VecDeque<_>) = files
             .into_iter()
             .filter(|file| !install.holds(&file.file))
             .partition(|file| file.file == manifest);
-        files.extend(last);
+        files.extend(sections);
         self.served = Some(Served {
             call,
             root,
             install,
             files,
+            manifest: None,
             named,
             current: None,
         });
@@ -85,6 +91,9 @@ impl Core {
         if current.refused.is_none() {
             current.refused = current.part.write(piece).err();
         }
+        if let Some(bytes) = current.manifest.as_mut() {
+            bytes.extend_from_slice(piece);
+        }
         true
     }
 
@@ -103,10 +112,15 @@ impl Core {
         let Some(current) = served.current.take() else {
             return;
         };
-        let sealed = match (current.refused, status, failure) {
+        let sealed = match (current.refused, status, failure, current.manifest) {
             (Some(error), ..) => Err(error),
-            (None, Some(200), None) => served.install.seal(current.part),
-            (None, _, failure) => Err(unfetched(&current.file.url, status, failure)),
+            (None, Some(200), None, None) => served.install.seal(current.part),
+            (None, Some(200), None, Some(bytes)) => {
+                verified(&bytes, served.root.key.as_ref()).map(|()| {
+                    served.manifest = Some(current.part);
+                })
+            }
+            (None, _, failure, _) => Err(unfetched(&current.file.url, status, failure)),
         };
         match sealed {
             Ok(()) => self.pack_next(now),
@@ -119,10 +133,18 @@ impl Core {
             return;
         };
         let Some(file) = served.files.pop_front() else {
+            if let Some(manifest) = served.manifest.take() {
+                if let Err(error) = served.install.seal(manifest) {
+                    return self.pack_end(Err(refused(&error)), now);
+                }
+            }
             let named = std::mem::take(&mut served.named);
             served.install.prune(&|file| named.contains(file));
             return self.pack_end(Ok(()), now);
         };
+        let manifest = std::path::Path::new(&served.root.manifest)
+            .file_name()
+            .is_some_and(|name| *name == *file.file);
         let started = served.install.part(&file.file).and_then(|part| {
             operations(&mut self.client)
                 .lend(Lent::Place)
@@ -141,6 +163,7 @@ impl Core {
                     file,
                     part,
                     refused: None,
+                    manifest: manifest.then(Vec::new),
                 });
             }
             Err(error) => self.pack_end(Err(refused(&error)), now),
@@ -169,6 +192,13 @@ impl Core {
             );
         }
     }
+}
+
+/// Whether the manifest `bytes` is one this engine reads, signed by `key` when the application was
+/// built with one.
+fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<(), pack::Error> {
+    let manifest = pack::Manifest::decode(bytes, &runtime::ENGINE)?;
+    key.map_or(Ok(()), |key| manifest.verify(key))
 }
 
 #[cold]

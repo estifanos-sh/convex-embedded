@@ -130,6 +130,7 @@ export class BrowserWorker {
         }),
       ],
       root: embedded.pack.root,
+      ...(embedded.pack.key === undefined ? {} : { key: embedded.pack.key }),
       manifest: embedded.embeddedManifest,
       moduleGraphHash: request.identity?.moduleGraphHash,
       storeSchema: embedded.embeddedSchema.runtimeStoreSchema,

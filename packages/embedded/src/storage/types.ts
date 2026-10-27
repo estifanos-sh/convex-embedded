@@ -372,13 +372,15 @@ export interface CallSurface {
 /**
  * Where the application's pack stands for the core to install it: its manifest `root`, the
  * `files` a development server serves, which the core places beside it first (none once the host
- * placed every file), and on Node and Bun the package's `icu` data file, mapped as the pack's ICU
- * section.
+ * placed every file), on Node and Bun the package's `icu` data file, mapped as the pack's ICU
+ * section, and the public `key` the application's build wrote into its code, which the core
+ * verifies the manifest under before any of the pack runs.
  */
 export interface Placed {
   root: string;
   files: PackFile[];
   icu?: string;
+  key?: string;
 }
 
 /** The application's functions in the core. */
