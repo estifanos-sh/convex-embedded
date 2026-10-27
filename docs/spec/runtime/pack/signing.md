@@ -37,8 +37,8 @@ the platform's delivery (code signature, signed APK or bundle, page origin).
 
 ## Native
 
-The Swift and Gradle plugins take the key (`CONVEX_EMBEDDED_SIGNING_KEY`, the Gradle extension's
-`signingKey`) and write its public half as `<name>.key` beside the bundled pack, which the Swift and
+The Swift and Gradle plugins take the key as a file path (`CONVEX_EMBEDDED_SIGNING_KEY_FILE`, the Gradle
+extension's `signingKeyFile`), never the PEM, which a build tool may write to disk with its environment and write its public half as `<name>.key` beside the bundled pack, which the Swift and
 Kotlin hosts hand the core; a build without a key writes none.
 
 ## Build

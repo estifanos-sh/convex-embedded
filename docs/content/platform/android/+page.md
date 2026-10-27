@@ -47,10 +47,9 @@ The plugin's root is the nearest directory from the project's upward whose `node
 `@estifanos-sh/convex-embedded`; from there the package finds the application as the Vite and Metro
 adapters do: `convex.json`'s `functions` (default `convex/`), its `schema.ts`, and `local/` beside
 it when it exists. `convexEmbedded { root.set(...); convex.set(...); local.set(...) }` overrides
-any of them, `name` sets the pack's name (default `convex-embedded`), and `signingKey` is the developer's Ed25519
-private key as PKCS #8 PEM, as the `pack.signingKey` of the Vite and Metro adapters is, read from an
-environment variable in CI (`signingKey.set(providers.environmentVariable("PACK_SIGNING_KEY"))`): the
-pack's manifest is signed with it and its public half is bundled as `convex-embedded.key`, the key the
+any of them, `name` sets the pack's name (default `convex-embedded`), and `signingKeyFile` is the developer's Ed25519
+private key, a PKCS #8 PEM file (`signingKeyFile.set(file("signing.pem"))`; write CI's secret to one): Gradle
+reruns the pack when it changes, and the pack's manifest is signed with it and its public half is bundled as `convex-embedded.key`, the key the
 device verifies every pack it installs under; a build without one installs unverified. The tasks run `node` 24
 or later with the package's `dist/internal/platform.mjs`: each build bundles the device functions
 and compiles them with the packer the package carries, into the app's assets, one

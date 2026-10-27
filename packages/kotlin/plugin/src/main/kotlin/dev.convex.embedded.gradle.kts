@@ -28,9 +28,8 @@ import dev.convex.embedded.path
  * `root` is the nearest directory from the project's upward whose `node_modules` holds the
  * package, as Node resolves it; `convex` and `local` override the functions directory and the
  * device-only directories the package finds there, and `name` names the pack (default
- * `convex-embedded`). `signingKey` is the developer's Ed25519 private key as PKCS #8 PEM, read from
- * an environment variable in CI (`signingKey = providers.environmentVariable("PACK_SIGNING_KEY")`):
- * the pack's manifest is signed with it and its public half is bundled beside the pack as
+ * `convex-embedded`). `signingKeyFile` is the developer's Ed25519 private key, a PKCS #8 PEM file
+ * (`signingKeyFile = file("signing.pem")`), an input of the pack task: the pack's manifest is signed with it and its public half is bundled beside the pack as
  * `<name>.key`, the key the device verifies every pack it installs under.
  */
 val embedded = extensions.create<ConvexEmbeddedExtension>("convexEmbedded")
@@ -72,7 +71,7 @@ pluginManager.withPlugin("com.android.application") {
     val pack = tasks.register<PackConvexEmbedded>("packConvexEmbedded${variant.name.replaceFirstChar(Char::uppercase)}") {
       application()
       packName.set(embedded.name)
-      signingKey.set(embedded.signingKey)
+      signingKeyFile.set(embedded.signingKeyFile)
       sources.from(functions)
     }
     variant.sources.assets?.addGeneratedSourceDirectory(pack, PackConvexEmbedded::assets)

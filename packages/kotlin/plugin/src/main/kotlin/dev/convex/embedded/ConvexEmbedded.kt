@@ -28,7 +28,7 @@ abstract class ConvexEmbeddedExtension {
   abstract val root: DirectoryProperty
   abstract val convex: Property<String>
   abstract val name: Property<String>
-  abstract val signingKey: Property<String>
+  abstract val signingKeyFile: RegularFileProperty
   abstract val local: ListProperty<String>
 }
 
@@ -58,12 +58,12 @@ abstract class ConvexEmbeddedTask : DefaultTask() {
 abstract class PackConvexEmbedded : ConvexEmbeddedTask() {
   @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
   @get:Input abstract val packName: Property<String>
-  @get:Input @get:Optional abstract val signingKey: Property<String>
+  @get:InputFile @get:Optional @get:PathSensitive(PathSensitivity.NONE) abstract val signingKeyFile: RegularFileProperty
   @get:OutputDirectory abstract val assets: DirectoryProperty
 
   @TaskAction
   fun pack() = run("pack", assets.get().asFile.path, packName.get()) {
-    signingKey.orNull?.takeIf { it.isNotEmpty() }?.let { environment("CONVEX_EMBEDDED_SIGNING_KEY", it) }
+    signingKeyFile.orNull?.let { environment("CONVEX_EMBEDDED_SIGNING_KEY_FILE", it.asFile.path) }
   }
 }
 

@@ -12,7 +12,7 @@ struct ApplicationError: Error, CustomStringConvertible {
 struct Application {
   static let package = "node_modules/@estifanos-sh/convex-embedded"
   static let setting = "CONVEX_EMBEDDED_NODE"
-  static let signing = "CONVEX_EMBEDDED_SIGNING_KEY"
+  static let signing = "CONVEX_EMBEDDED_SIGNING_KEY_FILE"
 
   let root: Path
   let program: Path

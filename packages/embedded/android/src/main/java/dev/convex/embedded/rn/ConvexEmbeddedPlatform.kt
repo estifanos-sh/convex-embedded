@@ -196,6 +196,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   /** `VmRSS` and `VmHWM` from `/proc/self/status`, which the kernel reports in kB, in bytes. */
   fun memory(): DoubleArray {
+    check(BuildConfig.DIAGNOSTICS) { "memory() is part of the diagnostics build." }
     val status = File("/proc/self/status").readLines()
     fun read(field: String): Double {
       val line = status.firstOrNull { it.startsWith("$field:") }
@@ -207,6 +208,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   /** Diagnostics build: while held, no socket hands the replication client a frame. */
   fun hold(closed: Boolean) {
+    check(BuildConfig.DIAGNOSTICS) { "hold() is part of the diagnostics build." }
     if (closed) gate.close() else gate.open()
   }
 

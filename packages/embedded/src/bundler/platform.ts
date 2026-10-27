@@ -1,4 +1,4 @@
-import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -16,8 +16,9 @@ import { Inputs } from "./inputs";
  *   module graph and what the pack depends on (`Inputs`), which a build watches;
  * - `generate <root>` writes the generated files beside the functions, as the adapters do;
  * - `pack <root> <out> <name>` compiles the device pack into `<out>/<name>.pack`. Given the
- *   developer's Ed25519 private key as PKCS #8 PEM in the environment variable
- *   `CONVEX_EMBEDDED_SIGNING_KEY` (the `pack.signingKey` of the adapters), it signs the pack's
+ *   path of the developer's Ed25519 private key, a PKCS #8 PEM file, in the environment variable
+ *   `CONVEX_EMBEDDED_SIGNING_KEY_FILE` (a path, since a build
+ *   tool may write its environment to disk; the adapters' `pack.signingKey` is the PEM), it signs the pack's
  *   manifest and writes the public half to `<out>/<name>.key`, the key the host installs under.
  *
  * `--convex <dir>` and `--local <dir>` (repeated) override what is found, as an adapter's options.
@@ -55,7 +56,8 @@ switch (command) {
     const placed = path.join(out, `${name}.pack`);
     await rm(placed, { force: true, recursive: true });
     await mkdir(out, { recursive: true });
-    const signingKey = process.env.CONVEX_EMBEDDED_SIGNING_KEY || undefined;
+    const signingFile = process.env.CONVEX_EMBEDDED_SIGNING_KEY_FILE || undefined;
+    const signingKey = signingFile === undefined ? undefined : await readFile(signingFile, "utf8");
     const keyFile = path.join(out, `${name}.key`);
     await rm(keyFile, { force: true });
     const { pack } = await bundle.compile(signingKey, placed);
