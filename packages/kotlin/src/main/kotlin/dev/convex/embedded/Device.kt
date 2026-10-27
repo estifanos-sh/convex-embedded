@@ -84,6 +84,7 @@ internal class Device private constructor(
     private set
 
   private lateinit var app: EmbeddedApp
+  private var key: String? = null
 
   val schemaHash: String get() = app.schemaHash
   val moduleGraphHash: String get() = app.moduleGraphHash
@@ -327,7 +328,7 @@ internal class Device private constructor(
   }
 
   private suspend fun start() {
-    ask { CoreInput.Install(it, app.root, emptyList()) }
+    ask { CoreInput.Install(it, app.root, emptyList(), key = key) }
     identity.arrive()
     give(CoreInput.Jobs(local = deployment != null))
     replicate()
@@ -356,6 +357,7 @@ internal class Device private constructor(
       }
       try {
         device.app = placing.await().getOrThrow()
+        device.key = runCatching { store.assets.open(store.key).use { String(it.readBytes()) } }.getOrNull()
         device.start()
       } catch (error: Exception) {
         device.close()

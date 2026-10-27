@@ -21,12 +21,14 @@ import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
+import org.gradle.process.ExecSpec
 
 /** The `convexEmbedded` settings of the `dev.convex.embedded` plugin. */
 abstract class ConvexEmbeddedExtension {
   abstract val root: DirectoryProperty
   abstract val convex: Property<String>
   abstract val name: Property<String>
+  abstract val signingKey: Property<String>
   abstract val local: ListProperty<String>
 }
 
@@ -38,12 +40,13 @@ abstract class ConvexEmbeddedTask : DefaultTask() {
   @get:Internal abstract val node: Property<String>
   @get:Inject abstract val exec: ExecOperations
 
-  protected fun run(command: String, vararg arguments: String) {
+  protected fun run(command: String, vararg arguments: String, environ: ExecSpec.() -> Unit = {}) {
     val app = root.get().asFile
     val executable = node.get()
     exec.exec {
       workingDir = app
       environment("PATH", path(executable))
+      environ()
       commandLine(
         listOf(executable, program.get().asFile.path, command, app.path, *arguments) +
           overrides(convex.orNull, local.get()),
@@ -55,10 +58,13 @@ abstract class ConvexEmbeddedTask : DefaultTask() {
 abstract class PackConvexEmbedded : ConvexEmbeddedTask() {
   @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
   @get:Input abstract val packName: Property<String>
+  @get:Input @get:Optional abstract val signingKey: Property<String>
   @get:OutputDirectory abstract val assets: DirectoryProperty
 
   @TaskAction
-  fun pack() = run("pack", assets.get().asFile.path, packName.get())
+  fun pack() = run("pack", assets.get().asFile.path, packName.get()) {
+    signingKey.orNull?.takeIf { it.isNotEmpty() }?.let { environment("CONVEX_EMBEDDED_SIGNING_KEY", it) }
+  }
 }
 
 abstract class GenerateConvexEmbedded : ConvexEmbeddedTask() {

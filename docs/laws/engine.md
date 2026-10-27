@@ -144,9 +144,12 @@ installed. A pack a development server serves is verified the same way before an
 sections is fetched: its manifest streams first and is renamed into place last. One path serves
 every host, the core's; an application built without a key hands none and its device installs
 the pack its build named unverified, as the platform delivered it (an iOS code signature, a signed
-APK or bundle, the origin a page and its pack come from). The Swift and Gradle plugins' builds
-take no key, so a Swift or Kotlin application hands none. No host has an option for any of this;
-the key travels with the application's code, and changing it takes a new build. The packer reads
+APK or bundle, the origin a page and its pack come from). The Swift and Gradle plugins
+take the same key (the environment variable `CONVEX_EMBEDDED_SIGNING_KEY` the Swift plugin and
+`platform.mjs pack` read, the Gradle extension's `signingKey` which sets it for the task) and write
+the public half as `<name>.key` beside the bundled pack, in the app's bundle or assets, which the
+Swift and Kotlin hosts hand the core as `key`; a build without a key writes none. No host has an
+option for any of this; the key travels with the application's build, and changing it takes a new build. The packer reads
 the key's seed from a file it is named, never an argument, and the bundler deletes that file when
 the packer ends. Verifying costs one encoding of the manifest (one allocation of its length) and
 one Ed25519 verification, twice an install (the schema's read and the handlers' open each open the

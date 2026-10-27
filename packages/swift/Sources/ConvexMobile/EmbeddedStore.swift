@@ -8,6 +8,7 @@ public struct EmbeddedStore {
   /// The store's absolute path.
   public let path: String
   let pack: String
+  let key: String
   let placed: String
 
   /// The store at `path` under Application Support's `convex-embedded` directory (or `path` itself
@@ -20,6 +21,7 @@ public struct EmbeddedStore {
     let bundled = Bundle.main.resourceURL ?? Bundle.main.bundleURL
     return EmbeddedStore(
       path: resolved.path, pack: bundled.appendingPathComponent("\(name).pack").path,
+      key: bundled.appendingPathComponent("\(name).key").path,
       placed: support.appendingPathComponent("\(name).pack").path)
   }
 

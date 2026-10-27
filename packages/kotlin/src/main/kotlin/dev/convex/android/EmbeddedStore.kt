@@ -15,6 +15,7 @@ class EmbeddedStore internal constructor(
     val path: String,
     internal val assets: AssetManager,
     internal val pack: String,
+    internal val key: String,
     internal val placed: String,
 ) {
     companion object {
@@ -31,7 +32,7 @@ class EmbeddedStore internal constructor(
             val requested = File(path)
             val resolved = if (requested.isAbsolute) requested else File(files, path)
             resolved.parentFile?.mkdirs()
-            return EmbeddedStore(resolved.absolutePath, context.assets, "$name.pack", File(files, "$name.pack").absolutePath)
+            return EmbeddedStore(resolved.absolutePath, context.assets, "$name.pack", "$name.key", File(files, "$name.pack").absolutePath)
         }
 
         /** The store a client opens when its caller names none: the application's own context. */

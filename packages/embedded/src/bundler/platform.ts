@@ -1,4 +1,4 @@
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -15,7 +15,10 @@ import { Inputs } from "./inputs";
  * - `sources <root>` prints the files the device pack is built from, one a line: the bundle's
  *   module graph and what the pack depends on (`Inputs`), which a build watches;
  * - `generate <root>` writes the generated files beside the functions, as the adapters do;
- * - `pack <root> <out> <name>` compiles the device pack into `<out>/<name>.pack`.
+ * - `pack <root> <out> <name>` compiles the device pack into `<out>/<name>.pack`. Given the
+ *   developer's Ed25519 private key as PKCS #8 PEM in the environment variable
+ *   `CONVEX_EMBEDDED_SIGNING_KEY` (the `pack.signingKey` of the adapters), it signs the pack's
+ *   manifest and writes the public half to `<out>/<name>.key`, the key the host installs under.
  *
  * `--convex <dir>` and `--local <dir>` (repeated) override what is found, as an adapter's options.
  */
@@ -52,8 +55,12 @@ switch (command) {
     const placed = path.join(out, `${name}.pack`);
     await rm(placed, { force: true, recursive: true });
     await mkdir(out, { recursive: true });
-    const { pack } = await bundle.compile(undefined, placed);
+    const signingKey = process.env.CONVEX_EMBEDDED_SIGNING_KEY || undefined;
+    const keyFile = path.join(out, `${name}.key`);
+    await rm(keyFile, { force: true });
+    const { pack } = await bundle.compile(signingKey, placed);
     if (pack === undefined) throw new EmbeddedDefinitionError("The bundle compiled no device pack");
+    if (pack.key !== undefined) await writeFile(keyFile, pack.key);
     // The pack names ICU's section but its directory never holds it: the app carries the package's own.
     await copyFile(pack.icu.file, path.join(placed, pack.icu.name));
     break;

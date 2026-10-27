@@ -40,6 +40,8 @@ final class Device: CorePerformer, @unchecked Sendable {
   private var watches: [UInt32: Watching] = [:]
   /// What the application's token provider reads from, nil before it set one or once it cleared it.
   private var source: TokenSource?
+  /// The public key the build signed the pack with, nil for an unsigned build.
+  private var key: String?
   /// The provider the core numbered for this client, which its calls and watches are made as.
   private(set) var provider: UInt32 = 0
   private lazy var sockets = Sockets(device: self)
@@ -59,6 +61,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     try store.prepare()
     async let placing = Self.place(store)
     let device = Device(deployment: deployment)
+    device.key = try? String(contentsOfFile: store.key, encoding: .utf8)
     let opening: Result<Void, Error> = await withCheckedContinuation { continuation in
       Core.open(path: store.path, identity: unauthenticated, performer: device) { result in
         device.queue.async {
@@ -96,7 +99,7 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   private func start() async throws {
     guard core != nil, let placed else { return }
-    _ = try await ask { .install(call: $0, root: placed.root, files: []) }
+    _ = try await ask { .install(call: $0, root: placed.root, files: [], key: self.key) }
     let hosted = deployment != nil
     guard case .provider(let provider) = try await ask({ .arrive(call: $0, hosted: hosted) }) else {
       throw Wire.Refused(

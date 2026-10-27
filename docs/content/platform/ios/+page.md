@@ -31,7 +31,7 @@ the device keeps each user's rows and writes apart, as the [client](/guide/clien
 describes.
 
 The application's functions reach the app as a pack the build compiles, through the package's two
-plugins, which take no options. Both find the application the same way: its root is the nearest
+plugins, which take no options but a signing key. Both find the application the same way: its root is the nearest
 directory, from the Xcode project's upward, whose `node_modules` holds
 `@estifanos-sh/convex-embedded` (`npm install` there first), and from there the package finds the
 rest as the Vite and Metro adapters do: `convex.json`'s `functions` (default `convex/`), its
@@ -54,7 +54,11 @@ package changes.
   --allow-writing-to-directory <functions directory> generate-convex-embedded`, which a refused
   write names.
 
-It writes `convex-embedded.pack/` into the bundle. `EmbeddedStore.open(path:name:)` names the
+It writes `convex-embedded.pack/` into the bundle. Given the developer's Ed25519 private key as PKCS #8
+PEM in the environment variable `CONVEX_EMBEDDED_SIGNING_KEY` (the `pack.signingKey` of the Vite and
+Metro adapters; read it from CI's secrets), `PackConvexEmbedded` signs the pack's manifest and bundles the
+public half as `convex-embedded.key`, the key the device verifies every pack it installs under; a
+build without one installs its pack unverified. `EmbeddedStore.open(path:name:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory
 unless absolute) and the pack (default `convex-embedded`); the client places the pack once, off the calling thread, when it
 opens the store. Pass a store as `ConvexClient(deploymentUrl:store:)`.

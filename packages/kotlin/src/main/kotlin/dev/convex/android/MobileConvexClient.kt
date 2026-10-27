@@ -248,7 +248,7 @@ class MobileConvexClient(
         fun json(value: Value): String = json(Writer().also { it.value(value) }.finish())
 
         /** The exception for `message` under `code`: the typed one a coded failure is, plain for none. */
-        fun coded(code: String, message: String, refusal: String? = null): ClientException =
+        fun coded(code: String, message: String, refusal: String? = null): ClientException.EmbeddedException =
             ClientException.EmbeddedException(message, code, refusal)
 
         /** A failure as the message the official SDK's exceptions carry: its words alone, as the deployment's own error message reads. */
