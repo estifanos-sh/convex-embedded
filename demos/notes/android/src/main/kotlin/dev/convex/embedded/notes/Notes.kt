@@ -206,8 +206,7 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
         containerColor = container,
         topBar = {
             TopAppBar(
-                title = { Text("Notes") },
-                subtitle = { Text("On this device, synced with Convex") },
+                title = {},
                 actions = {
                     StatusPill(app.connection.link, saving = false, failure = null)
                     Spacer(Modifier.size(12.dp))

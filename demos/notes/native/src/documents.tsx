@@ -177,8 +177,8 @@ export function DocumentsScreen() {
   const searchClosed = React.useCallback(() => setSearch(""), []);
   const headerConfig = React.useMemo(
     () => ({
-      title: "Notes",
-      largeTitle: true,
+      title: "",
+      largeTitle: false,
       backgroundColor: colors.background.primary,
       color: colors.content.primary,
       titleColor: colors.content.primary,

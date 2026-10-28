@@ -12,7 +12,7 @@ struct NotesScreen: View {
         Theme.background.ignoresSafeArea()
         ListArea(app: app)
       }
-      .navigationTitle("Notes")
+      .navigationBarTitleDisplayMode(.inline)
       .toolbarBackground(Theme.background, for: .navigationBar)
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {
