@@ -53,8 +53,15 @@ final class AppModel {
   let client: ConvexClient
   let connection: Connection
   let perf = Perf()
-  var path: [String] = []
-  var search = ""
+  // Each change runs its reaction here, never from a view's `onChange`: SwiftUI compares the
+  // value only across the renders it makes, so a change made between two of them (a search the
+  // store answered within a millisecond, then cleared) never reached the model.
+  var path: [String] = [] {
+    didSet { if path != oldValue { pathChanged() } }
+  }
+  var search = "" {
+    didSet { if search != oldValue { searchChanged() } }
+  }
   var failure: String?
   private(set) var creating = false
   private(set) var list: Pages<Summary>
@@ -115,14 +122,14 @@ final class AppModel {
   }
 
   /// Lets go of the notes no longer on the stack once their writes have committed.
-  func pathChanged() {
+  private func pathChanged() {
     for (id, note) in notes where !path.contains(id) {
       notes[id] = nil
       Task { await note.close() }
     }
   }
 
-  func searchChanged() {
+  private func searchChanged() {
     searching?.close()
     searching = nil
     let query = search.trimmingCharacters(in: .whitespaces)

@@ -21,8 +21,6 @@ struct NotesScreen: View {
       }
       .modifier(BottomBar(create: CreateButton(creating: app.creating) { Task { await app.create() } }))
       .searchable(text: $app.search, prompt: "Search documents")
-      .onChange(of: app.search) { app.searchChanged() }
-      .onChange(of: app.path) { app.pathChanged() }
       .navigationDestination(for: String.self) { id in
         NoteScreen(note: app.note(id), app: app)
       }
