@@ -670,24 +670,10 @@ impl Block {
     /// answers whether it holds the key. A search of the restarts, then a walk of one run that
     /// compares each key as it lies, never rebuilding one.
     fn find(&self, key: &[u8], visit: &mut dyn FnMut(Option<&[u8]>)) -> Result<bool, Error> {
-        let (mut low, mut high) = (0, self.restarts);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.restart_key(middle)? <= key {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        let Some(run) = low.checked_sub(1) else {
+        let Some(run) = self.run(key)? else {
             return Ok(false);
         };
-        let mut at = self.restart(run);
-        let stop = if low < self.restarts {
-            self.restart(low)
-        } else {
-            self.end
-        };
+        let (mut at, stop) = (self.restart(run), self.run_end(run));
         // The bytes the key before shares with `key`, and that key's length: a key sharing more
         // with the key before than that key shares with `key` orders as that key did, below.
         let (mut matched, mut previous) = (0, 0);
@@ -717,14 +703,12 @@ impl Block {
     }
 }
 
-/// A block's entries with their keys rebuilt, which a scan hands out by slot. The values stay
+/// Entries of one block with their keys rebuilt, which a scan hands out by slot. The values stay
 /// where they lie in the block.
+#[derive(Default)]
 pub(crate) struct Keyed {
-    block: Arc<Block>,
+    block: Option<Arc<Block>>,
     keys: Vec<u8>,
-    /// Where the first slot's key starts in `keys`: past the keys of the entries before the
-    /// lower bound that rebuilt it.
-    base: usize,
     slots: Vec<Slot>,
 }
 
@@ -736,82 +720,6 @@ struct Slot {
 }
 
 impl Keyed {
-    /// The entries of `block` within the bounds, their keys rebuilt from the restart the lower
-    /// bound falls in up to the first key past the upper: a short scan rebuilds about the keys it
-    /// returns, never the whole block's.
-    fn new(block: Arc<Block>, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Result<Self, Error> {
-        let entries = block.end;
-        let mut at = match lower {
-            Bound::Included(key) | Bound::Excluded(key) => {
-                let (mut low, mut high) = (0, block.restarts);
-                while low < high {
-                    let middle = low + (high - low) / 2;
-                    if block.restart_key(middle)? <= key {
-                        low = middle + 1;
-                    } else {
-                        high = middle;
-                    }
-                }
-                low.checked_sub(1).map_or(0, |run| block.restart(run))
-            }
-            Bound::Unbounded => 0,
-        };
-        // The keys rebuilt from `at` on, each its shared prefix and its suffix: what the entries
-        // say of their keys, never their values.
-        let mut size = 0;
-        let mut scan = at;
-        while scan < entries {
-            let (entry, next) = block.entry(scan)?;
-            size += entry.shared + entry.suffix.len();
-            scan = next;
-        }
-        let mut keys: Vec<u8> = Vec::with_capacity(size);
-        let mut slots = Vec::with_capacity(block.restarts * RESTART);
-        let (mut base, mut before) = (0, 0);
-        while at < entries {
-            let (entry, next) = block.entry(at)?;
-            let start = keys.len();
-            if entry.shared > start - before {
-                return Err(malformed("a prefix longer than the key before it"));
-            }
-            keys.extend_from_within(before..before + entry.shared);
-            keys.extend_from_slice(entry.suffix);
-            before = start;
-            let key = &keys[start..];
-            let past = match upper {
-                Bound::Included(bound) => key > bound,
-                Bound::Excluded(bound) => key >= bound,
-                Bound::Unbounded => false,
-            };
-            if past {
-                break;
-            }
-            let short = match lower {
-                Bound::Included(bound) => key < bound,
-                Bound::Excluded(bound) => key <= bound,
-                Bound::Unbounded => false,
-            };
-            if short {
-                base = keys.len();
-            } else {
-                let value = entry
-                    .value
-                    .map(|value| (length(value.start), length(value.len())));
-                slots.push(Slot {
-                    key: length(keys.len()),
-                    value,
-                });
-            }
-            at = next;
-        }
-        Ok(Self {
-            block,
-            keys,
-            base,
-            slots,
-        })
-    }
-
     fn len(&self) -> usize {
         self.slots.len()
     }
@@ -819,14 +727,294 @@ impl Keyed {
     pub(crate) fn key(&self, at: usize) -> &[u8] {
         let start = at
             .checked_sub(1)
-            .map_or(self.base, |before| self.slots[before].key as usize);
+            .map_or(0, |before| self.slots[before].key as usize);
         &self.keys[start..self.slots[at].key as usize]
     }
 
     pub(crate) fn value(&self, at: usize) -> Option<&[u8]> {
         let (start, size) = self.slots[at].value?;
         let start = start as usize;
-        Some(&self.block.entries()[start..start + size as usize])
+        Some(&self.block.as_deref()?.entries()[start..start + size as usize])
+    }
+
+    /// Starts over on `block`, keeping what it allocated.
+    fn reset(&mut self, block: &Arc<Block>) {
+        if self.slots.capacity() == 0 {
+            self.slots.reserve(RESTART);
+        }
+        self.keys.clear();
+        self.slots.clear();
+        self.block = Some(Arc::clone(block));
+    }
+
+    fn push(&mut self, key: &[u8], value: Option<std::ops::Range<usize>>) {
+        if self.keys.is_empty() {
+            self.keys.reserve(key.len() * RESTART);
+        }
+        self.keys.extend_from_slice(key);
+        self.slots.push(Slot {
+            key: length(self.keys.len()),
+            value: value.map(|value| (length(value.start), length(value.len()))),
+        });
+    }
+}
+
+impl Block {
+    /// The restart run the key `bound` falls in: the last whose first key is at most `bound`, if
+    /// any is.
+    fn run(&self, bound: &[u8]) -> Result<Option<usize>, Error> {
+        let (mut low, mut high) = (0, self.restarts);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.restart_key(middle)? <= bound {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(low.checked_sub(1))
+    }
+
+    /// Where restart run `number` ends among the entries.
+    fn run_end(&self, number: usize) -> usize {
+        if number + 1 < self.restarts {
+            self.restart(number + 1)
+        } else {
+            self.end
+        }
+    }
+
+    /// The work of its entries within `[lower, upper)`: each key, value and nine bytes.
+    fn within(&self, lower: &[u8], upper: &[u8]) -> Result<u64, Error> {
+        let mut at = self.run(lower)?.map_or(0, |run| self.restart(run));
+        let (mut key, mut bytes) = (Vec::new(), 0);
+        while at < self.end {
+            let (entry, next) = self.entry(at)?;
+            rebuild(&mut key, &entry)?;
+            if key.as_slice() >= upper {
+                break;
+            }
+            if key.as_slice() >= lower {
+                bytes += (key.len() + entry.value.map_or(0, |value| value.len()) + 9) as u64;
+            }
+            at = next;
+        }
+        Ok(bytes)
+    }
+}
+
+/// Rebuilds in `key`, which holds the key before it, the key `entry` holds.
+fn rebuild(key: &mut Vec<u8>, entry: &Entry<'_>) -> Result<(), Error> {
+    if entry.shared > key.len() {
+        return Err(malformed("a prefix longer than the key before it"));
+    }
+    key.truncate(entry.shared);
+    key.extend_from_slice(entry.suffix);
+    Ok(())
+}
+
+fn past(key: &[u8], upper: Bound<&[u8]>) -> bool {
+    match upper {
+        Bound::Included(bound) => key > bound,
+        Bound::Excluded(bound) => key >= bound,
+        Bound::Unbounded => false,
+    }
+}
+
+fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
+    match lower {
+        Bound::Included(bound) => key < bound,
+        Bound::Excluded(bound) => key <= bound,
+        Bound::Unbounded => false,
+    }
+}
+
+/// Where a scan stands in the block it reads.
+enum Place {
+    /// It reads the next block.
+    Next,
+    /// Ascending: the next entry starts at this offset.
+    At(usize),
+    /// Descending: the runs below this restart run are still to read, the last one first.
+    Below(usize),
+}
+
+/// The entries of one segment's blocks within the bounds, in the scan's order, their keys rebuilt
+/// only as the scan reaches them: ascending, from the restart run the lower bound falls in, in
+/// slices that double from one entry to a restart run's, each key built on `key`, the one before;
+/// descending, one restart run at a time from the one the upper bound falls in. A scan that stops
+/// early parses about the entries it returns. Each slice refills the one before's buffer once the
+/// merge has let go of its slots, else the spare one.
+struct Entries<'a> {
+    blocks: Blocks<'a>,
+    lower: Bound<&'a [u8]>,
+    upper: Bound<&'a [u8]>,
+    block: Option<Arc<Block>>,
+    place: Place,
+    key: Vec<u8>,
+    current: Option<Arc<Keyed>>,
+    spare: Option<Arc<Keyed>>,
+    /// The next slot of `current` to hand out: ascending, from its first; descending, the slot
+    /// past it, from its last.
+    slot: usize,
+    take: usize,
+    /// Whether no entry past the last handed out lies within the bounds.
+    ended: bool,
+}
+
+impl Entries<'_> {
+    /// Places the scan at the start of `block` in its direction.
+    fn enter(&mut self, block: Arc<Block>) -> Result<(), Error> {
+        self.key.clear();
+        self.place = if self.blocks.descending {
+            let run = match self.upper {
+                Bound::Included(bound) | Bound::Excluded(bound) => block.run(bound)?,
+                Bound::Unbounded => block.restarts.checked_sub(1),
+            };
+            run.map_or(Place::Next, |run| Place::Below(run + 1))
+        } else {
+            let run = match self.lower {
+                Bound::Included(bound) | Bound::Excluded(bound) => block.run(bound)?,
+                Bound::Unbounded => None,
+            };
+            Place::At(run.map_or(0, |run| block.restart(run)))
+        };
+        self.block = Some(block);
+        Ok(())
+    }
+
+    /// Rebuilds the block's next slice into `keyed`; answers the entries it parsed.
+    fn fill(&mut self, keyed: &mut Keyed) -> Result<usize, Error> {
+        let Some(block) = self.block.as_ref() else {
+            return Ok(0);
+        };
+        keyed.reset(block);
+        let mut parsed = 0;
+        match self.place {
+            Place::Next => {}
+            Place::At(mut at) => {
+                while keyed.len() < self.take && at < block.end {
+                    let (entry, next) = block.entry(at)?;
+                    parsed += 1;
+                    rebuild(&mut self.key, &entry)?;
+                    at = next;
+                    if past(&self.key, self.upper) {
+                        self.ended = true;
+                        break;
+                    }
+                    if !short(&self.key, self.lower) {
+                        keyed.push(&self.key, entry.value);
+                    }
+                }
+                self.take = (self.take * 2).min(RESTART);
+                self.place = if self.ended || at >= block.end {
+                    Place::Next
+                } else {
+                    Place::At(at)
+                };
+            }
+            Place::Below(runs) => {
+                let run = runs - 1;
+                let (mut at, end) = (block.restart(run), block.run_end(run));
+                self.key.clear();
+                let mut low = false;
+                while at < end {
+                    let (entry, next) = block.entry(at)?;
+                    parsed += 1;
+                    rebuild(&mut self.key, &entry)?;
+                    at = next;
+                    if past(&self.key, self.upper) {
+                        break;
+                    }
+                    if short(&self.key, self.lower) {
+                        low = true;
+                    } else {
+                        keyed.push(&self.key, entry.value);
+                    }
+                }
+                self.ended = low;
+                self.place = if low || run == 0 {
+                    Place::Next
+                } else {
+                    Place::Below(run)
+                };
+            }
+        }
+        if matches!(self.place, Place::Next) {
+            self.block = None;
+        }
+        Ok(parsed)
+    }
+
+    /// The buffer the next slice fills: the last one's once nothing holds its slots, else the
+    /// spare's, else a new one; the last one becomes the spare when still held.
+    fn reuse(&mut self) -> Arc<Keyed> {
+        let spare = match self.current.take() {
+            Some(mut held) => {
+                if Arc::get_mut(&mut held).is_some() {
+                    return held;
+                }
+                self.spare.replace(held)
+            }
+            None => self.spare.take(),
+        };
+        let mut spare = spare.unwrap_or_default();
+        if Arc::get_mut(&mut spare).is_none() {
+            spare = Arc::default();
+        }
+        spare
+    }
+}
+
+impl<'a> Iterator for Entries<'a> {
+    type Item = Result<Item<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(current) = &self.current {
+                let at = if self.blocks.descending {
+                    self.slot.checked_sub(1)
+                } else {
+                    Some(self.slot).filter(|at| *at < current.len())
+                };
+                if let Some(at) = at {
+                    self.slot = if self.blocks.descending { at } else { at + 1 };
+                    return Some(Ok(Item::Block(Arc::clone(current), at)));
+                }
+            }
+            if self.block.is_none() {
+                if self.ended {
+                    return None;
+                }
+                match self.blocks.next()? {
+                    Ok(block) => {
+                        if let Err(error) = self.enter(block) {
+                            self.ended = true;
+                            return Some(Err(error));
+                        }
+                    }
+                    Err(error) => {
+                        self.ended = true;
+                        return Some(Err(error));
+                    }
+                }
+            }
+            let mut run = self.reuse();
+            let filled = match Arc::get_mut(&mut run) {
+                Some(keyed) => self.fill(keyed),
+                None => Ok(0),
+            };
+            match filled {
+                Ok(parsed) => self.blocks.segment.cache.decoded(parsed),
+                Err(error) => {
+                    self.ended = true;
+                    self.block = None;
+                    return Some(Err(error));
+                }
+            }
+            self.slot = if self.blocks.descending { run.len() } else { 0 };
+            self.current = Some(run);
+        }
     }
 }
 
@@ -958,11 +1146,7 @@ impl Segment {
             end.checked_sub(1).filter(|last| *last >= first),
         ];
         for number in edges.into_iter().flatten() {
-            let block = self.passing(number, held)?;
-            let keyed = Keyed::new(block, Bound::Included(lower), Bound::Excluded(upper))?;
-            for at in 0..keyed.len() {
-                bytes += (keyed.key(at).len() + keyed.value(at).map_or(0, <[u8]>::len) + 9) as u64;
-            }
+            bytes += self.passing(number, held)?.within(lower, upper)?;
         }
         Ok(bytes)
     }
@@ -1174,20 +1358,19 @@ impl Segment {
             read: 0,
             admit,
         };
-        Box::new(blocks.flat_map(move |block| -> Source<'a> {
-            match block.and_then(|block| Keyed::new(block, lower, upper).map(Arc::new)) {
-                Err(error) => Box::new(std::iter::once(Err(error))),
-                Ok(block) => {
-                    let slots = 0..block.len();
-                    let item = move |at| Ok(Item::Block(Arc::clone(&block), at));
-                    if descending {
-                        Box::new(slots.rev().map(item))
-                    } else {
-                        Box::new(slots.map(item))
-                    }
-                }
-            }
-        }))
+        Box::new(Entries {
+            blocks,
+            lower,
+            upper,
+            block: None,
+            place: Place::Next,
+            key: Vec::new(),
+            current: None,
+            spare: None,
+            slot: 0,
+            take: 1,
+            ended: false,
+        })
     }
 }
 

@@ -16,6 +16,8 @@ pub(crate) struct Cache {
     state: Mutex<Held>,
     hits: AtomicU64,
     misses: AtomicU64,
+    /// Entries scans and merges parsed from blocks (`Counters::decoded`).
+    decoded: AtomicU64,
 }
 
 struct Entry {
@@ -99,6 +101,7 @@ impl Cache {
             state: Mutex::default(),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
+            decoded: AtomicU64::new(0),
         }
     }
 
@@ -122,6 +125,11 @@ impl Cache {
         self.misses.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Counts `entries` a scan or merge parsed from a block.
+    pub(crate) fn decoded(&self, entries: usize) {
+        self.decoded.fetch_add(entries as u64, Ordering::Relaxed);
+    }
+
     /// Bytes it holds: its blocks, each in its shared allocation, and the tables and ring that
     /// find and order them.
     pub(crate) fn bytes(&self) -> usize {
@@ -137,11 +145,13 @@ impl Cache {
             + held.ring.capacity() * size_of::<(u64, usize)>()
     }
 
-    /// The blocks reads found cached and the blocks they decoded from files.
-    pub(crate) fn counts(&self) -> (u64, u64) {
+    /// The blocks reads found cached, the blocks they decoded from files, and the entries scans
+    /// and merges parsed from blocks.
+    pub(crate) fn counts(&self) -> (u64, u64, u64) {
         (
             self.hits.load(Ordering::Relaxed),
             self.misses.load(Ordering::Relaxed),
+            self.decoded.load(Ordering::Relaxed),
         )
     }
 

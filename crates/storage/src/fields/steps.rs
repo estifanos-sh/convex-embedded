@@ -1,4 +1,4 @@
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use sequence::v2::codec::Writers;
 use sequence::v2::{self, Placing};
@@ -166,8 +166,14 @@ impl Step {
             lsm::Order::Asc,
             usize::MAX,
             &mut |_, bytes| match Self::decode(bytes) {
-                Ok(step) => out.push(step),
-                Err(refusal) => failed = Some(corrupt(&refusal)),
+                Ok(step) => {
+                    out.push(step);
+                    ControlFlow::Continue(())
+                }
+                Err(refusal) => {
+                    failed = Some(corrupt(&refusal));
+                    ControlFlow::Break(())
+                }
             },
         )?;
         failed.map_or(Ok(out), Err)

@@ -13,7 +13,9 @@ merge, which replay does not wait on.
 
 The tier rule weighs a segment by its entries' work plus the older bytes its deletions hide, found as
 it is written (a deletion: the entry the newest older segment holds for its key; a range deletion: the
-older blocks whose first key it covers, by block index).
+older blocks whose first key it covers, by block index). A deletion or range deletion that hides
+nothing there is not written: no older segment gains a key while the merge runs, since older
+segments only merge among themselves and folds add only newer data.
 
 ## Tier
 
@@ -24,7 +26,8 @@ weight of.
 
 So at rest each segment outweighs twice all newer together, hidden bytes are under half the
 oldest's, and segments hold at most twice the live entries' work (key, value and nine bytes each),
-however many were deleted; deletions still in the logs are folded at the backlog like any commit.
+however many were deleted; a deletion in a segment always hides an older entry, and deletions still
+in the logs are folded at the backlog like any commit.
 
 ## Pool
 

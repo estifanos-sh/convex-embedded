@@ -4,7 +4,7 @@
 //! record; the subsystem that writes a table keeps its indexes. The bootstrap and origin tables
 //! outlive every generation, so they sit under generation 0.
 
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use super::key::{Fields, Key};
 use super::names::Kind;
@@ -25,9 +25,6 @@ pub(crate) type Move<'m> = dyn FnMut(&[u8], Vec<u8>) -> Result<Vec<u8>, StorageE
 /// One entry as the layout samples read it: its label, key and value.
 #[cfg(feature = "bench")]
 pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
-
-/// Entries a range reads from the engine at once.
-const BATCH: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Table {
@@ -437,8 +434,7 @@ impl Keys<'_> {
 
     /// Hands each entry under `prefix` to `visit` with the key's fields after the prefix, in
     /// `order` and resuming strictly past the full key `after`, until `limit` entries or `visit`
-    /// answers `false`. Entries are read in batches, so a visit that stops early reads little past
-    /// where it stopped.
+    /// answers `false`: one scan, which reads nothing past where it stopped.
     pub(crate) fn range(
         &self,
         prefix: &Key,
@@ -480,37 +476,22 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let end = prefix.end();
         let skip = prefix.as_bytes().len();
-        let mut resume = after.map(<[u8]>::to_vec);
-        let mut left = limit;
-        let mut outcome: Result<bool, StorageError> = Ok(true);
-        while left > 0 {
-            let (lower, upper) = match (&resume, order) {
-                (Some(at), lsm::Order::Asc) if at.as_slice() >= floor => (
-                    Bound::Excluded(at.as_slice()),
-                    Bound::Excluded(end.as_slice()),
-                ),
-                (Some(at), lsm::Order::Desc) => {
-                    (Bound::Included(floor), Bound::Excluded(at.as_slice()))
-                }
-                (_, _) => (Bound::Included(floor), Bound::Excluded(end.as_slice())),
-            };
-            let batch = left.min(BATCH);
-            let mut got = 0usize;
-            let mut last = Vec::new();
-            self.visit_as(lower, upper, order, batch, admit, &mut |key, value| {
-                got += 1;
-                if matches!(outcome, Ok(true)) {
-                    outcome = visit(Fields::new(key, skip), value);
-                    last.clear();
-                    last.extend_from_slice(key);
-                }
-            })?;
-            if !matches!(outcome, Ok(true)) || got < batch {
-                break;
+        let (lower, upper) = match (after, order) {
+            (Some(at), lsm::Order::Asc) if at >= floor => {
+                (Bound::Excluded(at), Bound::Excluded(end.as_slice()))
             }
-            left -= got;
-            resume = Some(last);
-        }
+            (Some(at), lsm::Order::Desc) => (Bound::Included(floor), Bound::Excluded(at)),
+            (_, _) => (Bound::Included(floor), Bound::Excluded(end.as_slice())),
+        };
+        let mut outcome: Result<bool, StorageError> = Ok(true);
+        self.visit_as(lower, upper, order, limit, admit, &mut |key, value| {
+            outcome = visit(Fields::new(key, skip), value);
+            if matches!(outcome, Ok(true)) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        })?;
         outcome.map(|_| ())
     }
 

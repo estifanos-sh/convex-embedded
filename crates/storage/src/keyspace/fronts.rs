@@ -7,7 +7,7 @@
 //! an entry written below it lowers it, and one deleted at it moves it to the next entry, so a
 //! read and a pop each cost a seek. With no front kept, a queue's front is its prefix.
 
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use super::key::Key;
 use super::table::{Table, Visit};
@@ -69,7 +69,10 @@ impl Keys<'_> {
                 Bound::Excluded(&end),
                 lsm::Order::Asc,
                 1,
-                &mut |key, _| first = Some(key.to_vec()),
+                &mut |key, _| {
+                    first = Some(key.to_vec());
+                    ControlFlow::Break(())
+                },
             )?;
             let first = first.unwrap_or(end);
             if first != front {

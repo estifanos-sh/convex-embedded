@@ -7,7 +7,7 @@
 //! A record's kind follows its identity in the key, so the records of one kind are one range per
 //! identity.
 
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use super::key::{Fields, Key};
 use super::names::Kind;
@@ -325,6 +325,7 @@ impl Keys<'_> {
                 1,
                 &mut |key, _| {
                     found = Some(Fields::new(key, scope.as_bytes().len()).ordinal());
+                    ControlFlow::Break(())
                 },
             )?;
             let Some(ordinal) = found.transpose()? else {
@@ -354,6 +355,7 @@ impl Keys<'_> {
                             .ordinal()
                             .map(u64::cast_signed),
                     );
+                    ControlFlow::Break(())
                 },
             )?;
             let Some(generation) = generation.transpose()? else {

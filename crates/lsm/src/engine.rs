@@ -1,4 +1,4 @@
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -67,6 +67,10 @@ pub struct Step {
 /// A live key and its value.
 pub type Row = (Vec<u8>, Vec<u8>);
 
+/// What a scan hands each live entry to, borrowed: its key and value. It answers whether the
+/// scan goes on.
+pub type Visit<'v> = dyn FnMut(&[u8], &[u8]) -> ControlFlow<()> + 'v;
+
 /// The writes of one commit, applied together or not at all.
 #[derive(Default)]
 pub struct Batch {
@@ -125,6 +129,8 @@ pub struct Engine {
     steps: AtomicU64,
     /// Point lookups and scans transactions asked of the store (`Engine::counters`).
     operations: AtomicU64,
+    /// Deletions and range deletions folds and merges wrote (`Engine::counters`).
+    deletions: AtomicU64,
 }
 
 /// What reads cost: see [`Engine::counters`].
@@ -134,6 +140,10 @@ pub struct Counters {
     pub steps: u64,
     pub hits: u64,
     pub misses: u64,
+    /// Entries scans and merges parsed from segment blocks, returned or not.
+    pub decoded: u64,
+    /// Deletions and range deletions folds and merges wrote into segments.
+    pub deletions: u64,
 }
 
 /// What steps write between publishes: the frozen log's fold and the merges under way, each
@@ -334,6 +344,7 @@ impl Engine {
             current,
             ended: AtomicBool::new(false),
             steps: AtomicU64::new(0),
+            deletions: AtomicU64::new(0),
             operations: AtomicU64::new(0),
             io,
         })
@@ -469,14 +480,17 @@ impl Engine {
     }
 
     /// What reads cost so far, as plain integers: lookups and scans asked, entries scans stepped
-    /// onto, and the segment blocks reads found cached or decoded from a file.
+    /// onto, the segment blocks reads found cached or decoded from a file, the entries scans and
+    /// merges parsed from blocks, and the deletions folds and merges wrote.
     pub fn counters(&self) -> Counters {
-        let (hits, misses) = self.cache.counts();
+        let (hits, misses, decoded) = self.cache.counts();
         Counters {
             operations: self.operations.load(Ordering::Relaxed),
             steps: self.steps(),
             hits,
             misses,
+            decoded,
+            deletions: self.deletions.load(Ordering::Relaxed),
         }
     }
 
@@ -970,13 +984,15 @@ impl Engine {
 
     /// [`Self::slice`]'s writing, outside the state lock: answers the bytes written and whether
     /// the merge's segment is whole. A merge that keeps its deletions weighs each by what it hides
-    /// in the segments older than its run, as the version it pins names them.
+    /// in the segments older than its run, as the version it pins names them, and writes only
+    /// those that hide something there (docs/spec/storage/segments.md, Weight).
     fn slice_job(&self, job: &mut Job, budget: usize) -> Result<(usize, bool), Error> {
         let members: Vec<&Segment> = job.members.iter().map(|segment| &**segment).collect();
         let version = if job.oldest { None } else { Some(self.pin()?) };
-        let older = version
-            .as_deref()
-            .map_or(&[][..], |version| Self::older(version, &job.members));
+        let older = match version.as_deref() {
+            Some(version) => Self::older(version, &job.members)?,
+            None => &[][..],
+        };
         let mut held = vec![None; older.len()];
         let mut written: usize = 0;
         let finished = job.exhausted || {
@@ -1006,13 +1022,18 @@ impl Engine {
                 if written > 0 && written.saturating_add(cost) > budget {
                     break false;
                 }
-                if !(job.oldest && value.is_none()) {
+                let hidden = match value {
+                    Some(_) => None,
+                    None if job.oldest => Some(0),
+                    None => Some(Self::hidden(older, key, self.options.filtered, &mut held)?),
+                };
+                if hidden != Some(0) {
                     job.builder.push(key, value)?;
                     self.carry(&mut job.builder, &members)?;
                 }
-                if value.is_none() && !job.oldest {
-                    job.builder
-                        .hide(Self::hidden(older, key, self.options.filtered, &mut held)?);
+                if let Some(hidden @ 1..) = hidden {
+                    self.deletions.fetch_add(1, Ordering::Relaxed);
+                    job.builder.hide(hidden);
                 }
                 written += cost;
                 job.read += cost as u64;
@@ -1023,11 +1044,20 @@ impl Engine {
             job.after = if written > 0 { Some(last) } else { resume };
             job.exhausted = exhausted;
             if exhausted {
+                let mut kept = Ranges::default();
                 for (lower, upper) in job.ranges.iter() {
+                    let mut hidden = 0;
                     for (segment, block) in older.iter().zip(held.iter_mut()) {
-                        job.builder.hide(segment.spanned(lower, upper, block)?);
+                        hidden += segment.spanned(lower, upper, block)?;
+                    }
+                    if hidden > 0 {
+                        job.builder.hide(hidden);
+                        kept.insert(lower.into(), upper.into());
                     }
                 }
+                self.deletions
+                    .fetch_add(kept.iter().count() as u64, Ordering::Relaxed);
+                job.ranges = kept;
             }
             exhausted
         };
@@ -1043,15 +1073,20 @@ impl Engine {
     }
 
     /// The segments of `version` older than a run whose members are `members`: past its oldest,
-    /// or all of them for a fold that takes in none.
-    fn older<'v>(version: &'v Version, members: &[Arc<Segment>]) -> &'v [Arc<Segment>] {
+    /// or all of them for a fold that takes in none. A run the version does not name is an error:
+    /// reading it as having nothing older would drop every deletion the merge writes.
+    fn older<'v>(
+        version: &'v Version,
+        members: &[Arc<Segment>],
+    ) -> Result<&'v [Arc<Segment>], Error> {
         let segments = &version.segments[..];
         match members.last() {
-            None => segments,
+            None => Ok(segments),
             Some(last) => segments
                 .iter()
                 .position(|segment| segment.id == last.id)
-                .map_or(&[][..], |at| &segments[at + 1..]),
+                .map(|at| &segments[at + 1..])
+                .ok_or_else(|| Error::corrupt("merge", "its run left the pinned version")),
         }
     }
 
@@ -1496,19 +1531,21 @@ impl Transaction {
         let mut out = Vec::new();
         self.visit(lower, upper, order, limit, &mut |key, value| {
             out.push((key.to_vec(), value.to_vec()));
+            ControlFlow::Continue(())
         })?;
         Ok(out)
     }
 
     /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, borrowed from
-    /// the transaction, the memtable or a cached block: the caller copies what it keeps.
+    /// the transaction, the memtable or a cached block, until it breaks: the caller copies what it
+    /// keeps.
     pub fn visit(
         &self,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
         order: Order,
         limit: usize,
-        visit: &mut dyn FnMut(&[u8], &[u8]),
+        visit: &mut Visit<'_>,
     ) -> Result<(), Error> {
         self.visit_as(lower, upper, order, limit, Admit::Cache, visit)
     }
@@ -1521,7 +1558,7 @@ impl Transaction {
         order: Order,
         limit: usize,
         admit: Admit,
-        visit: &mut dyn FnMut(&[u8], &[u8]),
+        visit: &mut Visit<'_>,
     ) -> Result<(), Error> {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
         let stepped = self.version()?.visit_over(

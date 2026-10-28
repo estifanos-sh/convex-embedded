@@ -5,7 +5,7 @@
 use std::ops::Bound;
 use std::sync::Arc;
 
-use crate::engine::{Admit, Order};
+use crate::engine::{Admit, Order, Visit};
 use crate::filter;
 use crate::frame::length;
 use crate::frame::{Item, Source};
@@ -330,7 +330,7 @@ impl Version {
     }
 
     /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, with
-    /// `overlay`'s writes and deletions over them.
+    /// `overlay`'s writes and deletions over them, until it breaks.
     pub(crate) fn visit_over(
         &self,
         overlay: &Layer,
@@ -338,7 +338,7 @@ impl Version {
         order: Order,
         limit: usize,
         admit: Admit,
-        visit: &mut dyn FnMut(&[u8], &[u8]),
+        visit: &mut Visit<'_>,
     ) -> Result<u64, Error> {
         if crossed(lower, upper) {
             return Ok(0);
@@ -368,8 +368,10 @@ impl Version {
             let item = item?;
             stepped += 1;
             if let Some(value) = item.value() {
-                visit(item.key(), value);
                 visited += 1;
+                if visit(item.key(), value).is_break() || visited >= limit {
+                    break;
+                }
             }
         }
         Ok(stepped)

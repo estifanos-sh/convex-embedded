@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use sequence::{Entry, Writer};
 use value::{Reader, Refusal, Writer as Bytes};
@@ -129,26 +129,27 @@ impl Records {
             order,
             limit,
             &mut |key, bytes| {
-                if failed.is_some() {
-                    return;
-                }
                 let counter = key
                     .get(prefix.pending.len()..)
                     .and_then(|rest| <[u8; 8]>::try_from(rest).ok())
                     .map(u64::from_be_bytes);
                 let Some(counter) = counter else {
                     failed = Some(corrupt("a record's key".to_owned()));
-                    return;
+                    return ControlFlow::Break(());
                 };
                 last = Some(counter);
                 if gone.contains(&counter) || held.contains_key(&counter) {
-                    return;
+                    return ControlFlow::Continue(());
                 }
                 match Pending::decode(bytes) {
                     Ok(record) => {
                         held.insert(counter, record);
+                        ControlFlow::Continue(())
                     }
-                    Err(refusal) => failed = Some(corrupt(refusal.to_string())),
+                    Err(refusal) => {
+                        failed = Some(corrupt(refusal.to_string()));
+                        ControlFlow::Break(())
+                    }
                 }
             },
         )?;

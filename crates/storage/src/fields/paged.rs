@@ -1,4 +1,4 @@
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
@@ -268,12 +268,16 @@ impl<'a, 'k> Paged<'a, 'k> {
                     }
                     reader.finish()
                 })();
-                if let Err(refusal) = read {
-                    failed = Some(StorageError::Decode {
-                        expected: "a field's reclaim list",
-                        index: 0,
-                        got: refusal.to_string(),
-                    });
+                match read {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(refusal) => {
+                        failed = Some(StorageError::Decode {
+                            expected: "a field's reclaim list",
+                            index: 0,
+                            got: refusal.to_string(),
+                        });
+                        ControlFlow::Break(())
+                    }
                 }
             },
         )?;
@@ -370,6 +374,7 @@ impl Nodes for Paged<'_, '_> {
                             Ok((last, leaf, parent))
                         })()
                         .ok();
+                        ControlFlow::Break(())
                     },
                 )
                 .map_err(|error| failed(&error))?;
@@ -398,6 +403,7 @@ impl Nodes for Paged<'_, '_> {
                     &mut |row, _| {
                         let mut reader = Reader::new(row.get(head..).unwrap_or_default());
                         found = Key::read(&mut reader).ok();
+                        ControlFlow::Break(())
                     },
                 )
                 .map_err(|error| failed(&error))?;

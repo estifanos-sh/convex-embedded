@@ -28,7 +28,7 @@ pub(crate) mod schedules;
 pub(crate) mod search;
 pub(crate) mod table;
 
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use crate::error::StorageError;
 use crate::guarded::Guarded;
@@ -143,7 +143,10 @@ impl<'t> Keys<'t> {
                 Bound::Excluded(upper),
                 lsm::Order::Desc,
                 1,
-                &mut |key, _| last = Some(key.to_vec()),
+                &mut |key, _| {
+                    last = Some(key.to_vec());
+                    ControlFlow::Break(())
+                },
             )
             .map_err(engine)?;
         Ok(last)
@@ -205,14 +208,14 @@ impl<'t> Keys<'t> {
     }
 
     /// Hands up to `limit` entries within the bounds to `visit`, borrowed from where the engine
-    /// keeps them.
+    /// keeps them, until it breaks.
     pub(crate) fn visit(
         &self,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
         order: lsm::Order,
         limit: usize,
-        visit: &mut dyn FnMut(&[u8], &[u8]),
+        visit: &mut lsm::Visit<'_>,
     ) -> Result<(), StorageError> {
         self.visit_as(lower, upper, order, limit, lsm::Admit::Cache, visit)
     }
@@ -225,7 +228,7 @@ impl<'t> Keys<'t> {
         order: lsm::Order,
         limit: usize,
         admit: lsm::Admit,
-        visit: &mut dyn FnMut(&[u8], &[u8]),
+        visit: &mut lsm::Visit<'_>,
     ) -> Result<(), StorageError> {
         self.txn
             .visit_as(lower, upper, order, limit, admit, visit)

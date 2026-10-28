@@ -1,4 +1,4 @@
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use crate::fields::Prefix;
 use crate::keyspace::bootstrap::CopyState;
@@ -200,7 +200,10 @@ impl Txn<'_> {
                     Bound::Excluded(end.as_slice()),
                     lsm::Order::Asc,
                     COPY_PAGE,
-                    &mut |key, value| page.push((key.to_vec(), value.to_vec())),
+                    &mut |key, value| {
+                        page.push((key.to_vec(), value.to_vec()));
+                        ControlFlow::Continue(())
+                    },
                 )
             })?;
             let Some((last, _)) = page.last() else {

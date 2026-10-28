@@ -23,7 +23,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
 use super::hosted::Hosted;
@@ -306,6 +306,27 @@ impl PartialEq for Ranked {
 impl Eq for Ranked {}
 
 /// How the key of `created` then `id` orders against `other`, without joining them.
+type Bounds<'a> = (Bound<&'a [u8]>, Bound<&'a [u8]>);
+
+/// The bounds up to and including `until` in scan order, and those past it.
+fn split<'a>(
+    (lower, upper): Bounds<'a>,
+    until: &'a [u8],
+    descending: bool,
+) -> (Bounds<'a>, Bounds<'a>) {
+    if descending {
+        (
+            (Bound::Included(until), upper),
+            (lower, Bound::Excluded(until)),
+        )
+    } else {
+        (
+            (lower, Bound::Included(until)),
+            (Bound::Excluded(until), upper),
+        )
+    }
+}
+
 fn cmp_created(created: &[u8], id: &[u8], other: &[u8]) -> Ordering {
     let head = other.get(..created.len()).unwrap_or(other);
     created
@@ -821,46 +842,39 @@ impl<'t> Keys<'t> {
         let mut out = Vec::new();
         let mut held = 0usize;
         let mut failed = None;
-        let mut from = lower;
-        let mut last: Vec<u8>;
-        loop {
-            let before = out.len();
-            self.visit(
-                from,
-                Bound::Excluded(&end),
-                lsm::Order::Asc,
-                64,
-                &mut |key, value| {
-                    if failed.is_some() || held >= bytes {
-                        return;
-                    }
-                    let stored = read_id(&mut Fields::new(key, width), table).and_then(|id| {
-                        Ok(Stored {
-                            id,
-                            doc: Doc::decode(value, codec)?,
-                            key: key.to_vec(),
-                        })
-                    });
-                    match stored {
-                        Ok(stored) => {
-                            held = held.saturating_add(key.len() + value.len());
-                            out.push(stored);
-                        }
-                        Err(error) => failed = Some(error),
-                    }
-                },
-            )?;
-            if let Some(error) = failed {
-                return Err(error);
-            }
-            if held >= bytes || out.len() - before < 64 {
-                return Ok(out);
-            }
-            last = out
-                .last()
-                .map_or_else(Vec::new, |stored: &Stored| stored.key.clone());
-            from = Bound::Excluded(&last);
+        if bytes == 0 {
+            return Ok(out);
         }
+        self.visit(
+            lower,
+            Bound::Excluded(&end),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |key, value| {
+                let stored = read_id(&mut Fields::new(key, width), table).and_then(|id| {
+                    Ok(Stored {
+                        id,
+                        doc: Doc::decode(value, codec)?,
+                        key: key.to_vec(),
+                    })
+                });
+                match stored {
+                    Ok(stored) => {
+                        held = held.saturating_add(key.len() + value.len());
+                        out.push(stored);
+                        if held >= bytes {
+                            return ControlFlow::Break(());
+                        }
+                        ControlFlow::Continue(())
+                    }
+                    Err(error) => {
+                        failed = Some(error);
+                        ControlFlow::Break(())
+                    }
+                }
+            },
+        )?;
+        failed.map_or(Ok(out), Err)
     }
 
     /// Deletes every document in every generation.
@@ -1292,32 +1306,37 @@ impl Documents<'_, '_> {
         let mut out = Found::new(&columns);
         let mut failed = None;
         let mut spent = 0usize;
-        let mut cut = false;
         let visited = std::cell::Cell::new(0usize);
+        let cut = std::cell::Cell::new(false);
         let mut each = |key: &[u8], value: &[u8]| {
             visited.set(visited.get() + 1);
-            if failed.is_some() || cut {
-                return;
-            }
-            if let Err(error) = out.hit(key, value, skip, table, path) {
-                failed = Some(error);
-                return;
-            }
-            // An id scan finds each body in the row it visits, and hands it on there.
-            if path == Path::Ids && out.read < bodies {
+            let on = out.hit(key, value, skip, table, path).and_then(|_| {
+                // An id scan finds each body in the row it visits, and hands it on there.
+                if path != Path::Ids || out.read >= bodies {
+                    return Ok(true);
+                }
                 if spent >= scan.budget {
-                    cut = true;
-                    return;
+                    return Ok(false);
                 }
                 let index = out.hits.len() - 1;
-                match codec.split(value).and_then(|(_, data)| {
+                let on = codec.split(value).and_then(|(_, data)| {
                     spent = spent.saturating_add(8 + data.len());
                     visit(&out, index, data)
-                }) {
-                    Ok(on) => cut = !on,
-                    Err(error) => failed = Some(error),
-                }
+                });
                 out.read += 1;
+                on
+            });
+            match on {
+                Ok(true) => ControlFlow::Continue(()),
+                Ok(false) => {
+                    cut.set(true);
+                    ControlFlow::Break(())
+                }
+                Err(error) => {
+                    failed = Some(error);
+                    cut.set(true);
+                    ControlFlow::Break(())
+                }
             }
         };
         match &until {
@@ -1329,19 +1348,10 @@ impl Documents<'_, '_> {
                 &mut each,
             )?,
             Some(until) => {
-                let (to, past) = if scan.descending {
-                    (
-                        (Bound::Included(until.as_slice()), as_slice(&upper)),
-                        (as_slice(&lower), Bound::Excluded(until.as_slice())),
-                    )
-                } else {
-                    (
-                        (as_slice(&lower), Bound::Included(until.as_slice())),
-                        (Bound::Excluded(until.as_slice()), as_slice(&upper)),
-                    )
-                };
+                let (to, past) =
+                    split((as_slice(&lower), as_slice(&upper)), until, scan.descending);
                 self.keys.visit(to.0, to.1, order, scan.limit, &mut each)?;
-                if visited.get() < scan.limit {
+                if !cut.get() && visited.get() < scan.limit {
                     self.keys.visit(past.0, past.1, order, 1, &mut each)?;
                 }
             }
@@ -1423,9 +1433,11 @@ impl Documents<'_, '_> {
                     as_slice(&to),
                     lsm::Order::Asc,
                     usize::MAX,
-                    &mut |key, value| {
-                        if failed.is_none() {
-                            failed = found.hit(key, value, skip, table, Path::Ids).err();
+                    &mut |key, value| match found.hit(key, value, skip, table, Path::Ids) {
+                        Ok(_) => ControlFlow::Continue(()),
+                        Err(error) => {
+                            failed = Some(error);
+                            ControlFlow::Break(())
                         }
                     },
                 )?;

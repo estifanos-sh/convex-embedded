@@ -11,7 +11,8 @@
 //!   `chains.rs`, `costs.rs`);
 //! - `ids`: the bytes per record, step, entry and op of a fixed history as its writers grow,
 //!   and the codec's allocations per op (`merge/kinds.rs`);
-//! - `lsm`: the LSM's memtable range deletions (`lsm.rs`);
+//! - `lsm`: the LSM's memtable range deletions, deletions' weight, the deletions a queue and an
+//!   index churn leave, and the entries a scan parses (`lsm.rs`);
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a field the
 //!   device let go of, asked for again (`reopened.rs`), and a reopened store's held pages
 //!   watched again (`rewatch.rs`);

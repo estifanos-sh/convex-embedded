@@ -16,7 +16,7 @@
 //! so the engine's own compaction merges its segments and nothing rebuilds it on open.
 
 use std::cmp::Ordering;
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
 use super::key::{Fields, Key};
@@ -536,7 +536,10 @@ pub(crate) struct Postings {
     lower: Vec<u8>,
     upper: Vec<u8>,
     skip: usize,
+    /// The last key read, which the next chunk starts past; `spare` is the buffer the chunk
+    /// after reads its last key into, so a cursor allocates its keys once.
     from: Option<Vec<u8>>,
+    spare: Vec<u8>,
     buffer: std::collections::VecDeque<Hit>,
     done: bool,
 }
@@ -757,6 +760,7 @@ impl<'k, 't> Search<'k, 't> {
             upper,
             skip,
             from: None,
+            spare: Vec::new(),
             buffer: std::collections::VecDeque::new(),
             done: false,
         }
@@ -776,7 +780,8 @@ impl<'k, 't> Search<'k, 't> {
                 .from
                 .as_deref()
                 .map_or(Bound::Included(postings.lower.as_slice()), Bound::Excluded);
-            let (mut seen, mut last, mut failed) = (0usize, None, None);
+            let (mut seen, mut failed) = (0usize, None);
+            let mut last = std::mem::take(&mut postings.spare);
             let skip = postings.skip;
             let buffer = &mut postings.buffer;
             self.keys.visit(
@@ -786,10 +791,8 @@ impl<'k, 't> Search<'k, 't> {
                 CHUNK,
                 &mut |key, value| {
                     seen += 1;
-                    if failed.is_some() {
-                        return;
-                    }
-                    last = Some(key.to_vec());
+                    last.clear();
+                    last.extend_from_slice(key);
                     let read = Fields::new(key, skip).ordinal().and_then(|number| {
                         if !excluded(number) {
                             let frequency = frequency(value)?;
@@ -797,8 +800,12 @@ impl<'k, 't> Search<'k, 't> {
                         }
                         Ok(())
                     });
-                    if let Err(error) = read {
-                        failed = Some(error);
+                    match read {
+                        Ok(()) => ControlFlow::Continue(()),
+                        Err(error) => {
+                            failed = Some(error);
+                            ControlFlow::Break(())
+                        }
                     }
                 },
             )?;
@@ -806,20 +813,24 @@ impl<'k, 't> Search<'k, 't> {
                 return Err(error);
             }
             postings.done = seen < CHUNK;
-            postings.from = last;
+            if seen == 0 {
+                postings.spare = last;
+            } else if let Some(before) = postings.from.replace(last) {
+                postings.spare = before;
+            }
         }
         Ok(postings.buffer.pop_front())
     }
 
     /// The first `needed` terms in byte order the query's last token prefixes and no token spells,
-    /// of those `held` admits by their document frequency: a key a term, never its postings.
+    /// of those `held` admits by their document frequency: a key a term, never its postings, in
+    /// one scan that stops at the last term it needs.
     pub(crate) fn expansions(
         &mut self,
         terms: &Terms,
         needed: usize,
         held: &dyn Fn(&str, u64) -> bool,
     ) -> Result<Vec<String>, StorageError> {
-        const CHUNK: usize = 64;
         let mut out: Vec<String> = Vec::new();
         let Some(prefix) = &terms.prefix else {
             return Ok(out);
@@ -832,43 +843,33 @@ impl<'k, 't> Search<'k, 't> {
         let key = key.fixed(prefix.as_bytes());
         let upper = key.end();
         let lower = key.into_bytes();
-        let mut from: Option<Vec<u8>> = None;
-        loop {
-            let (mut seen, mut last, mut failed) = (0usize, None, None);
-            let start = from
-                .as_deref()
-                .map_or(Bound::Included(lower.as_slice()), Bound::Excluded);
-            self.keys.visit(
-                start,
-                Bound::Excluded(upper.as_slice()),
-                lsm::Order::Asc,
-                CHUNK,
-                &mut |key, value| {
-                    seen += 1;
-                    if failed.is_some() || out.len() == needed {
-                        return;
-                    }
-                    last = Some(key.to_vec());
-                    let read = Fields::new(key, skip)
-                        .text()
-                        .and_then(|term| Ok((term, count(value)?)));
-                    match read {
-                        Ok((term, documents)) => {
-                            if terms.expands(&term) && held(&term, documents) {
-                                out.push(term);
-                            }
+        let mut failed = None;
+        self.keys.visit(
+            Bound::Included(lower.as_slice()),
+            Bound::Excluded(upper.as_slice()),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |key, value| {
+                let read = Fields::new(key, skip)
+                    .text()
+                    .and_then(|term| Ok((term, count(value)?)));
+                match read {
+                    Ok((term, documents)) => {
+                        if terms.expands(&term) && held(&term, documents) {
+                            out.push(term);
                         }
-                        Err(error) => failed = Some(error),
+                        if out.len() == needed {
+                            return ControlFlow::Break(());
+                        }
+                        ControlFlow::Continue(())
                     }
-                },
-            )?;
-            if let Some(error) = failed {
-                return Err(error);
-            }
-            if out.len() == needed || seen < CHUNK {
-                return Ok(out);
-            }
-            from = last;
-        }
+                    Err(error) => {
+                        failed = Some(error);
+                        ControlFlow::Break(())
+                    }
+                }
+            },
+        )?;
+        failed.map_or(Ok(out), Err)
     }
 }

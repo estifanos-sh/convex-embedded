@@ -2,7 +2,7 @@
 //! opened before instantiating the module. Results land in one buffer the worker reads through
 //! `lsm_result`; every call answers 0 or a negative code.
 
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsm::{Engine, Error, File, Next, Options, Order, PoolIo, Wake};
@@ -297,12 +297,13 @@ pub(crate) unsafe extern "C" fn lsm_scan(
                     (u32::try_from(key.len()), u32::try_from(value.len()))
                 else {
                     oversized = true;
-                    return;
+                    return ControlFlow::Break(());
                 };
                 result.extend_from_slice(&key_length.to_le_bytes());
                 result.extend_from_slice(key);
                 result.extend_from_slice(&value_length.to_le_bytes());
                 result.extend_from_slice(value);
+                ControlFlow::Continue(())
             },
         )?;
         if oversized {

@@ -20,6 +20,8 @@
 //! queued mutation's read folds; and `[FieldUnanswered][counter]`, each record its push has not
 //! answered.
 
+use std::ops::ControlFlow;
+
 use super::documents::{id_field, read_id};
 use super::key::Key;
 use super::names::Kind;
@@ -455,6 +457,7 @@ impl Keys<'_> {
                     .checked_sub(8)
                     .and_then(|at| <[u8; 8]>::try_from(&key[at..]).ok())
                     .map(u64::from_be_bytes);
+                ControlFlow::Break(())
             },
         )?;
         Ok(first)
@@ -488,8 +491,14 @@ impl Keys<'_> {
             lsm::Order::Asc,
             limit,
             &mut |_, value| match Unsent::decode(value) {
-                Ok(unsent) => records.push(unsent),
-                Err(refusal) => failed = Some(corrupt("a record", &refusal)),
+                Ok(unsent) => {
+                    records.push(unsent);
+                    ControlFlow::Continue(())
+                }
+                Err(refusal) => {
+                    failed = Some(corrupt("a record", &refusal));
+                    ControlFlow::Break(())
+                }
             },
         )?;
         match failed {
@@ -529,8 +538,14 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |_, value| match Pinned::decode(value) {
-                Ok(pinned) => pins.push(pinned),
-                Err(refusal) => failed = Some(corrupt("a pin", &refusal)),
+                Ok(pinned) => {
+                    pins.push(pinned);
+                    ControlFlow::Continue(())
+                }
+                Err(refusal) => {
+                    failed = Some(corrupt("a pin", &refusal));
+                    ControlFlow::Break(())
+                }
             },
         )?;
         match failed {
