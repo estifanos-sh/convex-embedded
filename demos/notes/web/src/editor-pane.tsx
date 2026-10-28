@@ -131,7 +131,10 @@ const EditorPane = memo(
         if (block !== undefined && caret !== undefined) body.caret({ id: block.id, caret });
       };
       const away = (event: PointerEvent): void => {
-        if (event.target instanceof Node && listRef.current?.contains(event.target)) return;
+        if (event.target instanceof Node && listRef.current?.contains(event.target)) {
+          body.caret(undefined);
+          return;
+        }
         if (event.target instanceof Element && event.target.closest("[data-editor-popup]")) return;
         body.caret(undefined);
         body.clear();

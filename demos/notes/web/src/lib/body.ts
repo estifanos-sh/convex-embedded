@@ -156,8 +156,17 @@ export class Body implements Holder {
   #turn = 0;
   /** The latest such intent has not resolved. */
   #awaiting = false;
-  /** The block and caret the person last had: put back when a move takes the input from them. */
+  /**
+   * The block and caret the person last had, or a landing or a replayed key last left: put back
+   * when a move takes the input from them, and read in place of the input's own selection while
+   * keys replay, which an input moved in the page loses to the start.
+   */
   #caret: { id: BlockId; caret: Caret } | undefined;
+  /**
+   * The caret of a block an indent or outdent is moving, which the move's render puts back once:
+   * the person's own caret move or a failed move cancels it.
+   */
+  #carried: { id: BlockId; caret: Caret } | undefined;
   /** Where a block selection grows from. */
   #anchor: BlockId | undefined;
 
@@ -253,6 +262,7 @@ export class Body implements Holder {
 
   /** The person's caret is at `caret` of `id`, or out of the editor (`undefined`). */
   caret(at: { id: BlockId; caret: Caret } | undefined): void {
+    this.#carried = undefined;
     this.#caret = at;
   }
 
@@ -266,6 +276,12 @@ export class Body implements Holder {
     if (focus !== undefined && waiting?.element?.isConnected === true) {
       this.#focus = undefined;
       this.#land(waiting, focus.caret);
+      return;
+    }
+    const moved = this.#carried;
+    if (moved !== undefined) {
+      this.#carried = undefined;
+      this.#blocks.get(moved.id)?.focus(moved.caret);
       return;
     }
     const at = this.#caret;
@@ -288,11 +304,13 @@ export class Body implements Holder {
   /** Takes `stroke` to play once the caret lands, while an intent moving it is in flight. */
   hold(stroke: Stroke): boolean {
     const held = this.#held;
-    if (held === undefined) return false;
     const printable =
       stroke.key.length === 1 ||
       (stroke.key.length === 2 && (stroke.key.codePointAt(0) ?? 0) > 0xffff);
-    if (!printable && !["Enter", "Backspace", "Tab"].includes(stroke.key)) return false;
+    if (held === undefined || (!printable && !["Enter", "Backspace", "Tab"].includes(stroke.key))) {
+      this.#carried = undefined;
+      return false;
+    }
     held.push(stroke);
     return true;
   }
@@ -319,6 +337,7 @@ export class Body implements Holder {
   }
 
   #land(block: Block, caret: Caret): void {
+    this.#caret = { id: block.id, caret };
     block.focus(caret);
     if (this.#landing === undefined && !this.#awaiting) this.#replay();
   }
@@ -348,7 +367,9 @@ export class Body implements Holder {
       ) {
         return;
       }
-      const caret = caretOf(element) ?? { start: 0, end: 0 };
+      const known = this.#caret?.id === block.id ? this.#caret.caret : undefined;
+      if (known !== undefined) block.focus(known);
+      const caret = known ?? caretOf(element) ?? { start: 0, end: 0 };
       const slash = this.slash.get();
       const kind =
         slash?.id === block.id && (stroke.key === "Enter" || stroke.key === "Tab")
@@ -372,7 +393,9 @@ export class Body implements Holder {
             ? { start: caret.start - 1, end: caret.end }
             : caret;
         replace(element, removed, inserted);
-        this.typed(block, caretOf(element) ?? caret);
+        const after = caretOf(element) ?? caret;
+        this.#caret = { id: block.id, caret: after };
+        this.typed(block, after);
       }
     }
   }
@@ -386,6 +409,7 @@ export class Body implements Holder {
     void this.#run(async () => ({ answer: await intent() })).then((done) => {
       if (turn !== this.#turn) return;
       this.#awaiting = false;
+      if (done === undefined || done.answer === false) this.#carried = undefined;
       if (done === undefined || done.answer === false || landed()) this.#settled();
       else this.#landing = landed;
     });
@@ -532,6 +556,7 @@ export class Body implements Holder {
   #moved(minted: BlockId, hosted: BlockId): void {
     if (this.#focus?.id === minted) this.#focus = { ...this.#focus, id: hosted };
     if (this.#caret?.id === minted) this.#caret = { ...this.#caret, id: hosted };
+    if (this.#carried?.id === minted) this.#carried = { ...this.#carried, id: hosted };
     if (this.#anchor === minted) this.#anchor = hosted;
     if (this.#collapsed.delete(minted)) this.#collapsed.add(hosted);
     const slash = this.slash.get();
@@ -580,21 +605,12 @@ export class Body implements Holder {
     const walked: Entry[] = [];
     const seen = new Set<BlockId>();
     const hidden = new Set<BlockId>();
-    const walk = (
-      ids: readonly BlockId[],
-      parent: BlockId | null,
-      depth: number,
-      hiding: boolean,
-    ): void => {
+    const folded: BlockId[] = [];
+    const walk = (ids: readonly BlockId[], parent: BlockId | null, depth: number): void => {
       let number = 0;
       for (const id of ids) {
         const block = this.#blocks.get(id);
-        if (block === undefined || seen.has(id) || hidden.has(id)) continue;
-        if (hiding) {
-          hidden.add(id);
-          walk(block.row.children.blocks ?? [], id, depth + 1, true);
-          continue;
-        }
+        if (block === undefined || seen.has(id)) continue;
         seen.add(id);
         const { row } = block;
         const start = row.props.start;
@@ -608,10 +624,18 @@ export class Body implements Holder {
                 : 1;
         const collapsed = this.#collapsed.has(id);
         walked.push({ id, key: block.key, parent, depth, number, collapsed });
-        walk(row.children.blocks ?? [], id, depth + 1, collapsed);
+        if (collapsed) folded.push(...(row.children.blocks ?? []));
+        else walk(row.children.blocks ?? [], id, depth + 1);
       }
     };
-    walk(order, null, 0, false);
+    walk(order, null, 0);
+    for (const id of folded) {
+      const block = this.#blocks.get(id);
+      if (block === undefined || seen.has(id) || hidden.has(id)) continue;
+      hidden.add(id);
+      folded.push(...(block.row.children.blocks ?? []));
+    }
+    if (this.#focus !== undefined && hidden.has(this.#focus.id)) this.#focus = undefined;
     const current = this.entries.get();
     const next = this.#kept(current, walked, seen, hidden);
     const same =
@@ -836,11 +860,16 @@ export class Body implements Holder {
           base: text,
         });
         this.focus(created, { start: 0, end: 0 });
-        if (marks.length > 0)
-          await this.client.mutation(api.blocks.edit, {
-            id: created,
-            content: { text: text.slice(at), marks },
-          });
+        if (marks.length > 0) {
+          try {
+            await this.client.mutation(api.blocks.edit, {
+              id: created,
+              content: { text: text.slice(at), marks },
+            });
+          } catch (error) {
+            this.failed(error);
+          }
+        }
       },
       () =>
         created === undefined ||
@@ -884,6 +913,7 @@ export class Body implements Holder {
     const { parent } = block.row;
     if (this.#siblings(parent ?? null)[0] === block.id) return;
     this.#caret = { id: block.id, caret };
+    this.#carried = { id: block.id, caret };
     this.#moving(
       () => this.client.mutation(api.blocks.indent, { id: block.id }),
       () => block.row.parent !== parent || this.#gone(block),
@@ -894,6 +924,7 @@ export class Body implements Holder {
     const { parent } = block.row;
     if (parent === undefined) return;
     this.#caret = { id: block.id, caret };
+    this.#carried = { id: block.id, caret };
     this.#moving(
       () => this.client.mutation(api.blocks.outdent, { id: block.id }),
       () => block.row.parent !== parent || this.#gone(block),
