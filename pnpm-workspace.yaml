@@ -49,13 +49,11 @@ catalog:
   react-native-screens: ~4.30.0
   react-native-safe-area-context: ~5.10.1
   "@convex-dev/static-hosting": ^0.2.1
-  # The notes demo type-checks the embedded client as the client TanStack Query's Convex adapter takes.
+  # The compatibility gate type-checks the embedded client as the client TanStack Query's Convex
+  # adapter takes (`packages/embedded/bench/compat/react.ts`).
   "@convex-dev/react-query": ^0.1.0
   "@tanstack/react-query": ^5.104.4
-  tailwindcss: ^4.3.3
-  "@tailwindcss/vite": ^4.3.3
   "@fontsource-variable/inter": ^5.3.0
-  "@tailwindcss/forms": ^0.5.11
   "@tanstack/devtools": ^0.15.0
   codemirror: ^6.0.2
   "@codemirror/lang-json": ^6.0.2
@@ -75,10 +73,8 @@ catalog:
   # The compiler types the unplugin adapter's webpack and Rspack hooks read.
   webpack: ^5.112.0
   "@rspack/core": ^2.2.9
-  # The browser demo's editor and icons.
-  "@blocknote/ariakit": ^0.56.0
-  "@blocknote/core": ^0.56.0
-  "@blocknote/react": ^0.56.0
+  # The browser demo's menus, popovers and dialogs, and its icons.
+  "@base-ui/react": ^1.9.0
   lucide-react: ^1.58.0
   "@vitejs/plugin-react": ^6.1.2
   # The browser demo's React runtime: the Vite plugin aliases react and react-dom to it.

@@ -32,12 +32,10 @@ export const DocumentRow = memo(
           onClick={() => props.onSelect(props.document._id)}
           title={props.document.title}
         >
-          <FileText className="shrink-0 text-content-tertiary" size={15} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate">{props.document.title}</span>
-            <span className="block truncate text-xs text-content-tertiary">
-              {formatTime(props.document.updatedAt)}
-            </span>
+          <FileText className="documentRowIcon" size={15} />
+          <span className="documentRowText">
+            <span className="documentRowTitle">{props.document.title}</span>
+            <span className="documentRowDetail">{formatTime(props.document.updatedAt)}</span>
           </span>
         </button>
         <button

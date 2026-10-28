@@ -1,96 +1,178 @@
-import type { BlockNoteEditor } from "@blocknote/core";
-
-import { api } from "../../../convex/_generated/api";
-import type { Id } from "../../../convex/_generated/dataModel";
-import { Pages } from "../../../lib/pages";
-
-import type { BlockKept, BlockSaved, BlockWrite } from "../../../convex/documents";
-
-import { blocksOf, idsOf, writesOf, writesOfRows, type BlockRow } from "./blocks";
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+import { ConvexError, type Value } from "convex/values";
+
+import { api } from "~convex/_generated/api";
+import type { Id } from "~convex/_generated/dataModel";
+
+import { Pages } from "../../../lib/pages";
+import type { Mark } from "../../../lib/rich";
+import {
+  lists,
+  matching,
+  paragraph,
+  shortcuts,
+  solid,
+  turned,
+  type Kind,
+  type Props,
+} from "../editor/kinds";
+import { caretOf, replace, utf16, type Caret } from "../editor/text";
+import { Block, type BlockRow, type Holder } from "./block";
+import { Signal } from "./signal";
+import { Upload } from "./upload";
+
+type BlockId = Id<"blocks">;
 
 /** Where the body's writes stand, for the save indicator. */
 export type EditorStatus = {
-  lifecycle: "ready" | "closed";
-  /** A write is waiting for its pause. */
-  queued: boolean;
-  /** A write is committed locally and not yet known synced. */
-  draft: boolean;
+  /** A keystroke or an intent is still being written. */
+  saving: boolean;
   error: { code?: string; message: string } | null;
 };
 
+/** A key pressed while an intent from the keyboard is landing. */
+export type Stroke = { readonly key: string; readonly shift: boolean };
+
+/** A block where the list shows it: how deep, under which parent, and its number in a list. */
+export type Entry = {
+  readonly id: BlockId;
+  /** The block's first id, kept while its row is refiled under its hosted id. */
+  readonly key: string;
+  readonly parent: BlockId | null;
+  readonly depth: number;
+  readonly number: number;
+  /** A toggle hiding what is under it. */
+  readonly collapsed: boolean;
+};
+
+/** The slash menu: the block it was typed in, where its `/` stands, what follows it, the pick. */
+export type Slash = {
+  readonly id: BlockId;
+  readonly start: number;
+  readonly query: string;
+  readonly index: number;
+};
+
+/** What the body tells the app about a file it stores. */
+export type UploadNotice = {
+  fileName: string;
+  phase: "queued" | "local" | "failed";
+  token: string;
+};
+
+/** Copied blocks on the clipboard, under this type beside their plain text. */
+export const blocksType = "application/x-convex-embedded-notes-blocks";
+
+/** A copied block: what a paste inserts. */
+type Copied = { type: string; props: Props; text: string; marks: Mark[] };
+
 const PAGE = 64;
-const PAUSE_MS = 150;
+const idle: EditorStatus = { saving: false, error: null };
+const none: ReadonlySet<BlockId> = new Set();
 
-type Editor = BlockNoteEditor;
+function failure(error: unknown): { code?: string; message: string } {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof ConvexError) {
+    const data: unknown = error.data;
+    if (typeof data === "object" && data !== null && "code" in data) {
+      const code = data.code;
+      if (typeof code === "string") return { code, message: `${code}: ${message}` };
+    }
+  }
+  return { message };
+}
 
-/** What the body reads and writes through: the embedded client of any platform. */
-export type BodyClient = Pick<ConvexEmbeddedClient, "watchQuery" | "mutation">;
+/** The marks of `text` at and after its UTF-16 offset `at`, counted from there. */
+function rest(text: string, marks: readonly Mark[], at: number): Mark[] {
+  const cut = Array.from(text.slice(0, at)).length;
+  return marks.flatMap((mark) =>
+    mark.to > cut ? [{ ...mark, from: Math.max(mark.from, cut) - cut, to: mark.to - cut }] : [],
+  );
+}
+
+function decodeCopied(input: unknown): Copied[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const copied: Copied[] = [];
+  for (const item of input) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { type, props, text, marks } = item;
+    if (typeof type !== "string" || typeof text !== "string" || !Array.isArray(marks))
+      return undefined;
+    if (typeof props !== "object" || props === null) return undefined;
+    copied.push({ type, props, text, marks });
+  }
+  return copied;
+}
 
 /**
- * A document's body bound to one editor: its blocks are rows read a page at a time and ordered
- * by the document's and each block's list of child ids; the editor's changes are written back by
- * `documents.saveBody`, whose patches the engine diffs into merges, so two writers' edits join.
- * A block the editor made is named by the row its first write inserted from then on.
+ * A document's body as its rows of blocks, each shown by its own native input and written by the
+ * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:type` of its block,
+ * and Enter, Backspace at a block's start, indenting, moving, formatting and uploads are each one
+ * intent the handler carries out on the rows. The editor renders what the rows hold and keeps the
+ * caret; it never computes text, marks or placement itself.
  */
-export class Body {
-  #status: EditorStatus = { lifecycle: "ready", queued: false, draft: false, error: null };
-  readonly #listeners = new Set<() => void>();
-  /** The row each block the editor made was written as. */
-  readonly #rows = new Map<string, string>();
-  /** The rows the editor last showed: a row it no longer shows was removed by it. */
-  #shown = new Set<string>();
-  #order: string[] | undefined;
-  /** Each row and the top order as the editor last read or wrote them: what a write changes. */
-  #base = new Map<string, BlockWrite>();
-  #baseOrder: string[] = [];
-  #blocks: Map<string, BlockRow> | undefined;
-  #applying = false;
-  #pending = false;
-  /** A write is running: the rows lag the editor until it lands. */
-  #writing = false;
-  #timer: ReturnType<typeof setTimeout> | undefined;
-  /** The error shown came from a read, which the next answer of the reads replaces. */
-  #readFailed = false;
-  /**
-   * The last write was refused (a document the device does not hold yet): the editor's changes
-   * are still to be written, again once the reads next answer.
-   */
-  #saveFailed = false;
-  #saving: Promise<void> = Promise.resolve();
+export class Body implements Holder {
+  readonly entries = new Signal<readonly Entry[]>([]);
+  readonly loaded = new Signal(false);
+  readonly status = new Signal<EditorStatus>(idle);
+  readonly slash = new Signal<Slash | undefined>(undefined);
+  readonly selected = new Signal<ReadonlySet<BlockId>>(none);
+  readonly uploads = new Signal<readonly Upload[]>([]);
+  /** The formatting bar asks for a link's address. */
+  readonly linking = new Signal(false);
+  readonly #blocks = new Map<BlockId, Block>();
+  readonly #collapsed = new Set<BlockId>();
+  readonly #writing = new Set<Block>();
+  /** The picked images this device stored, by the address their blocks name. */
+  readonly #previews = new Map<string, string>();
   readonly #stops: (() => void)[] = [];
-  #loaded!: () => void;
-  /** Settles once the editor shows the rows the body first read. */
-  readonly ready = new Promise<void>((resolve) => {
-    this.#loaded = resolve;
-  });
+  #order: BlockId[] | undefined;
+  /** The blocks whose minted rows left with no hosted row yet taking their place. */
+  readonly #orphans = new Set<Block>();
+  #rows: readonly BlockRow[] | undefined;
+  #index = new Map<BlockId, number>();
+  /** Every intent, run one after another in the order they were made. */
+  #intents: Promise<unknown> = Promise.resolve();
+  #running = 0;
+  #error: EditorStatus["error"] = null;
+  /** Where the caret goes once its block's input is in the page. */
+  #focus: { id: BlockId; caret: Caret } | undefined;
+  /**
+   * The keys pressed since an intent from the keyboard began, played once it lands: into the block
+   * a split or merge moves the caret to, and against the block's new type after a convert, so a
+   * fast typist's next keys follow the Enter instead of landing in the block they left.
+   */
+  #held: Stroke[] | undefined;
+  /**
+   * What tells a resolved intent's rows have reached the editor: a write can resolve before the
+   * page watch delivers it, and a held key decides by the row it lands on.
+   */
+  #landing: (() => boolean) | undefined;
+  /** The latest intent that holds keys: only it plays them. */
+  #turn = 0;
+  /** The latest such intent has not resolved. */
+  #awaiting = false;
+  /** The block and caret the person last had: put back when a move takes the input from them. */
+  #caret: { id: BlockId; caret: Caret } | undefined;
+  /** Where a block selection grows from. */
+  #anchor: BlockId | undefined;
 
   constructor(
-    private readonly client: BodyClient,
-    private readonly editor: Editor,
-    private readonly documentId: Id<"documents">,
+    private readonly client: ConvexEmbeddedClient,
+    readonly documentId: Id<"documents">,
+    private readonly notify: (notice: UploadNotice) => void,
   ) {}
-
-  get status(): EditorStatus {
-    return this.#status;
-  }
-
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
-  };
 
   open(): void {
     const outline = this.client.watchQuery(api.documents.outline, { id: this.documentId });
-    const readOutline = () => {
+    const readOutline = (): void => {
       try {
         const order = outline.localQueryResult();
         if (order === undefined) return;
         this.#order = order;
         this.#read();
-        this.#remote();
       } catch (error) {
-        this.#fail(error, true);
+        this.failed(error);
       }
     };
     this.#stops.push(outline.onUpdate(readOutline));
@@ -101,255 +183,911 @@ export class Body {
       PAGE,
       (row) => row._id,
     );
-    const readPages = () => {
+    const readPages = (): void => {
       const { results, status, error } = pages.snapshot;
-      if (error !== undefined) return this.#fail(error, true);
+      if (error !== undefined) return this.failed(error);
       if (status === "CanLoadMore") {
         pages.loadMore();
         return;
       }
-      if (status === "Exhausted") {
-        this.#blocks = new Map(results.map((row) => [row._id, row]));
-        this.#read();
-        this.#remote();
-      }
+      if (status !== "Exhausted") return;
+      this.#rows = results;
+      this.#read();
     };
     this.#stops.push(pages.subscribe(readPages));
-    this.#stops.push(this.editor.onChange(() => this.#changed()));
+    readPages();
   }
 
-  /** Settles once every write already started has landed; a write still waiting starts none. */
-  get idle(): Promise<void> {
-    return this.#saving;
-  }
-
-  /** Waits for every change the editor made to be written. */
+  /** Settles once every keystroke and intent made so far is written. */
   async flush(): Promise<void> {
-    if (this.#timer !== undefined) {
-      clearTimeout(this.#timer);
-      this.#timer = undefined;
-      this.#saving = this.#saving.then(() => this.#save());
-    }
-    await this.#saving;
+    await Promise.allSettled([...this.#writing].map((block) => block.title.settled));
+    await this.#intents;
   }
 
   async close(): Promise<void> {
     await this.flush();
     for (const stop of this.#stops.splice(0)) stop();
-    this.#set({ lifecycle: "closed" });
+    for (const url of this.#previews.values()) URL.revokeObjectURL(url);
+    this.#previews.clear();
+  }
+
+  block(id: BlockId): Block | undefined {
+    return this.#blocks.get(id);
+  }
+
+  /** The block the list shows under the id `id` names, read off the page. */
+  decode(id: string): Block | undefined {
+    for (const entry of this.entries.get()) if (entry.id === id) return this.#blocks.get(entry.id);
+    return undefined;
+  }
+
+  entry(id: BlockId): Entry | undefined {
+    const at = this.#index.get(id);
+    return at === undefined ? undefined : this.entries.get()[at];
+  }
+
+  /** The picked file an image block's `url` names, while this device shows it. */
+  preview(url: string): string | undefined {
+    return this.#previews.get(url);
+  }
+
+  attached(block: Block): void {
+    const focus = this.#focus;
+    if (focus?.id !== block.id || block.element?.isConnected !== true) return;
+    this.#focus = undefined;
+    this.#land(block, focus.caret);
+  }
+
+  writing(block: Block, writing: boolean): void {
+    if (writing) this.#writing.add(block);
+    else this.#writing.delete(block);
+    this.#status();
+  }
+
+  failed(error: unknown): void {
+    this.#error = failure(error);
+    this.#status();
+  }
+
+  /** The person's caret is at `caret` of `id`, or out of the editor (`undefined`). */
+  caret(at: { id: BlockId; caret: Caret } | undefined): void {
+    this.#caret = at;
   }
 
   /**
-   * The row a block names: the row it was written as, or its own id when it is a row the body read
-   * or showed. A row the body showed stays named so after another writer removes it, so a save
-   * names it and lays only the editor's own edit where it stood.
+   * The list was rendered: a block whose input a move took out of the page and put back has lost
+   * the caret, which goes back where the person had it.
    */
-  #row = (id: string): string | undefined =>
-    this.#rows.get(id) ?? (this.#shown.has(id) || this.#blocks?.has(id) === true ? id : undefined);
-
-  #changed(): void {
-    if (this.#applying) return;
-    this.#pending = true;
-    this.#set({ queued: true });
-    if (this.#timer !== undefined) clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => {
-      this.#timer = undefined;
-      this.#saving = this.#saving.then(() => this.#save());
-    }, PAUSE_MS);
-  }
-
-  async #save(): Promise<void> {
-    this.#pending = false;
-    this.#writing = true;
-    const document = this.editor.document;
-    const blocks = this.#based(this.#writes(document));
-    const showing = new Set(idsOf(document).flatMap((id) => this.#row(id) ?? []));
-    const removed = [...this.#shown].filter((id) => !showing.has(id));
-    try {
-      const created = await this.client.mutation(api.documents.saveBody, {
-        id: this.documentId,
-        blocks,
-        base: this.#baseOrder as Id<"blocks">[],
-        removed: removed as Id<"blocks">[],
-      });
-      for (const [made, row] of Object.entries(created)) this.#rows.set(made, row);
-      // The base is what this write saved: typing that landed while it ran is the next write's.
-      this.#remember(this.#writes(document));
-      // An inserted row holds only its text: the marks and children the editor shows are owed.
-      for (const row of Object.values(created)) {
-        const base = this.#base.get(row);
-        if (base === undefined) continue;
-        this.#base.set(row, { ...base, content: { ...base.content, marks: [] }, children: [] });
-      }
-      this.#shown = new Set([...showing, ...Object.values(created)]);
-      this.#readFailed = false;
-      this.#set({ queued: this.#pending, draft: true, error: null });
-      // A new block's marks and children are written by the next write, once its row exists. Only
-      // a block that has them owes one: a write owing nothing must not follow itself, or a row
-      // the deployment refuses would be inserted again by every write after it.
-      if (Object.keys(created).length > 0 && owed(blocks)) this.#changed();
-    } catch (error) {
-      this.#fail(error);
-    } finally {
-      this.#writing = false;
-      // Every watch this write changed answered before it resolved, so the rows held are current.
-      this.#remote();
-    }
-  }
-
-  /** The rows as the editor should show them, applied when no change of its own is waiting. */
-  #remote(): void {
-    if (this.#order === undefined || this.#blocks === undefined) return;
-    if (this.#pending || this.#writing || this.#timer !== undefined) return;
-    const rows = this.#blocks;
-    const target = blocksOf(this.#order, rows);
-    const current = this.#writes(this.editor.document);
-    const wanted = writesOfRows(this.#order, rows);
-    // A block the editor made keeps its own key once its row exists: the rows show what the
-    // editor shows when everything but the keys agrees, and the editor is left as it is.
-    if (JSON.stringify(unkeyed(current)) === JSON.stringify(unkeyed(wanted))) {
-      this.#remember(wanted);
-      this.#set({ draft: false });
-      this.#loaded();
+  rendered(): void {
+    const focus = this.#focus;
+    const waiting = focus === undefined ? undefined : this.#blocks.get(focus.id);
+    if (focus !== undefined && waiting?.element?.isConnected === true) {
+      this.#focus = undefined;
+      this.#land(waiting, focus.caret);
       return;
     }
-    this.#remember(wanted);
-    const cursor = this.#cursor();
-    this.#applying = true;
-    try {
-      this.editor.replaceBlocks(
-        this.editor.document,
-        // The editor always ends in an empty paragraph, as one a user types into does: a caret
-        // placed below the last block lands in it, never in a block's frame, where a typed space
-        // is whitespace the browser drops. `#writes` leaves it out of every write.
-        [...target, { type: "paragraph", content: "" }],
-      );
-      this.#rows.clear();
-      this.#shown = new Set(idsOf(this.editor.document).filter((id) => rows.has(id)));
-      if (cursor !== undefined && this.editor.getBlock(cursor) !== undefined)
-        this.editor.setTextCursorPosition(cursor, "end");
-    } finally {
-      this.#applying = false;
-    }
-    this.#set({ draft: false });
-    this.#loaded();
+    const at = this.#caret;
+    const active = document.activeElement;
+    if (at === undefined || (active !== null && active !== document.body)) return;
+    this.#blocks.get(at.id)?.focus(at.caret);
   }
 
-  /** The editor's blocks as rows, without the empty paragraph that ends it unless it is a row. */
-  #writes(document: Editor["document"]): BlockWrite[] {
-    const writes = writesOf(document, this.#row);
-    const last = writes.at(-1);
-    const trailing =
-      last !== undefined &&
-      last.id === undefined &&
-      last.type === "paragraph" &&
-      last.content.text === "" &&
-      last.children.length === 0;
-    return trailing ? writes.slice(0, -1) : writes;
+  /** Puts the caret at `caret` of `id` now, or once its input is in the page. */
+  focus(id: BlockId, caret: Caret): void {
+    const block = this.#blocks.get(id);
+    if (block?.element?.isConnected === true) {
+      this.#focus = undefined;
+      this.#land(block, caret);
+      return;
+    }
+    this.#focus = { id, caret };
+  }
+
+  /** Takes `stroke` to play once the caret lands, while an intent moving it is in flight. */
+  hold(stroke: Stroke): boolean {
+    const held = this.#held;
+    if (held === undefined) return false;
+    const printable =
+      stroke.key.length === 1 ||
+      (stroke.key.length === 2 && (stroke.key.codePointAt(0) ?? 0) > 0xffff);
+    if (!printable && !["Enter", "Backspace", "Tab"].includes(stroke.key)) return false;
+    held.push(stroke);
+    return true;
+  }
+
+  /** Whether `block`'s row left the document. */
+  #gone(block: Block): boolean {
+    return this.#blocks.get(block.id) !== block;
+  }
+
+  /** The block the caret is in, or else the one the person last had it in, focused again. */
+  #typing(): Block | undefined {
+    const id = document.activeElement?.closest("[data-block]")?.getAttribute("data-block");
+    const active = id === null || id === undefined ? undefined : this.decode(id);
+    if (active !== undefined) return active;
+    const at = this.#caret;
+    const last = at === undefined ? undefined : this.#blocks.get(at.id);
+    if (at !== undefined) last?.focus(at.caret);
+    return last;
+  }
+
+  get #holding(): Stroke[] | undefined {
+    return this.#held;
+  }
+
+  #land(block: Block, caret: Caret): void {
+    block.focus(caret);
+    if (this.#landing === undefined && !this.#awaiting) this.#replay();
   }
 
   /**
-   * Each written row marked with what the editor last read of it; a row the editor left as it
-   * read it, with every block under it, travels as its id alone.
+   * Plays the held keys into the block the caret is in. A key that starts another such intent
+   * holds again, and the keys after it wait with it.
    */
-  #based(blocks: readonly BlockWrite[]): (BlockSaved | BlockKept)[] {
-    return blocks.map((block) => {
-      const id = block.id;
-      const base = id === undefined ? undefined : this.#base.get(id);
-      const children = this.#based(block.children);
-      if (id === undefined || base === undefined) return { ...block, children };
-      const content = JSON.stringify(own(block)) !== JSON.stringify(own(base));
-      const read = base.children.flatMap((child) => (child.id === undefined ? [] : [child.id]));
-      const kept =
-        read.length === children.length &&
-        children.every((child, at) => !("key" in child) && child.id === read[at]);
-      if (!content && kept) return { id };
-      return {
-        ...block,
-        base: {
-          content,
-          // The text the editor last showed: the save lays only the editor's own edit since then
-          // onto the row, so a removal another writer made is not typed back from a stale view.
-          text: base.content.text,
-          children: read,
-        },
-        children,
-      };
-    });
-  }
-
-  /** The editor's state as the rows now hold it: the base of its next write. */
-  #remember(blocks: readonly BlockWrite[]): void {
-    this.#base.clear();
-    this.#baseOrder = blocks.flatMap(({ id }) => (id === undefined ? [] : [id]));
-    const pending = [...blocks];
-    for (let block = pending.pop(); block !== undefined; block = pending.pop()) {
-      if (block.id !== undefined) this.#base.set(block.id, block);
-      pending.push(...block.children);
+  #replay(): void {
+    const held = this.#held;
+    if (held === undefined) return;
+    this.#held = undefined;
+    for (let at = 0; at < held.length; at++) {
+      const pending = this.#holding;
+      if (pending !== undefined) {
+        pending.push(...held.slice(at));
+        return;
+      }
+      const stroke = held[at];
+      const block = this.#typing();
+      const element = block?.element;
+      if (
+        stroke === undefined ||
+        block === undefined ||
+        element === null ||
+        element === undefined
+      ) {
+        return;
+      }
+      const caret = caretOf(element) ?? { start: 0, end: 0 };
+      const slash = this.slash.get();
+      const kind =
+        slash?.id === block.id && (stroke.key === "Enter" || stroke.key === "Tab")
+          ? matching(slash.query)[slash.index]
+          : undefined;
+      if (kind !== undefined) {
+        if (kind.type === "image") this.unslash();
+        else this.choose(kind);
+      } else if (stroke.key === "Tab") {
+        if (stroke.shift) this.outdent(block, caret);
+        else this.indent(block, caret);
+      } else if (stroke.key === "Enter" && !stroke.shift && block.row.type !== "codeBlock") {
+        this.enter(block, caret);
+      } else if (stroke.key === "Backspace" && caret.start === caret.end && caret.start === 0) {
+        this.backspace(block);
+      } else {
+        const inserted =
+          stroke.key === "Enter" ? "\n" : stroke.key === "Backspace" ? "" : stroke.key;
+        const removed =
+          stroke.key === "Backspace" && caret.start === caret.end
+            ? { start: caret.start - 1, end: caret.end }
+            : caret;
+        replace(element, removed, inserted);
+        this.typed(block, caretOf(element) ?? caret);
+      }
     }
   }
 
-  #cursor(): string | undefined {
+  /** Holds the keys pressed until `intent` lands, playing them where the caret is if it fails. */
+  #moving(intent: () => Promise<unknown>, landed: () => boolean = () => true): void {
+    this.#held ??= [];
+    const turn = ++this.#turn;
+    this.#awaiting = true;
+    void this.#run(async () => {
+      await intent();
+      return true;
+    }).then((done) => {
+      if (turn !== this.#turn) return;
+      this.#awaiting = false;
+      if (done !== true || landed()) this.#settled();
+      else this.#landing = landed;
+    });
+  }
+
+  /** The held keys play once no caret is still to be placed. */
+  #settled(): void {
+    this.#landing = undefined;
+    if (this.#focus === undefined) this.#replay();
+  }
+
+  /** The rows as the editor shows them, taken once both reads answered. */
+  #read(): void {
+    const order = this.#order;
+    const rows = this.#rows;
+    if (order === undefined || rows === undefined) return;
+    const held = new Set<BlockId>(rows.map((row) => row._id));
+    const refiled = this.#refiled(rows, held);
+    for (const row of rows) {
+      const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
+      if (block === undefined)
+        this.#blocks.set(
+          row._id,
+          new Block(this, row, (id, text, base) =>
+            this.client.mutation(
+              api.blocks.type,
+              base === undefined ? { id, text } : { id, text, base },
+            ),
+          ),
+        );
+      else {
+        this.#blocks.set(row._id, block);
+        block.read(row);
+      }
+    }
+    for (const id of this.#blocks.keys()) if (!held.has(id)) this.#blocks.delete(id);
+    for (const [hosted, block] of refiled) this.#moved(block.minted, hosted);
+    if (order.every((id) => this.#blocks.has(id))) this.#orphans.clear();
+    this.#layout();
+    if (this.#landing?.() === true) this.#settled();
+    const selected = this.selected.get();
+    if ([...selected].some((id) => !held.has(id)))
+      this.selected.write(new Set([...selected].filter((id) => held.has(id))));
+    this.loaded.write(true);
+  }
+
+  /**
+   * The blocks whose rows this device inserted and the deployment has now settled: the store
+   * refiles such a row under its hosted id in one transaction, orders included
+   * (`docs/spec/storage/ids.md, Settled`), so a row that left under a minted id and one that
+   * arrived under a hosted id with its type are one block, which keeps its input, its text and then
+   * its parent telling apart orphans of one type (a write in flight may have moved either).
+   * The outline and the pages answer apart, so a block whose row left waits among the orphans
+   * until a read shows every listed block held.
+   */
+  #refiled(rows: readonly BlockRow[], held: ReadonlySet<BlockId>): Map<BlockId, Block> {
+    const refiled = new Map<BlockId, Block>();
+    for (const block of this.#blocks.values())
+      if (!held.has(block.id) && block.id.includes("|")) this.#orphans.add(block);
+    if (this.#orphans.size === 0) return refiled;
+    const owner = (id: BlockId | undefined): Block | undefined =>
+      id === undefined ? undefined : (this.#blocks.get(id) ?? refiled.get(id));
+    for (const row of rows) {
+      if (this.#blocks.has(row._id) || row._id.includes("|")) continue;
+      let match: Block | undefined;
+      let best = 0;
+      for (const block of this.#orphans) {
+        if (block.row.type !== row.type) continue;
+        const parent = block.row.parent;
+        const score =
+          1 +
+          (block.text === row.content.text ? 2 : 0) +
+          (parent === row.parent || owner(parent) === owner(row.parent) ? 1 : 0);
+        if (score > best) [match, best] = [block, score];
+      }
+      if (match === undefined) continue;
+      this.#orphans.delete(match);
+      refiled.set(row._id, match);
+    }
+    return refiled;
+  }
+
+  /** What the body held under `minted` now names `hosted`. */
+  #moved(minted: BlockId, hosted: BlockId): void {
+    if (this.#focus?.id === minted) this.#focus = { ...this.#focus, id: hosted };
+    if (this.#caret?.id === minted) this.#caret = { ...this.#caret, id: hosted };
+    if (this.#anchor === minted) this.#anchor = hosted;
+    if (this.#collapsed.delete(minted)) this.#collapsed.add(hosted);
+    const slash = this.slash.get();
+    if (slash?.id === minted) this.slash.write({ ...slash, id: hosted });
+    const selected = this.selected.get();
+    if (selected.has(minted))
+      this.selected.write(new Set([...selected].map((id) => (id === minted ? hosted : id))));
+    for (const upload of this.uploads.get()) upload.moved(minted, hosted);
+  }
+
+  /**
+   * Keeps in `next` the blocks `current` showed whose rows are still held but which no order
+   * reaches: the outline and the pages answer apart, so a row moved or refiled reads for a moment
+   * as under no order, and dropping it would take its input, and the caret, out of the page.
+   */
+  #kept(current: readonly Entry[], next: Entry[], seen: ReadonlySet<BlockId>): Entry[] {
+    const after = new Map<BlockId | undefined, Entry[]>();
+    const blocks = new Map<string, Block>();
+    for (const block of this.#blocks.values()) blocks.set(block.key, block);
+    let anchor: BlockId | undefined;
+    for (const entry of current) {
+      const block = blocks.get(entry.key);
+      if (block === undefined) continue;
+      if (seen.has(block.id)) {
+        anchor = block.id;
+        continue;
+      }
+      const list = after.get(anchor) ?? [];
+      list.push({ ...entry, id: block.id });
+      after.set(anchor, list);
+    }
+    if (after.size === 0) return next;
+    const kept = [...(after.get(undefined) ?? [])];
+    for (const entry of next) kept.push(entry, ...(after.get(entry.id) ?? []));
+    return kept;
+  }
+
+  /** The entries in the list's order, a collapsed toggle hiding what is under it. */
+  #layout(): void {
+    const order = this.#order ?? [];
+    const walked: Entry[] = [];
+    const seen = new Set<BlockId>();
+    const walk = (ids: readonly BlockId[], parent: BlockId | null, depth: number): void => {
+      let number = 0;
+      for (const id of ids) {
+        const block = this.#blocks.get(id);
+        if (block === undefined || seen.has(id)) continue;
+        seen.add(id);
+        const { row } = block;
+        const start = row.props.start;
+        number =
+          row.type !== "numberedListItem"
+            ? 0
+            : number !== 0
+              ? number + 1
+              : typeof start === "number"
+                ? start
+                : 1;
+        const collapsed = this.#collapsed.has(id);
+        walked.push({ id, key: block.key, parent, depth, number, collapsed });
+        if (!collapsed) walk(row.children.blocks ?? [], id, depth + 1);
+      }
+    };
+    walk(order, null, 0);
+    const current = this.entries.get();
+    const next = this.#kept(current, walked, seen);
+    const same =
+      current.length === next.length &&
+      current.every((entry, at) => {
+        const other = next[at];
+        return (
+          other !== undefined &&
+          entry.id === other.id &&
+          entry.parent === other.parent &&
+          entry.depth === other.depth &&
+          entry.number === other.number &&
+          entry.collapsed === other.collapsed
+        );
+      });
+    if (same) return;
+    this.#index = new Map(next.map((entry, at) => [entry.id, at]));
+    this.entries.write(next);
+  }
+
+  #status(): void {
+    const saving = this.#running > 0 || this.#writing.size > 0;
+    const current = this.status.get();
+    if (current.saving === saving && current.error === this.#error) return;
+    this.status.write({ saving, error: this.#error });
+  }
+
+  /** Runs `intent` after every keystroke and intent before it, its failure shown if it fails. */
+  #run<T>(intent: () => Promise<T>): Promise<T | undefined> {
+    this.#running++;
+    this.#error = null;
+    this.#status();
+    const run = this.#intents.then(async () => {
+      await Promise.allSettled([...this.#writing].map((block) => block.title.settled));
+      try {
+        return await intent();
+      } catch (error) {
+        this.#error = failure(error);
+        return undefined;
+      } finally {
+        this.#running--;
+        this.#status();
+      }
+    });
+    this.#intents = run;
+    return run;
+  }
+
+  /** The order `parent` holds (the body's when null). */
+  #siblings(parent: BlockId | null): readonly BlockId[] {
+    if (parent === null) return this.#order ?? [];
+    return this.#blocks.get(parent)?.row.children.blocks ?? [];
+  }
+
+  /** The block that shows text before `id` in the list. */
+  previous(id: BlockId): Block | undefined {
+    const entries = this.entries.get();
+    for (let at = (this.#index.get(id) ?? 0) - 1; at >= 0; at--) {
+      const block = this.#blocks.get(entries[at]?.id ?? id);
+      if (block !== undefined && !solid.has(block.row.type)) return block;
+    }
+    return undefined;
+  }
+
+  /** The block that shows text after `id` in the list. */
+  following(id: BlockId): Block | undefined {
+    const entries = this.entries.get();
+    for (let at = (this.#index.get(id) ?? entries.length) + 1; at < entries.length; at++) {
+      const block = this.#blocks.get(entries[at]?.id ?? id);
+      if (block !== undefined && !solid.has(block.row.type)) return block;
+    }
+    return undefined;
+  }
+
+  /**
+   * The input of `block` changed with the caret at `caret`: its text is written, and a markdown
+   * shortcut at its start or a slash opens what they ask for.
+   */
+  typed(block: Block, caret: Caret): void {
+    const text = block.input();
+    if (!this.#shortcut(block, text, caret)) this.#slashed(block, text, caret);
+  }
+
+  /** A slash at a block's start or after a space opens the menu; anything else closes it. */
+  #slashed(block: Block, text: string, caret: Caret): void {
+    const before = text.slice(0, caret.start);
+    const start = before.lastIndexOf("/");
+    const query = start < 0 ? undefined : before.slice(start + 1);
+    const open =
+      query !== undefined &&
+      caret.start === caret.end &&
+      (start === 0 || /\s/.test(before[start - 1] ?? "")) &&
+      !/\s/.test(query);
+    const current = this.slash.get();
+    if (!open) {
+      if (current !== undefined) this.slash.write(undefined);
+      return;
+    }
+    if (current?.id === block.id && current.start === start && current.query === query) return;
+    this.slash.write({ id: block.id, start, query, index: 0 });
+  }
+
+  /** Moves the slash menu's pick by `by` among `count` entries. */
+  pick(by: number, count: number): void {
+    const current = this.slash.get();
+    if (current === undefined || count === 0) return;
+    this.slash.write({ ...current, index: (current.index + by + count) % count });
+  }
+
+  dismiss(): void {
+    this.slash.write(undefined);
+  }
+
+  /**
+   * A markdown shortcut typed at the start of a paragraph: the block becomes its kind, the input
+   * dropping the prefix now so keystrokes typed before the convert lands diff against the
+   * stripped text.
+   */
+  #shortcut(block: Block, text: string, caret: Caret): boolean {
+    if (block.row.type !== "paragraph" || caret.start !== caret.end) return false;
+    const prefix = text.slice(0, caret.start);
+    const kind = shortcuts.get(prefix);
+    if (kind === undefined) return false;
+    this.dismiss();
+    block.show(text.slice(prefix.length), { start: 0, end: 0 });
+    this.#moving(
+      () =>
+        this.client.mutation(api.blocks.convert, {
+          id: block.id,
+          type: kind.type,
+          props: turned(block.row.props, kind.type, kind.props),
+          strip: prefix,
+        }),
+      () => block.row.type === kind.type || this.#gone(block),
+    );
+    return true;
+  }
+
+  /** The slash's block, with the `/` and what was typed after it dropped from its text. */
+  unslash(): Block | undefined {
+    const open = this.slash.get();
+    if (open === undefined) return undefined;
+    this.slash.write(undefined);
+    const block = this.#blocks.get(open.id);
+    if (block === undefined) return undefined;
+    const typed = block.text;
+    const end = Math.min(block.caret?.end ?? typed.length, typed.length);
+    if (open.start < end)
+      block.show(typed.slice(0, open.start) + typed.slice(end), {
+        start: open.start,
+        end: open.start,
+      });
+    return block;
+  }
+
+  /** The slash menu's choice: the block becomes `kind`, the `/` and what follows leaving its text. */
+  choose(kind: Kind): void {
+    const open = this.slash.get();
+    if (open === undefined) return;
+    const block = this.#blocks.get(open.id);
+    if (block === undefined) return this.dismiss();
+    if (open.start === 0 && kind.type !== "divider") {
+      this.slash.write(undefined);
+      const typed = block.text;
+      const end = Math.min(block.caret?.end ?? typed.length, typed.length);
+      const strip = typed.slice(0, end);
+      this.#moving(
+        () =>
+          this.client.mutation(api.blocks.convert, {
+            id: block.id,
+            type: kind.type,
+            props: turned(block.row.props, kind.type, kind.props),
+            strip,
+          }),
+        () => block.row.type === kind.type || this.#gone(block),
+      );
+      return;
+    }
+    this.unslash();
+    if (kind.type !== "divider") return this.set(block.id, kind.type, kind.props);
+    void this.#run(() =>
+      this.client.mutation(api.blocks.insert, {
+        documentId: this.documentId,
+        parent: this.entry(block.id)?.parent ?? null,
+        after: block.id,
+        type: "divider",
+        props: {},
+        text: "",
+      }),
+    );
+  }
+
+  /** Enter at `caret`: an empty list item leaves its list, anything else splits there. */
+  enter(block: Block, caret: Caret): void {
+    const { row } = block;
+    let text = block.text;
+    if (caret.start !== caret.end) {
+      text = text.slice(0, caret.start) + text.slice(caret.end);
+      block.show(text, { start: caret.start, end: caret.start });
+    }
+    if (text === "" && lists.has(row.type)) {
+      if ((this.entry(block.id)?.depth ?? 0) > 0) this.outdent(block, caret);
+      else this.set(block.id, "paragraph", {});
+      return;
+    }
+    const at = caret.start;
+    const next = lists.has(row.type)
+      ? {
+          type: row.type,
+          props: row.type === "checkListItem" ? { ...row.props, checked: false } : row.props,
+        }
+      : { type: "paragraph", props: paragraph };
+    this.#moving(async () => {
+      const content = block.row.content;
+      const marks = content.text === text ? rest(text, content.marks, at) : [];
+      const created = await this.client.mutation(api.blocks.split, {
+        id: block.id,
+        at,
+        next,
+        base: text,
+      });
+      this.focus(created, { start: 0, end: 0 });
+      if (marks.length > 0)
+        await this.client.mutation(api.blocks.edit, {
+          id: created,
+          content: { text: text.slice(at), marks },
+        });
+    });
+  }
+
+  /** Backspace at a block's start: a block other than a paragraph becomes one, a paragraph joins the one before. */
+  backspace(block: Block): void {
+    if (block.row.type !== "paragraph") {
+      this.set(block.id, "paragraph", {});
+      return;
+    }
+    const into = this.previous(block.id);
+    if (into === undefined) return;
+    const at = into.text.length;
+    this.#moving(
+      async () => {
+        await this.client.mutation(api.blocks.merge, { id: block.id, into: into.id });
+        this.focus(into.id, { start: at, end: at });
+      },
+      () => this.#blocks.get(block.id) !== block,
+    );
+  }
+
+  /** Delete at a block's end: the next block that shows text joins it. */
+  join(block: Block): void {
+    const next = this.following(block.id);
+    if (next === undefined) return;
+    const at = block.text.length;
+    this.#moving(
+      async () => {
+        await this.client.mutation(api.blocks.merge, { id: next.id, into: block.id });
+        this.focus(block.id, { start: at, end: at });
+      },
+      () => this.#blocks.get(next.id) !== next,
+    );
+  }
+
+  indent(block: Block, caret: Caret): void {
+    const { parent } = block.row;
+    if (this.#siblings(parent ?? null)[0] === block.id) return;
+    this.#caret = { id: block.id, caret };
+    this.#moving(
+      () => this.client.mutation(api.blocks.indent, { id: block.id }),
+      () => block.row.parent !== parent || this.#gone(block),
+    );
+  }
+
+  outdent(block: Block, caret: Caret): void {
+    const { parent } = block.row;
+    if (parent === undefined) return;
+    this.#caret = { id: block.id, caret };
+    this.#moving(
+      () => this.client.mutation(api.blocks.outdent, { id: block.id }),
+      () => block.row.parent !== parent || this.#gone(block),
+    );
+  }
+
+  /** Whether `key` covers every character from `start` to `end` of the block's row. */
+  marked(block: Block, key: string, caret: Caret): boolean {
+    const { text, marks } = block.row.content;
+    if (caret.end <= caret.start || text !== block.text) return false;
+    const covered = new Uint8Array(caret.end - caret.start);
+    for (const mark of marks) {
+      if (mark.key !== key || mark.value === null || mark.value === false) continue;
+      const from = Math.max(utf16(text, mark.from), caret.start);
+      const to = Math.min(utf16(text, mark.to), caret.end);
+      for (let at = from; at < to; at++) covered[at - caret.start] = 1;
+    }
+    return covered.every((value) => value === 1);
+  }
+
+  /** Sets `key` to `value` over the selection, or clears it there when it is already set throughout. */
+  mark(block: Block, caret: Caret, key: string, value: Value = true): void {
+    if (caret.start === caret.end) return;
+    const clear = value === true && this.marked(block, key, caret);
+    const base = block.text;
+    void this.#run(() =>
+      this.client.mutation(api.blocks.mark, {
+        id: block.id,
+        from: caret.start,
+        to: caret.end,
+        key,
+        value: clear ? null : value,
+        base,
+      }),
+    );
+  }
+
+  set(id: BlockId, type: string, props: Props): void {
+    const block = this.#blocks.get(id);
+    if (block === undefined) return;
+    this.#moving(
+      () =>
+        this.client.mutation(api.blocks.set, {
+          id,
+          type,
+          props: turned(block.row.props, type, props),
+        }),
+      () => block.row.type === type || this.#gone(block),
+    );
+  }
+
+  check(id: BlockId): void {
+    const row = this.#blocks.get(id)?.row;
+    if (row === undefined) return;
+    void this.#run(() =>
+      this.client.mutation(api.blocks.set, {
+        id,
+        type: row.type,
+        props: { ...row.props, checked: row.props.checked !== true },
+      }),
+    );
+  }
+
+  toggle(id: BlockId): void {
+    if (!this.#collapsed.delete(id)) this.#collapsed.add(id);
+    this.#layout();
+  }
+
+  /** A paragraph at the end of the body, where a click below the last block writes. */
+  append(): void {
+    const last = this.#order?.at(-1);
+    const tail = last === undefined ? undefined : this.#blocks.get(last);
+    if (tail !== undefined && tail.row.type === "paragraph" && tail.text === "") {
+      this.focus(tail.id, { start: 0, end: 0 });
+      return;
+    }
+    void this.#run(async () => {
+      const created = await this.client.mutation(api.blocks.insert, {
+        documentId: this.documentId,
+        parent: null,
+        after: last ?? null,
+        type: "paragraph",
+        props: paragraph,
+        text: "",
+      });
+      this.focus(created, { start: 0, end: 0 });
+    });
+  }
+
+  /** Whether `target` is `id` or sits beneath it. */
+  #within(id: BlockId, target: BlockId | null): boolean {
+    for (let at = target; at !== null; at = this.entry(at)?.parent ?? null)
+      if (at === id) return true;
+    return false;
+  }
+
+  /** Moves `id`, with everything under it, beside `target`: before or after it under its parent. */
+  move(id: BlockId, target: BlockId, side: "before" | "after"): void {
+    if (id === target) return;
+    const parent = this.entry(target)?.parent ?? null;
+    if (this.#within(id, parent)) return;
+    const siblings = this.#siblings(parent).filter((sibling) => sibling !== id);
+    const at = siblings.indexOf(target);
+    const after = side === "after" ? target : (siblings[at - 1] ?? null);
+    void this.#run(() => this.client.mutation(api.blocks.move, { id, parent, after }));
+  }
+
+  /** Selects `id` alone, or with `extend` every block from where the selection grew to `id`. */
+  select(id: BlockId, extend = false): void {
+    const anchor = extend ? (this.#anchor ?? id) : id;
+    this.#anchor = anchor;
+    const from = this.#index.get(anchor);
+    const to = this.#index.get(id);
+    if (from === undefined || to === undefined) return;
+    const ids = this.entries
+      .get()
+      .slice(Math.min(from, to), Math.max(from, to) + 1)
+      .map((entry) => entry.id);
+    this.selected.write(new Set(ids));
+  }
+
+  /** Moves the selection's free end one block toward `by` (−1 up, 1 down). */
+  extend(by: number): void {
+    const selected = this.selected.get();
+    const anchor = this.#anchor;
+    if (anchor === undefined || selected.size === 0) return;
+    const indices = [...selected].map((id) => this.#index.get(id) ?? 0);
+    const low = Math.min(...indices);
+    const high = Math.max(...indices);
+    const head = (this.#index.get(anchor) ?? low) === low ? high : low;
+    const entries = this.entries.get();
+    const next = entries[Math.max(0, Math.min(entries.length - 1, head + by))];
+    if (next !== undefined) this.select(next.id, true);
+  }
+
+  clear(): void {
+    if (this.selected.get().size > 0) this.selected.write(none);
+  }
+
+  /** The selected blocks in the list's order, each without those under a selected parent. */
+  get chosen(): BlockId[] {
+    const selected = this.selected.get();
+    return this.entries
+      .get()
+      .filter((entry) => {
+        if (!selected.has(entry.id)) return false;
+        for (let at = entry.parent; at !== null; at = this.entry(at)?.parent ?? null)
+          if (selected.has(at)) return false;
+        return true;
+      })
+      .map((entry) => entry.id);
+  }
+
+  /** The selected blocks as the clipboard holds them: their text, and the blocks themselves. */
+  copy(): { text: string; blocks: string } {
+    const copied: Copied[] = this.chosen.flatMap((id) => {
+      const row = this.#blocks.get(id)?.row;
+      return row === undefined
+        ? []
+        : [{ type: row.type, props: row.props, text: row.content.text, marks: row.content.marks }];
+    });
+    return {
+      text: copied.map((block) => block.text).join("\n"),
+      blocks: JSON.stringify(copied),
+    };
+  }
+
+  remove(): void {
+    const ids = this.chosen;
+    this.selected.write(none);
+    if (ids.length > 0) void this.#run(() => this.client.mutation(api.blocks.remove, { ids }));
+  }
+
+  /** Every selected block turned into `type`. */
+  turn(type: string, props: Props): void {
+    for (const id of this.chosen) this.set(id, type, props);
+  }
+
+  /**
+   * Pastes copied blocks (or each line of `text` as a paragraph) after `after`, the end of the
+   * body when it is null: each block with its marks.
+   */
+  paste(after: BlockId | null, blocks: string, text: string): void {
+    let copied: Copied[] | undefined;
     try {
-      const id = this.editor.getTextCursorPosition().block.id;
-      return this.#row(id) ?? id;
+      copied = blocks === "" ? undefined : decodeCopied(JSON.parse(blocks));
     } catch {
+      copied = undefined;
+    }
+    const rows: Copied[] =
+      copied ??
+      text
+        .split(/\r?\n/)
+        .map((line) => ({ type: "paragraph", props: paragraph, text: line, marks: [] }));
+    const parent = after === null ? null : (this.entry(after)?.parent ?? null);
+    void this.#run(async () => {
+      let previous = after ?? this.#order?.at(-1) ?? null;
+      for (const row of rows) {
+        const created = await this.client.mutation(api.blocks.insert, {
+          documentId: this.documentId,
+          parent,
+          after: previous,
+          type: row.type,
+          props: row.props,
+          text: row.text,
+        });
+        if (row.marks.length > 0)
+          await this.client.mutation(api.blocks.edit, {
+            id: created,
+            content: { text: row.text, marks: row.marks },
+          });
+        previous = created;
+      }
+      const end = rows.at(-1)?.text.length ?? 0;
+      if (previous !== null) this.focus(previous, { start: end, end });
+    });
+  }
+
+  /** Stores each file and places it as a block after `after` (the end of the body when null). */
+  async upload(files: readonly File[], after: BlockId | null): Promise<void> {
+    let previous = after ?? this.#order?.at(-1) ?? null;
+    const parent = previous === null ? null : (this.entry(previous)?.parent ?? null);
+    for (const file of files) {
+      let width = 0;
+      let height = 0;
+      let preview: string | undefined;
+      if (file.type.startsWith("image/")) {
+        try {
+          const bitmap = await createImageBitmap(file);
+          width = bitmap.width;
+          height = bitmap.height;
+          bitmap.close();
+          preview = URL.createObjectURL(file);
+        } catch {
+          preview = undefined;
+        }
+      }
+      const upload = new Upload(
+        this.client,
+        this.documentId,
+        file,
+        parent,
+        previous,
+        preview,
+        width,
+        height,
+      );
+      if (preview !== undefined) this.#previews.set(upload.url, preview);
+      this.uploads.write([...this.uploads.get(), upload]);
+      const id = await this.store(upload);
+      if (id !== undefined) previous = id;
+    }
+  }
+
+  /** Stores `upload` (again, after a refusal): the block takes its place once placed. */
+  async store(upload: Upload): Promise<BlockId | undefined> {
+    const id = await this.#stored(upload);
+    return id === undefined ? undefined : this.decode(id)?.id;
+  }
+
+  async #stored(upload: Upload): Promise<string | undefined> {
+    this.notify({ fileName: upload.file.name, phase: "queued", token: upload.token });
+    const id = await upload.store();
+    if (id === undefined) {
+      this.notify({ fileName: upload.file.name, phase: "failed", token: upload.token });
       return undefined;
     }
+    this.notify({ fileName: upload.file.name, phase: "local", token: upload.token });
+    this.uploads.write(this.uploads.get().filter((held) => held !== upload));
+    return id;
   }
 
-  /**
-   * A read answered: an error an earlier read left is no longer so, and a write the reads were
-   * not ready for is made again.
-   */
-  #read(): void {
-    if (this.#saveFailed) {
-      this.#saveFailed = false;
-      this.#changed();
-    }
-    if (!this.#readFailed) return;
-    this.#readFailed = false;
-    this.#set({ error: null });
+  /** Gives up on a refused upload: the picked file is let go. */
+  discard(upload: Upload): void {
+    this.uploads.write(this.uploads.get().filter((held) => held !== upload));
+    if (upload.preview === undefined) return;
+    this.#previews.delete(upload.url);
+    URL.revokeObjectURL(upload.preview);
   }
-
-  #fail(error: unknown, read = false): void {
-    this.#readFailed = read;
-    if (!read) this.#saveFailed = true;
-    this.#set({
-      error: { message: error instanceof Error ? error.message : String(error) },
-      queued: false,
-    });
-  }
-
-  #set(next: Partial<EditorStatus>): void {
-    const status = { ...this.#status, ...next };
-    // A status that did not change is not news: a store that always answers a new object makes
-    // a subscribed view render forever.
-    if (JSON.stringify(status) === JSON.stringify(this.#status)) return;
-    this.#status = status;
-    for (const listener of this.#listeners) listener();
-  }
-}
-
-/** A block's own fields, without its identity, base or children. */
-function own({ type, props, content, table }: BlockWrite): unknown {
-  return { type, props, content, table };
-}
-
-/** Whether a new block among `blocks` holds marks or children its inserting write left out. */
-function owed(blocks: readonly (BlockSaved | BlockKept)[]): boolean {
-  return blocks.some(
-    (block) =>
-      "key" in block &&
-      ((block.id === undefined && (block.content.marks.length > 0 || block.children.length > 0)) ||
-        owed(block.children)),
-  );
-}
-
-/** The writes without the editor's keys, which only name blocks to the editor. */
-function unkeyed(blocks: readonly BlockWrite[]): unknown[] {
-  return blocks.map(({ key: _key, children, ...block }) => ({
-    ...block,
-    children: unkeyed(children),
-  }));
 }

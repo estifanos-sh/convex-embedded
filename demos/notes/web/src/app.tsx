@@ -10,6 +10,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ReactElement, RefObject } from "react";
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import {
   ArrowLeft,
   CircleCheck,
@@ -38,11 +39,11 @@ import {
 import { api } from "~convex/_generated/api";
 import type { DocumentSummary } from "~convex/documents";
 import type { Id } from "~convex/_generated/dataModel";
-import { attach as attachFile } from "~local/attachments";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
 import type { EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/body";
+import { Signal, useSignal } from "./lib/signal";
 import { client, session } from "./lib/client";
 import { revisionSections } from "./lib/revisions";
 import { DocumentMeta } from "./document-meta";
@@ -50,7 +51,6 @@ import { RevisionsPanel } from "./revisions-panel";
 import { SignInBar, useSession } from "./sign-in";
 import { Title } from "../../lib/title";
 
-const embeddedFilePath = "/__convex_embedded/file/";
 type UploadNotice = {
   fileName: string;
   phase: "queued" | "local" | "syncing" | "synced" | "failed";
@@ -78,43 +78,9 @@ export function App(): ReactElement {
     uploadNoticeRef.current = notice;
     setUploadNotice(notice);
   }, []);
-  const uploadFile = useCallback(
-    async (file: File): Promise<string> => {
-      uploadVerifyRef.current = null;
-      const documentId = selectedDocumentIdRef.current;
-      if (documentId === null) throw new Error("Choose a document before attaching a file.");
-      if (file.size > 8 * 1024 * 1024) throw new Error("Choose a file smaller than 8 MB.");
-      writeUploadNotice({ fileName: file.name, phase: "queued" });
-      try {
-        const token = await client.action(attachFile, {
-          bytes: await file.arrayBuffer(),
-          contentType: file.type || "application/octet-stream",
-          documentId,
-          name: file.name,
-          token: crypto.randomUUID(),
-        });
-        writeUploadNotice({ fileName: file.name, phase: "local", token });
-        return `${embeddedFilePath}${encodeURIComponent(token)}`;
-      } catch (error) {
-        writeUploadNotice({ fileName: file.name, phase: "failed" });
-        throw error;
-      }
-    },
-    [writeUploadNotice],
-  );
-  const resolveFileUrl = useCallback(async (url: string) => {
-    const token = embeddedFileToken(url);
-    if (token === null) return url;
-    const resolved = await client.query(api.files.resolve, { token });
-    if (resolved !== null && isLocalFileUrl(resolved)) return resolved;
-    const hosted = new URL("/attachment", globalThis.location.origin);
-    hosted.searchParams.set("token", token);
-    return hosted.href;
-  }, []);
-
   const editorPaneRef = useRef<EditorPaneHandle | null>(null);
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
-  const [bodyStatus, setBodyStatus] = useState<EditorStatus | null>(null);
+  const [bodyStatus] = useState(() => new Signal<EditorStatus | null>(null));
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
   const sessionState = useSession(session);
   const [searchQuery, setSearchQuery] = useState("");
@@ -317,7 +283,7 @@ export function App(): ReactElement {
     await titleRef.current?.settled;
   }, []);
 
-  const flushBodyCommits = useCallback(async () => await editorPaneRef.current?.flushCommits(), []);
+  const flushBodyCommits = useCallback(async () => await editorPaneRef.current?.flush(), []);
   useEffect(() => {
     const flush = (): void => {
       void titleRef.current?.settled;
@@ -463,7 +429,7 @@ export function App(): ReactElement {
               ) : null}
               {listedPage.status === "LoadingMore" ? (
                 <div className="documentListMore">
-                  <Loader2 className="animate-spin" size={14} />
+                  <Loader2 className="spin" size={14} />
                   Loading more
                 </div>
               ) : null}
@@ -513,12 +479,10 @@ export function App(): ReactElement {
                     key={selectedDocumentId}
                     documentId={selectedDocumentId}
                     empty={loadingDocumentEmpty}
-                    onStatusChange={setBodyStatus}
-                    panelRef={documentPanelRef}
                     reopenNonce={bodyReopenNonce}
                     reportError={reportError}
-                    resolveFileUrl={resolveFileUrl}
-                    uploadFile={uploadFile}
+                    status={bodyStatus}
+                    onUpload={writeUploadNotice}
                   />
                 </Suspense>
               )}
@@ -601,7 +565,7 @@ function UploadStatus(props: { notice: UploadNotice }): ReactElement {
   return (
     <div className={`uploadStatus uploadStatus--${notice.phase}`} role="status">
       {notice.phase === "queued" || notice.phase === "syncing" ? (
-        <Loader2 className="animate-spin" size={15} />
+        <Loader2 className="spin" size={15} />
       ) : notice.phase === "failed" ? (
         <TriangleAlert size={15} />
       ) : (
@@ -618,8 +582,8 @@ function UploadStatus(props: { notice: UploadNotice }): ReactElement {
 /** Where the device's link to the deployment stands, as Convex's `ConnectionState` tells it. */
 type Link = "online" | "offline" | "starting";
 
-function RemoteStatus(props: { body: EditorStatus | null }): ReactElement {
-  const { body } = props;
+function RemoteStatus(props: { body: Signal<EditorStatus | null> }): ReactElement {
+  const body = useSignal(props.body);
   const connection = useConvexConnectionState();
   const link: Link = connection.isWebSocketConnected
     ? "online"
@@ -629,29 +593,25 @@ function RemoteStatus(props: { body: EditorStatus | null }): ReactElement {
   const failure = body?.error?.message;
   const label = failure
     ? "Save failed"
-    : body?.queued
-      ? "Saving locally"
-      : // A write the deployment has not settled is still syncing, whether or not the body has
-        // seen its rows come back.
-        body?.draft || connection.inflightMutations > 0
-        ? link === "offline"
-          ? "Saved locally · queued"
-          : "Saved locally · syncing"
-        : link === "online"
-          ? "Synced"
-          : link === "offline"
-            ? "Offline"
-            : "Connecting";
+    : // A write the deployment has not settled is still syncing, whether or not the body has
+      // seen its rows come back.
+      body?.saving || connection.inflightMutations > 0
+      ? link === "offline"
+        ? "Saved locally · queued"
+        : "Saved locally · syncing"
+      : link === "online"
+        ? "Synced"
+        : link === "offline"
+          ? "Offline"
+          : "Connecting";
   const icon = failure ? (
     <TriangleAlert size={15} />
-  ) : body?.queued ? (
-    <Loader2 className="animate-spin" size={15} />
-  ) : body?.draft ? (
+  ) : body?.saving || connection.inflightMutations > 0 ? (
     <CloudUpload size={15} strokeWidth={2} />
   ) : link === "online" ? (
     <Cloud size={15} strokeWidth={2} />
   ) : link === "starting" ? (
-    <Loader2 className="animate-spin" size={15} />
+    <Loader2 className="spin" size={15} />
   ) : (
     <CloudOff size={15} strokeWidth={2} />
   );
@@ -684,10 +644,10 @@ const SearchToolbar = memo(function SearchToolbar(props: {
       <SignInBar session={session} />
       <div className="searchRow">
         <div className="searchField">
-          <Search className="shrink-0" size={15} />
+          <Search className="shrink" size={15} />
           <input
             aria-label="Search documents"
-            className="mobileSearchInput min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-content-primary placeholder:text-content-tertiary focus:ring-0"
+            className="searchInput"
             value={props.query}
             onChange={(event) => onQuery(event.target.value)}
             placeholder="Search documents"
@@ -717,7 +677,7 @@ const SearchToolbar = memo(function SearchToolbar(props: {
       </div>
       {props.pinned > 0 ? (
         <div className="pinnedCount">
-          <Pin className="shrink-0" size={12} />
+          <Pin className="shrink" size={12} />
           {props.pinned} pinned on this device
         </div>
       ) : null}
@@ -730,7 +690,7 @@ const SearchToolbar = memo(function SearchToolbar(props: {
  * changes the row renders the title input alone.
  */
 const PanelHeader = memo(function PanelHeader(props: {
-  body: EditorStatus | null;
+  body: Signal<EditorStatus | null>;
   selected: boolean;
   title: Title | null;
   titleDisabled: boolean;
@@ -755,7 +715,7 @@ const PanelHeader = memo(function PanelHeader(props: {
         <ArrowLeft size={18} />
       </button>
       <div className="documentPanelTitle">
-        <FileText className="shrink-0" size={15} />
+        <FileText className="shrink" size={15} />
         <div>
           <TitleInput
             // A local query re-read reports `loading` for a frame, so the selected row is absent
@@ -768,7 +728,7 @@ const PanelHeader = memo(function PanelHeader(props: {
           />
         </div>
       </div>
-      <div className="flex items-center gap-1">
+      <div className="headerActions">
         <RemoteStatus body={props.body} />
         <button
           className="iconButton"
@@ -778,7 +738,7 @@ const PanelHeader = memo(function PanelHeader(props: {
           onClick={props.onAttach}
           title="Attach a file offline"
         >
-          {busy ? <Loader2 className="animate-spin" size={16} /> : <Paperclip size={16} />}
+          {busy ? <Loader2 className="spin" size={16} /> : <Paperclip size={16} />}
         </button>
         <button
           className="iconButton"
@@ -852,62 +812,39 @@ function DeleteDialog(props: {
   onConfirm: () => void;
   title: string;
 }): ReactElement {
-  const cancelRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    cancelRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !props.busy) props.onCancel();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [props.busy, props.onCancel]);
-
   return (
-    <div
-      className="dialogBackdrop"
-      role="presentation"
-      onMouseDown={props.busy ? undefined : props.onCancel}
-    >
-      <div
-        aria-describedby="delete-document-description"
-        aria-labelledby="delete-document-title"
-        aria-modal="true"
-        className="deleteDialog"
-        role="alertdialog"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className="deleteDialogIcon">
-          <Trash2 size={18} />
-        </div>
-        <div>
-          <h2 id="delete-document-title">Delete this document?</h2>
-          <p id="delete-document-description">
-            “{props.title}” will be permanently removed from this workspace.
-          </p>
-        </div>
-        <div className="deleteDialogActions">
-          <button
-            ref={cancelRef}
-            className="textButton"
-            type="button"
-            disabled={props.busy}
-            onClick={props.onCancel}
-          >
-            Cancel
-          </button>
-          <button
-            className="dangerButton"
-            type="button"
-            disabled={props.busy}
-            onClick={props.onConfirm}
-          >
-            {props.busy ? <Loader2 className="animate-spin" size={14} /> : <Trash2 size={14} />}
-            {props.busy ? "Deleting" : "Delete document"}
-          </button>
-        </div>
-      </div>
-    </div>
+    <AlertDialog.Root open onOpenChange={(open) => !open && !props.busy && props.onCancel()}>
+      <AlertDialog.Portal>
+        <AlertDialog.Backdrop className="dialogBackdrop" />
+        <AlertDialog.Viewport className="dialogViewport">
+          <AlertDialog.Popup className="deleteDialog">
+            <div className="deleteDialogIcon">
+              <Trash2 size={18} />
+            </div>
+            <div>
+              <AlertDialog.Title render={<h2 />}>Delete this document?</AlertDialog.Title>
+              <AlertDialog.Description>
+                “{props.title}” will be permanently removed from this workspace.
+              </AlertDialog.Description>
+            </div>
+            <div className="deleteDialogActions">
+              <AlertDialog.Close className="textButton" disabled={props.busy}>
+                Cancel
+              </AlertDialog.Close>
+              <button
+                className="dangerButton"
+                type="button"
+                disabled={props.busy}
+                onClick={props.onConfirm}
+              >
+                {props.busy ? <Loader2 className="spin" size={14} /> : <Trash2 size={14} />}
+                {props.busy ? "Deleting" : "Delete document"}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Viewport>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }
 
@@ -933,26 +870,6 @@ function EmptyDocumentState(props: { query: ListQuery; onCreate: () => void }): 
       </div>
     </div>
   );
-}
-
-function embeddedFileToken(url: string): string | null {
-  const path = (() => {
-    try {
-      return new URL(url, globalThis.location?.origin).pathname;
-    } catch {
-      return url;
-    }
-  })();
-  if (!path.startsWith(embeddedFilePath)) return null;
-  try {
-    return decodeURIComponent(path.slice(embeddedFilePath.length));
-  } catch {
-    return null;
-  }
-}
-
-function isLocalFileUrl(url: string): boolean {
-  return url.startsWith("blob:") || url.startsWith("data:");
 }
 
 function errorMessage(error: unknown): string {

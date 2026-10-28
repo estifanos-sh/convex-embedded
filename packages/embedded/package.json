@@ -255,7 +255,9 @@
   },
   "devDependencies": {
     "@automerge/automerge": "catalog:",
+    "@convex-dev/react-query": "catalog:",
     "@rspack/core": "catalog:",
+    "@tanstack/react-query": "catalog:",
     "@tursodatabase/database-wasm": "catalog:",
     "@types/node": "catalog:",
     "@types/object-inspect": "catalog:",

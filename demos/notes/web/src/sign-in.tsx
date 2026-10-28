@@ -12,7 +12,7 @@ export const SignInBar = memo(function SignInBar(props: { session: Session }): R
   if (state.name !== null) {
     return (
       <div className="signIn" data-auth={state.accepted ? "accepted" : "pending"}>
-        <UserRound className="shrink-0" size={14} />
+        <UserRound className="shrink" size={14} />
         <span className="signInName" title={state.accepted ? "Signed in" : "Signing in"}>
           {state.name}
         </span>
@@ -39,7 +39,7 @@ export const SignInBar = memo(function SignInBar(props: { session: Session }): R
         setDraft("");
       }}
     >
-      <UserRound className="shrink-0" size={14} />
+      <UserRound className="shrink" size={14} />
       <input
         aria-label="Your name"
         placeholder="Your name"

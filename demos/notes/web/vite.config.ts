@@ -5,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { redact } from "@tanstack/redact/vite";
-import tailwindcss from "@tailwindcss/vite";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const convexDir = fileURLToPath(new URL("../convex", import.meta.url));
@@ -152,9 +151,9 @@ export default defineConfig(async ({ mode }) => {
     plugins: [
       watchEmbeddedWorkspaceBuild(),
       react(),
-      // Each feature is one the app or a dependency uses: context (convex/react, BlockNote),
-      // portal (BlockNote's React node views), lazy and suspense (the editor pane), memo and
-      // forwardRef (the app's components), classComponents (DemoErrorBoundary).
+      // Each feature is one the app or a dependency uses: context (convex/react, Base UI),
+      // portal (Base UI's popups), lazy and suspense (the editor pane), memo and forwardRef (the
+      // app's components), classComponents (DemoErrorBoundary).
       redact({
         preset: "nano",
         features: {
@@ -167,7 +166,6 @@ export default defineConfig(async ({ mode }) => {
           classComponents: true,
         },
       }),
-      tailwindcss(),
       convexEmbedded({ convexDir, local: localDir }),
       preloadRuntimeAssets(),
       precompressAssets(),

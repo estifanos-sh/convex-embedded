@@ -49,7 +49,7 @@
     "crates/runtime/gate/convex/*.ts",
     "packages/embedded/src/runtime/root.ts",
     "packages/embedded/src/component/local.ts",
-    "demos/notes/web/src/drop-in.ts"
+    "packages/embedded/bench/compat/react.ts"
   ],
   "dynamicallyLoaded": [
     "packages/embedded/src/node/worker.ts",

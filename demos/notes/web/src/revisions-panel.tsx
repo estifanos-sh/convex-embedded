@@ -126,7 +126,7 @@ export function RevisionsPanel(props: {
               disabled={props.busy}
               onClick={props.onCreateSavepoint}
             >
-              {props.busy ? <Loader2 className="animate-spin" size={15} /> : <Save size={15} />}
+              {props.busy ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
               Create savepoint
             </button>
           </div>
@@ -187,7 +187,7 @@ function RevisionFields(props: { preview: EmbeddedRevision | null }): ReactEleme
   if (preview === null) {
     return (
       <article className="mx-auto max-w-3xl px-8 py-12 md:px-12">
-        <p className="text-[0.95rem] leading-7 text-content-tertiary">
+        <p className="revisionNote">
           A write the app refused when the deployment ran it again is kept here as a revision
           instead of being lost. Restore one to write its values back, or take a savepoint to come
           back to.
@@ -201,19 +201,14 @@ function RevisionFields(props: { preview: EmbeddedRevision | null }): ReactEleme
   );
   return (
     <article className="mx-auto max-w-3xl px-8 py-12 md:px-12">
-      <h2 className="mb-6 font-display text-2xl font-bold leading-tight text-content-primary">
+      <h2 className="revisionTitle">
         {preview.deleted ? "A deletion" : "What this revision holds"}
       </h2>
-      <dl
-        className="revisionFields mb-8 grid grid-cols-[8rem_1fr] gap-y-2 text-[0.95rem] leading-7"
-        data-rev={preview.revId}
-      >
+      <dl className="revisionFields" data-rev={preview.revId}>
         {rows.map((row) => (
           <Fragment key={row.field}>
-            <dt className="text-content-tertiary">{row.field}</dt>
-            <dd className="truncate text-content-secondary" data-field={row.field}>
-              {row.shown}
-            </dd>
+            <dt>{row.field}</dt>
+            <dd data-field={row.field}>{row.shown}</dd>
           </Fragment>
         ))}
       </dl>

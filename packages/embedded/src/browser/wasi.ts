@@ -90,8 +90,8 @@ export class Wasi {
       path_open: () => NOTCAPABLE,
       path_readlink: () => NOTCAPABLE,
       path_remove_directory: () => NOTCAPABLE,
-      path_unlink_file: () => NOTCAPABLE,
       path_rename: () => NOTCAPABLE,
+      path_unlink_file: () => NOTCAPABLE,
       poll_oneoff: () => NOTCAPABLE,
       proc_exit: (code: number) => {
         throw new EmbeddedError(
