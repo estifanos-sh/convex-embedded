@@ -50,15 +50,20 @@ export class Title {
     return this.write(next, base);
   }
 
+  /** Whether the last write failed: the draft is typed text the deployment has not got. */
+  get failed(): boolean {
+    return this.#failed !== undefined;
+  }
+
   /**
-   * A read of the title, taken as the draft unless a typed value is still to be authored; after a
-   * failed write the title is the deployment's again, and the draft follows it. It must
-   * be called as the read arrives, never later: a read that arrived while a write was pending can
-   * predate that write, and taking it once the write is authored would drop what was typed.
+   * A read of the title, taken as the draft unless a typed value is still to be authored or its
+   * write failed: a failed draft is kept, never read over, until a write of it or of a newer one
+   * is sent. It must be called as the read arrives, never later: a read that arrived while a write
+   * was pending can predate that write, and taking it once the write is authored would drop what
+   * was typed.
    */
   read(title: string): void {
-    if (this.pending) return;
-    this.#failed = undefined;
+    if (this.pending || this.#failed !== undefined) return;
     this.#show(title);
   }
 
@@ -67,7 +72,7 @@ export class Title {
    * the text the draft showed before this edit: the edit is what changed from it, applied where
    * that text still stands, so an edit another writer made meanwhile is kept, not typed over. After
    * a failed write the edit is from the text that write was typed over, so writing the draft
-   * again retries it, until a read of the title replaces the draft.
+   * again retries it.
    */
   write(next: string, base?: string): Promise<void> {
     const from = this.#failed === undefined ? base : this.#failed.base;
@@ -109,22 +114,31 @@ export function rebase(current: string, base: string | undefined, next: string):
   return placed(current, base, next).text;
 }
 
+/** The scalars `from` to `to` of a text, replaced by `inserted` scalars. */
+export type Splice = { readonly from: number; readonly to: number; readonly inserted: number };
+
 /**
- * `rebase`, with where the edit landed: the scalars `from` to `to` of `current` became
- * `inserted`, so what else `current` holds at an offset (a mark) can follow it.
+ * `rebase`, with where the edit landed: the splices in ascending order, each against the offsets
+ * of `current`, so what else `current` holds at an offset (a mark) can follow them (apply them
+ * last to first).
  */
 export function placed(current: string, base: string | undefined, next: string) {
   const scalars = Array.from(current);
-  const { from, to, inserted } = edit(
-    scalars,
-    base === undefined ? undefined : Array.from(base),
-    Array.from(next),
-  );
+  const spans = edit(scalars, base === undefined ? undefined : Array.from(base), Array.from(next));
+  const parts: string[] = [];
+  let at = 0;
+  for (const span of spans) {
+    parts.push(scalars.slice(at, span.from).join(""), span.text);
+    at = span.to;
+  }
+  parts.push(scalars.slice(at).join(""));
   return {
-    text: [...scalars.slice(0, from), inserted, ...scalars.slice(to)].join(""),
-    from,
-    to,
-    inserted: Array.from(inserted).length,
+    text: parts.join(""),
+    splices: spans.map((span): Splice => ({
+      from: span.from,
+      to: span.to,
+      inserted: Array.from(span.text).length,
+    })),
   };
 }
 
@@ -143,33 +157,50 @@ function shared(left: readonly string[], right: readonly string[]) {
 }
 
 /**
- * The span of `current` to replace and the text to put there. With a `base`, the edit is what
- * changed from `base` to `next`, placed where `base` still agrees with `current`. Where another
- * writer changed the text it touches, both inserted texts are kept: this one goes before the
- * other's change, or after it when it began inside it, and only the characters of the removal
- * that no other change touched go. With no base, `current` is replaced by `next`.
+ * The spans of `current` to replace, in ascending order. With a `base`, the edit is what changed
+ * from `base` to `next` (a removal and an insertion at its start), and the other writer's change
+ * is what changed from `base` to `current`. Every removed character that change did not touch is
+ * removed, on either side of it; one it touched stays. The inserted text goes before the other's
+ * change, or after it when the edit began inside it. With no base, `current` is replaced by `next`.
  */
-function edit(current: readonly string[], base: readonly string[] | undefined, next: string[]) {
-  const whole = () => {
+function edit(
+  current: readonly string[],
+  base: readonly string[] | undefined,
+  next: string[],
+): { from: number; to: number; text: string }[] {
+  if (base === undefined) {
     const { prefix, suffix } = shared(current, next);
-    return {
-      from: prefix,
-      to: current.length - suffix,
-      inserted: next.slice(prefix, next.length - suffix).join(""),
-    };
-  };
-  if (base === undefined) return whole();
+    return [
+      {
+        from: prefix,
+        to: current.length - suffix,
+        text: next.slice(prefix, next.length - suffix).join(""),
+      },
+    ];
+  }
   const changed = shared(base, next);
   const start = changed.prefix;
   const end = base.length - changed.suffix;
-  const inserted = next.slice(start, next.length - changed.suffix).join("");
+  const text = next.slice(start, next.length - changed.suffix).join("");
   const kept = shared(base, current);
-  if (end <= kept.prefix) return { from: start, to: end, inserted };
-  if (start >= base.length - kept.suffix) {
-    const shift = current.length - base.length;
-    return { from: start + shift, to: end + shift, inserted };
+  const tail = base.length - kept.suffix;
+  const shift = current.length - base.length;
+  const before = { from: start, to: Math.max(start, Math.min(end, kept.prefix)) };
+  const after = {
+    from: Math.min(end, Math.max(start, tail)) + shift,
+    to: end + shift,
+  };
+  const inside = start > kept.prefix && start < tail;
+  const at = inside ? current.length - kept.suffix : start <= kept.prefix ? start : start + shift;
+  const spans = [before, after]
+    .filter((span) => span.to > span.from)
+    .map((span) => ({ ...span, text: "" }));
+  if (text === "") return spans;
+  const merge = spans.find((span) => span.from === at);
+  if (merge !== undefined) merge.text = text;
+  else {
+    spans.push({ from: at, to: at, text });
+    spans.sort((left, right) => left.from - right.from);
   }
-  const length = current.length - kept.suffix;
-  if (start < kept.prefix) return { from: start, to: Math.min(end, kept.prefix), inserted };
-  return { from: length, to: length, inserted };
+  return spans;
 }

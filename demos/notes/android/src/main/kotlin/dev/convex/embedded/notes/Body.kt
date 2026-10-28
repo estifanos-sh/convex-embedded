@@ -403,7 +403,7 @@ class Body(
     }
 
     fun indent(id: String) {
-        scope.launch { intent<Unit?>("blocks:indent", mapOf("id" to id)) }
+        scope.launch { intent<Boolean>("blocks:indent", mapOf("id" to id)) }
     }
 
     fun outdentLater(id: String) {
@@ -411,7 +411,7 @@ class Body(
     }
 
     private suspend fun outdent(id: String) {
-        intent<Unit?>("blocks:outdent", mapOf("id" to id))
+        intent<Boolean>("blocks:outdent", mapOf("id" to id))
     }
 
     /** Sets [key] to [value] over the field's selection, or clears it there when it is already set throughout. */

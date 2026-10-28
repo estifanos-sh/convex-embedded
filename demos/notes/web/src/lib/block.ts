@@ -74,8 +74,8 @@ export class Block {
   #composing = false;
   /** The latest row a pending write or a composition kept from the input, to lay once it ends. */
   #skipped: BlockRow | undefined;
-  /** The text the input showed when the pending run of writes began. */
-  #before = "";
+  /** The text the input showed when the pending run of writes began, and each text written in it. */
+  #run = new Set<string>();
 
   constructor(
     private readonly holder: Holder,
@@ -150,7 +150,8 @@ export class Block {
   /** Writes `text` as what the input shows. */
   type(text: string): void {
     const started = !this.title.pending;
-    if (started) this.#before = this.title.draft;
+    if (started) this.#run = new Set([this.title.draft]);
+    this.#run.add(text);
     const written = this.title.type(text);
     if (!started) return;
     this.holder.writing(this, true);
@@ -158,14 +159,13 @@ export class Block {
       () => {
         this.holder.writing(this, false);
         const row = this.#skipped;
-        if (row === this.#row && row.content.text !== this.#before) this.#relay();
+        if (row === this.#row && !this.#stale(row)) this.#relay();
         this.#skipped = undefined;
       },
       (error: unknown) => {
         this.holder.writing(this, false);
         this.holder.failed(error);
         this.#skipped = undefined;
-        this.#relay();
       },
     );
   }
@@ -197,17 +197,23 @@ export class Block {
     element.scrollIntoView({ block: "nearest" });
   }
 
+  /** Whether `row` shows a text this run of writes passed through, not the one it ended on. */
+  #stale(row: BlockRow): boolean {
+    return row.content.text !== this.title.draft && this.#run.has(row.content.text);
+  }
+
   /**
    * The row shown as it arrives, unless the input holds a keystroke not yet handed to its writer,
    * or one still being written, or a composition runs: the row may be older than it. A row kept
-   * from the input so is laid once the write settles (unless it only shows the text before the
-   * writes, which predates them) or the composition ends; a failed write follows the row at once.
+   * from the input so is laid once the write settles (unless it shows a text the run passed
+   * through before its last, which predates the last write) or the composition ends. After a failed
+   * write the typed text stays in the input, as in {@link Title}, until it is written again.
    */
   #relay(): void {
     const element = this.#element;
     if (element !== null && textOf(element) !== this.title.draft) return;
     const { content } = this.#row;
-    if (this.title.pending || this.#composing) {
+    if (this.title.pending || this.title.failed || this.#composing) {
       this.#skipped = this.#row;
       return;
     }

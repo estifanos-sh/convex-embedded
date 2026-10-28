@@ -22,6 +22,7 @@
     "packages/embedded/src/contract/limits.ts",
     "packages/embedded/src/contract/digest.ts",
     "packages/embedded/src/server/contexts.check.ts",
+    "demos/notes/lib/title.check.ts",
     "tools/**/*.ts",
     "packages/embedded/src/bundler/platform.ts",
     "packages/embedded/bench/run.ts",

@@ -53,8 +53,13 @@ export function shifted(
  * change laid onto `current` where `base` still stands, its marks following the text.
  */
 export function typed(current: Rich, base: string | undefined, next: string): Rich {
-  const { text, from, to, inserted } = placed(current.text, base, next);
-  return { text, marks: shifted(current.marks, from, to, inserted) };
+  const { text, splices } = placed(current.text, base, next);
+  let marks = current.marks;
+  for (let at = splices.length - 1; at >= 0; at--) {
+    const splice = splices[at];
+    if (splice !== undefined) marks = shifted(marks, splice.from, splice.to, splice.inserted);
+  }
+  return { text, marks };
 }
 
 /** The marks over the scalars `from` to `to`, counted from `from`. */

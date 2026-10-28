@@ -228,6 +228,8 @@ final class Body {
           made = try await client.action(intent.name, with: intent.args)
         } else if intent.name == "blocks:insert" || intent.name == "blocks:split" {
           made = try await client.mutation(intent.name, with: intent.args)
+        } else if intent.name == "blocks:indent" || intent.name == "blocks:outdent" {
+          let _: Bool = try await client.mutation(intent.name, with: intent.args)
         } else {
           try await client.mutation(intent.name, with: intent.args)
         }
