@@ -981,6 +981,14 @@ impl RowsLane {
         })
     }
 
+    /// Whether the entry is marked failed, which only a refusing page of it sets: an entry not
+    /// marked has no refusing page to look for among its pages.
+    fn failed(&self, entry: &str) -> bool {
+        self.standings
+            .get(entry)
+            .is_some_and(|standing| standing.back == Some(Mark::Failed))
+    }
+
     /// The pages of `scope`, in position order.
     fn entry_pages(&self, scope: &str) -> impl Iterator<Item = (&String, &String)> {
         let prefix = Self::entry(scope, "");
@@ -1241,9 +1249,10 @@ impl RowsLane {
         if !self.refusing.contains_key(page_id) {
             self.rereading.remove(&entry);
             self.regranting.remove(&entry);
-            if !self
-                .entry_pages(&entry)
-                .any(|(_, page_id)| self.refusing.contains_key(page_id))
+            if self.failed(&entry)
+                && !self
+                    .entry_pages(&entry)
+                    .any(|(_, page_id)| self.refusing.contains_key(page_id))
             {
                 self.mark(&entry, Mark::Failed, false);
             }

@@ -4,6 +4,7 @@ import path from "node:path";
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Placed } from "../server/module";
 import { SearchCopy } from "../server/search";
+import { Transport } from "../server/transport";
 
 import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./bundle";
 import { Mount } from "./mount";
@@ -184,11 +185,18 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
 
   /** The modules of replicated queries and mutations, each of which has a transport and builders. */
   #replicated(): string[] {
-    return Object.entries(this.graph.manifest).flatMap(([moduleId, registrations]) =>
+    const modules = Object.entries(this.graph.manifest).flatMap(([moduleId, registrations]) =>
       this.graph.modules[moduleId] !== undefined && Object.values(registrations).some(replicated)
         ? [moduleId]
         : [],
     );
+    const taken = modules.find((moduleId) => moduleId.startsWith("transport/"));
+    if (taken !== undefined) {
+      throw new EmbeddedDefinitionError(
+        `the replicated module ${taken} would generate its builders where the transports of every module live (${Transport.MODULE}): rename the folder transport`,
+      );
+    }
+    return modules;
   }
 
   /**

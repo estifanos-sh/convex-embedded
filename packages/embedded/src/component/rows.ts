@@ -101,9 +101,9 @@ export const redeem = mutation({
   },
   returns: v.object({ epoch: v.number(), granted: v.array(v.boolean()) }),
   handler: async (ctx, { digests, ...scope }) => {
+    await Stamp.admit(ctx);
     const epoch = await new Pages(ctx).epoch();
     if (epoch !== scope.epoch) return { epoch, granted: [] };
-    await Stamp.admit(ctx);
     const grants = new Grants(ctx);
     const granted = await grants.verify(scope, digests);
     await grants.open();
@@ -132,10 +132,10 @@ export const acknowledge = mutation({
   },
   returns: v.object({ epoch: v.number(), acknowledged: v.number() }),
   handler: async (ctx, { pages, ...scope }) => {
+    await Stamp.admit(ctx);
     const held = new Pages(ctx);
     const epoch = await held.epoch();
     if (epoch !== scope.epoch) return { epoch, acknowledged: 0 };
-    await Stamp.admit(ctx);
     const meter = new Meter(ctx);
     let most: Partial<Usage> = {};
     let acknowledged = 0;
@@ -158,10 +158,10 @@ export const close = mutation({
   args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
   returns: v.object({ epoch: v.number(), closed: v.array(v.id("pages")) }),
   handler: async (ctx, { pageIds, ...scope }) => {
+    await Stamp.admit(ctx);
     const held = new Pages(ctx);
     const epoch = await held.epoch();
     if (epoch !== scope.epoch) return { epoch, closed: [] };
-    await Stamp.admit(ctx);
     const meter = new Meter(ctx);
     let most: Partial<Usage> = {};
     const closed: Id<"pages">[] = [];

@@ -30,7 +30,8 @@ import {
 
 import { client } from "./client";
 import { StatusPill } from "./pill";
-import { documentStatus, type DocumentSaveState } from "./status";
+import { Saving } from "./saving";
+import { documentStatus } from "./status";
 import { colors, fontSize, radius, spacing } from "./theme";
 
 import { Title } from "../../lib/title";
@@ -68,30 +69,6 @@ function readOf(rows: () => readonly unknown[] | undefined): Read {
     return read === undefined ? "loading" : read.length === 0 ? "missing" : "found";
   } catch (error) {
     return { failed: error };
-  }
-}
-
-/**
- * The title's save state, which only the bar's pill reads, so a save settling re-renders the
- * pill and not the screen.
- */
-class Saving {
-  #state: DocumentSaveState = "saved";
-  readonly #listeners = new Set<() => void>();
-
-  readonly read = (): DocumentSaveState => this.#state;
-
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-    };
-  };
-
-  set(state: DocumentSaveState): void {
-    if (state === this.#state) return;
-    this.#state = state;
-    for (const listener of this.#listeners) listener();
   }
 }
 

@@ -7,6 +7,7 @@ import {
   type RegisteredQuery,
 } from "convex/server";
 
+import { WIRE_SURFACE } from "../contract/generated";
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.md";
 import type { Transport as ReplayTransport } from "../../../../docs/spec/mutations/replay.md";
@@ -25,7 +26,7 @@ export class Transport {
    * module a module of replicated functions: `_embedded/transport/<module>` exports the transport
    * of each under its name, so a reference reads `internal._embedded.transport.<module>.<name>`.
    */
-  static readonly MODULE = "_embedded/transport";
+  static readonly MODULE = WIRE_SURFACE.transport;
   /** The property of a deployment's replicated function holding its transport's registration. */
   static readonly KEY = "__embeddedTransport";
   /** The argument a transport takes beside the function's own; reserved from applications. */
