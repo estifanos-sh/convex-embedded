@@ -1,5 +1,22 @@
 package dev.convex.embedded.notes
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import java.io.File
+import java.nio.ByteBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.horizontalScroll
@@ -21,6 +38,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -58,8 +89,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
@@ -72,7 +101,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -92,6 +120,18 @@ fun NoteScreen(note: NoteModel, app: AppModel, inPane: Boolean) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     var deleting by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { picked(context, uri)?.let { note.body.image(it.bytes, it.preview, it.name, it.type) } }
+    }
+    val photo = remember { camera(context) }
+    val shoot = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        if (taken) scope.launch { picked(context, photo)?.let { note.body.image(it.bytes, it.preview, "Photo ${STAMP.format(Date())}.jpg", it.type) } }
+    }
+    val images = Images(
+        pick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+        shoot = { shoot.launch(photo) },
+    )
     val colors = MaterialTheme.colorScheme
     val container = if (inPane) colors.surfaceContainerLow else colors.surface
     Scaffold(
@@ -131,33 +171,12 @@ fun NoteScreen(note: NoteModel, app: AppModel, inPane: Boolean) {
                     else -> Loading("Opening")
                 }
             }
-            HorizontalFloatingToolbar(
-                expanded = true,
-                colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .windowInsetsPadding(bottom)
-                    .padding(bottom = 16.dp),
-            ) {
-                val meta = note.meta.value
-                TextButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        scope.launch { note.like() }
-                    },
-                    enabled = meta != null,
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onPrimaryContainer),
-                    modifier = Modifier.semantics { contentDescription = "Like document" },
-                ) {
-                    Icon(painterResource(R.drawable.ic_favorite_fill1), contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(meta?.let { "${it.likes.toInt()}" } ?: "–")
-                }
-                IconButton(onClick = { note.revisionsShown = true }, enabled = note.loaded) {
-                    Icon(painterResource(R.drawable.ic_history), contentDescription = "Revisions")
-                }
-                IconButton(onClick = { deleting = true }, enabled = note.read.value?.isNotEmpty() == true) {
-                    Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete Document")
-                }
+            val bar = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(bottom).padding(bottom = 16.dp)
+            val focused = note.body.focused?.let(note.body::block)
+            when {
+                note.body.selected.isNotEmpty() -> SelectionBar(note.body, bar)
+                focused != null -> FormatBar(note.body, focused, images, bar)
+                else -> NoteBar(note, images, bar, deleting = { deleting = true })
             }
         }
     }
@@ -181,6 +200,200 @@ fun NoteScreen(note: NoteModel, app: AppModel, inPane: Boolean) {
     if (note.revisionsShown) RevisionsSheet(note)
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NoteBar(note: NoteModel, images: Images, modifier: Modifier, deleting: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val colors = MaterialTheme.colorScheme
+    HorizontalFloatingToolbar(
+        expanded = true,
+        colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
+        modifier = modifier,
+    ) {
+        val meta = note.meta.value
+        TextButton(
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                scope.launch { note.like() }
+            },
+            enabled = meta != null,
+            colors = ButtonDefaults.textButtonColors(contentColor = colors.onPrimaryContainer),
+            modifier = Modifier.semantics { contentDescription = "Like document" },
+        ) {
+            Icon(painterResource(R.drawable.ic_favorite_fill1), contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.size(6.dp))
+            Text(meta?.let { "${it.likes.toInt()}" } ?: "–")
+        }
+        IconButton(onClick = images.pick, enabled = note.loaded) {
+            Icon(painterResource(R.drawable.ic_add_photo_alternate), contentDescription = "Add image")
+        }
+        IconButton(onClick = images.shoot, enabled = note.loaded) {
+            Icon(painterResource(R.drawable.ic_photo_camera), contentDescription = "Take photo")
+        }
+        IconButton(onClick = { note.revisionsShown = true }, enabled = note.loaded) {
+            Icon(painterResource(R.drawable.ic_history), contentDescription = "Revisions")
+        }
+        IconButton(onClick = deleting, enabled = note.read.value?.isNotEmpty() == true) {
+            Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete Document")
+        }
+    }
+}
+
+/**
+ * The formatting bar over the keyboard while a block has the cursor: the marks of its selection,
+ * a link, indenting, and turning the block into another kind.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun FormatBar(body: Body, block: Body.Block, images: Images, modifier: Modifier) {
+    val focus = LocalFocusManager.current
+    val selection = block.field.selection
+    var linking by remember { mutableStateOf(false) }
+    HorizontalFloatingToolbar(
+        expanded = true,
+        colors = FloatingToolbarDefaults.standardFloatingToolbarColors(),
+        modifier = modifier,
+    ) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            for ((key, icon, label) in MARKS) {
+                IconToggleButton(
+                    checked = !selection.collapsed && body.marked(block, key, selection),
+                    onCheckedChange = { body.mark(block, key, true) },
+                    enabled = !selection.collapsed,
+                ) { Icon(painterResource(icon), contentDescription = label) }
+            }
+            IconButton(onClick = { linking = true }, enabled = !selection.collapsed) {
+                Icon(painterResource(R.drawable.ic_link), contentDescription = "Link")
+            }
+            VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp))
+            IconButton(onClick = { body.outdentLater(block.id) }) {
+                Icon(painterResource(R.drawable.ic_format_indent_decrease), contentDescription = "Outdent")
+            }
+            IconButton(onClick = { body.indent(block.id) }) {
+                Icon(painterResource(R.drawable.ic_format_indent_increase), contentDescription = "Indent")
+            }
+            IconButton(onClick = images.pick) {
+                Icon(painterResource(R.drawable.ic_add_photo_alternate), contentDescription = "Add image")
+            }
+            IconButton(onClick = { body.slash = Body.Slash(block.id, selection.end, "") }) {
+                Icon(painterResource(R.drawable.ic_text_fields), contentDescription = "Turn into")
+            }
+            IconButton(onClick = { focus.clearFocus() }) {
+                Icon(painterResource(R.drawable.ic_keyboard_hide), contentDescription = "Done")
+            }
+        }
+    }
+    if (linking) {
+        var address by remember { mutableStateOf("https://") }
+        AlertDialog(
+            onDismissRequest = { linking = false },
+            icon = { Icon(painterResource(R.drawable.ic_link), contentDescription = null) },
+            title = { Text("Link") },
+            text = {
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    linking = false
+                    body.mark(block, "link", address.trim().ifEmpty { null })
+                }) { Text("Apply") }
+            },
+            dismissButton = { TextButton(onClick = { linking = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** The bar while blocks are selected: turn them into another kind, copy, cut, paste after them, delete. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SelectionBar(body: Body, modifier: Modifier) {
+    val clipboard = LocalClipboardManager.current
+    var turning by remember { mutableStateOf(false) }
+    Box(modifier) {
+        DropdownMenu(expanded = turning, onDismissRequest = { turning = false }, shape = MaterialTheme.shapes.large) {
+            for (kind in KINDS.filter { it.type != "divider" }) {
+                DropdownMenuItem(
+                    text = { Text(kind.label) },
+                    leadingIcon = { Icon(painterResource(kind.icon), contentDescription = null) },
+                    onClick = {
+                        turning = false
+                        body.turn(kind.type, kind.props)
+                    },
+                )
+            }
+        }
+        HorizontalFloatingToolbar(
+            expanded = true,
+            colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
+        ) {
+            IconButton(onClick = { turning = true }) { Icon(painterResource(R.drawable.ic_text_fields), contentDescription = "Turn into") }
+            IconButton(onClick = { clipboard.setText(AnnotatedString(body.copy())) }) {
+                Icon(painterResource(R.drawable.ic_content_copy), contentDescription = "Copy")
+            }
+            IconButton(onClick = {
+                clipboard.setText(AnnotatedString(body.copy()))
+                body.remove()
+            }) { Icon(painterResource(R.drawable.ic_content_cut), contentDescription = "Cut") }
+            IconButton(onClick = {
+                val after = body.entries.lastOrNull { it.id in body.selected }?.id
+                body.selected.clear()
+                body.paste(after, clipboard.getText()?.text)
+            }) { Icon(painterResource(R.drawable.ic_content_paste), contentDescription = "Paste after") }
+            IconButton(onClick = body::remove) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete blocks") }
+            IconButton(onClick = { body.selected.clear() }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Done") }
+        }
+    }
+}
+
+/** What the bars ask for an image with: the Photo Picker, or the camera. */
+private class Images(val pick: () -> Unit, val shoot: () -> Unit)
+
+/** A picked image: its bytes as stored, and the picture shown at once, upright and at most 1440 wide. */
+private class Picked(val bytes: ByteArray, val preview: ImageBitmap, val name: String, val type: String)
+
+private suspend fun picked(context: Context, uri: Uri): Picked? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = context.contentResolver
+            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+            val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: "Image.jpg"
+            val preview = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                    val width = info.size.width
+                    if (width > 1440) decoder.setTargetSize(1440, info.size.height * 1440 / width)
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } ?: return@runCatching null
+            Picked(bytes, preview.asImageBitmap(), name, resolver.getType(uri) ?: "image/jpeg")
+        }.getOrNull()
+    }
+
+/** Where the camera writes its photo: one file in the app's cache, shared with the camera through the app's provider. */
+private fun camera(context: Context): Uri {
+    val file = File(context.cacheDir, "camera").apply { mkdirs() }.resolve("photo.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+}
+
+private val STAMP = SimpleDateFormat("MMM d, h.mm.ss a", Locale.getDefault())
+
+private val MARKS = listOf(
+    Triple("bold", R.drawable.ic_format_bold, "Bold"),
+    Triple("italic", R.drawable.ic_format_italic, "Italic"),
+    Triple("underline", R.drawable.ic_format_underlined, "Underline"),
+    Triple("strike", R.drawable.ic_format_strikethrough, "Strikethrough"),
+    Triple("code", R.drawable.ic_code, "Code"),
+)
+
 /** A field's text and selection, following [text] when it changes under the field. */
 @Composable
 private fun follow(text: String): Pair<TextFieldValue, (TextFieldValue) -> TextFieldValue> {
@@ -195,61 +408,102 @@ private fun follow(text: String): Pair<TextFieldValue, (TextFieldValue) -> TextF
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Editor(note: NoteModel, app: AppModel) {
-    val body = remember { FocusRequester() }
+    val body = note.body
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
-        val (title, titled) = follow(note.title.draft)
-        val heading = typography.headlineMediumEmphasized.copy(color = colors.onSurface)
-        BasicTextField(
-            value = title,
-            onValueChange = { note.type(titled(it).text) },
-            textStyle = heading,
-            cursorBrush = SolidColor(colors.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            keyboardActions = KeyboardActions(onNext = { body.requestFocus() }),
-            decorationBox = { inner ->
-                Box {
-                    if (title.text.isEmpty()) Text("Untitled", style = heading, color = colors.onSurfaceVariant)
-                    inner()
-                }
-            },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 8.dp)
-                .semantics { contentDescription = "Document title" },
-        )
-        MetaBar(note, Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-        (note.saveFailure ?: note.failure)?.let { failure ->
-            Banner(failure, Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) { note.failure = null }
+    val dark = colors.surface.luminance() < 0.5f
+    val link = colors.primary
+    val code = colors.onSurface.copy(alpha = 0.08f)
+    LaunchedEffect(dark, link, code) { body.styles = Styles(dark, link, code) }
+    val context = LocalContext.current
+    if (body.shelf == null) body.shelf = File(context.filesDir, "images")
+    val list = rememberLazyListState()
+    var dragged by remember { mutableFloatStateOf(0f) }
+    val head = 4
+    LaunchedEffect(body.focus) {
+        val target = body.focus ?: return@LaunchedEffect
+        val at = body.entries.indexOfFirst { it.id == target.id }
+        if (at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == target.id }) list.scrollToItem(at + head)
+    }
+    LazyColumn(
+        state = list,
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+    ) {
+        item(key = "title", contentType = "title") {
+            val (title, titled) = follow(note.title.draft)
+            val heading = typography.headlineMediumEmphasized.copy(color = colors.onSurface)
+            BasicTextField(
+                value = title,
+                onValueChange = { note.type(titled(it).text) },
+                textStyle = heading,
+                cursorBrush = SolidColor(colors.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = {
+                    body.entries.firstOrNull()?.let { body.focus = Body.Focus(it.id, TextRange(0)) } ?: body.append()
+                }),
+                decorationBox = { inner ->
+                    Box {
+                        if (title.text.isEmpty()) Text("Untitled", style = heading, color = colors.onSurfaceVariant)
+                        inner()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 8.dp)
+                    .semantics { contentDescription = "Document title" },
+            )
         }
-        HorizontalDivider(Modifier.padding(horizontal = 24.dp), color = colors.outlineVariant)
-        val (shown, edited) = follow(note.body.text)
-        val prose = typography.bodyLarge.copy(color = colors.onSurface, fontSize = 17.sp, lineHeight = 26.sp)
-        BasicTextField(
-            value = shown,
-            onValueChange = { note.body.edit(edited(it).text) },
-            textStyle = prose,
-            cursorBrush = SolidColor(colors.primary),
-            decorationBox = { inner ->
-                Box {
-                    if (shown.text.isEmpty()) Text("Start writing…", style = prose, color = colors.onSurfaceVariant)
-                    inner()
-                }
-            },
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)
-                .focusRequester(body)
-                .semantics { contentDescription = "Document body" },
-        )
-        // Clear of the floating toolbar, which stands over the bottom of the editor.
-        Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 96.dp)) {
-            if (note.body.hidden > 0) {
-                Text(
-                    "${note.body.hidden} more blocks (images, tables, nested lists) open on the web",
-                    style = typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(4.dp))
+        item(key = "meta", contentType = "meta") { MetaBar(note, Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
+        item(key = "failure", contentType = "failure") {
+            (note.saveFailure ?: note.failure)?.let { failure ->
+                Banner(failure, Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) { note.failure = null }
             }
-            PerfReadout(app.perf, listOf(Perf.Kind.Open, Perf.Kind.Keystroke))
+        }
+        item(key = "rule", contentType = "rule") {
+            HorizontalDivider(Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp), color = colors.outlineVariant)
+        }
+        val pending = body.uploads.groupBy { it.after }
+        pending[null]?.let { uploads -> items(uploads, key = { it.token }) { UploadItem(it, 0) } }
+        items(body.entries, key = { it.id }, contentType = { body.block(it.id)?.row?.let { row -> if (row.line) "text" else row.type } ?: "text" }) { entry ->
+            val moving = body.dragging == entry.id
+            BlockItem(
+                body = body,
+                entry = entry,
+                dragging = if (moving) dragged else 0f,
+                drag = { start, delta ->
+                    if (start) {
+                        body.dragging = entry.id
+                        dragged = 0f
+                    } else {
+                        dragged += delta
+                    }
+                },
+                drop = {
+                    val moved = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == entry.id }
+                    if (moved != null && body.dragging == entry.id) {
+                        val center = moved.offset + moved.size / 2 + dragged
+                        val above = list.layoutInfo.visibleItemsInfo
+                            .filter { it.key != entry.id && it.index >= head && it.offset + it.size / 2 < center }
+                            .maxByOrNull { it.offset }
+                            ?.let { item -> body.entries.firstOrNull { it.id == item.key } }
+                        if (moved.index - head != body.entries.indexOf(above) + 1) body.move(entry.id, above)
+                    }
+                    body.dragging = null
+                    dragged = 0f
+                },
+                modifier = Modifier
+                    .zIndex(if (moving) 1f else 0f)
+                    .graphicsLayer {
+                        translationY = if (moving) dragged else 0f
+                        shadowElevation = if (moving) 8.dp.toPx() else 0f
+                    }
+                    .then(if (moving) Modifier else Modifier.animateItem()),
+            )
+            pending[entry.id]?.forEach { UploadItem(it, entry.depth) }
+        }
+        item(key = "end", contentType = "end") {
+            BodyEnd(body)
+            Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 96.dp)) {
+                PerfReadout(app.perf, listOf(Perf.Kind.Open, Perf.Kind.Keystroke))
+            }
         }
     }
 }

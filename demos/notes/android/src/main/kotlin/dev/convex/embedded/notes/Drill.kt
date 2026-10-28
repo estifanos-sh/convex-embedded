@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
 
@@ -9,7 +10,9 @@ import kotlinx.coroutines.flow.first
  * (`adb shell am start -n dev.convex.embedded.notes/.NotesActivity -e drill <step>`):
  * `measure` opens notes, types, searches and logs the latencies [Perf] saw; `edit` opens the
  * second newest note and types into it; `search:<words>` searches; `revisions` takes a savepoint
- * and shows the revisions; `offline` types once the link drops.
+ * and shows the revisions; `offline` types once the link drops; `seed:<n>` writes and opens a
+ * note of `n` paragraphs; `open` opens the newest note; `type` types a sentence at the end of the
+ * open note, one keystroke at a time.
  */
 object Drill {
     suspend fun run(app: AppModel, step: String) {
@@ -28,6 +31,13 @@ object Drill {
                 note.revisionsShown = true
             }
             step == "offline" -> offline(app)
+            step.startsWith("seed:") -> seed(app, step.removePrefix("seed:").toInt())
+            step == "type" -> type(app)
+            step == "open" -> {
+                val first = app.list.results.firstOrNull() ?: return
+                val note = app.open(first.id)
+                until { note.loaded }
+            }
             step.startsWith("search:") -> app.searchChanged(step.removePrefix("search:"))
         }
     }
@@ -50,10 +60,7 @@ object Drill {
             note.title.settle()
             until { app.list.results.firstOrNull()?.title == note.title.draft }
         }
-        for (character in if (note.loaded) "Typed on the device, one keystroke at a time." else "") {
-            note.body.edit(note.body.text + character)
-            note.body.settle()
-        }
+        if (note.loaded) append(note, "Typed on the device, one keystroke at a time.")
         app.clearPath()
         for (words in listOf("roadmap", "budget", "meeting", "launch", "review", "notes", "plan", "draft")) {
             app.searchChanged(words)
@@ -69,7 +76,7 @@ object Drill {
         val note = app.open(second.id)
         until { note.loaded }
         for (character in " — edited on Android") note.type(note.title.draft + character)
-        note.body.edit(note.body.text + "\nWritten on the device: every keystroke commits to the local store first.")
+        append(note, " Written on the device: every keystroke commits to the local store first.")
         note.settle()
     }
 
@@ -86,8 +93,50 @@ object Drill {
             note.type(note.title.draft + character)
             note.title.settle()
         }
-        note.body.edit(note.body.text + "\nWritten with the deployment down.")
+        append(note, " Written with the deployment down.")
         note.settle()
+    }
+
+    /** A new note of [count] paragraphs, each placed after the one before it. */
+    private suspend fun seed(app: AppModel, count: Int) {
+        val id = app.client.mutation<Summary>("documents:write", mapOf("title" to "Blocks $count")).id
+        var after: String? = null
+        for (line in 0 until count) {
+            after = app.client.mutation<String>(
+                "blocks:insert",
+                mapOf(
+                    "documentId" to id,
+                    "parent" to null,
+                    "after" to after,
+                    "type" to "paragraph",
+                    "props" to mapOf("backgroundColor" to "default", "textColor" to "default", "textAlignment" to "left"),
+                    "text" to "Line $line: the quick brown fox jumps over the lazy dog.",
+                ),
+            )
+        }
+        val note = app.open(id)
+        until { note.loaded }
+    }
+
+    private suspend fun type(app: AppModel) {
+        val note = app.path.lastOrNull()?.let(app::note) ?: return
+        until { note.loaded }
+        append(note, " typed on the device, one keystroke at a time")
+        app.perf.report()
+    }
+
+    /** Types [text] at the end of the note's last block of text, a keystroke at a time, each written before the next. */
+    private suspend fun append(note: NoteModel, text: String) {
+        val body = note.body
+        val block = body.entries.asReversed().firstNotNullOfOrNull { entry -> body.block(entry.id)?.takeIf { it.text } } ?: return
+        for (character in text) {
+            block.field.edit {
+                append(character.toString())
+                placeCursorAtEnd()
+            }
+            block.type(block.field.text.toString())
+            block.title.settle()
+        }
     }
 
     /** Returns once [condition] holds, rechecked each time a state it read changes. */

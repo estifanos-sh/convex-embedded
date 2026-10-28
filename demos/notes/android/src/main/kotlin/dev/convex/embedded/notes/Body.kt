@@ -1,0 +1,732 @@
+package dev.convex.embedded.notes
+
+import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateSetOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextRange
+import dev.convex.android.ConvexClient
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+
+/**
+ * A document's body as its rows of blocks, each shown by its own text field and written by the
+ * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:type` of its block,
+ * and Enter, Backspace at a block's start, indenting, moving and formatting are each one intent the
+ * deployment's handler carries out on the rows. The editor renders what the rows hold and keeps
+ * the cursor; it never computes text, marks or placement itself.
+ */
+class Body(
+    private val scope: CoroutineScope,
+    private val client: ConvexClient,
+    private val documentId: String,
+) {
+    /** A block where the list shows it: how deep, under which parent, and its number in a list. */
+    data class Entry(val id: String, val parent: String?, val depth: Int, val number: Int)
+
+    /** Where the cursor goes next: the block, and the selection in its text. */
+    data class Focus(val id: String, val selection: TextRange)
+
+    /** The slash menu: the block it was typed in, where its `/` stands, and what follows it. */
+    data class Slash(val id: String, val start: Int, val query: String)
+
+    var entries by mutableStateOf<List<Entry>>(emptyList())
+        private set
+    var loaded by mutableStateOf(false)
+        private set
+    private var running by mutableIntStateOf(0)
+    private var refused by mutableStateOf<String?>(null)
+
+    /** Whether a keystroke or an intent is still being written. */
+    val saving: Boolean
+        get() = running > 0 || blocks.values.any { it.title.saving }
+
+    /** Why the last write failed: an intent's, else a keystroke's. */
+    val failure: String?
+        get() = refused ?: blocks.values.firstNotNullOfOrNull { it.title.failure }
+    var focus by mutableStateOf<Focus?>(null)
+    var focused by mutableStateOf<String?>(null)
+
+    /** The focused block whose type is changing: its field may be laid out anew and takes focus back. */
+    var held by mutableStateOf<String?>(null)
+    var slash by mutableStateOf<Slash?>(null)
+    var dragging by mutableStateOf<String?>(null)
+    val selected = mutableStateSetOf<String>()
+    val collapsed = mutableStateSetOf<String>()
+    var committed: ((Long) -> Unit)? = null
+
+    /** How marks look: set by the editor from its theme. */
+    var styles = Styles(dark = false, link = androidx.compose.ui.graphics.Color(0xff0b57d0), code = androidx.compose.ui.graphics.Color(0x14000000))
+        set(next) {
+            if (next == field) return
+            field = next
+            for (block in blocks.values) block.relay()
+        }
+    var changed: (() -> Unit)? = null
+
+    private val blocks = HashMap<String, Block>()
+    private var copied: List<BlockRow> = emptyList()
+
+    /** Every intent, run one after another in the order they were made, each block's edits among them. */
+    private val serial = Mutex()
+    private val outline = client.live<List<String>>(scope, "documents:outline", mapOf("id" to documentId))
+    private val pages = client.pages<BlockRow>(scope, "documents:blocks", mapOf("id" to documentId), 64.0) { it.id }
+
+    init {
+        outline.changed = { read() }
+        pages.changed = { read() }
+    }
+
+    val readFailure: String?
+        get() = outline.failure ?: pages.failure
+
+    fun block(id: String): Block? = blocks[id]
+
+    fun reopen() {
+        outline.reopen()
+        pages.reopen()
+    }
+
+    fun close() {
+        outline.close()
+        pages.close()
+    }
+
+    suspend fun settle() {
+        for (block in blocks.values) block.title.settle()
+        serial.withLock {}
+    }
+
+    fun retry() {
+        refused = null
+        for (block in blocks.values) block.title.retry()
+    }
+
+    /** One block: its row as last read, and the field that shows and edits its text. */
+    @Stable
+    inner class Block(val id: String) {
+        var row by mutableStateOf<BlockRow?>(null)
+            private set
+        val field = TextFieldState()
+
+        /** The block's text as written: each keystroke one `blocks:type`, the latest text winning. */
+        val title = Title(scope) { base, next ->
+            serial.withLock {
+                call<Unit?>("blocks:type", buildMap {
+                    put("id", id)
+                    put("text", next)
+                    if (base != null) put("base", base)
+                })
+            }
+        }
+
+        /** What the field showed when the row was last laid into it: a row equal to it is not news. */
+        private var shown: BlockRow.Rich? = null
+
+        val type: String
+            get() = row?.type ?: "paragraph"
+
+        val text: Boolean
+            get() = row?.line ?: true
+
+        /** Enter splits the block (a code block keeps its newlines); every other keystroke is an edit. */
+        val input = InputTransformation {
+            val typed = asCharSequence()
+            val newline = typed.indexOf('\n')
+            if (newline >= 0 && type != "codeBlock") {
+                replace(newline, newline + 1, "")
+                for (at in asCharSequence().indices.reversed()) if (asCharSequence()[at] == '\n') replace(at, at + 1, " ")
+                selection = TextRange(newline)
+                val next = asCharSequence().toString()
+                scope.launch(Dispatchers.Main) {
+                    type(next)
+                    enter(this@Block, newline)
+                }
+                return@InputTransformation
+            }
+            val next = typed.toString()
+            if (next == originalText.toString()) return@InputTransformation
+            val cursor = selection.end
+            scope.launch(Dispatchers.Main) {
+                type(next)
+                if (!shortcut(this@Block, next, cursor)) slashed(this@Block, next, cursor)
+            }
+        }
+
+        init {
+            title.committed = { since -> committed?.invoke(since) }
+            title.settled = { row?.let(::read) }
+        }
+
+        /** The field now shows [next]: written as the block's next edit. */
+        fun type(next: String) {
+            title.type(next)
+        }
+
+        /** The row as read: shown unless a keystroke is still to be written, the cursor kept on its character. */
+        fun read(next: BlockRow) {
+            if (next != row) row = next
+            // A keystroke the field holds and has yet to hand to its writer: the row is older than it.
+            if (field.text.toString() != title.draft) return
+            title.read(next.content.text)
+            if (title.saving) return
+            val rich = next.content
+            if (rich == shown) return
+            shown = rich
+            lay(rich)
+        }
+
+        /** Lays [rich] into the field: the text changed between the two, the selection mapped through it. */
+        private fun lay(rich: BlockRow.Rich) {
+            if (field.text.toString() == rich.text && laid(rich)) return
+            field.edit {
+                val was = asCharSequence().toString()
+                val now = rich.text
+                if (was != now) {
+                    var prefix = 0
+                    while (prefix < was.length && prefix < now.length && was[prefix] == now[prefix]) prefix++
+                    var suffix = 0
+                    while (suffix + prefix < was.length && suffix + prefix < now.length &&
+                        was[was.length - 1 - suffix] == now[now.length - 1 - suffix]
+                    ) {
+                        suffix++
+                    }
+                    val map = { at: Int ->
+                        when {
+                            at <= prefix -> at
+                            at >= was.length - suffix -> at + now.length - was.length
+                            else -> now.length - suffix
+                        }
+                    }
+                    val kept = selection
+                    replace(prefix, was.length - suffix, now.substring(prefix, now.length - suffix))
+                    selection = TextRange(map(kept.start), map(kept.end))
+                }
+                restyle(styles, rich)
+            }
+        }
+
+        /** Whether the field already shows [rich]'s marks: its styles moved with the text as the marks did. */
+        private fun laid(rich: BlockRow.Rich): Boolean {
+            val current = field.textStyles.getSpanStyles(TextRange(0, field.text.length)).map { Triple(it.start, it.end, it.item) }
+            return current.sortedBy { it.first } == styles.runs(rich)
+        }
+
+        /** Lays the row again in [styles], as a change of theme asks. */
+        fun relay() {
+            shown?.let(::lay)
+        }
+    }
+
+    /** The rows as the editor shows them, taken once both reads answered. */
+    private fun read() {
+        val order = outline.value ?: return
+        if (pages.status == Pages.Status.LoadingFirstPage) return
+        if (pages.status == Pages.Status.CanLoadMore) return pages.loadMore()
+        if (pages.status != Pages.Status.Exhausted) return
+        val rows = HashMap<String, BlockRow>(pages.results.size)
+        for (row in pages.results) rows[row.id] = row
+        for (row in pages.results) blocks.getOrPut(row.id) { Block(row.id) }.read(row)
+        blocks.keys.retainAll(rows.keys)
+        val next = ArrayList<Entry>(rows.size)
+        val seen = HashSet<String>()
+        fun walk(ids: List<String>, parent: String?, depth: Int) {
+            var number = 0
+            for (id in ids) {
+                val row = rows[id] ?: continue
+                if (!seen.add(id)) continue
+                number = if (row.type == "numberedListItem") {
+                    if (number == 0) (row.props["start"] as? JsonPrimitive)?.doubleOrNull?.toInt() ?: 1 else number + 1
+                } else {
+                    0
+                }
+                next.add(Entry(id, parent, depth, number))
+                if (id !in collapsed) walk(row.children.blocks.orEmpty(), id, depth + 1)
+            }
+        }
+        walk(order, null, 0)
+        if (next != entries) entries = next
+        selected.retainAll(rows.keys)
+        if (!loaded) loaded = true
+        changed?.invoke()
+    }
+
+    fun toggle(id: String) {
+        if (!collapsed.remove(id)) collapsed.add(id)
+        read()
+    }
+
+    private fun index(id: String): Int = entries.indexOfFirst { it.id == id }
+
+    /** The block before [id] in the list that shows text, and the one after it. */
+    fun previous(id: String): Block? = entries.subList(0, maxOf(0, index(id))).asReversed().firstNotNullOfOrNull { blocks[it.id]?.takeIf { block -> block.text } }
+
+    fun following(id: String): Block? = entries.drop(index(id) + 1).firstNotNullOfOrNull { blocks[it.id]?.takeIf { block -> block.text } }
+
+    fun entry(id: String): Entry? = entries.getOrNull(index(id))
+
+    /** Enter at [at]: an empty list item leaves its list, anything else splits there. */
+    private suspend fun enter(block: Block, at: Int) {
+        val row = block.row ?: return
+        val empty = block.field.text.isEmpty()
+        if (empty && row.type in LISTS) {
+            if ((entry(block.id)?.depth ?: 0) > 0) return outdent(block.id)
+            return set(block.id, "paragraph", emptyMap())
+        }
+        val text = block.field.text.toString()
+        val cut = text.codePointCount(0, minOf(at, text.length))
+        val rest = marks(row.content).filter { it.to > cut }.map { it.copy(from = maxOf(it.from, cut) - cut, to = it.to - cut) }
+        val created = intent<String>("blocks:split", mapOf("id" to block.id, "at" to at.toDouble(), "next" to next(row), "base" to text)) ?: return
+        focus = Focus(created, TextRange(0))
+        if (rest.isNotEmpty()) edit(created, text.substring(minOf(at, text.length)), rest)
+    }
+
+    /** A block's whole rich text: the one place this editor sends marks (`blocks:split`'s rest, a paste). */
+    private suspend fun edit(id: String, text: String, marks: List<Mark>) {
+        val content = mapOf(
+            "text" to text,
+            "marks" to marks.map { mapOf("from" to it.from.toDouble(), "to" to it.to.toDouble(), "key" to it.key, "value" to it.value.plain()) },
+        )
+        intent<Unit?>("blocks:edit", mapOf("id" to id, "content" to content))
+    }
+
+    /** What Enter makes after [row]: a list continues its list, anything else is followed by a paragraph. */
+    private fun next(row: BlockRow): Map<String, Any?> =
+        if (row.type in LISTS) {
+            mapOf("type" to row.type, "props" to (row.props.mapValues { it.value.plain() } + if (row.type == "checkListItem") mapOf("checked" to false) else emptyMap()))
+        } else {
+            mapOf("type" to "paragraph", "props" to PARAGRAPH)
+        }
+
+    /** Backspace at a block's start: a block other than a paragraph becomes one, a paragraph joins the one before. */
+    fun backspace(block: Block) {
+        val row = block.row ?: return
+        scope.launch {
+            if (row.type != "paragraph") return@launch set(block.id, "paragraph", emptyMap())
+            val into = previous(block.id) ?: return@launch
+            val at = into.field.text.length
+            intent<Unit?>("blocks:merge", mapOf("id" to block.id, "into" to into.id))
+            focus = Focus(into.id, TextRange(at))
+        }
+    }
+
+    fun indent(id: String) {
+        scope.launch { intent<Unit?>("blocks:indent", mapOf("id" to id)) }
+    }
+
+    fun outdentLater(id: String) {
+        scope.launch { outdent(id) }
+    }
+
+    private suspend fun outdent(id: String) {
+        intent<Unit?>("blocks:outdent", mapOf("id" to id))
+    }
+
+    /** Sets [key] to [value] over the field's selection, or clears it there when it is already set throughout. */
+    fun mark(block: Block, key: String, value: Any?) {
+        val selection = block.field.selection
+        if (selection.collapsed) return
+        val clear = marked(block, key, selection)
+        scope.launch {
+            intent<Unit?>(
+                "blocks:mark",
+                mapOf(
+                    "id" to block.id,
+                    "from" to selection.min.toDouble(),
+                    "to" to selection.max.toDouble(),
+                    "key" to key,
+                    "value" to if (clear) null else value,
+                    "base" to block.field.text.toString(),
+                ),
+            )
+        }
+    }
+
+    /** Whether [key] covers every character of [selection] in the block's row. */
+    fun marked(block: Block, key: String, selection: TextRange): Boolean {
+        val row = block.row ?: return false
+        val text = row.content.text
+        val covered = BooleanArray(selection.length)
+        for (mark in marks(row.content)) {
+            if (mark.key != key) continue
+            val from = utf16(text, mark.from)
+            val to = utf16(text, mark.to)
+            for (at in maxOf(from, selection.min) until minOf(to, selection.max)) covered[at - selection.min] = true
+        }
+        return covered.isNotEmpty() && covered.all { it }
+    }
+
+    fun set(id: String, type: String, props: Map<String, Any?>) {
+        scope.launch { setNow(id, type, props) }
+    }
+
+    private suspend fun setNow(id: String, type: String, props: Map<String, Any?>) {
+        val row = blocks[id]?.row ?: return
+        val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
+        if (focused == id) held = id
+        intent<Unit?>("blocks:set", mapOf("id" to id, "type" to type, "props" to (defaults(type) + kept + props)))
+    }
+
+    fun check(id: String) {
+        val row = blocks[id]?.row ?: return
+        val checked = (row.props["checked"] as? JsonPrimitive)?.booleanOrNull ?: false
+        set(id, row.type, mapOf("checked" to !checked))
+    }
+
+    /** A slash typed at a block's start or after a space opens the menu; anything else closes it. */
+    private fun slashed(block: Block, text: String, cursor: Int) {
+        val before = text.substring(0, minOf(cursor, text.length))
+        val start = before.lastIndexOf('/')
+        val query = if (start >= 0) before.substring(start + 1) else null
+        slash = if (query != null && (start == 0 || before[start - 1].isWhitespace()) && query.none { it.isWhitespace() }) {
+            Slash(block.id, start, query)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * A markdown shortcut typed at the start of a paragraph (`# `, `- `, `1. `, `[] `, `> `, three
+     * backticks): the block becomes its kind, the deployment taking the prefix off its text.
+     */
+    private fun shortcut(block: Block, text: String, cursor: Int): Boolean {
+        if (block.type == "codeBlock") return false
+        val prefix = text.substring(0, minOf(cursor, text.length))
+        val kind = SHORTCUTS[prefix] ?: return false
+        slash = null
+        // The field drops the prefix now, so keystrokes typed before the convert lands diff against the stripped text.
+        block.field.edit { replace(0, prefix.length, "") }
+        block.type(block.field.text.toString())
+        scope.launch { convert(block.id, kind.first, kind.second, prefix) }
+        return true
+    }
+
+    private suspend fun convert(id: String, type: String, props: Map<String, Any?>, strip: String) {
+        val row = blocks[id]?.row ?: return
+        val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
+        if (focused == id) held = id
+        intent<Unit?>("blocks:convert", mapOf("id" to id, "type" to type, "props" to (defaults(type) + kept + props), "strip" to strip))
+    }
+
+    /** The slash menu's choice: the block becomes [type], the `/` and what follows it leaving its text. */
+    fun choose(type: String, props: Map<String, Any?>) {
+        val open = slash ?: return
+        slash = null
+        val block = blocks[open.id] ?: return
+        val typed = block.field.text.toString()
+        val end = minOf(block.field.selection.end, typed.length)
+        val strip = if (open.start < end) typed.substring(open.start, end) else ""
+        if (type == "divider") {
+            if (strip.isNotEmpty()) {
+                block.field.edit { replace(open.start, end, "") }
+                block.type(block.field.text.toString())
+            }
+            scope.launch {
+                intent<String>("blocks:insert", insert(block.id, "divider", emptyMap(), ""))
+                focus = Focus(block.id, TextRange(open.start))
+            }
+            return
+        }
+        if (open.start == 0) {
+            scope.launch { convert(block.id, type, props, strip) }
+            return
+        }
+        if (strip.isNotEmpty()) {
+            block.field.edit { replace(open.start, end, "") }
+            block.type(block.field.text.toString())
+        }
+        set(block.id, type, props)
+    }
+
+    /** A block inserted after [after], beside it under the same parent. */
+    private fun insert(after: String, type: String, props: Map<String, Any?>, text: String): Map<String, Any?> =
+        mapOf(
+            "documentId" to documentId,
+            "parent" to entry(after)?.parent,
+            "after" to after,
+            "type" to type,
+            "props" to defaults(type) + props,
+            "text" to text,
+        )
+
+    /** Adds a paragraph at the end of the body, where a tap below the last block writes. */
+    fun append() {
+        val last = entries.lastOrNull { it.parent == null }
+        val tail = last?.let { blocks[it.id] }
+        if (tail != null && tail.text && tail.type == "paragraph" && tail.field.text.isEmpty()) {
+            focus = Focus(tail.id, TextRange(0))
+            return
+        }
+        scope.launch {
+            val created = intent<String>(
+                "blocks:insert",
+                mapOf("documentId" to documentId, "parent" to null, "after" to last?.id, "type" to "paragraph", "props" to PARAGRAPH, "text" to ""),
+            )
+            created?.let { focus = Focus(it, TextRange(0)) }
+        }
+    }
+
+    /** Moves [id], with every block under it, to just after [after] beside it, or first when it is null. */
+    fun move(id: String, after: Entry?) {
+        if (after?.id == id) return
+        var parent = after?.parent
+        while (parent != null) {
+            if (parent == id) return
+            parent = entry(parent)?.parent
+        }
+        scope.launch { intent<Unit?>("blocks:move", mapOf("id" to id, "parent" to after?.parent, "after" to after?.id)) }
+    }
+
+    fun select(id: String) {
+        if (!selected.remove(id)) selected.add(id)
+    }
+
+    /** Shift and an arrow: the selection grows from the block with the cursor to the next one that way. */
+    fun extend(id: String, down: Boolean) {
+        selected.add(id)
+        val at = index(id) + if (down) 1 else -1
+        entries.getOrNull(at)?.let { selected.add(it.id) }
+    }
+
+    /** The selected blocks in the list's order, each without those under a selected parent. */
+    private val chosen: List<String>
+        get() = entries.filter { it.id in selected && generateSequence(it.parent) { parent -> entry(parent)?.parent }.none { parent -> parent in selected } }.map { it.id }
+
+    fun copy(): String {
+        copied = chosen.mapNotNull { blocks[it]?.row }
+        return copied.joinToString("\n") { it.content.text }
+    }
+
+    fun remove() {
+        val ids = chosen
+        selected.clear()
+        if (ids.isNotEmpty()) scope.launch { intent<Unit?>("blocks:remove", mapOf("ids" to ids)) }
+    }
+
+    fun turn(type: String, props: Map<String, Any?>) {
+        val ids = chosen
+        scope.launch { for (id in ids) setNow(id, type, props) }
+    }
+
+    /** Pastes what was copied after [after] (the end of the body when it is null), each block with its marks. */
+    fun paste(after: String?, plain: String?) {
+        val rows = copied.takeIf { it.isNotEmpty() && it.joinToString("\n") { row -> row.content.text } == plain }
+            ?: plain?.split("\n")?.map { line -> BlockRow("", "paragraph", emptyMap(), BlockRow.Rich(line, emptyList()), children = BlockRow.Children()) }
+            ?: return
+        scope.launch {
+            var previous = after ?: entries.lastOrNull { it.parent == null }?.id
+            val parent = previous?.let { entry(it)?.parent }
+            for (row in rows) {
+                val created = intent<String>(
+                    "blocks:insert",
+                    mapOf(
+                        "documentId" to documentId,
+                        "parent" to parent,
+                        "after" to previous,
+                        "type" to row.type,
+                        "props" to row.props.mapValues { it.value.plain() },
+                        "text" to row.content.text,
+                    ),
+                ) ?: return@launch
+                val marked = marks(row.content)
+                if (marked.isNotEmpty()) edit(created, row.content.text, marked)
+                previous = created
+            }
+        }
+    }
+
+    /**
+     * Where this device keeps a copy of each image it picked, by token, set by the screen: the
+     * address `files:resolve` answers for a file held only on an Android device
+     * (`http://convex-embedded.local/...`) is not one the app can read.
+     */
+    var shelf: File? = null
+
+    /** The copy of [url]'s image this device picked, if it kept one. */
+    fun kept(url: String): File? {
+        val token = token(url) ?: return null
+        return shelf?.let { File(it, Uri.decode(token)) }?.takeIf { it.isFile }
+    }
+
+    private fun token(url: String): String? = url.substringAfter(FILES, missingDelimiterValue = "").takeIf { url.contains(FILES) }
+
+    /** The address [url] names: a file the device holds by its token, as the web resolves it, else [url] itself. */
+    suspend fun resolve(url: String): String? {
+        val token = token(url)
+        val address = if (token == null) {
+            url
+        } else {
+            client.subscribe<String?>("files:resolve", mapOf("token" to Uri.decode(token))).first().getOrNull()
+        }
+        return address?.replace(LOOPBACK, "$1://10.0.2.2")?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * An image being stored on the device: shown at once from the picked file where it will stand,
+     * its failure kept on it, never dropped, until a retry stores it.
+     */
+    @Stable
+    inner class Upload(
+        val after: String?,
+        val parent: String?,
+        val preview: ImageBitmap,
+        val name: String,
+        val contentType: String,
+        private val bytes: ByteArray,
+    ) {
+        val token: String = UUID.randomUUID().toString()
+        var failure by mutableStateOf<String?>(null)
+            private set
+
+        /**
+         * Stores the bytes with `ctx.storage` and places the image block in one local action
+         * (`local/attachments:image`), offline included: the device uploads the file before the
+         * block's replay reaches the deployment.
+         */
+        fun store() {
+            failure = null
+            previews[FILES + Uri.encode(token)] = preview
+            scope.launch {
+                val started = SystemClock.elapsedRealtimeNanos()
+                try {
+                    shelf?.let { kept -> withContext(Dispatchers.IO) { kept.mkdirs(); File(kept, token).writeBytes(bytes) } }
+                    client.action<String>(
+                        "local/attachments:image",
+                        mapOf(
+                            "bytes" to bytes,
+                            "contentType" to contentType,
+                            "documentId" to documentId,
+                            "name" to name,
+                            "token" to token,
+                            "parent" to parent,
+                            "after" to after,
+                            "width" to preview.width.toDouble(),
+                            "height" to preview.height.toDouble(),
+                        ),
+                    )
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    failure = describe(error)
+                    return@launch
+                }
+                committed?.invoke(started)
+                uploads.remove(this@Upload)
+            }
+        }
+    }
+
+    /** Images being stored, each shown after the block it follows. */
+    val uploads = mutableStateListOf<Upload>()
+
+    /** The picked images this device stored, by the address their blocks name, shown before storage answers. */
+    val previews = HashMap<String, ImageBitmap>()
+
+    /** Stores the picked image after the block with the cursor (the end of the body when none has it). */
+    fun image(bytes: ByteArray, preview: ImageBitmap, name: String, contentType: String) {
+        val at = focused?.let(::entry) ?: entries.lastOrNull { it.parent == null }
+        val upload = Upload(at?.id, at?.parent, preview, name, contentType, bytes)
+        uploads.add(upload)
+        upload.store()
+    }
+
+    /** Runs the intent [name] after every keystroke and intent before it, the failure shown if it fails. */
+    private suspend inline fun <reified T> intent(name: String, args: Map<String, Any?>): T? {
+        for (block in blocks.values) block.title.settle()
+        running++
+        val started = SystemClock.elapsedRealtimeNanos()
+        return try {
+            serial.withLock { call<T>(name, args) }.also { committed?.invoke(started) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            refused = describe(error)
+            null
+        } finally {
+            running--
+        }
+    }
+
+    private suspend inline fun <reified T> call(name: String, args: Map<String, Any?>): T {
+        Perf.bytes(name, args)
+        return client.mutation<T>(name, args)
+    }
+
+    companion object {
+        /** The props BlockNote gives a new paragraph, so the web editor shows one written here as its own. */
+        val PARAGRAPH: Map<String, Any?> = mapOf("backgroundColor" to "default", "textColor" to "default", "textAlignment" to "left")
+
+        private const val FILES = "/__convex_embedded/file/"
+
+        /** The host's loopback, which the emulator reaches at 10.0.2.2. */
+        private val LOOPBACK = Regex("^(https?)://(127\\.0\\.0\\.1|localhost)(?=[:/]|$)")
+
+        /** The markdown a paragraph's start turns into a kind of block, BlockNote's own shortcuts. */
+        private val SHORTCUTS: Map<String, Pair<String, Map<String, Any?>>> = mapOf(
+            "# " to ("heading" to mapOf("level" to 1.0)),
+            "## " to ("heading" to mapOf("level" to 2.0)),
+            "### " to ("heading" to mapOf("level" to 3.0)),
+            "- " to ("bulletListItem" to emptyMap()),
+            "* " to ("bulletListItem" to emptyMap()),
+            "1. " to ("numberedListItem" to emptyMap()),
+            "[] " to ("checkListItem" to emptyMap()),
+            "[ ] " to ("checkListItem" to emptyMap()),
+            "[x] " to ("checkListItem" to mapOf("checked" to true)),
+            "> " to ("quote" to emptyMap()),
+            "```" to ("codeBlock" to emptyMap()),
+        )
+
+        val LISTS = setOf("bulletListItem", "numberedListItem", "checkListItem", "toggleListItem")
+
+        /** The props every block keeps when its type changes. */
+        private val SHARED = setOf("backgroundColor", "textColor")
+
+        /** The props BlockNote gives a new block of [type]. */
+        fun defaults(type: String): Map<String, Any?> =
+            when (type) {
+                "heading" -> PARAGRAPH + mapOf("level" to 1.0, "isToggleable" to false)
+                "checkListItem" -> PARAGRAPH + ("checked" to false)
+                "quote" -> mapOf("backgroundColor" to "default", "textColor" to "default")
+                "codeBlock" -> mapOf("language" to "text")
+                "divider" -> emptyMap()
+                else -> PARAGRAPH
+            }
+    }
+}
+
+/** A mark of a row's rich text, its offsets in Unicode scalars as the engine counts them. */
+data class Mark(val from: Int, val to: Int, val key: String, val value: JsonElement)
+
+fun marks(rich: BlockRow.Rich): List<Mark> =
+    rich.marks.mapNotNull { mark ->
+        val fields = mark as? JsonObject ?: return@mapNotNull null
+        val from = (fields["from"] as? JsonPrimitive)?.doubleOrNull?.toInt() ?: return@mapNotNull null
+        val to = (fields["to"] as? JsonPrimitive)?.doubleOrNull?.toInt() ?: return@mapNotNull null
+        val key = (fields["key"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+        Mark(from, to, key, fields["value"] ?: JsonPrimitive(true))
+    }
+
+/** The UTF-16 offset of the scalar [scalar] in [text], clamped to its end. */
+fun utf16(text: String, scalar: Int): Int =
+    if (scalar <= 0) 0 else runCatching { text.offsetByCodePoints(0, scalar) }.getOrDefault(text.length)

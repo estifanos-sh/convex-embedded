@@ -330,6 +330,22 @@ class Perf {
     companion object {
         private const val TAG = "perf"
 
+        /** A write's arguments as JSON, the size it crosses at: logged only, per function name. */
+        fun bytes(name: String, args: Map<String, Any?>) {
+            Log.i(TAG, "write $name ${Json.encodeToString(JsonElement.serializer(), json(args)).encodeToByteArray().size} bytes")
+        }
+
+        private fun json(value: Any?): JsonElement =
+            when (value) {
+                null -> JsonNull
+                is JsonElement -> value
+                is Map<*, *> -> JsonObject(value.entries.associate { it.key.toString() to json(it.value) })
+                is List<*> -> JsonArray(value.map(::json))
+                is Boolean -> JsonPrimitive(value)
+                is Number -> JsonPrimitive(value)
+                else -> JsonPrimitive(value.toString())
+            }
+
         /** A query's first answer, from its watch: logged only, per query name. */
         fun watch(name: String, since: Long) {
             Log.i(TAG, "watch $name ${"%.2f".format((SystemClock.elapsedRealtimeNanos() - since) / 1e6)} ms")
