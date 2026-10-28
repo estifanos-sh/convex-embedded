@@ -1,0 +1,219 @@
+//! Every file operation a store makes, counted by the class of file it reaches, for the bench
+//! alone: a write that ends past the file's size grows it, which on APFS is a metadata
+//! transaction (`maintenance.md`, Growth), and a sync on Apple is a whole device cache flush.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use crate::{Error, File, Io};
+
+/// The files a store keeps, by what they hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    Log,
+    Manifest,
+    Segment,
+    Arena,
+    Outbox,
+}
+
+impl Class {
+    pub const ALL: [Self; 5] = [
+        Self::Log,
+        Self::Manifest,
+        Self::Segment,
+        Self::Arena,
+        Self::Outbox,
+    ];
+
+    /// The class of the file `name`, as the engine, the arenas and the outbox name theirs.
+    #[must_use]
+    pub fn of(name: &str) -> Self {
+        if name.contains(".log.") {
+            Self::Log
+        } else if name.ends_with(".manifest") {
+            Self::Manifest
+        } else if name.contains(".blob.") {
+            Self::Arena
+        } else if name.contains("-outbox-") {
+            Self::Outbox
+        } else {
+            Self::Segment
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Log => "log",
+            Self::Manifest => "manifest",
+            Self::Segment => "segment",
+            Self::Arena => "arena",
+            Self::Outbox => "outbox",
+        }
+    }
+}
+
+/// What one class of file was asked to do.
+#[derive(Clone, Copy, Default)]
+pub struct Tally {
+    pub writes: u64,
+    pub bytes: u64,
+    /// Writes that ended past the file's size, growing it.
+    pub extends: u64,
+    pub truncates: u64,
+    pub syncs: u64,
+    pub orders: u64,
+}
+
+impl Tally {
+    /// What was done since `before`.
+    #[must_use]
+    pub const fn since(self, before: Self) -> Self {
+        Self {
+            writes: self.writes - before.writes,
+            bytes: self.bytes - before.bytes,
+            extends: self.extends - before.extends,
+            truncates: self.truncates - before.truncates,
+            syncs: self.syncs - before.syncs,
+            orders: self.orders - before.orders,
+        }
+    }
+}
+
+const WRITES: usize = 0;
+const BYTES: usize = 1;
+const EXTENDS: usize = 2;
+const TRUNCATES: usize = 3;
+const SYNCS: usize = 4;
+const ORDERS: usize = 5;
+
+/// The counters of every class.
+pub struct Counts([[AtomicU64; 6]; 5]);
+
+impl Default for Counts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Counts {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self([const { [const { AtomicU64::new(0) }; 6] }; 5])
+    }
+
+    /// Each class's tally so far, in [`Class::ALL`]'s order.
+    #[must_use]
+    pub fn read(&self) -> [Tally; 5] {
+        self.0.each_ref().map(|class| {
+            let at = |field: usize| class[field].load(Ordering::Relaxed);
+            Tally {
+                writes: at(WRITES),
+                bytes: at(BYTES),
+                extends: at(EXTENDS),
+                truncates: at(TRUNCATES),
+                syncs: at(SYNCS),
+                orders: at(ORDERS),
+            }
+        })
+    }
+
+    fn add(&self, class: Class, field: usize, count: u64) {
+        self.0[class as usize][field].fetch_add(count, Ordering::Relaxed);
+    }
+}
+
+/// `Io` whose files' operations land in `counts`, each by its file's class.
+pub struct Counted {
+    io: Arc<dyn Io>,
+    counts: &'static Counts,
+}
+
+struct CountedFile {
+    file: Arc<dyn File>,
+    class: Class,
+    counts: &'static Counts,
+}
+
+impl Counted {
+    #[must_use]
+    pub fn new(io: Arc<dyn Io>, counts: &'static Counts) -> Self {
+        Self { io, counts }
+    }
+
+    /// `file`, opened outside an `Io`, its operations counted as `class`'s.
+    #[must_use]
+    pub fn file(file: Arc<dyn File>, class: Class, counts: &'static Counts) -> Arc<dyn File> {
+        Arc::new(CountedFile {
+            file,
+            class,
+            counts,
+        })
+    }
+}
+
+impl Io for Counted {
+    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        Ok(Self::file(
+            self.io.open(name)?,
+            Class::of(name),
+            self.counts,
+        ))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), Error> {
+        self.io.delete(name)
+    }
+
+    fn retire(&self, name: &str) -> Result<(), Error> {
+        self.io.retire(name)
+    }
+
+    fn has(&self, name: &str) -> Result<bool, Error> {
+        self.io.has(name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, Error> {
+        self.io.names()
+    }
+
+    fn capacity(&self) -> Option<usize> {
+        self.io.capacity()
+    }
+}
+
+impl File for CountedFile {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        let size = self.file.size()?;
+        self.counts.add(self.class, WRITES, 1);
+        self.counts.add(self.class, BYTES, bytes.len() as u64);
+        if at + bytes.len() as u64 > size {
+            self.counts.add(self.class, EXTENDS, 1);
+        }
+        self.file.write(at, bytes)
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.counts.add(self.class, SYNCS, 1);
+        self.file.sync()
+    }
+
+    fn order(&self) -> Result<(), Error> {
+        self.counts.add(self.class, ORDERS, 1);
+        self.file.order()
+    }
+
+    fn size(&self) -> Result<u64, Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), Error> {
+        self.counts.add(self.class, TRUNCATES, 1);
+        self.file.truncate(size)
+    }
+}

@@ -205,8 +205,9 @@ pub(crate) struct State {
     /// The current log's writes and deletions, every value resident.
     live: Mem,
     frozen: Option<Frozen>,
-    /// Newest first.
-    segments: Vec<Arc<Segment>>,
+    /// Newest first, shared with every version published since the last change to them, so a
+    /// commit's publish copies none of them.
+    segments: Arc<[Arc<Segment>]>,
     /// Segments a merge replaced that a pinned version may still read: each file goes once
     /// nothing but this list holds it.
     retired: Vec<Arc<Segment>>,
@@ -267,7 +268,7 @@ impl Engine {
             .segments
             .iter()
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache).map(Arc::new))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Arc<[_]>, _>>()?;
         let mut stamp = 0;
         let frozen = manifest
             .frozen
@@ -354,7 +355,7 @@ impl Engine {
             filtered,
             live: state.live.clone(),
             frozen: state.frozen.as_ref().map(|frozen| frozen.mem.clone()),
-            segments: state.segments.iter().cloned().collect(),
+            segments: Arc::clone(&state.segments),
             stamp: state.stamp,
             commits: state.commits,
             closed: state.phase == Phase::Closed,
@@ -654,7 +655,7 @@ impl Engine {
                 {
                     self.abandon(&mut work, &mut state);
                     state.phase = Phase::Closed;
-                    state.segments = Vec::new();
+                    state.segments = Arc::new([]);
                     self.publish(&mut state);
                     self.cache.clear();
                 }
@@ -959,10 +960,11 @@ impl Engine {
         };
         state.slots.publish(&next)?;
         state.manifest = next;
-        let replaced = state
-            .segments
-            .splice(run, std::iter::once(Arc::new(segment)));
-        state.retired.extend(replaced);
+        let mut segments = state.segments.to_vec();
+        state
+            .retired
+            .extend(segments.splice(run, std::iter::once(Arc::new(segment))));
+        state.segments = segments.into();
         Ok(())
     }
 
@@ -1086,9 +1088,14 @@ impl Engine {
         Ok(())
     }
 
-    /// Makes every commit so far durable.
-    pub fn flush(&self) -> Result<(), Error> {
+    /// Makes every commit so far durable, and with `ordered` the writes the caller ordered on
+    /// other files: the log syncs then even with nothing appended since its last, since on Apple
+    /// a barrier is made durable only by the next full sync of any file.
+    pub fn flush(&self, ordered: bool) -> Result<(), Error> {
         let mut state = self.state()?;
+        if ordered {
+            state.log.owe();
+        }
         let synced = state.log.sync();
         if synced.is_err() {
             self.end(&mut state);
@@ -1292,10 +1299,11 @@ impl Engine {
                 return Err(error);
             }
         };
-        let replaced = state
-            .segments
-            .splice(..taken, std::iter::once(Arc::new(segment)));
-        state.retired.extend(replaced);
+        let mut segments = state.segments.to_vec();
+        state
+            .retired
+            .extend(segments.splice(..taken, std::iter::once(Arc::new(segment))));
+        state.segments = segments.into();
         self.publish(state);
         Ok(retired)
     }
@@ -1364,7 +1372,7 @@ impl Engine {
         state.phase = Phase::Closed;
         state.live = Mem::default();
         state.frozen = None;
-        state.segments = Vec::new();
+        state.segments = Arc::new([]);
         state.retired = Vec::new();
         self.publish(&mut state);
         self.cache.clear();
@@ -1556,7 +1564,11 @@ impl Transaction {
     /// Commits every staged write as one frame; nothing staged commits nothing.
     pub fn commit(self, durable: bool) -> Result<(), Error> {
         if self.overlay.is_empty() {
-            return if durable { self.engine.flush() } else { Ok(()) };
+            return if durable {
+                self.engine.flush(false)
+            } else {
+                Ok(())
+            };
         }
         self.engine.commit(
             Batch {

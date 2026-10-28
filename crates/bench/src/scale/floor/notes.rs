@@ -196,11 +196,11 @@ fn cold(
 ) -> Result<(Box<dyn Device>, Played), String> {
     Profile::label(label(&format!("{named}: store open")));
     let (mut device, opened) = open(store)?;
-    run.table.add(&format!("{named}: store open"), opened);
+    run.table.add(&format!("{named}: store open"), &opened);
     Profile::label(label(&format!("{named}: pack load and install")));
     let installed = install(device.as_mut(), &mut played, root)?;
     run.table
-        .add(&format!("{named}: pack load and install"), installed);
+        .add(&format!("{named}: pack load and install"), &installed);
     Profile::label(label(&format!("{named}: first run (list landed)")));
     let mut inputs = start(device.as_mut());
     inputs.push(watch(
@@ -211,15 +211,17 @@ fn cold(
     inputs.push(watch(PINS, "local/pins:pinned", &object(Vec::new())));
     let first = device.run(&mut played, inputs, &[Until::Landed(LIST)])?;
     run.table
-        .add(&format!("{named}: first run (list landed)"), first);
+        .add(&format!("{named}: first run (list landed)"), &first);
     Profile::label(label(&format!("{named}: publish (host decodes the page)")));
     let page = device
         .published(LIST)
         .ok_or("the list landed no answer")?
         .to_vec();
     let (decode, _) = decoded(&page)?;
-    run.table
-        .add(&format!("{named}: publish (host decodes the page)"), decode);
+    run.table.add(
+        &format!("{named}: publish (host decodes the page)"),
+        &decode,
+    );
     Profile::label(0);
     Ok((device, played))
 }
@@ -321,7 +323,7 @@ fn measured(
             .push(marks);
     }
     Profile::label(0);
-    run.table.add(operation, sample?);
+    run.table.add(operation, &sample?);
     Ok(())
 }
 

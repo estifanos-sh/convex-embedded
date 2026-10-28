@@ -256,13 +256,6 @@ impl Arenas {
             .map_err(|_| lsm::Error::Indeterminate)
     }
 
-    /// Makes every record appended to `arena` durable.
-    pub(crate) fn sync(&self, arena: u8) -> Result<(), lsm::Error> {
-        self.files[usize::from(arena)]
-            .sync()
-            .map_err(|_| lsm::Error::Indeterminate)
-    }
-
     /// Empties `arena`, which nothing durable names any more.
     pub(crate) fn truncate(&self, arena: u8) -> Result<(), lsm::Error> {
         let mut ends = self.ends.lock();

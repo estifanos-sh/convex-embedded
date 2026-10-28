@@ -15,10 +15,10 @@
 //!   grow with the store's depth alone, so at `10n` they stay within twice those at `n`.
 use std::ops::Bound;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use lsm::{Engine, Error, File, Io, MemoryIo, Next, Options, Order, Wake};
+use lsm::counted::{Counted, Counts};
+use lsm::{Engine, Error, Io, MemoryIo, Next, Options, Order, Wake};
 
 use crate::HEAP;
 
@@ -56,78 +56,15 @@ fn deletions(n: u32) -> Result<(u64, u64), Error> {
     Ok((deleted.blocks, read.blocks))
 }
 
-/// Files in memory whose writes are counted.
-#[derive(Default)]
-struct Counted {
-    files: MemoryIo,
-    written: Arc<AtomicU64>,
-}
-
-struct CountedFile {
-    file: Arc<dyn File>,
-    written: Arc<AtomicU64>,
-}
-
-impl Counted {
-    /// The bytes every file named with `part` holds.
-    fn held(&self, part: &str) -> Result<u64, Error> {
-        let mut bytes = 0;
-        for name in self.files.names()? {
-            if name.contains(part) {
-                bytes += self.files.open(&name)?.size()?;
-            }
+/// The bytes every file of `io` named with `part` holds.
+fn held(io: &dyn Io, part: &str) -> Result<u64, Error> {
+    let mut bytes = 0;
+    for name in io.names()? {
+        if name.contains(part) {
+            bytes += io.open(&name)?.size()?;
         }
-        Ok(bytes)
     }
-}
-
-impl Io for Counted {
-    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
-        Ok(Arc::new(CountedFile {
-            file: self.files.open(name)?,
-            written: Arc::clone(&self.written),
-        }))
-    }
-
-    fn delete(&self, name: &str) -> Result<(), Error> {
-        self.files.delete(name)
-    }
-
-    fn has(&self, name: &str) -> Result<bool, Error> {
-        self.files.has(name)
-    }
-
-    fn names(&self) -> Result<Vec<String>, Error> {
-        self.files.names()
-    }
-}
-
-impl File for CountedFile {
-    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
-        self.file.read(at, buffer)
-    }
-
-    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
-        self.written
-            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        self.file.write(at, bytes)
-    }
-
-    fn sync(&self) -> Result<(), Error> {
-        self.file.sync()
-    }
-
-    fn order(&self) -> Result<(), Error> {
-        self.file.order()
-    }
-
-    fn size(&self) -> Result<u64, Error> {
-        self.file.size()
-    }
-
-    fn truncate(&self, size: u64) -> Result<(), Error> {
-        self.file.truncate(size)
-    }
+    Ok(bytes)
 }
 
 /// A backlog small enough that `n` rows fold many times and merge across levels.
@@ -166,12 +103,12 @@ fn host(engine: &Engine, wake: Wake) -> Result<(), Error> {
 
 /// Writes `n` rows, deletes nine in ten, closes, reopens and idles.
 fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
-    let io = Arc::new(Counted::default());
+    let counts: &'static Counts = Box::leak(Box::default());
+    let shared: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
     let options = Options {
         backlog: BACKLOG,
         ..Options::default()
     };
-    let shared: Arc<dyn Io> = Arc::clone(&io) as Arc<dyn Io>;
     let engine = Arc::new(Engine::open_with(Arc::clone(&shared), "churn", options)?);
     let mut changed = 0;
     for start in (0..n).step_by(BATCH as usize) {
@@ -208,14 +145,14 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
     }
     engine.close()?;
     drop(engine);
-    let engine = Engine::open_with(shared, "churn", options)?;
+    let engine = Engine::open_with(Arc::clone(&shared), "churn", options)?;
     host(&engine, Wake::Idle)?;
     drop(engine);
     let live = u64::from(n.div_ceil(10)) * (key(0).len() + VALUE + 9) as u64;
     Ok(Churned {
-        segments: io.held(".segment.")?,
+        segments: held(shared.as_ref(), ".segment.")?,
         live,
-        written: io.written.load(Ordering::Relaxed),
+        written: counts.read().iter().map(|tally| tally.bytes).sum(),
         changed,
     })
 }

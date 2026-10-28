@@ -17,6 +17,8 @@
 mod block;
 mod cache;
 mod checksum;
+#[cfg(feature = "bench")]
+pub mod counted;
 mod engine;
 mod error;
 mod filter;

@@ -1156,6 +1156,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["kinds g20", bench, ["scale", "g20"]],
     ["parity scale", bench, ["merge", "parity", "scale", stores]],
     ["lsm scale", bench, ["scale", "lsm"]],
+    ["outbox scale", bench, ["scale", "outbox"]],
     ["driver scale", bench, ["scale", "driver"]],
     ["tick scale", bench, ["scale", "tick"]],
     ["host scale", bench, ["scale", "host"]],

@@ -46,15 +46,20 @@ impl FsIo {
             .collect::<Result<Vec<_>, _>>()?;
         // A new file's name is durable only once its directory syncs; a manifest can name a
         // segment only after that segment's sync, which would otherwise not cover its name.
-        #[cfg(unix)]
         if created {
-            fs::File::open(&self.dir)
-                .and_then(|dir| barrier(&dir))
-                .map_err(|_| Error::Indeterminate)?;
+            self.names_sync()?;
         }
-        #[cfg(not(unix))]
-        let _ = created;
         Ok(files)
+    }
+
+    /// Orders the names of every file of the directory before every later write, as a sync
+    /// orders a file's bytes: one barrier of the directory.
+    pub fn names_sync(&self) -> Result<(), Error> {
+        #[cfg(unix)]
+        fs::File::open(&self.dir)
+            .and_then(|dir| barrier(&dir))
+            .map_err(|_| Error::Indeterminate)?;
+        Ok(())
     }
 
     fn file(&self, name: &str) -> Result<Arc<dyn File>, Error> {

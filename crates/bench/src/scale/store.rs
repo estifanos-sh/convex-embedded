@@ -942,12 +942,18 @@ fn held(store: &EmbeddedStore) -> Result<u64, StorageError> {
         .sum())
 }
 
-/// The bytes the files beside the store at `path` hold for its outbox.
+/// The bytes the files beside the store at `path` hold for its outbox, up to the zeros each holds
+/// past its last frame (docs/spec/storage/outbox.md, Reserve).
 fn outbox(path: &str) -> u64 {
     [0, 1]
         .iter()
-        .filter_map(|at| std::fs::metadata(format!("{path}-outbox-{at}")).ok())
-        .map(|meta| meta.len())
+        .filter_map(|at| std::fs::read(format!("{path}-outbox-{at}")).ok())
+        .map(|bytes| {
+            bytes
+                .iter()
+                .rposition(|&byte| byte != 0)
+                .map_or(0, |last| last as u64 + 1)
+        })
         .sum()
 }
 

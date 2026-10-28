@@ -74,6 +74,7 @@ impl Driver {
         std::fs::create_dir_all(store).map_err(|error| error.to_string())?;
         let db = store.join("device.db").to_string_lossy().into_owned();
         let before = size(store);
+        let files = storage::FILES.read();
         let started = Instant::now();
         let (usage, core) = HEAP.measure(|| {
             Core::open(&db, "", super::IDENTITY, [7; 32], now(1)).map_err(|error| error.to_string())
@@ -95,6 +96,7 @@ impl Driver {
             blocks: usage.blocks,
             allocated: usage.allocated,
             written: size(store).saturating_sub(before),
+            files: super::files_since(&files),
             turns: 1,
             ..Sample::default()
         };
@@ -159,6 +161,7 @@ impl Device for Driver {
         let mut sample = Sample::default();
         let operations = self.core.store_operations();
         let written = size(&self.store);
+        let files = storage::FILES.read();
         let mut latency = None;
         for _ in 0..100_000 {
             sample.into += encoded(&inputs);
@@ -197,6 +200,7 @@ impl Device for Driver {
                     latency.ok_or_else(|| format!("the core idled before {until:?}"))?;
                 sample.reads = self.core.store_operations() - operations;
                 sample.written = size(&self.store).saturating_sub(written);
+                sample.files = super::files_since(&files);
                 sample.publishes = self.seen.publishes;
                 return Ok(sample);
             }

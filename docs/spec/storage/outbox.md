@@ -79,6 +79,18 @@ hold is no file.
 Frames are read from the header on, through the region and the appends after it, until the first
 whose length or checksum fails: a torn tail.
 
+## Cut
+
+An open zeroes every byte of the current file past the last frame it read, ordered before any later
+write, so an append never lands in front of a stale frame a power cut kept, which would read as its
+successor.
+
+## Reserve
+
+The current file holds zeros past its last frame, 64 KiB ahead, written by the store's maintenance
+step and with each header and region, so an append grows no file (storage/maintenance.md, Growth); a zero
+length ends the reading (Tail).
+
 ## Live
 
 A call is live from its frame until a `settled` names it, a second frame for it is dead, and a base
@@ -96,10 +108,10 @@ d-byte row hold k·Δ + d.
 
 ## Compact
 
-Once dead bytes (settled calls, unused bases, `settled` and `bound` frames) match live ones, the next
-append writes the live calls, each after its bases, renames applied, as the other file's region
-under the next epoch, header last: at most about twice the live calls, each byte copied a constant
-number of times.
+Once dead bytes (settled calls, unused bases, `settled` and `bound` frames) match live ones and a
+reserve's worth, the next append writes the live calls, each after its bases, renames applied, as
+the other file's region under the next epoch, header last: at most about twice the live calls and
+the reserve, each byte copied a constant number of times.
 
 ## Synced
 
@@ -110,7 +122,8 @@ overwrites the file a power cut falls back to; the file it leaves keeps everythi
 
 A transaction's frames are written just before its commit (a call with its push, a `settled` with
 its settlement, a `bound` with the settlement mapping its rows), none on rollback, and every fence (a
-flush, a close, a FULL commit) syncs the outbox before the log.
+flush, a close, a FULL commit) orders the outbox before the log's sync, which makes both durable;
+an open treats frames already there as unsynced, so the first fence after it syncs them.
 
 ## Invariant
 

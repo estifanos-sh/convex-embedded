@@ -32,6 +32,8 @@ pub use contract::{
     CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID,
     WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_PAGE_ROWS, WIRE_REASON_CHARS,
 };
+#[cfg(feature = "bench")]
+pub use driver::fenced;
 pub use error::{panic_message, StorageError};
 #[cfg(feature = "bench")]
 pub use fields::Parity;
@@ -41,6 +43,11 @@ pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::Carried;
+#[cfg(feature = "bench")]
+pub use outbox::{grown, torn};
+/// Every file operation the store's files took, by class, which the bench reads.
+#[cfg(feature = "bench")]
+pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
 pub use store::views::fields::Fields;
 pub use store::views::file::{FileBody, CHUNK_ROOM};
 pub use store::views::outbox::Replayed;

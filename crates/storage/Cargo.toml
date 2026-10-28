@@ -13,7 +13,7 @@ doctest = false
 
 [features]
 # Measurement, layout samples and the overlay parity check only `crates/bench` reads; never shipped.
-bench = []
+bench = ["lsm/bench"]
 
 [dependencies]
 base64 = { workspace = true }

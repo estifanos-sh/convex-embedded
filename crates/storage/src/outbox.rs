@@ -28,6 +28,10 @@ const MAGIC: &[u8; 8] = b"CEOUTBOX";
 const HEADER: usize = 36;
 /// A frame's length and checksum, before its payload.
 const FRAME: usize = 8;
+/// Bytes of zeros the current file holds past its last frame, so an append grows no file
+/// (docs/spec/storage/maintenance.md, Growth): one WebAssembly page, bounding what an open reads
+/// past the frames and the dead bytes a compaction waits for.
+pub(crate) const RESERVE: usize = 64 * 1024;
 
 /// The names of the two files beside the store at `path`, as every host opens them.
 #[must_use]
@@ -344,6 +348,8 @@ pub(crate) struct Outbox {
     epoch: u64,
     /// Where the next frame goes in the current file.
     end: u64,
+    /// The bytes the current file holds: its frames, then zeros.
+    held: u64,
     /// The calls of the current file in file order, `None` once settled.
     calls: Vec<Option<Call>>,
     at: FxHashMap<String, usize>,
@@ -389,6 +395,7 @@ impl Outbox {
             current: 0,
             epoch: 0,
             end: 0,
+            held: 0,
             calls: Vec::new(),
             at: FxHashMap::default(),
             bases: Vec::new(),
@@ -403,8 +410,29 @@ impl Outbox {
             outbox.current = index;
             outbox.epoch = header.epoch;
             outbox.end = outbox.scan(&bytes)?;
+            outbox.held = bytes.len() as u64;
+            outbox.cut(&bytes)?;
+            // Frames an earlier run wrote may sit in the page cache alone, so the first fence
+            // syncs them.
+            outbox.written = outbox.end > HEADER as u64;
         }
         Ok(outbox)
+    }
+
+    /// Zeroes what the current file holds past its last frame, ordered before any later write,
+    /// so an append never lands in front of a stale frame that would read as its successor
+    /// (docs/spec/storage/outbox.md, Cut).
+    fn cut(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        let from = usize::try_from(self.end).unwrap_or(usize::MAX);
+        let Some(last) = bytes
+            .get(from..)
+            .and_then(|tail| tail.iter().rposition(|&byte| byte != 0))
+        else {
+            return Ok(());
+        };
+        let file = &self.files[self.current];
+        file.write(self.end, &vec![0; last + 1]).map_err(io)?;
+        file.order().map_err(io)
     }
 
     /// Reads every frame past the header, answering where the first that does not hold begins.
@@ -575,7 +603,8 @@ impl Outbox {
             self.take(frame, base + at as u64, length as u64)?;
         }
         self.end = base + bytes.len() as u64;
-        if self.dead > 0 && self.dead >= self.live {
+        self.held = self.held.max(self.end);
+        if self.dead >= self.live.max(RESERVE as u64) {
             // A compaction overwrites the file a power cut falls back to, which is safe once the
             // current one is durable, or when no call is live for either to keep.
             if self.live > 0 && !self.durable {
@@ -666,12 +695,34 @@ impl Outbox {
             region: 0,
             sum: checksum(&[]),
         };
+        let mut bytes = header.encode().to_vec();
+        bytes.resize(HEADER + RESERVE, 0);
         let file = &self.files[self.current];
         file.truncate(0).map_err(io)?;
-        file.write(0, &header.encode()).map_err(io)?;
+        file.write(0, &bytes).map_err(io)?;
         self.end = HEADER as u64;
+        self.held = bytes.len() as u64;
         self.written = true;
         Ok(())
+    }
+
+    /// Whether the current file holds fewer than [`RESERVE`] bytes of zeros past its last frame.
+    pub(crate) const fn reserving(&self) -> bool {
+        self.end > 0 && self.held - self.end < RESERVE as u64
+    }
+
+    /// Writes [`RESERVE`] bytes of zeros past what the current file holds, in one write, as the
+    /// log's step writes its own (docs/spec/storage/maintenance.md, Growth). Zeros never read as
+    /// a frame, so they need no sync. Answers the bytes it wrote.
+    pub(crate) fn reserve(&mut self) -> Result<u64, StorageError> {
+        if !self.reserving() {
+            return Ok(0);
+        }
+        self.files[self.current]
+            .write(self.held, &vec![0; RESERVE])
+            .map_err(io)?;
+        self.held += RESERVE as u64;
+        Ok(RESERVE as u64)
     }
 
     /// Writes the live calls, each after the bases it stands on and every binding applied, as
@@ -695,19 +746,22 @@ impl Outbox {
             frame.write(&mut region);
             spans.push((at, HEADER + region.len() - at));
         }
+        let length = region.len();
         let other = 1 - self.current;
         let header = Header {
             epoch: self.epoch + 1,
-            region: region.len() as u64,
+            region: length as u64,
             sum: checksum(&region),
         };
+        region.resize(length + RESERVE, 0);
         let file = &self.files[other];
         file.truncate(0).map_err(io)?;
         file.write(HEADER as u64, &region).map_err(io)?;
         file.write(0, &header.encode()).map_err(io)?;
         self.current = other;
         self.epoch += 1;
-        self.end = (HEADER + region.len()) as u64;
+        self.end = (HEADER + length) as u64;
+        self.held = (HEADER + region.len()) as u64;
         self.calls.clear();
         self.at.clear();
         self.bases.clear();
@@ -818,7 +872,7 @@ impl Outbox {
         })
     }
 
-    /// Makes every frame written so far durable: a fence of the store syncs this first.
+    /// Makes every frame written so far durable.
     pub(crate) fn sync(&mut self) -> Result<(), StorageError> {
         if self.written {
             self.files[self.current].sync().map_err(io)?;
@@ -826,6 +880,20 @@ impl Outbox {
         }
         self.durable = true;
         Ok(())
+    }
+
+    /// Orders every frame written so far before every later write, for a fence whose sync of the
+    /// log follows at once and makes them durable: on Apple a barrier the log's full sync
+    /// flushes, rather than a second flush of the device's cache. Answers whether it ordered
+    /// anything, which the log's sync then owes.
+    pub(crate) fn order(&mut self) -> Result<bool, StorageError> {
+        let written = self.written;
+        if written {
+            self.files[self.current].order().map_err(io)?;
+            self.written = false;
+        }
+        self.durable = true;
+        Ok(written)
     }
 
     /// Whether the outbox holds `id` live.
@@ -1060,4 +1128,94 @@ fn whole(file: &dyn lsm::File) -> Result<Vec<u8>, StorageError> {
     let read = file.read(0, &mut bytes).map_err(io)?;
     bytes.truncate(read);
     Ok(bytes)
+}
+
+/// The torn-tail probe (docs/spec/storage/outbox.md, Cut): calls `a` and `b` and then `stale`
+/// more are appended, unsynced; a power cut keeps the stale ones and loses `b`, its bytes zeros;
+/// an open appends `d`, exactly as long as `b`, over `b`'s place; a second open reads the file.
+/// Answers how many of the stale calls that second open reads as live: each one a call the cut
+/// lost the frame before, read again after a later write.
+#[cfg(feature = "bench")]
+pub fn torn(stale: usize) -> Result<usize, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let names = names("torn");
+    let files = || -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+        Ok([
+            lsm::Io::open(&memory, &names[0]).map_err(io)?,
+            lsm::Io::open(&memory, &names[1]).map_err(io)?,
+        ])
+    };
+    let call = |id: String| Frame::Call {
+        id,
+        identity: "probe".to_owned(),
+        path: "probe:write".to_owned(),
+        args: "{}".to_owned(),
+        inserts: Vec::new(),
+        images: Vec::new(),
+    };
+    let mut outbox = Outbox::open(files()?)?;
+    outbox.append(&[call("a".to_owned())])?;
+    let lost = outbox.end;
+    outbox.append(&[call("b".to_owned())])?;
+    let after = outbox.end;
+    for at in 0..stale {
+        outbox.append(&[call(format!("stale{at}"))])?;
+    }
+    let file = Arc::clone(&outbox.files[outbox.current]);
+    drop(outbox);
+    let zeros = vec![0; usize::try_from(after - lost).unwrap_or(0)];
+    file.write(lost, &zeros).map_err(io)?;
+    let mut outbox = Outbox::open(files()?)?;
+    outbox.append(&[call("d".to_owned())])?;
+    if outbox.end != after {
+        return Err(unreadable(
+            "the probe's later call is not as long as the one lost",
+        ));
+    }
+    drop(outbox);
+    let outbox = Outbox::open(files()?)?;
+    Ok(outbox
+        .calls
+        .iter()
+        .flatten()
+        .filter(|call| call.id.starts_with("stale"))
+        .count())
+}
+
+/// The growth probe: `n` round trips of a replicated write, each a call and then its `settled`,
+/// with a host's step after each writing the zeros it calls for. Answers the writes that grew the
+/// current file and the truncates, over every round trip.
+#[cfg(feature = "bench")]
+pub fn grown(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
+    let names = names("grown");
+    let mut files = Vec::with_capacity(2);
+    for name in &names {
+        files.push(lsm::counted::Counted::file(
+            lsm::Io::open(&memory, name).map_err(io)?,
+            lsm::counted::Class::Outbox,
+            counts,
+        ));
+    }
+    let files: [Arc<dyn lsm::File>; 2] = files
+        .try_into()
+        .map_err(|_| unreadable("the probe opened other than two files"))?;
+    let mut outbox = Outbox::open(files)?;
+    for at in 0..n {
+        let id = format!("call{at:08}");
+        outbox.append(&[Frame::Call {
+            id: id.clone(),
+            identity: "probe".to_owned(),
+            path: "notes:editTitle".to_owned(),
+            args: format!("{{\"id\":\"{id}\",\"title\":\"a title being typed\"}}"),
+            inserts: Vec::new(),
+            images: Vec::new(),
+        }])?;
+        outbox.reserve()?;
+        outbox.append(&[Frame::Settled(vec![id])])?;
+        outbox.reserve()?;
+    }
+    let tally = counts.read()[lsm::counted::Class::Outbox as usize];
+    Ok((tally.extends, tally.truncates))
 }

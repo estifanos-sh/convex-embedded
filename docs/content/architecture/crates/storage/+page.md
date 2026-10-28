@@ -102,9 +102,10 @@ is a refusal, never a deletion.
 
 - **One transaction, one engine frame**; a mutation's reply and its record settle in one store
   transaction (Push, `docs/spec/sync/push.md`, Settles; `docs/engineering/shape.md`, Run).
-- **The outbox.** A call's frame is written ahead of its commit, every fence syncs the outbox
-  before the log, compaction rewrites the live frames when dead bytes reach live bytes, and the
-  format never changes (`docs/spec/storage/outbox.md`, Frozen).
+- **The outbox.** A call's frame is written ahead of its commit into zeros held past the last
+  frame, every fence orders the outbox before the log's one sync, an open zeroes any tail past the
+  frames it read, compaction rewrites the live frames when dead bytes reach live bytes and a
+  reserve's worth, and the format never changes (`docs/spec/storage/outbox.md`, Frozen).
 - **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
   the store (End, `docs/spec/storage/end.md`, Panic).
 - **A field is decoded per operation**: no decoded field is cached, so a read costs what it

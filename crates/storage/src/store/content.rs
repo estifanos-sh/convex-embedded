@@ -462,8 +462,8 @@ impl Txn<'_> {
         drop(stages);
         let arenas = self.driver.arenas();
         let failed = |error| self.driver.failed(error);
-        arenas.sync(tally.active).map_err(failed)?;
-        self.driver.wal_fence_write()?;
+        arenas.order(tally.active).map_err(failed)?;
+        self.driver.fence(true)?;
         arenas.truncate(sealed).map_err(failed)?;
         state.phase = Phase::Rest;
         Ok(false)

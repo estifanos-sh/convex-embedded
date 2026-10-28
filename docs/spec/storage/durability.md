@@ -6,7 +6,8 @@ a cut at any file operation.
 ## Fence
 
 A write is durable once `flush` or `close` returns, or a migration's FULL cutover commit: a fence syncs
-the log (`F_FULLFSYNC` on Apple, flushing the device cache).
+the log (`F_FULLFSYNC` on Apple, flushing the device cache) and only orders every other file it covers
+(the outbox, a cleaned arena), so it flushes the device's cache once.
 
 ## Barrier
 
@@ -34,6 +35,6 @@ unless its publish may have landed (`Indeterminate`); an open deletes unnamed se
 
 ## Outbox
 
-A transaction's outbox frames precede its log commit, and every fence syncs the outbox first; its
-compaction overwrites the older file only once the current is synced, or no call is live
+A transaction's outbox frames precede its log commit, and every fence orders the outbox before the
+log's sync; its compaction overwrites the older file only once the current is synced, or no call is live
 (storage/outbox.md, Compact).

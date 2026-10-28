@@ -29,6 +29,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use binding::{CoreAnswer, CoreInput};
+use lsm::counted::{Class, Tally};
 
 use played::Played;
 use profile::{Profile, Samples};
@@ -85,6 +86,14 @@ struct Sample {
     into: u64,
     turns: u64,
     publishes: u64,
+    /// The store's file operations, by class.
+    files: [Tally; 5],
+}
+
+/// The store's file operations since `before`, by class.
+fn files_since(before: &[Tally; 5]) -> [Tally; 5] {
+    let now = storage::FILES.read();
+    std::array::from_fn(|class| now[class].since(before[class]))
 }
 
 /// An event a run waits for.
@@ -146,8 +155,8 @@ struct Table {
 }
 
 impl Table {
-    fn add(&mut self, operation: &str, sample: Sample) {
-        self.rows.entry(label(operation)).or_default().push(sample);
+    fn add(&mut self, operation: &str, sample: &Sample) {
+        self.rows.entry(label(operation)).or_default().push(*sample);
     }
 }
 
@@ -166,6 +175,8 @@ struct Row {
     into: u64,
     turns: u64,
     publishes: u64,
+    /// Every sample's file operations summed, by class.
+    files: [Tally; 5],
 }
 
 fn millis(duration: Duration) -> f64 {
@@ -204,6 +215,19 @@ impl Row {
             into: mean(|sample| sample.into),
             turns: mean(|sample| sample.turns),
             publishes: mean(|sample| sample.publishes),
+            files: std::array::from_fn(|class| {
+                samples.iter().fold(Tally::default(), |sum, sample| {
+                    let tally = sample.files[class];
+                    Tally {
+                        writes: sum.writes + tally.writes,
+                        bytes: sum.bytes + tally.bytes,
+                        extends: sum.extends + tally.extends,
+                        truncates: sum.truncates + tally.truncates,
+                        syncs: sum.syncs + tally.syncs,
+                        orders: sum.orders + tally.orders,
+                    }
+                })
+            }),
         }
     }
 }
@@ -299,6 +323,7 @@ fn print(
             .ok();
         }
     }
+    files(&mut text, path, (n, m), (small, large));
     {
         let (small, large) = shares;
         write!(
@@ -330,6 +355,60 @@ fn print(
         }
     }
     println!("{text}");
+}
+
+/// Each operation's store file operations per run, by class: writes, writes that grew the file,
+/// truncates, syncs and orders.
+#[expect(clippy::cast_precision_loss, reason = "counts printed per run")]
+fn files(text: &mut String, path: &str, (n, m): (u64, u64), (small, large): (&Table, &Table)) {
+    write!(
+        text,
+        "\n### {path}: store file operations per run (writes / extends / truncates / syncs / orders)\n\n| operation | n |"
+    )
+    .ok();
+    for class in Class::ALL {
+        write!(text, " {} |", class.label()).ok();
+    }
+    text.push_str("\n|---|---|---|---|---|---|---|\n");
+    for (at, operation) in OPERATIONS.iter().enumerate() {
+        for (size, table) in [(n, small), (m, large)] {
+            let Some(rows) = table.rows.get(&(at + 1)) else {
+                continue;
+            };
+            let row = Row::of(rows);
+            let runs = row.rounds.max(1) as f64;
+            write!(text, "| {operation} | {size} |").ok();
+            let mut json = String::new();
+            for (class, tally) in Class::ALL.iter().zip(row.files) {
+                let per = |count: u64| count as f64 / runs;
+                write!(
+                    text,
+                    " {:.2} / {:.2} / {:.2} / {:.2} / {:.2} |",
+                    per(tally.writes),
+                    per(tally.extends),
+                    per(tally.truncates),
+                    per(tally.syncs),
+                    per(tally.orders)
+                )
+                .ok();
+                write!(
+                    json,
+                    "{}\"{}\":{{\"writes\":{:.3},\"bytes\":{:.1},\"extends\":{:.3},\"truncates\":{:.3},\"syncs\":{:.3},\"orders\":{:.3}}}",
+                    if json.is_empty() { "" } else { "," },
+                    class.label(),
+                    per(tally.writes),
+                    per(tally.bytes),
+                    per(tally.extends),
+                    per(tally.truncates),
+                    per(tally.syncs),
+                    per(tally.orders)
+                )
+                .ok();
+            }
+            text.push('\n');
+            println!("files {{\"path\":\"{path}\",\"op\":\"{operation}\",\"n\":{size},{json}}}");
+        }
+    }
 }
 
 fn flag(args: &[String], name: &str) -> Option<usize> {

@@ -349,6 +349,7 @@ impl Device for Hosted {
         let mut seen = Seen::default();
         let mut sample = Sample::default();
         let (heap, written) = (HEAP.process(), size(&self.store));
+        let files = storage::FILES.read();
         let started = Instant::now();
         let mut playing = Duration::ZERO;
         sample.into += self.give(&inputs)?;
@@ -403,6 +404,7 @@ impl Device for Hosted {
         sample.blocks = heap_after.blocks - heap.blocks;
         sample.allocated = heap_after.allocated - heap.allocated;
         sample.written = size(&self.store).saturating_sub(written);
+        sample.files = super::files_since(&files);
         sample.publishes = seen.publishes;
         Ok(sample)
     }

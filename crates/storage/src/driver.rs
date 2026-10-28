@@ -6,7 +6,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::names::Names;
 use crate::keyspace::{engine, Keys, Pages};
-use crate::outbox::{Frame, Outbox};
+use crate::outbox::{Frame, Outbox, RESERVE};
 
 #[cold]
 #[inline(never)]
@@ -114,7 +114,7 @@ impl Driver {
     /// The outbox's two files beside the store at `path`; they lie outside the pool, so nothing
     /// the engine writes can reach them.
     pub(crate) fn outbox(path: &str) -> Result<Outbox, StorageError> {
-        let files = if path.starts_with(":memory:") {
+        let [first, second] = if path.starts_with(":memory:") {
             let memory = lsm::MemoryIo::new();
             let [first, second] = crate::outbox::names(Self::name(path));
             [
@@ -124,7 +124,7 @@ impl Driver {
         } else {
             Self::outbox_files(path)?
         };
-        Outbox::open(files)
+        Outbox::open([Self::counted(first), Self::counted(second)])
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -137,9 +137,11 @@ impl Driver {
     fn outbox_files(path: &str) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
         let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
         let [first, second] = crate::outbox::names(Self::name(path));
-        files
-            .files(&[&first, &second])
-            .map_err(engine)?
+        let opened = files.files(&[&first, &second]).map_err(engine)?;
+        // A file an earlier run created is named durably only once its directory syncs, which a
+        // crash may have cut short: the outbox, read first at every open, syncs it.
+        files.names_sync().map_err(engine)?;
+        opened
             .try_into()
             .map_err(|_| StorageError::Invariant("the outbox is two files".to_owned()))
     }
@@ -187,17 +189,32 @@ impl Driver {
     }
 
     fn io(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
-        if path.starts_with(":memory:") {
-            return Ok(Arc::new(lsm::MemoryIo::new()));
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            crate::opfs::pool(path)
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Self::pool(path)
-        }
+        let io: Arc<dyn lsm::Io> = if path.starts_with(":memory:") {
+            Arc::new(lsm::MemoryIo::new())
+        } else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                crate::opfs::pool(path)?
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                Self::pool(path)?
+            }
+        };
+        #[cfg(feature = "bench")]
+        let io: Arc<dyn lsm::Io> = Arc::new(lsm::counted::Counted::new(io, &crate::FILES));
+        Ok(io)
+    }
+
+    /// An outbox file, its operations counted under the bench.
+    #[cfg(feature = "bench")]
+    fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
+        lsm::counted::Counted::file(file, lsm::counted::Class::Outbox, &crate::FILES)
+    }
+
+    #[cfg(not(feature = "bench"))]
+    const fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
+        file
     }
 
     /// The file pool at `path`, as the browser's: the path itself and `SLOTS - 1` files beside
@@ -341,6 +358,9 @@ impl Driver {
         if let lsm::Next::Step { budget } = next {
             return Ok(Some((budget as u64).div_ceil(FRAME).max(1)));
         }
+        if self.outbox.lock().reserving() {
+            return Ok(Some((RESERVE as u64).div_ceil(FRAME)));
+        }
         let mut cleaning = self.arenas.cleaning.lock();
         if !cleaning.due() || (cleaning.stepping && wake == lsm::Wake::Commit) {
             return Ok(None);
@@ -372,10 +392,12 @@ impl Driver {
         self.due.load(Ordering::Acquire)
     }
 
-    /// One bounded step of at most about `frames` frames of fold and merge work; answers the
-    /// frames done and the frames of work still under way or called for.
+    /// One bounded step of at most about `frames` frames of fold and merge work, after the
+    /// outbox's zeros when it calls for them; answers the frames done and the frames of work
+    /// still under way or called for.
     pub(crate) fn step(&self, frames: u64) -> Result<(u64, u64), StorageError> {
         self.live()?;
+        let reserved = self.outbox.lock().reserve()?.div_ceil(FRAME);
         let budget = usize::try_from(frames.saturating_mul(FRAME)).unwrap_or(usize::MAX);
         let step = self
             .engine
@@ -383,7 +405,7 @@ impl Driver {
             .step(budget)
             .map_err(|error| self.failed(error))?;
         Ok((
-            (step.work as u64).div_ceil(FRAME),
+            (step.work as u64).div_ceil(FRAME) + reserved,
             step.remaining.div_ceil(FRAME),
         ))
     }
@@ -398,14 +420,24 @@ impl Driver {
     }
 
     pub(crate) fn wal_fence_write(&self) -> Result<(), StorageError> {
+        self.fence(false)
+    }
+
+    /// Makes every commit durable, the outbox's frames before the log's, and with `ordered` the
+    /// writes the caller ordered on other files. Every file but the log is only ordered and the
+    /// log's one sync makes them all durable: on Apple one flush of the device's cache, not one
+    /// a file (docs/spec/storage/durability.md, Fence).
+    pub(crate) fn fence(&self, ordered: bool) -> Result<(), StorageError> {
         self.live()?;
         if self.transaction_active() {
             return Err(StorageError::Unsatisfiable(
                 "WAL durability fence requires no active transaction".into(),
             ));
         }
-        self.outbox.lock().sync()?;
-        self.engine.flush().map_err(|error| self.failed(error))
+        let ordered = self.outbox.lock().order()? || ordered;
+        self.engine
+            .flush(ordered)
+            .map_err(|error| self.failed(error))
     }
 
     fn live(&self) -> Result<(), StorageError> {
@@ -454,7 +486,11 @@ impl Driver {
             .phase;
         match phase {
             lsm::Phase::Open => {
-                self.outbox.lock().sync()?;
+                if self.outbox.lock().order()? {
+                    self.engine
+                        .flush(true)
+                        .map_err(|error| self.failed(error))?;
+                }
                 maintenance
                     .close()
                     .map(|_| false)
@@ -561,14 +597,14 @@ impl Driver {
             self.names.lock().rollback();
             return Err(unset());
         }
-        // The outbox takes the transaction's calls before the log does, and is synced first by
-        // every fence, so a write the log holds durably the outbox holds too.
-        if let Err(error) = self.outbox_write(&frames) {
+        // The outbox takes the transaction's calls before the log does, and every fence orders
+        // it before the log's sync, so a write the log holds durably the outbox holds too.
+        let wrote = staged.staged();
+        if let Err(error) = self.outbox_write(&frames, wrote) {
             self.names.lock().rollback();
             self.set_up(false);
             return Err(error);
         }
-        let wrote = staged.staged();
         if let Err(error) = staged.commit(self.durable()) {
             self.names.lock().rollback();
             self.set_up(false);
@@ -603,7 +639,7 @@ impl Driver {
         let mut open = self.open.lock();
         if open.txn.is_none() {
             drop(open);
-            return self.outbox_write(std::slice::from_ref(&frame));
+            return self.outbox_write(std::slice::from_ref(&frame), false);
         }
         match (open.frames.last_mut(), frame) {
             (Some(Frame::Settled(ids)), Frame::Settled(more)) => ids.extend(more),
@@ -618,14 +654,20 @@ impl Driver {
         work(&self.outbox.lock())
     }
 
-    fn outbox_write(&self, frames: &[Frame]) -> Result<(), StorageError> {
+    /// Appends `frames`, made durable in a FULL store: only ordered when `logged`, a commit
+    /// whose log frame's sync follows and makes them durable with it.
+    fn outbox_write(&self, frames: &[Frame], logged: bool) -> Result<(), StorageError> {
         if frames.is_empty() {
             return Ok(());
         }
         let mut outbox = self.outbox.lock();
         outbox.append(frames)?;
         if self.durable() {
-            outbox.sync()?;
+            if logged {
+                outbox.order()?;
+            } else {
+                outbox.sync()?;
+            }
         }
         Ok(())
     }
@@ -684,7 +726,7 @@ impl Driver {
                 return Err(unset());
             }
             if wrote && self.durable() {
-                self.outbox.lock().sync()?;
+                self.outbox.lock().order()?;
             }
             Ok(())
         });
@@ -727,4 +769,37 @@ impl Driver {
         }
         Ok(out)
     }
+}
+
+/// What one fence costs after a commit that wrote a row and a call (docs/spec/storage/
+/// durability.md, Fence): the syncs (each a flush of the device's cache on Apple) and the orders
+/// its files took, every class together. With `ordered`, the caller ordered a file of its own
+/// first, as an arena's cleaning does.
+#[cfg(feature = "bench")]
+pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
+    let path = ":memory:fenced";
+    let driver = Driver::open(path, Driver::outbox(path)?)?;
+    driver.begin_setup()?;
+    if let Some(txn) = driver.open.lock().txn.as_mut() {
+        txn.write(b"fenced".to_vec(), vec![1]);
+    }
+    driver.outbox_stage(Frame::Call {
+        id: "fenced".to_owned(),
+        identity: "probe".to_owned(),
+        path: "probe:write".to_owned(),
+        args: "{}".to_owned(),
+        inserts: Vec::new(),
+        images: Vec::new(),
+    })?;
+    driver.commit()?;
+    let before = crate::FILES.read();
+    driver.fence(ordered)?;
+    let after = crate::FILES.read();
+    Ok(before
+        .iter()
+        .zip(after)
+        .fold((0, 0), |(syncs, orders), (before, after)| {
+            let done = after.since(*before);
+            (syncs + done.syncs, orders + done.orders)
+        }))
 }

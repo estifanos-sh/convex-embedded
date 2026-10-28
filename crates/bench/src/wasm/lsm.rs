@@ -317,7 +317,7 @@ pub(crate) unsafe extern "C" fn lsm_scan(
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn lsm_flush() -> i32 {
-    with(&mut |engine, _| engine.flush())
+    with(&mut |engine, _| engine.flush(false))
 }
 
 /// Runs the one maintenance step the machine asks for after a commit (`idle` 0) or once the host's

@@ -248,6 +248,11 @@ impl Log {
         }
     }
 
+    /// Owes the next sync for writes no sync of this log covers, made on other files.
+    pub(crate) const fn owe(&mut self) {
+        self.synced = None;
+    }
+
     pub(crate) fn next(&self) -> u64 {
         self.next
     }

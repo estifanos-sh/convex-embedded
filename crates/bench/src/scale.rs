@@ -64,6 +64,8 @@ mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
+mod outbox;
+#[cfg(not(target_arch = "wasm32"))]
 mod parity;
 #[cfg(not(target_arch = "wasm32"))]
 mod refs;
@@ -275,6 +277,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("g21") => lines(costs::churn()),
         Some("ids") => lines(crate::merge::kinds::bytes()),
         Some("lsm") => lsm::run(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("outbox") => outbox::run(),
         #[cfg(not(target_arch = "wasm32"))]
         Some("driver") => driver::run(),
         #[cfg(not(target_arch = "wasm32"))]
