@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -27,7 +28,6 @@ import {
   X,
 } from "lucide-react";
 
-import type { ConnectionState } from "convex/browser";
 import {
   useConvexConnectionState,
   usePaginatedQuery,
@@ -69,6 +69,7 @@ export function App(): ReactElement {
   selectedDocumentIdRef.current = selectedDocumentId;
   const [appError, setAppError] = useState<string | null>(null);
   const reportError = useCallback((message: string) => setAppError(message), []);
+  const reportCaught = useCallback((error: unknown) => setAppError(errorMessage(error)), []);
   const [uploadNotice, setUploadNotice] = useState<UploadNotice | null>(null);
   const uploadNoticeRef = useRef<UploadNotice | null>(null);
   const uploadVerifyRef = useRef<string | null>(null);
@@ -115,7 +116,6 @@ export function App(): ReactElement {
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
   const [bodyStatus, setBodyStatus] = useState<EditorStatus | null>(null);
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
-  const connection = useConvexConnectionState();
   const sessionState = useSession(session);
   const [searchQuery, setSearchQuery] = useState("");
   const documentsPage = usePaginatedQuery(api.documents.list, {}, { initialNumItems: pageSize });
@@ -214,7 +214,6 @@ export function App(): ReactElement {
       : createdFallback?._id === selectedDocumentId
         ? createdFallback
         : null;
-  const currentTitle = selectedDocument ? selectedDocument.title : "No document selected";
   // A document's revisions are read on the device while the panel is open, so it lists refused
   // writes and savepoints offline too, the ones only this device holds among them.
   const revisionsPage = useQuery(
@@ -278,13 +277,6 @@ export function App(): ReactElement {
   useEffect(() => {
     titleRef.current = title;
   }, [title]);
-  const subscribeTitle = useCallback(
-    (notify: () => void) => title?.subscribe(notify) ?? noSubscription,
-    [title],
-  );
-  const readTitleDraft = useCallback(() => title?.draft ?? "", [title]);
-  const titleDraft = useSyncExternalStore(subscribeTitle, readTitleDraft, readTitleDraft);
-
   // A read reaches the binding as the watch delivers it, never from a render's effect: an effect
   // runs later, and a read delivered while a save was pending, taken once the save resolved,
   // would undo the keystrokes the save authored.
@@ -387,6 +379,11 @@ export function App(): ReactElement {
   }, [closeBody, createdFallback, documents, selectedDocument, settleTitle]);
 
   const flushBody = useCallback(async () => await editorPaneRef.current?.flush(), []);
+  const focusBody = useCallback(() => editorPaneRef.current?.focus(), []);
+  const selectFile = useCallback(() => editorPaneRef.current?.selectFile(), []);
+  const showDocuments = useCallback(() => setMobilePane("documents"), []);
+  const openDelete = useCallback(() => setDeleteOpen(true), []);
+  const openHistory = useCallback(() => setHistoryOpen(true), []);
   const createSnapshot = useCallback(async () => {
     if (!selectedDocument || snapshotPendingRef.current) return;
     snapshotPendingRef.current = true;
@@ -436,48 +433,13 @@ export function App(): ReactElement {
       <main className="demoMain">
         <div className="documentsLayout" data-mobile-pane={mobilePane}>
           <aside className="panel documentsSidebar">
-            <div className="searchToolbar">
-              <SignInBar session={session} />
-              <div className="searchRow">
-                <div className="searchField">
-                  <Search className="shrink-0" size={15} />
-                  <input
-                    aria-label="Search documents"
-                    className="mobileSearchInput min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-content-primary placeholder:text-content-tertiary focus:ring-0"
-                    value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Search documents"
-                    type="text"
-                  />
-                  {searchQuery ? (
-                    <button
-                      className="searchClear"
-                      type="button"
-                      aria-label="Clear search"
-                      onClick={() => setSearchQuery("")}
-                    >
-                      <X size={14} />
-                    </button>
-                  ) : null}
-                </div>
-                <button
-                  className="createButton"
-                  type="button"
-                  aria-label="Create document"
-                  title="New document"
-                  disabled={documentsQuery !== "ready" || uploadBusy}
-                  onClick={() => void createDocument()}
-                >
-                  <Plus size={16} />
-                </button>
-              </div>
-              {pinnedIds.size > 0 ? (
-                <div className="pinnedCount">
-                  <Pin className="shrink-0" size={12} />
-                  {pinnedIds.size} pinned on this device
-                </div>
-              ) : null}
-            </div>
+            <SearchToolbar
+              createDisabled={documentsQuery !== "ready" || uploadBusy}
+              pinned={pinnedIds.size}
+              query={searchQuery}
+              onCreate={createDocumentFromEmpty}
+              onQuery={setSearchQuery}
+            />
 
             <div ref={documentListRef} className="documentList">
               {documentsQuery === "loading" ? (
@@ -516,97 +478,30 @@ export function App(): ReactElement {
           </aside>
 
           <section ref={documentPanelRef} className="panel documentPanel">
-            <header className="panelHeader">
-              <button
-                className="iconButton mobileBack"
-                type="button"
-                aria-label="Back to documents"
-                disabled={uploadBusy}
-                onClick={() => setMobilePane("documents")}
-              >
-                <ArrowLeft size={18} />
-              </button>
-              <div className="documentPanelTitle">
-                <FileText className="shrink-0" size={15} />
-                <div>
-                  <input
-                    className="documentTitleInput"
-                    aria-label="Document title"
-                    // A local query re-read reports `loading` for a frame, so `selectedDocument`
-                    // is null while the row is unchanged. Disabling on that blurs the focused
-                    // input and the browser drops every keystroke until it is re-enabled.
-                    disabled={selectedDocumentId === null}
-                    placeholder="Untitled"
-                    title={currentTitle}
-                    value={titleDraft}
-                    onChange={(event) => {
-                      void title
-                        ?.type(event.currentTarget.value)
-                        .catch((error: unknown) => setAppError(errorMessage(error)));
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        event.currentTarget.blur();
-                        return;
-                      }
-                      if (event.key !== "Enter") return;
-                      event.preventDefault();
-                      editorPaneRef.current?.focus();
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="flex items-center gap-1">
-                <RemoteStatus body={bodyStatus} connection={connection} />
-                <button
-                  className="iconButton"
-                  type="button"
-                  aria-label="Attach a file"
-                  disabled={!selectedDocument || uploadBusy}
-                  onClick={() => editorPaneRef.current?.selectFile()}
-                  title="Attach a file offline"
-                >
-                  {uploadNotice?.phase === "queued" ? (
-                    <Loader2 className="animate-spin" size={16} />
-                  ) : (
-                    <Paperclip size={16} />
-                  )}
-                </button>
-                <button
-                  className="iconButton"
-                  type="button"
-                  aria-label="Open revisions"
-                  disabled={!selectedDocument}
-                  onClick={() => {
-                    if (selectedDocument) setHistoryOpen(true);
-                  }}
-                  title="Revisions"
-                >
-                  <History size={16} />
-                </button>
-                <button
-                  className="iconButton danger"
-                  type="button"
-                  aria-label="Delete document"
-                  disabled={!selectedDocument}
-                  onClick={() => setDeleteOpen(true)}
-                  title="Delete document"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            </header>
+            <PanelHeader
+              body={bodyStatus}
+              selected={selectedDocument !== null}
+              title={title}
+              titleDisabled={selectedDocumentId === null}
+              upload={uploadNotice?.phase}
+              onAttach={selectFile}
+              onBack={showDocuments}
+              onDelete={openDelete}
+              onEnter={focusBody}
+              onError={reportCaught}
+              onHistory={openHistory}
+            />
 
             {selectedDocumentId === null ? null : (
               <DocumentMeta
                 key={selectedDocumentId}
                 documentId={selectedDocumentId}
                 signedIn={sessionState.accepted}
-                reportError={(error) => setAppError(errorMessage(error))}
+                reportError={reportCaught}
               />
             )}
 
-            {uploadNotice ? <UploadStatus notice={uploadNotice} connection={connection} /> : null}
+            {uploadNotice ? <UploadStatus notice={uploadNotice} /> : null}
 
             <div className="documentViewport">
               {selectedDocumentId === null ? (
@@ -687,8 +582,9 @@ function useLoadMore(
   }, [loadMore, status]);
 }
 
-function UploadStatus(props: { connection: ConnectionState; notice: UploadNotice }): ReactElement {
-  const { connection, notice } = props;
+function UploadStatus(props: { notice: UploadNotice }): ReactElement {
+  const { notice } = props;
+  const connection = useConvexConnectionState();
   const offline = !connection.isWebSocketConnected;
   const label =
     notice.phase === "queued"
@@ -722,11 +618,9 @@ function UploadStatus(props: { connection: ConnectionState; notice: UploadNotice
 /** Where the device's link to the deployment stands, as Convex's `ConnectionState` tells it. */
 type Link = "online" | "offline" | "starting";
 
-function RemoteStatus(props: {
-  body: EditorStatus | null;
-  connection: ConnectionState;
-}): ReactElement {
-  const { body, connection } = props;
+function RemoteStatus(props: { body: EditorStatus | null }): ReactElement {
+  const { body } = props;
+  const connection = useConvexConnectionState();
   const link: Link = connection.isWebSocketConnected
     ? "online"
     : connection.hasEverConnected || connection.connectionRetries > 0
@@ -775,6 +669,182 @@ function RemoteStatus(props: {
     </span>
   );
 }
+
+/** The list's search, the create button, and the device's pins: renders only as they change. */
+const SearchToolbar = memo(function SearchToolbar(props: {
+  createDisabled: boolean;
+  pinned: number;
+  query: string;
+  onCreate: () => void;
+  onQuery: (query: string) => void;
+}): ReactElement {
+  const { onQuery } = props;
+  return (
+    <div className="searchToolbar">
+      <SignInBar session={session} />
+      <div className="searchRow">
+        <div className="searchField">
+          <Search className="shrink-0" size={15} />
+          <input
+            aria-label="Search documents"
+            className="mobileSearchInput min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-content-primary placeholder:text-content-tertiary focus:ring-0"
+            value={props.query}
+            onChange={(event) => onQuery(event.target.value)}
+            placeholder="Search documents"
+            type="text"
+          />
+          {props.query ? (
+            <button
+              className="searchClear"
+              type="button"
+              aria-label="Clear search"
+              onClick={() => onQuery("")}
+            >
+              <X size={14} />
+            </button>
+          ) : null}
+        </div>
+        <button
+          className="createButton"
+          type="button"
+          aria-label="Create document"
+          title="New document"
+          disabled={props.createDisabled}
+          onClick={props.onCreate}
+        >
+          <Plus size={16} />
+        </button>
+      </div>
+      {props.pinned > 0 ? (
+        <div className="pinnedCount">
+          <Pin className="shrink-0" size={12} />
+          {props.pinned} pinned on this device
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+/**
+ * The open document's title and actions. It takes no row of the document, so a keystroke that
+ * changes the row renders the title input alone.
+ */
+const PanelHeader = memo(function PanelHeader(props: {
+  body: EditorStatus | null;
+  selected: boolean;
+  title: Title | null;
+  titleDisabled: boolean;
+  upload: UploadNotice["phase"] | undefined;
+  onAttach: () => void;
+  onBack: () => void;
+  onDelete: () => void;
+  onEnter: () => void;
+  onError: (error: unknown) => void;
+  onHistory: () => void;
+}): ReactElement {
+  const busy = props.upload === "queued";
+  return (
+    <header className="panelHeader">
+      <button
+        className="iconButton mobileBack"
+        type="button"
+        aria-label="Back to documents"
+        disabled={busy}
+        onClick={props.onBack}
+      >
+        <ArrowLeft size={18} />
+      </button>
+      <div className="documentPanelTitle">
+        <FileText className="shrink-0" size={15} />
+        <div>
+          <TitleInput
+            // A local query re-read reports `loading` for a frame, so the selected row is absent
+            // while it is unchanged. Disabling on that blurs the focused input and the browser
+            // drops every keystroke until it is re-enabled.
+            disabled={props.titleDisabled}
+            title={props.title}
+            onEnter={props.onEnter}
+            onError={props.onError}
+          />
+        </div>
+      </div>
+      <div className="flex items-center gap-1">
+        <RemoteStatus body={props.body} />
+        <button
+          className="iconButton"
+          type="button"
+          aria-label="Attach a file"
+          disabled={!props.selected || busy}
+          onClick={props.onAttach}
+          title="Attach a file offline"
+        >
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <Paperclip size={16} />}
+        </button>
+        <button
+          className="iconButton"
+          type="button"
+          aria-label="Open revisions"
+          disabled={!props.selected}
+          onClick={props.onHistory}
+          title="Revisions"
+        >
+          <History size={16} />
+        </button>
+        <button
+          className="iconButton danger"
+          type="button"
+          aria-label="Delete document"
+          disabled={!props.selected}
+          onClick={props.onDelete}
+          title="Delete document"
+        >
+          <Trash2 size={15} />
+        </button>
+      </div>
+    </header>
+  );
+});
+
+/**
+ * The selected document's title as its binding drafts it: a keystroke renders this input alone,
+ * not the page around it.
+ */
+const TitleInput = memo(function TitleInput(props: {
+  disabled: boolean;
+  title: Title | null;
+  onEnter: () => void;
+  onError: (error: unknown) => void;
+}): ReactElement {
+  const { title, onError } = props;
+  const subscribe = useCallback(
+    (notify: () => void) => title?.subscribe(notify) ?? noSubscription,
+    [title],
+  );
+  const read = useCallback(() => title?.draft ?? "", [title]);
+  const draft = useSyncExternalStore(subscribe, read, read);
+  return (
+    <input
+      className="documentTitleInput"
+      aria-label="Document title"
+      disabled={props.disabled}
+      placeholder="Untitled"
+      title={draft}
+      value={draft}
+      onChange={(event) => {
+        void title?.type(event.currentTarget.value).catch(onError);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.currentTarget.blur();
+          return;
+        }
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        props.onEnter();
+      }}
+    />
+  );
+});
 
 function DeleteDialog(props: {
   busy: boolean;

@@ -1,10 +1,10 @@
-import { useState, useSyncExternalStore, type ReactElement } from "react";
+import { memo, useState, useSyncExternalStore, type ReactElement } from "react";
 import { LogIn, LogOut, UserRound } from "lucide-react";
 
 import type { Session, SessionState } from "./lib/session";
 
 /** Signs the device in under a name, or shows who it is signed in as. */
-export function SignInBar(props: { session: Session }): ReactElement {
+export const SignInBar = memo(function SignInBar(props: { session: Session }): ReactElement {
   const { session } = props;
   const state = useSession(session);
   const [draft, setDraft] = useState("");
@@ -58,7 +58,7 @@ export function SignInBar(props: { session: Session }): ReactElement {
       </button>
     </form>
   );
-}
+});
 
 export function useSession(session: Session): SessionState {
   return useSyncExternalStore(session.subscribe, () => session.state);

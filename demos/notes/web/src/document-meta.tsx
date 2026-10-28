@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { memo, useState, type ReactElement } from "react";
 import { Heart, Tag, X } from "lucide-react";
 import { useMutation, useQuery } from "convex/react";
 
@@ -12,7 +12,7 @@ const STATUSES = ["draft", "review", "published"] as const;
  * plain ones, so every device's likes add up and tags merge; the status is a plain field changed
  * only by a signed-in reviewer.
  */
-export function DocumentMeta(props: {
+export const DocumentMeta = memo(function DocumentMeta(props: {
   documentId: Id<"documents">;
   signedIn: boolean;
   reportError: (error: unknown) => void;
@@ -105,4 +105,4 @@ export function DocumentMeta(props: {
       </label>
     </div>
   );
-}
+});

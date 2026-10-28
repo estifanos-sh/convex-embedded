@@ -44,7 +44,7 @@ export class Body {
   /** Each row and the top order as the editor last read or wrote them: what a write changes. */
   #base = new Map<string, BlockWrite>();
   #baseOrder: string[] = [];
-  #blocks: BlockRow[] | undefined;
+  #blocks: Map<string, BlockRow> | undefined;
   #applying = false;
   #pending = false;
   /** A write is running: the rows lag the editor until it lands. */
@@ -109,7 +109,7 @@ export class Body {
         return;
       }
       if (status === "Exhausted") {
-        this.#blocks = [...results];
+        this.#blocks = new Map(results.map((row) => [row._id, row]));
         this.#read();
         this.#remote();
       }
@@ -145,8 +145,7 @@ export class Body {
    * names it and lays only the editor's own edit where it stood.
    */
   #row = (id: string): string | undefined =>
-    this.#rows.get(id) ??
-    (this.#shown.has(id) || this.#blocks?.some((row) => row._id === id) ? id : undefined);
+    this.#rows.get(id) ?? (this.#shown.has(id) || this.#blocks?.has(id) === true ? id : undefined);
 
   #changed(): void {
     if (this.#applying) return;
@@ -196,7 +195,7 @@ export class Body {
   #remote(): void {
     if (this.#order === undefined || this.#blocks === undefined) return;
     if (this.#pending || this.#writing || this.#timer !== undefined) return;
-    const rows = new Map(this.#blocks.map((row) => [row._id, row]));
+    const rows = this.#blocks;
     const target = blocksOf(this.#order, rows);
     const current = this.#writes(this.editor.document);
     const wanted = writesOfRows(this.#order, rows);

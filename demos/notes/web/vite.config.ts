@@ -51,17 +51,8 @@ function preloadRuntimeAssets(): Plugin {
       handler(html, ctx) {
         const bundle = ctx.bundle;
         if (!bundle) return html;
-        const keys = Object.keys(bundle);
-        const worker = keys.find((key) => /(?:^|\/)browser-worker-[^/]*\.mjs$/.test(key));
-        const wasm = keys.find((key) => /(?:^|\/)index-[^/]*\.wasm$/.test(key));
+        const wasm = Object.keys(bundle).find((key) => /(?:^|\/)index-[^/]*\.wasm$/.test(key));
         const tags = [];
-        if (worker) {
-          tags.push({
-            tag: "link",
-            attrs: { rel: "modulepreload", href: `/${worker}` },
-            injectTo: "head" as const,
-          });
-        }
         if (wasm) {
           tags.push({
             tag: "link",
