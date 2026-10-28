@@ -13,6 +13,7 @@
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/rows.ts",
     "demos/notes/convex/*.ts",
+    "demos/notes/local/*.ts",
     "demos/notes/convex/_embedded/transport/**/*.ts",
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/src/contract/declaration.ts",
