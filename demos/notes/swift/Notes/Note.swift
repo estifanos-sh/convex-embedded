@@ -46,19 +46,19 @@ struct NoteScreen: View {
 
   private var editor: some View {
     VStack(alignment: .leading, spacing: 0) {
-      TitleField(title: note.title, type: note.type, focus: $focus)
+      TitleField(title: note.title, type: note.type, focus: $focus, next: { note.body.focusStart?() })
       MetaBar(note: note)
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
       NoteBanner(note: note)
       Divider().overlay(Theme.border)
-      BodyEditor(content: note.body, focus: $focus)
-      NoteFooter(content: note.body, perf: app.perf)
+      BlockEditor(content: note.body, perf: app.perf)
+      NoteFooter(perf: app.perf)
     }
   }
 }
 
-enum NoteField { case title, body }
+enum NoteField { case title }
 
 private struct NoteStatus: View {
   let note: NoteModel
@@ -100,6 +100,7 @@ private struct TitleField: View {
   let title: Title
   let type: (String) -> Void
   var focus: FocusState<NoteField?>.Binding
+  let next: () -> Void
 
   var body: some View {
     let draft = title.draft
@@ -108,7 +109,10 @@ private struct TitleField: View {
       .foregroundStyle(Theme.primary)
       .focused(focus, equals: .title)
       .submitLabel(.next)
-      .onSubmit { focus.wrappedValue = .body }
+      .onSubmit {
+        focus.wrappedValue = nil
+        next()
+      }
       .padding(.horizontal, 20)
       .padding(.top, 8)
       .accessibilityLabel("Document title")
@@ -127,44 +131,12 @@ private struct NoteBanner: View {
   }
 }
 
-private struct BodyEditor: View {
-  let content: Body
-  var focus: FocusState<NoteField?>.Binding
-
-  var body: some View {
-    let text = content.text
-    TextEditor(text: Binding(get: { text }, set: content.edit))
-      .font(.system(size: 17))
-      .lineSpacing(4)
-      .foregroundStyle(Theme.primary)
-      .scrollContentBackground(.hidden)
-      .focused(focus, equals: .body)
-      .padding(.horizontal, 15)
-      .overlay(alignment: .topLeading) {
-        if text.isEmpty {
-          Text("Start writing…")
-            .font(.system(size: 17)).foregroundStyle(Theme.tertiary)
-            .padding(.horizontal, 20).padding(.top, 8)
-            .allowsHitTesting(false)
-        }
-      }
-      .accessibilityLabel("Document body")
-  }
-}
-
 private struct NoteFooter: View {
-  let content: Body
   let perf: Perf
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      if content.hidden > 0 {
-        Text("\(content.hidden) more blocks (images, tables, nested lists) open on the web")
-          .font(.system(size: 12)).foregroundStyle(Theme.tertiary)
-      }
-      PerfReadout(perf: perf, kinds: [.open, .keystroke])
-    }
-    .padding(.horizontal, 20).padding(.vertical, 8)
+    PerfReadout(perf: perf, kinds: [.open, .keystroke, .typing])
+      .padding(.horizontal, 20).padding(.vertical, 8)
   }
 }
 

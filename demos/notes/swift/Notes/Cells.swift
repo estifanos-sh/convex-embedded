@@ -1,0 +1,471 @@
+import UIKit
+
+/// A block's text input: the platform's own, so selection, the keyboard, autocorrect, dictation and
+/// accessibility are the system's. The keys that move between blocks or change their shape go to
+/// the editor; every other key is the input's.
+final class BlockTextView: UITextView {
+  var id = ""
+  /// The text the input showed before its latest change: the base of the keystroke it writes.
+  var base = ""
+  weak var editor: EditorController?
+
+  override var keyCommands: [UIKeyCommand]? { editor?.commands }
+
+  override func insertText(_ text: String) {
+    editor?.pressed()
+    super.insertText(text)
+  }
+
+  override func deleteBackward() {
+    editor?.pressed()
+    if selectedRange == NSRange(location: 0, length: 0), markedTextRange == nil, editor?.backspace(self) == true {
+      return
+    }
+    super.deleteBackward()
+  }
+
+  override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if let key = presses.first?.key, markedTextRange == nil, editor?.press(key, in: self) == true { return }
+    super.pressesBegan(presses, with: event)
+  }
+
+  override func paste(_ sender: Any?) {
+    if editor?.pasteBlocks(after: id) == true { return }
+    super.paste(sender)
+  }
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(paste(_:)), UIPasteboard.general.contains(pasteboardTypes: [EditorController.blocksType]) {
+      return true
+    }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  /// Whether the caret sits on the input's first line, or its last when `last`.
+  func edge(last: Bool) -> Bool {
+    guard let position = selectedTextRange?.end else { return false }
+    let caret = caretRect(for: position)
+    let bound = caretRect(for: last ? endOfDocument : beginningOfDocument)
+    return last ? caret.maxY >= bound.maxY - 1 : caret.minY <= bound.minY + 1
+  }
+}
+
+/// A block of text: its marker (bullet, number, checkbox, toggle, quote bar, callout), indented by
+/// its depth, beside its input.
+final class TextCell: UICollectionViewCell {
+  let input = BlockTextView(frame: .zero)
+  let marker = UIButton(type: .custom)
+  private let bar = UIView()
+  private let chrome = UIView()
+  private let hint = UILabel()
+  private var lead: NSLayoutConstraint!
+  private var markerWidth: NSLayoutConstraint!
+  private var markerHeight: NSLayoutConstraint!
+  private var top: NSLayoutConstraint!
+  private var bottom: NSLayoutConstraint!
+  private var tap: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    contentView.layer.cornerRadius = 8
+    for view in [chrome, bar, marker, input, hint] as [UIView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      contentView.addSubview(view)
+    }
+    chrome.layer.cornerRadius = 10
+    chrome.backgroundColor = .secondarySystemFill
+    bar.backgroundColor = .label
+    bar.layer.cornerRadius = 1.5
+    input.isScrollEnabled = false
+    input.backgroundColor = .clear
+    input.textContainer.lineFragmentPadding = 0
+    input.textContainerInset = .zero
+    input.allowsEditingTextAttributes = false
+    input.adjustsFontForContentSizeCategory = true
+    input.smartDashesType = .no
+    input.keyboardDismissMode = .interactive
+    marker.tintColor = .secondaryLabel
+    marker.contentHorizontalAlignment = .center
+    marker.addAction(UIAction { [weak self] _ in self?.tap?() }, for: .touchUpInside)
+    hint.textColor = .placeholderText
+    hint.isUserInteractionEnabled = false
+    lead = marker.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20)
+    markerWidth = marker.widthAnchor.constraint(equalToConstant: 0)
+    markerHeight = marker.heightAnchor.constraint(equalToConstant: 22)
+    top = input.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 3)
+    bottom = contentView.bottomAnchor.constraint(equalTo: input.bottomAnchor, constant: 3)
+    bottom.priority = .init(999)
+    NSLayoutConstraint.activate([
+      lead, markerWidth, markerHeight, top, bottom,
+      marker.topAnchor.constraint(equalTo: input.topAnchor),
+      input.leadingAnchor.constraint(equalTo: marker.trailingAnchor),
+      input.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+      bar.leadingAnchor.constraint(equalTo: marker.leadingAnchor, constant: 4),
+      bar.widthAnchor.constraint(equalToConstant: 3),
+      bar.topAnchor.constraint(equalTo: input.topAnchor),
+      bar.bottomAnchor.constraint(equalTo: input.bottomAnchor),
+      chrome.leadingAnchor.constraint(equalTo: marker.leadingAnchor, constant: -10),
+      chrome.trailingAnchor.constraint(equalTo: input.trailingAnchor, constant: 10),
+      chrome.topAnchor.constraint(equalTo: input.topAnchor, constant: -10),
+      chrome.bottomAnchor.constraint(equalTo: input.bottomAnchor, constant: 10),
+      hint.leadingAnchor.constraint(equalTo: input.leadingAnchor, constant: input.textContainerInset.left),
+      hint.topAnchor.constraint(equalTo: input.topAnchor, constant: input.textContainerInset.top),
+    ])
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override var isSelected: Bool {
+    didSet { contentView.backgroundColor = isSelected ? UIColor.systemBlue.withAlphaComponent(0.22) : .clear }
+  }
+
+  /// Shows `row` as `line` lays it out; an input being typed into keeps its text until its
+  /// keystrokes land, and otherwise keeps its caret on the same character.
+  func fill(_ row: BlockRow, _ line: Line, open: Bool, editor: EditorController) {
+    input.id = row.id
+    input.editor = editor
+    input.delegate = editor
+    input.inputAccessoryView = editor.accessory
+    input.isUserInteractionEnabled = !editor.selecting
+    let type = row.type
+    let font = Typeset.font(type, row.props)
+    let code = type == "codeBlock"
+    input.textContainerInset = code ? UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12) : .zero
+    input.backgroundColor = code ? .secondarySystemBackground : .clear
+    input.layer.cornerRadius = code ? 10 : 0
+    input.autocorrectionType = code ? .no : .default
+    input.autocapitalizationType = code ? .none : .sentences
+    input.spellCheckingType = code ? .no : .default
+    let heading = type == "heading" ? Int(row.props["level"]?.number ?? 1) : 0
+    top.constant = [3, 18, 14, 10][min(heading, 3)] + (code || type == "callout" ? 10 : 0)
+    bottom.constant = 3 + (code || type == "callout" ? 10 : 0)
+    lead.constant = 20 + CGFloat(line.depth) * 26
+    markerHeight.constant = ceil(font.lineHeight)
+    chrome.isHidden = type != "callout"
+    bar.isHidden = type != "quote"
+    tap = nil
+    var config = UIButton.Configuration.plain()
+    config.contentInsets = .zero
+    config.baseForegroundColor = .label
+    var width: CGFloat = 26
+    switch type {
+    case "bulletListItem":
+      config.attributedTitle = AttributedString(["•", "◦", "▪"][line.depth % 3], attributes: .init([.font: font]))
+    case "numberedListItem":
+      config.attributedTitle = AttributedString("\(line.number).", attributes: .init([.font: font.withSize(font.pointSize - 1)]))
+      width = line.number >= 10 ? 34 : 26
+    case "checkListItem":
+      let checked = row.props["checked"] == .bool(true)
+      config.image = UIImage(systemName: checked ? "checkmark.square.fill" : "square")
+      config.preferredSymbolConfigurationForImage = .init(pointSize: font.pointSize - 1, weight: .regular)
+      config.baseForegroundColor = checked ? .tintColor : .secondaryLabel
+      tap = { [weak editor] in editor?.check(row.id) }
+    case "toggleListItem":
+      config.image = UIImage(systemName: open ? "chevron.down" : "chevron.right")
+      config.preferredSymbolConfigurationForImage = .init(pointSize: 13, weight: .semibold)
+      config.baseForegroundColor = line.children > 0 ? .label : .tertiaryLabel
+      tap = { [weak editor] in editor?.fold(row.id) }
+    case "callout":
+      config.attributedTitle = AttributedString(row.props["emoji"]?.string ?? "💡", attributes: .init([.font: font]))
+      width = 30
+    case "quote":
+      width = 18
+    default:
+      width = 0
+    }
+    marker.configuration = config
+    marker.isUserInteractionEnabled = tap != nil
+    markerWidth.constant = width
+    marker.accessibilityLabel =
+      type == "checkListItem" ? (row.props["checked"] == .bool(true) ? "Checked" : "Unchecked")
+      : type == "toggleListItem" ? (open ? "Collapse" : "Expand") : nil
+    let rendered = Typeset.attributed(row.content, type, row.props)
+    let typing = input.isFirstResponder && (editor.content.typing(row.id) || input.markedTextRange != nil)
+    if !typing, !input.attributedText.isEqual(to: rendered) {
+      if input.isFirstResponder {
+        let selection = Self.mapped(input.selectedRange, from: input.text ?? "", to: rendered.string)
+        input.attributedText = rendered
+        input.selectedRange = selection
+      } else {
+        input.attributedText = rendered
+      }
+      input.base = EditorController.owned(rendered.string)
+    }
+    input.typingAttributes = Typeset.attributes([:], type, row.props)
+    hint.font = font
+    hint.text = Self.hint(type, heading)
+    refresh()
+  }
+
+  /// Shows the placeholder in an empty block being typed into, or in any empty block not of text.
+  func refresh() {
+    hint.isHidden = !(input.text ?? "").isEmpty || !(input.isFirstResponder || hint.text != Self.hint("paragraph", 0))
+  }
+
+  private static func hint(_ type: String, _ level: Int) -> String {
+    switch type {
+    case "heading": "Heading \(level)"
+    case "bulletListItem", "numberedListItem", "toggleListItem": "List"
+    case "checkListItem": "To-do"
+    case "quote": "Quote"
+    case "codeBlock": "Code"
+    case "callout": "Callout"
+    default: "Type ‘/’ for commands"
+    }
+  }
+
+  /// `range` in `old` moved through the change to `new`: before the change it stays, after it it
+  /// shifts by the change's length, and inside it it lands at the change's end.
+  static func mapped(_ range: NSRange, from old: String, to new: String) -> NSRange {
+    let was = old as NSString
+    let now = new as NSString
+    var prefix = 0
+    while prefix < was.length, prefix < now.length, was.character(at: prefix) == now.character(at: prefix) {
+      prefix += 1
+    }
+    var suffix = 0
+    while suffix < was.length - prefix, suffix < now.length - prefix,
+      was.character(at: was.length - 1 - suffix) == now.character(at: now.length - 1 - suffix)
+    {
+      suffix += 1
+    }
+    let end = now.length - suffix
+    func map(_ at: Int) -> Int {
+      if at <= prefix { return at }
+      if at >= was.length - suffix { return at + now.length - was.length }
+      return end
+    }
+    let start = map(range.location)
+    return NSRange(location: start, length: max(0, map(range.location + range.length) - start))
+  }
+}
+
+/// A divider: a rule across the page.
+final class RuleCell: UICollectionViewCell {
+  private let rule = UIView()
+  private var lead: NSLayoutConstraint!
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    contentView.layer.cornerRadius = 8
+    rule.backgroundColor = .separator
+    rule.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(rule)
+    lead = rule.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20)
+    let height = contentView.heightAnchor.constraint(equalToConstant: 28)
+    height.priority = .init(999)
+    NSLayoutConstraint.activate([
+      lead, height,
+      rule.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+      rule.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      rule.heightAnchor.constraint(equalToConstant: 1),
+    ])
+    isAccessibilityElement = true
+    accessibilityLabel = "Divider"
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override var isSelected: Bool {
+    didSet { contentView.backgroundColor = isSelected ? UIColor.systemBlue.withAlphaComponent(0.22) : .clear }
+  }
+
+  func fill(_ line: Line) {
+    lead.constant = 20 + CGFloat(line.depth) * 26
+  }
+}
+
+/// An image, a file, a video, an audio clip or a table: shown as it is and moved as a block, its
+/// content edited on the web.
+final class MediaCell: UICollectionViewCell {
+  private let stack = UIStackView()
+  private var lead: NSLayoutConstraint!
+  private var shown = ""
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    contentView.layer.cornerRadius = 8
+    stack.axis = .vertical
+    stack.alignment = .leading
+    stack.spacing = 6
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(stack)
+    lead = stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20)
+    let bottom = contentView.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 8)
+    bottom.priority = .init(999)
+    NSLayoutConstraint.activate([
+      lead, bottom,
+      stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+      stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+    ])
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  /// The path BlockNote's props hold for a file attached to the document, before its token.
+  private static let attached = "/__convex_embedded/file/"
+
+  /// The image's height as `ratio` of its width, given up for the 320-point cap.
+  private static func aspect(_ image: UIView, _ ratio: CGFloat) -> NSLayoutConstraint {
+    let fit = image.heightAnchor.constraint(equalTo: image.widthAnchor, multiplier: ratio)
+    fit.priority = .defaultHigh
+    return fit
+  }
+
+  override var isSelected: Bool {
+    didSet { contentView.backgroundColor = isSelected ? UIColor.systemBlue.withAlphaComponent(0.22) : .clear }
+  }
+
+  func fill(_ row: BlockRow, _ line: Line, file: (String) -> URL?, loaded: @escaping () -> Void) {
+    lead.constant = 20 + CGFloat(line.depth) * 26
+    let address = row.props["url"]?.string ?? ""
+    let url = address.hasPrefix(Self.attached) ? file(String(address.dropFirst(Self.attached.count))) : URL(string: address)
+    let key = "\(row.id)\(row.props)\(String(describing: row.table))\(url?.absoluteString ?? "")"
+    guard key != shown else { return }
+    shown = key
+    for view in stack.arrangedSubviews { view.removeFromSuperview() }
+    let name = row.props["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? url?.lastPathComponent ?? "Untitled"
+    switch row.type {
+    case "table":
+      stack.addArrangedSubview(Self.table(Typeset.cells(row.table)))
+    case "image" where !address.isEmpty:
+      let image = UIImageView()
+      image.contentMode = .scaleAspectFit
+      image.layer.cornerRadius = 10
+      image.clipsToBounds = true
+      image.backgroundColor = .secondarySystemFill
+      image.translatesAutoresizingMaskIntoConstraints = false
+      let pixels = (row.props["width"]?.number ?? 0, row.props["height"]?.number ?? 0)
+      var fit = pixels.0 > 0 && pixels.1 > 0 ? Self.aspect(image, pixels.1 / pixels.0) : image.heightAnchor.constraint(equalToConstant: 180)
+      stack.addArrangedSubview(image)
+      NSLayoutConstraint.activate([
+        image.widthAnchor.constraint(equalTo: stack.widthAnchor), fit,
+        image.heightAnchor.constraint(lessThanOrEqualToConstant: 320),
+      ])
+      image.accessibilityLabel = name
+      image.isAccessibilityElement = true
+      if let url {
+        Images.shared.load(url) { [weak self, weak image] picture in
+          guard let self, let image, self.shown == key, let picture else { return }
+          image.image = picture
+          image.backgroundColor = .clear
+          guard pixels.0 <= 0 || pixels.1 <= 0 else { return }
+          fit.isActive = false
+          fit = Self.aspect(image, picture.size.height / max(picture.size.width, 1))
+          fit.isActive = true
+          loaded()
+        }
+      }
+      if let caption = row.props["caption"]?.string, !caption.isEmpty {
+        let label = UILabel()
+        label.text = caption
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.textColor = .secondaryLabel
+        stack.addArrangedSubview(label)
+      }
+    default:
+      var config = UIButton.Configuration.gray()
+      config.image = UIImage(
+        systemName: row.type == "video" ? "play.rectangle" : row.type == "audio" ? "waveform" : "doc")
+      config.imagePadding = 10
+      config.title = name
+      config.subtitle = url == nil ? "No file" : "Tap to open"
+      config.titleLineBreakMode = .byTruncatingMiddle
+      config.cornerStyle = .large
+      config.contentInsets = .init(top: 12, leading: 14, bottom: 12, trailing: 14)
+      let card = UIButton(configuration: config)
+      card.contentHorizontalAlignment = .leading
+      card.addAction(UIAction { _ in if let url { UIApplication.shared.open(url) } }, for: .touchUpInside)
+      card.translatesAutoresizingMaskIntoConstraints = false
+      stack.addArrangedSubview(card)
+      card.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+  }
+
+  private static func table(_ cells: [[String]]) -> UIView {
+    let scroll = UIScrollView()
+    scroll.showsHorizontalScrollIndicator = false
+    let grid = UIStackView()
+    grid.axis = .vertical
+    grid.spacing = 1
+    grid.backgroundColor = .separator
+    grid.layer.borderColor = UIColor.separator.cgColor
+    grid.layer.borderWidth = 1
+    grid.layer.cornerRadius = 6
+    grid.clipsToBounds = true
+    for (index, row) in cells.enumerated() {
+      let line = UIStackView()
+      line.axis = .horizontal
+      line.spacing = 1
+      line.distribution = .fillEqually
+      for cell in row {
+        let label = PaddedLabel()
+        label.text = cell
+        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: index == 0 ? .headline : .body)
+        label.backgroundColor = index == 0 ? .tertiarySystemBackground : .secondarySystemBackground
+        label.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
+        line.addArrangedSubview(label)
+      }
+      grid.addArrangedSubview(line)
+    }
+    grid.translatesAutoresizingMaskIntoConstraints = false
+    scroll.addSubview(grid)
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      grid.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      grid.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      grid.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+      grid.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+      scroll.frameLayoutGuide.heightAnchor.constraint(equalTo: grid.heightAnchor),
+      grid.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor),
+    ])
+    let holder = UIView()
+    holder.translatesAutoresizingMaskIntoConstraints = false
+    holder.addSubview(scroll)
+    NSLayoutConstraint.activate([
+      scroll.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: holder.topAnchor),
+      scroll.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
+    ])
+    holder.accessibilityLabel = "Table"
+    return holder
+  }
+}
+
+private final class PaddedLabel: UILabel {
+  override func drawText(in rect: CGRect) {
+    super.drawText(in: rect.insetBy(dx: 10, dy: 8))
+  }
+
+  override var intrinsicContentSize: CGSize {
+    let size = super.intrinsicContentSize
+    return CGSize(width: size.width + 20, height: size.height + 16)
+  }
+}
+
+/// The images blocks show, each fetched once.
+@MainActor
+final class Images {
+  static let shared = Images()
+  private let cache = NSCache<NSURL, UIImage>()
+  private var waiting: [URL: [(UIImage?) -> Void]] = [:]
+
+  func load(_ url: URL, _ done: @escaping (UIImage?) -> Void) {
+    if let held = cache.object(forKey: url as NSURL) { return done(held) }
+    if waiting[url] != nil {
+      waiting[url]?.append(done)
+      return
+    }
+    waiting[url] = [done]
+    Task {
+      let picture = await Task.detached {
+        let data = url.isFileURL ? try? Data(contentsOf: url) : try? await URLSession.shared.data(from: url).0
+        return data.flatMap(UIImage.init(data:))?.preparingForDisplay()
+      }.value
+      if let picture { cache.setObject(picture, forKey: url as NSURL) }
+      for waiter in waiting.removeValue(forKey: url) ?? [] { waiter(picture) }
+    }
+  }
+}

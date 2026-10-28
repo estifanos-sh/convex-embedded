@@ -1,0 +1,300 @@
+import ConvexMobile
+import Foundation
+import Observation
+
+/// A style over a run of a block's text as BlockNote writes it (`demos/notes/web/src/lib/blocks.ts`):
+/// `from` and `to` count Unicode scalars.
+struct Mark: Decodable, Equatable {
+  var from: Int
+  var to: Int
+  var key: String
+  var value: JSON
+
+  private enum CodingKeys: String, CodingKey { case from, to, key, value }
+
+  init(from: Int, to: Int, key: String, value: JSON) {
+    self.from = from
+    self.to = to
+    self.key = key
+    self.value = value
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    from = Int(try container.decode(Double.self, forKey: .from))
+    to = Int(try container.decode(Double.self, forKey: .to))
+    key = try container.decode(String.self, forKey: .key)
+    value = try container.decodeIfPresent(JSON.self, forKey: .value) ?? .null
+  }
+
+  var json: JSON {
+    .object(["from": .number(Double(from)), "to": .number(Double(to)), "key": .string(key), "value": value])
+  }
+}
+
+/// A block's rich text: its characters and the marks over them.
+struct Rich: Decodable, Equatable {
+  var text: String
+  var marks: [Mark]
+
+  var json: JSON {
+    .object(["text": .string(text), "marks": .array(marks.map(\.json))])
+  }
+}
+
+/// A block row as `documents:blocks` returns it.
+struct BlockRow: Decodable, Equatable, Identifiable {
+  struct Children: Decodable, Equatable {
+    let blocks: [String]?
+  }
+
+  let _id: String
+  let type: String
+  let props: [String: JSON]
+  let content: Rich
+  let table: JSON?
+  let children: Children
+
+  var id: String { _id }
+}
+
+/// A block as the editor lays it out: its row, how deep it sits, and its place in a numbered list.
+struct Line: Equatable {
+  let id: String
+  let parent: String?
+  let depth: Int
+  let number: Int
+  let children: Int
+}
+
+/// A document's body as its rows, read a page at a time and laid out by the document's and each
+/// block's order, and the intents the editor sends about it: each a function of `blocks.ts`, sent
+/// one at a time in the order the editor asked, so an intent always meets the text the one before
+/// it left. Keystrokes into one block while a write runs are one write, the latest text with the
+/// base the first of them saw, as `Title` writes the title.
+@MainActor @Observable
+final class Body {
+  private(set) var loaded = false
+  private(set) var saving = false
+  private(set) var failure: String?
+  @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
+  @ObservationIgnored var changed: (() -> Void)?
+  /// Told each time the reads answer, with the blocks whose rows changed.
+  @ObservationIgnored var answered: ((Set<String>) -> Void)?
+  /// Told each intent's function and the bytes of its arguments.
+  @ObservationIgnored var sent: ((String, Int) -> Void)?
+  /// Told when a page of rows began to be read, once the editor has shown it.
+  @ObservationIgnored var timed: ((ContinuousClock.Instant) -> Void)?
+  /// Types text at the editor's caret through its text input, as a keyboard does.
+  var keyboard: ((String) -> Void)?
+  /// Puts the caret at the start of the first block.
+  @ObservationIgnored var focusStart: (() -> Void)?
+  /// Puts the editor in a state a drill shows: `slash`, `format`, `select` or `type`.
+  var tour: ((String) -> Void)?
+  @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
+  @ObservationIgnored private(set) var lines: [Line] = []
+  @ObservationIgnored private(set) var collapsed: Set<String> = []
+  @ObservationIgnored private var queue: [Intent] = []
+  @ObservationIgnored private var running: Intent?
+  @ObservationIgnored private var drain: Task<Void, Never>?
+  @ObservationIgnored let documentId: String
+  @ObservationIgnored private let client: ConvexClient
+  @ObservationIgnored private let outline: Live<[String]>
+  @ObservationIgnored private let blocks: Pages<BlockRow>
+  @ObservationIgnored private var files: [String: Live<String?>] = [:]
+
+  private struct Intent {
+    let name: String
+    var args: [String: JSON]
+    /// The block a keystroke wrote, which a later keystroke into it joins.
+    let typed: String?
+    let since: ContinuousClock.Instant
+    let done: ((String?) -> Void)?
+  }
+
+  init(client: ConvexClient, documentId: String) {
+    self.client = client
+    self.documentId = documentId
+    outline = Live(client, "documents:outline", ["id": documentId])
+    blocks = Pages(client, "documents:blocks", ["id": documentId], numItems: 64)
+    outline.changed = { [weak self] in self?.read() }
+    blocks.changed = { [weak self] in
+      guard let self else { return }
+      self.read()
+      self.timed?(self.blocks.began)
+    }
+  }
+
+  var readFailure: String? { outline.failure ?? blocks.failure }
+
+  func reopen() {
+    outline.reopen()
+    blocks.reopen()
+  }
+
+  func close() {
+    outline.close()
+    blocks.close()
+    files.removeAll()
+  }
+
+  /// Whether a keystroke into `id` is still to be written: its input is ahead of its row.
+  func typing(_ id: String) -> Bool {
+    running?.typed == id || queue.contains { $0.typed == id }
+  }
+
+  /// A keystroke: the block's input changed from `base` to `text`.
+  func type(_ id: String, base: String, text: String) {
+    if let last = queue.indices.last, queue[last].typed == id {
+      queue[last].args["text"] = .string(text)
+    } else {
+      enqueue(
+        Intent(
+          name: "blocks:type", args: ["id": .string(id), "text": .string(text), "base": .string(base)],
+          typed: id, since: .now, done: nil))
+    }
+  }
+
+  /// Where the file attached under `token` is read from, once `files:resolve` has answered: a
+  /// `file://` URL while its bytes are only on this device.
+  func file(_ token: String) -> URL? {
+    if let held = files[token] { return held.value.flatMap { $0 }.flatMap(URL.init(string:)) }
+    let live = Live<String?>(client, "files:resolve", ["token": token])
+    live.changed = { [weak self] in
+      guard let self else { return }
+      let path = "/" + token
+      answered?(Set(rows.values.filter { $0.props["url"]?.string?.hasSuffix(path) == true }.map(\.id)))
+    }
+    files[token] = live
+    return nil
+  }
+
+  /// Sends `name` once every intent before it has landed; returns the id it made, if any.
+  @discardableResult
+  func send(_ name: String, _ args: [String: JSON]) async -> String? {
+    await withCheckedContinuation { (resume: CheckedContinuation<String?, Never>) in
+      enqueue(Intent(name: name, args: args, typed: nil, since: .now, done: { resume.resume(returning: $0) }))
+    }
+  }
+
+  /// Sends `name` after the intents before it, without waiting for it.
+  func post(_ name: String, _ args: [String: JSON]) {
+    enqueue(Intent(name: name, args: args, typed: nil, since: .now, done: nil))
+  }
+
+  /// Shows or hides a toggle's children.
+  func fold(_ id: String) {
+    if collapsed.remove(id) == nil { collapsed.insert(id) }
+    lay()
+    answered?([id])
+  }
+
+  /// Returns once every intent sent so far has landed or failed.
+  func settle() async {
+    await drain?.value
+  }
+
+  func retry() {
+    if failure != nil { failure = nil }
+    reopen()
+  }
+
+  private func enqueue(_ intent: Intent) {
+    queue.append(intent)
+    guard drain == nil else { return }
+    saving = true
+    drain = Task { [weak self] in await self?.run() }
+  }
+
+  private func run() async {
+    while !queue.isEmpty {
+      let intent = queue.removeFirst()
+      running = intent
+      let args = JSON.object(intent.args)
+      sent?(intent.name, (try? args.convexEncode().utf8.count) ?? 0)
+      var made: String?
+      do {
+        if intent.name.hasPrefix("local/") {
+          made = try await client.action(intent.name, with: intent.args)
+        } else if intent.name == "blocks:insert" || intent.name == "blocks:split" {
+          made = try await client.mutation(intent.name, with: intent.args)
+        } else {
+          try await client.mutation(intent.name, with: intent.args)
+        }
+        if failure != nil { failure = nil }
+        if intent.typed != nil { committed?(intent.since) }
+      } catch {
+        failure = describe(error)
+      }
+      running = nil
+      intent.done?(made)
+    }
+    drain = nil
+    saving = false
+    answered?([])
+  }
+
+  /// The rows as they now stand, once both reads answered and every page of blocks is held.
+  private func read() {
+    guard let order = outline.value, blocks.status != .loadingFirstPage else {
+      changed?()
+      return
+    }
+    if blocks.status == .canLoadMore { return blocks.loadMore() }
+    guard blocks.status == .exhausted else {
+      changed?()
+      return
+    }
+    var next: [String: BlockRow] = [:]
+    next.reserveCapacity(blocks.results.count)
+    var moved: Set<String> = []
+    for row in blocks.results {
+      next[row.id] = row
+      if rows[row.id] != row { moved.insert(row.id) }
+    }
+    let reordered = order != top
+    for id in rows.keys where next[id] == nil { moved.insert(id) }
+    guard !moved.isEmpty || reordered || !loaded else {
+      changed?()
+      return
+    }
+    rows = next
+    top = order
+    queue.removeAll { intent in
+      guard case .string(let id)? = intent.args["id"], intent.name != "blocks:remove" else { return false }
+      return rows[id] == nil && intent.name != "blocks:insert"
+    }
+    lay()
+    if !loaded { loaded = true }
+    answered?(moved)
+    changed?()
+  }
+
+  @ObservationIgnored private var top: [String] = []
+
+  /// The lines the rows spell: each block once, in its parent's order, beneath a toggle only when
+  /// the toggle is open.
+  private func lay() {
+    var laid: [Line] = []
+    laid.reserveCapacity(rows.count)
+    var seen: Set<String> = []
+    func walk(_ ids: [String], parent: String?, depth: Int) {
+      var number = 0
+      for id in ids {
+        guard let row = rows[id], seen.insert(id).inserted else { continue }
+        if row.type == "numberedListItem" {
+          number = number == 0 ? Int(row.props["start"]?.number ?? 1) : number + 1
+        } else {
+          number = 0
+        }
+        let children = (row.children.blocks ?? []).filter { rows[$0] != nil }
+        laid.append(Line(id: id, parent: parent, depth: depth, number: number, children: children.count))
+        if !collapsed.contains(id) || row.type != "toggleListItem" {
+          walk(children, parent: id, depth: depth + 1)
+        }
+      }
+    }
+    walk(top, parent: nil, depth: 0)
+    lines = laid
+  }
+}

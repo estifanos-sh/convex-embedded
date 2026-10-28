@@ -223,7 +223,11 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
     read()
   }
 
+  /// When the read under way began: what a reader of the pages times its own work from.
+  @ObservationIgnored private(set) var began: ContinuousClock.Instant = .now
+
   private func read() {
+    began = .now
     var seen = Set<String>()
     var items: [Item] = []
     var failed: String?
@@ -279,6 +283,8 @@ final class Perf {
     case keystroke = "key→commit"
     case search = "search"
     case update = "write→list"
+    case typing = "key main"
+    case rows = "rows main"
   }
 
   private(set) var samples: [Kind: [Double]] = [:]
@@ -290,6 +296,20 @@ final class Perf {
     let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
     samples[kind, default: []].append(ms)
     log.notice("perf \(kind.rawValue, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public) ms")
+  }
+
+  /// The bytes of each intent's arguments, by function.
+  private(set) var written: [String: [Int]] = [:]
+
+  func wrote(_ name: String, _ bytes: Int) {
+    written[name, default: []].append(bytes)
+    log.notice("wrote \(name, privacy: .public) \(bytes) B")
+  }
+
+  func scrolled(frames: Int, long: Int, worst: Double, budget: Double) {
+    log.notice(
+      "scroll frames=\(frames) long=\(long) worst=\(worst, format: .fixed(precision: 1)) ms budget=\(budget, format: .fixed(precision: 1)) ms"
+    )
   }
 
   func last(_ kind: Kind) -> Double? { samples[kind]?.last }
@@ -317,6 +337,10 @@ final class Perf {
   }
 
   func report() {
-    log.notice("perf summary \(self.summary(), privacy: .public)")
+    let bytes = written.keys.sorted().map { name in
+      let sizes = written[name] ?? []
+      return "\(name) n=\(sizes.count) mean=\(sizes.reduce(0, +) / max(sizes.count, 1)) B"
+    }.joined(separator: "; ")
+    log.notice("perf summary \(self.summary(), privacy: .public); \(bytes, privacy: .public)")
   }
 }

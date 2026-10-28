@@ -5,7 +5,7 @@ import SwiftUI
 /// drive, so a simulator run measures and shows the app without a hand on it:
 /// `-drill measure` opens notes, types, searches and logs the latencies `Perf` saw;
 /// `-drill edit` opens the second newest note and types into it; `-drill search:<words>` searches;
-/// `-drill revisions` takes a savepoint and shows the revisions; `-drill offline` types once the
+/// `-drill open:<n>` opens the n-th newest note; `-drill revisions` takes a savepoint and shows the revisions; `-drill offline` types once the
 /// link drops.
 @MainActor
 enum Drill {
@@ -27,6 +27,28 @@ enum Drill {
       note.revisionsShown = true
     } else if step == "offline" {
       await offline(app)
+    } else if step.hasPrefix("seed:") {
+      await seed(app, Int(step.dropFirst("seed:".count)) ?? 14)
+    } else if step.hasPrefix("big:") {
+      let count = Int(step.dropFirst("big:".count)) ?? 200
+      if let held = app.list.results.first(where: { $0.title == "Blocks \(count)" }) {
+        app.open(held.id)
+      } else {
+        await seed(app, count)
+      }
+      guard let id = app.path.last else { return }
+      let note = app.note(id)
+      await until { note.loaded && note.body.tour != nil }
+      note.body.tour?("measure")
+    } else if step.hasPrefix("tour:") {
+      guard let first = app.list.results.first else { return }
+      let note = app.open(first.id)
+      await until { note.loaded && note.body.tour != nil }
+      note.body.tour?(String(step.dropFirst("tour:".count)))
+    } else if step.hasPrefix("open:") {
+      let index = Int(step.dropFirst("open:".count)) ?? 0
+      guard app.list.results.indices.contains(index) else { return }
+      app.open(app.list.results[index].id)
     } else if step.hasPrefix("search:") {
       app.search = String(step.dropFirst("search:".count))
     }
@@ -50,8 +72,9 @@ enum Drill {
       await note.title.settle()
       await until { app.list.results.first?.title == note.title.draft }
     }
+    if note.loaded { await until { note.body.keyboard != nil } }
     for character in note.loaded ? "Typed on the device, one keystroke at a time." : "" {
-      note.body.edit(note.body.text + String(character))
+      note.body.keyboard?(String(character))
       await note.body.settle()
     }
     still { app.path = [] }
@@ -71,7 +94,10 @@ enum Drill {
     for character in " — edited on iPhone" {
       note.type(note.title.draft + String(character))
     }
-    note.body.edit(note.body.text + "\nWritten on the device: every keystroke commits to the local store first.")
+    await until { note.body.keyboard != nil }
+    note.body.keyboard?("\n")
+    await note.body.settle()
+    note.body.keyboard?("Written on the device: every keystroke commits to the local store first.")
     await note.settle()
   }
 
@@ -86,8 +112,67 @@ enum Drill {
       note.type(note.title.draft + String(character))
       await note.title.settle()
     }
-    note.body.edit(note.body.text + "\nWritten with the deployment down.")
+    await until { note.body.keyboard != nil }
+    note.body.keyboard?("\n")
+    await note.body.settle()
+    note.body.keyboard?("Written with the deployment down.")
     await note.settle()
+  }
+
+  /// Writes a note of `count` blocks through the block functions, a showcase of every kind first,
+  /// then opens it.
+  private static func seed(_ app: AppModel, _ count: Int) async {
+    let client = app.client
+    guard let document: Summary = try? await client.mutation("documents:write", with: ["title": "Blocks \(count)"])
+    else { return }
+    let base: [String: JSON] = Typeset.base
+    let showcase: [(String, [String: JSON], String, Int, [(Int, Int, String, JSON)])] = [
+      ("heading", base.merging(["level": .number(1)]) { $1 }, "Block editor", 0, []),
+      ("paragraph", base, "Bold, italic, underline, strike, code and a link, as the web writes them.", 0, [
+        (0, 4, "bold", .bool(true)), (6, 12, "italic", .bool(true)), (14, 23, "underline", .bool(true)),
+        (25, 31, "strike", .bool(true)), (33, 37, "code", .bool(true)), (44, 48, "link", .string("https://convex.dev")),
+      ]),
+      ("heading", base.merging(["level": .number(2)]) { $1 }, "Lists", 0, []),
+      ("bulletListItem", base, "A bullet", 0, []),
+      ("bulletListItem", base, "Nested under it", 1, []),
+      ("numberedListItem", base, "First", 0, []),
+      ("numberedListItem", base, "Second", 0, []),
+      ("checkListItem", base.merging(["checked": .bool(true)]) { $1 }, "Done already", 0, []),
+      ("checkListItem", base.merging(["checked": .bool(false)]) { $1 }, "Still to do", 0, []),
+      ("toggleListItem", base, "A toggle", 0, []),
+      ("paragraph", base, "Hidden until the toggle opens", 1, []),
+      ("heading", base.merging(["level": .number(3)]) { $1 }, "Other blocks", 0, []),
+      ("quote", ["backgroundColor": .string("default"), "textColor": .string("default")], "A quote, set apart.", 0, []),
+      ("codeBlock", ["language": .string("text")], "let answer = 42", 0, []),
+      ("divider", [:], "", 0, []),
+      ("callout", base, "A callout for what matters.", 0, []),
+    ]
+    var parents: [String?] = [nil]
+    var last: [String: String] = [:]
+    for index in 0..<count {
+      let item =
+        index < showcase.count
+        ? showcase[index] : (["paragraph", "bulletListItem", "checkListItem"][index % 3], base, "Block \(index + 1) of \(count)", 0, [])
+      let depth = min(item.3, parents.count - 1)
+      let parent = parents[depth]
+      let after = last[parent ?? ""]
+      guard
+        let made: String = try? await client.mutation(
+          "blocks:insert",
+          with: [
+            "documentId": document.id, "parent": parent, "after": after, "type": item.0,
+            "props": JSON.object(item.1), "text": item.2,
+          ])
+      else { return }
+      for (from, to, key, value) in item.4 {
+        try? await client.mutation(
+          "blocks:mark",
+          with: ["id": made, "from": Double(from), "to": Double(to), "key": key, "value": value])
+      }
+      last[parent ?? ""] = made
+      parents = Array(parents.prefix(depth + 1)) + [made]
+    }
+    app.open(document.id)
   }
 
   /// Runs `change` without the navigation's animation, so the next step never lands mid-transition.

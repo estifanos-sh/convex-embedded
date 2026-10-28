@@ -268,6 +268,8 @@ final class NoteModel {
     let perf = app.perf
     title.committed = { perf.record(.keystroke, since: $0) }
     body.committed = { perf.record(.keystroke, since: $0) }
+    body.sent = { perf.wrote($0, $1) }
+    body.timed = { perf.record(.rows, since: $0) }
     body.changed = { [weak self] in self?.update() }
     read.changed = { [weak self] in
       guard let self else { return }
