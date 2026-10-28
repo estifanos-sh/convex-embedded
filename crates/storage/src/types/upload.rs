@@ -163,8 +163,4 @@ pub struct PendingDownload {
     pub local_storage_id: String,
     pub storage_id: String,
     pub file: HostedFile,
-    /// Its URL answered bytes that are not the file's size and sha256, which reading again
-    /// repeats: it is read no more until a page answers the file otherwise
-    /// (docs/spec/files/hosted.yaml, Refused).
-    pub refused: bool,
 }

@@ -135,6 +135,9 @@ pub struct EmbeddedStore {
     closed: AtomicBool,
     /// How many reads met a field a held page disclosed that the device has not reached yet.
     loads: AtomicU64,
+    /// How many reads met a field the device does not hold, whether or not a held page disclosed
+    /// it: a query that caught the refusal answers nothing online until the field lands.
+    met: AtomicU64,
     /// How many times a collaborative field's value was rendered from its engine state.
     #[cfg(feature = "bench")]
     renders: AtomicU64,

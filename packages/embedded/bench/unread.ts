@@ -8,6 +8,7 @@ import type { GenericId } from "convex/values";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { EmbeddedError } from "../src/lib/error";
 import { Footprint } from "./linear/footprint";
+import * as files from "./linear/local/files";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
@@ -221,6 +222,18 @@ export class UnreadCheck {
     await device.open(true);
     await watch(restored);
     await refuses(stage, restored);
+    const caught: { text: string | null; caught?: string }[] = [];
+    device.watch<{ text: string | null; caught?: string }>(
+      files.caughtText,
+      { id: restored },
+      (answer) => caught.push(answer),
+    );
+    await refuses(stage, restored);
+    await idle("after a device-only query read the manifest-only field");
+    if (caught.length > 0)
+      failures.push(
+        `restored: online a device-only query read the manifest-only field and answered ${JSON.stringify(caught[0])}, a stand-in`,
+      );
 
     stage = "base0";
     const based = await hold();

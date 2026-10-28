@@ -17,10 +17,10 @@ use crate::{ChangedRow, RemoteResult, RemoteTick};
 /// claim past the one before, so a file whose transfer keeps failing never stands in front of
 /// those after it, however many fail. Each transfer's answer (`Input::Downloaded`) installs the
 /// file and carries the walk on. A walk that failed a transfer leaves its file waiting, and the
-/// next walk waits for the host's reconnect clock; one a page owed meanwhile starts at once. An
-/// answer reading again would repeat ends its download instead (docs/spec/files/hosted.yaml,
-/// Missing, Refused): a 404 as the deployment's deleted file, bytes that are not the file's as a
-/// refused download no walk reads again.
+/// next walk waits for the host's reconnect clock; one a page owed meanwhile starts at once.
+/// A transfer that answers anything but the file's bytes, a 404 and a whole body that is not the
+/// file's included, ends nothing: the file stays pending, read again with the rest
+/// (docs/spec/files/hosted.yaml, Missing, Refused).
 #[derive(Default)]
 pub(super) struct Downloads {
     walk: Option<Walk>,
@@ -38,16 +38,6 @@ struct Walk {
     after: Option<String>,
     failed: bool,
     get: Option<Get>,
-}
-
-/// What a transfer's status says of the file it read.
-enum Fetched {
-    /// The URL answered its bytes.
-    Body,
-    /// The URL answered that the deployment holds no such file.
-    Missing,
-    /// The transfer failed, which reading again may cure.
-    Failed,
 }
 
 /// A file whose bytes the host is appending to `stage`.
@@ -105,8 +95,8 @@ impl Downloads {
     }
 
     /// Installs the file the transfer `op` read, answered `status`, then carries the walk on. A
-    /// failed transfer drops its stage and leaves the download waiting; a missing file ends its
-    /// download as deleted, and bytes that are not the file's refuse it.
+    /// failed transfer, or one whose bytes are not the file's, drops its stage and leaves the
+    /// download waiting.
     pub(super) fn downloaded(
         &mut self,
         session: &mut Session,
@@ -121,12 +111,7 @@ impl Downloads {
             return Ok(tick);
         };
         let local = get.download.local_storage_id.clone();
-        let fetched = match status {
-            Ok(200..=299) => Fetched::Body,
-            Ok(404) => Fetched::Missing,
-            _ => Fetched::Failed,
-        };
-        match Self::install(session, get, fetched)? {
+        match Self::install(session, get, matches!(status, Ok(200..=299)))? {
             Some(true) => tick.row(Self::changed(local)),
             Some(false) => {}
             None => walk.failed = true,
@@ -153,9 +138,6 @@ impl Downloads {
             };
             if let Some(walk) = self.walk.as_mut() {
                 walk.after = Some(download.local_storage_id.clone());
-            }
-            if download.refused {
-                continue;
             }
             let held = download.clone();
             if session
@@ -185,28 +167,27 @@ impl Downloads {
         }
     }
 
-    /// Settles the download a transfer read as `fetched`: its bytes installed, the file ended as
-    /// deleted, or the download refused when its bytes are not the file's. Answers whether its
-    /// file changed, or `None` when the transfer failed; the stage is dropped unless the install
-    /// published it.
-    fn install(session: &mut Session, get: Get, fetched: Fetched) -> RemoteResult<Option<bool>> {
+    /// Installs the bytes a transfer appended to its stage, once it `succeeded`. Answers whether
+    /// it installed, or `None` when the transfer failed or its bytes are not the file's; the stage
+    /// is dropped unless the install published it.
+    fn install(session: &mut Session, get: Get, succeeded: bool) -> RemoteResult<Option<bool>> {
         let Get {
             download, stage, ..
         } = get;
-        session.store.write(move |store| {
-            if !matches!(fetched, Fetched::Body) {
+        if !succeeded {
+            session.store.write(move |store| {
                 store.stage().discard(stage);
-                return Ok(match fetched {
-                    Fetched::Missing => Some(store.download().gone(&download)?),
-                    Fetched::Body | Fetched::Failed => None,
-                });
-            }
+                Ok(())
+            })?;
+            return Ok(None);
+        }
+        session.store.write(move |store| {
             let (sha256, size) = store.stage().digest(stage)?;
             if sha256 != download.file.sha256
                 || i64::try_from(size).ok() != Some(download.file.size)
             {
                 store.stage().discard(stage);
-                return Ok(Some(store.download().refuse(&download)?));
+                return Ok(None);
             }
             Ok(Some(store.download().install(&download, Some(stage))?))
         })

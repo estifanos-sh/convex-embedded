@@ -125,18 +125,10 @@ impl Txn<'_> {
                     })?;
                 }
                 RemoteFileState::Hosted(file) => {
-                    let refused = self
-                        .driver
-                        .keys(&mut |keys| keys.download_read(&identity, &local))?
-                        .is_some_and(|waiting| waiting.refused && waiting.file == *file);
-                    if refused {
-                        continue;
-                    }
                     let download = PendingDownload {
                         local_storage_id: local,
                         storage_id: remote.storage_id.clone(),
                         file: file.clone(),
-                        refused: false,
                     };
                     self.driver.keys(&mut |keys| {
                         keys.download_write(&identity, &download)?;
@@ -281,44 +273,6 @@ impl Txn<'_> {
             updated_time: now,
         };
         self.id_write(&deleted)
-    }
-
-    /// Marks `download` refused while it still waits as it names it; answers whether it did.
-    pub(super) fn download_refuse(&self, download: &PendingDownload) -> Result<bool, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            let waiting = keys.download_read(&identity, &download.local_storage_id)?;
-            if waiting.as_ref() != Some(download) {
-                return Ok(false);
-            }
-            keys.download_write(
-                &identity,
-                &PendingDownload {
-                    refused: true,
-                    ..download.clone()
-                },
-            )?;
-            Ok(true)
-        })
-    }
-
-    /// Ends `download` as a file the deployment deleted while it still waits as it names it: its
-    /// id mapped deleted, never to come back. Answers whether it did.
-    pub(super) fn download_gone(
-        &self,
-        download: &PendingDownload,
-        now: i64,
-    ) -> Result<bool, StorageError> {
-        let identity = self.identity_key.read();
-        let waiting = self
-            .driver
-            .keys(&mut |keys| keys.download_read(&identity, &download.local_storage_id))?;
-        drop(identity);
-        if waiting.as_ref() != Some(download) {
-            return Ok(false);
-        }
-        self.file_gone(&download.local_storage_id, &download.storage_id, false, now)?;
-        Ok(true)
     }
 
     /// Installs a download while it still waits as `download` names it, in one commit: the bytes

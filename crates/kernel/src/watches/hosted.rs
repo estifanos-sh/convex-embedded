@@ -976,8 +976,9 @@ impl Watches {
     /// hosted subscription answers only once the deployment's copy of what it reads has landed,
     /// loading until then, so no app renders or saves against an answer the store holds only
     /// part of; so does any watch whose run met a file whose bytes are pending, even one that
-    /// caught the refusal (docs/spec/files/reads.yaml, Pending); offline it answers from the
-    /// store.
+    /// caught the refusal (docs/spec/files/reads.yaml, Pending), and any whose own run, with no
+    /// copy of the deployment's to show, caught the refusal of a field the device does not hold
+    /// (docs/spec/fields/disclosure.yaml, Manifest); offline it answers from the store.
     fn shown(&mut self, watch: Watch, bytes: Vec<u8>, reads: &Reads, served: Served) -> Shown {
         let online = self.online();
         self.pin(watch, reads, &served);
@@ -995,7 +996,11 @@ impl Watches {
             .described
             .as_ref()
             .is_some_and(|described| described.held.is_some());
-        if online && (reads.waiting || (!served.complete && held)) {
+        if online
+            && (reads.waiting
+                || (!served.complete && held)
+                || (reads.unreached && served.cache.is_none()))
+        {
             return Shown::Loading;
         }
         match served.cache {

@@ -91,3 +91,19 @@ export const caughtFiles = local.query({
     return answered;
   },
 });
+
+/**
+ * A note's plain text, or the code its read was refused with, caught: a device-only query that
+ * answers a manifest-only collaborative field's refusal as a value (`bench/unread.ts`).
+ */
+export const caughtText = local.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }): Promise<{ text: string | null; caught?: string }> => {
+    try {
+      return { text: (await ctx.db.get(id))?.plain ?? null };
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? String(error.code) : String(error);
+      return { text: null, caught: code };
+    }
+  },
+});

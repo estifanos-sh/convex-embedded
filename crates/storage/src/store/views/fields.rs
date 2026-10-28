@@ -140,6 +140,12 @@ impl Fields<'_> {
         self.store.lock().fields_loads()
     }
 
+    /// How many reads met a field the device does not hold, disclosed by a held page or not.
+    #[must_use]
+    pub fn met(&self) -> u64 {
+        self.store.lock().fields_met()
+    }
+
     /// How many times a collaborative field's value was rendered from its engine state.
     #[cfg(feature = "bench")]
     #[must_use]

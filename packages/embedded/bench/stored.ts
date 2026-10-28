@@ -116,9 +116,10 @@ type Folder = {
  * `_storage` document and catching its refusal never answers a stand-in online ({@link Pending}).
  * In step 8 a device whose uploads are garbled in flight stores a file: its binding is rejected,
  * the record settles `rejected` `EMBEDDED_REJECTED` after one POST, and neither side keeps the row
- * ({@link Bind}). In step 9 a device whose downloads answer 404 reads every file `null` online and
- * offline ({@link Missing}); in step 10 one whose downloads answer other bytes answers its watch
- * online and is refused `EMBEDDED_INVARIANT` offline ({@link Refused}). The report counts the property reads of the schema walk
+ * ({@link Bind}). In steps 9 and 10 a device whose downloads answer 404 ({@link Missing}), and one
+ * whose downloads answer other bytes ({@link Refused}), each answer no watch online and are refused
+ * `EMBEDDED_FIELD_PENDING` offline, and once the network returns and its downloads read, answer
+ * every URL. The report counts the property reads of the schema walk
  * (`schema/id.ts`) over a folder of `WALKED` and of ten times `WALKED` entries, and over a row of
  * a table typing no id. Waits are
  * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
@@ -542,51 +543,55 @@ export class StoredCheck {
     for (const withholding of ["missing", "garbled"] as const) {
       stage = `${withholding} download`;
       const asked = new Set<string>();
+      let everyAsked: () => void = () => {};
+      const reading = new Promise<void>((resolve) => {
+        everyAsked = resolve;
+      });
       const refusing = new Replica(join(stores, `stored-${run}-${withholding}`, "store.db"), url, {
-        withheld: (fetched) => asked.add(fetched),
+        withheld: (fetched) => {
+          asked.add(fetched);
+          if (asked.size >= withFiles) everyAsked();
+        },
       });
       await refusing.open(true);
       await refusing.withhold(withholding);
+      asked.clear();
       const answers: Url[][] = [];
-      let answered: () => void = () => {};
-      const first = new Promise<void>((resolve) => {
-        answered = resolve;
-      });
-      const unwatchRefused = refusing.watch<Url[]>(urls, { run }, (answer) => {
-        answers.push(answer);
-        if (answer.length === withFiles) answered();
-      });
-      await bounded(`the watch to answer files whose downloads are ${withholding}`, first);
+      const unwatchRefused = refusing.watch<Url[]>(urls, { run }, (answer) => answers.push(answer));
+      refusing.network.cut();
+      refusing.network.raise();
+      await bounded(`every file's download to answer ${withholding}`, reading);
       await bounded(
-        `the device to settle with files whose downloads are ${withholding}`,
+        `the device to settle with files whose downloads answer ${withholding}`,
         refusing.idle(),
       );
-      unwatchRefused();
+      const shownOnline = answers.length;
       refusing.network.cut();
-      await refusing.online(false);
-      await bounded(
-        `the device to read offline with files whose downloads are ${withholding}`,
-        refusing.replication((state) => state.status === "offline"),
-      );
-      const offlineAnswers: Url[][] = [];
-      const offline = await failed(async () => {
-        offlineAnswers.push((await refusing.query(urls, { run })) as Url[]);
-      });
-      const offlineAnswer = offlineAnswers.at(0) ?? null;
+      const offline = await failed(() => refusing.query(urls, { run }));
+      await refusing.withhold("read");
       refusing.network.raise();
-      await refusing.online(true);
+      await bounded(
+        `every file's URL once its download reads, after answering ${withholding}`,
+        refusing
+          .until<Url[]>(
+            urls,
+            { run },
+            (answer) => answer.length === withFiles && answer.every(({ url }) => url !== null),
+          )
+          .then(() => {}),
+      );
+      unwatchRefused();
       await refusing.destroy();
       refusedDownloads[withholding] = {
         fetched: asked.size,
-        answers: answers.length,
-        online: answers.at(-1) ?? null,
-        offline: offline ?? offlineAnswer,
+        shownOnline,
+        offline: offline ?? null,
       };
-      if (withholding === "missing") {
-        if (offline !== undefined || offlineAnswer?.some(({ url }) => url !== null) !== false)
-          failures.push(`missing download: ${JSON.stringify(refusedDownloads[withholding])}`);
-      } else if (offline !== "EMBEDDED_INVARIANT")
-        failures.push(`garbled download: ${JSON.stringify(refusedDownloads[withholding])}`);
+      if (
+        answers.some((answer) => answer.some(({ url }) => url === null)) ||
+        offline !== "EMBEDDED_FIELD_PENDING"
+      )
+        failures.push(`${withholding} download: ${JSON.stringify(refusedDownloads[withholding])}`);
     }
 
     const tables = schema.analysis.storeSchema.tables;

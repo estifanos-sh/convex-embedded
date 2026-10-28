@@ -27,24 +27,6 @@ impl Download<'_> {
         })
     }
 
-    /// Marks the download `download` names refused while it still waits as it names it: its URL
-    /// answered bytes that are not the file's (docs/spec/files/hosted.yaml, Refused). Answers
-    /// whether it did.
-    pub fn refuse(&self, download: &PendingDownload) -> Result<bool, StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.download_refuse(download)))
-    }
-
-    /// Ends the download `download` names, while it still waits as it names it, as a file the
-    /// deployment deleted: its URL answered that it holds none (docs/spec/files/hosted.yaml,
-    /// Missing). Answers whether it did.
-    pub fn gone(&self, download: &PendingDownload) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            let now = txn.store().clock.lock().reading.now_ms();
-            txn.atomic(|| txn.download_gone(download, now))
-        })
-    }
-
     /// Installs the file `download` names while the download still waits as it names it;
     /// answers whether it did. With `stage`, from the bytes the stage holds, which must be the
     /// digest and size the download names, else nothing installs and the stage is dropped; with

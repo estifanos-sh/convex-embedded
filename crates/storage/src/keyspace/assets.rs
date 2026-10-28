@@ -100,7 +100,6 @@ fn download_encode(download: &PendingDownload) -> Vec<u8> {
         .opt_text(file.content_type.as_deref())
         .int(file.created_time)
         .text(&file.url)
-        .flag(download.refused)
         .into_bytes()
 }
 
@@ -119,7 +118,6 @@ fn download_decode(
             created_time: values.int()?,
             url: values.text()?,
         },
-        refused: values.flag()?,
     })
 }
 

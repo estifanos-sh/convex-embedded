@@ -182,12 +182,15 @@ impl Txn<'_> {
         for field in fields {
             let mut value = match self.fields_render(&table.name, id, &field.field) {
                 Ok(value) => value,
-                Err(StorageError::FieldPending(_))
+                Err(refusal @ StorageError::FieldPending(_))
                     if matches!(reader, Reader::Store)
                         || ((field.optional || matches!(reader, Reader::Whole))
                             && !self.fields_held(&table.name, id, &field.field)?) =>
                 {
-                    continue
+                    if !field.optional && !matches!(reader, Reader::Store) {
+                        drop(self.met(refusal));
+                    }
+                    continue;
                 }
                 Err(error) => return Err(error),
             };

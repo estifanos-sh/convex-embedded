@@ -616,7 +616,23 @@ impl Txn<'_> {
         self.store()
             .loads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.met(refusal)
+    }
+
+    /// `refusal`, raised on a field the device does not hold, counted: a query that catches it
+    /// loads, online, until the field lands.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn met(&self, refusal: StorageError) -> StorageError {
+        self.store()
+            .met
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         refusal
+    }
+
+    /// How many reads met a field the device does not hold.
+    pub(crate) fn fields_met(&self) -> u64 {
+        self.store().met.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many reads met a field a held page disclosed that the device has not reached yet.
@@ -668,7 +684,7 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
-                .ok_or_else(|| pending(field))?;
+                .ok_or_else(|| txn.met(pending(field)))?;
             if !held.meta().ready {
                 return Err(txn.loading(pending(field)));
             }

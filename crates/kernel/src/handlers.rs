@@ -98,6 +98,9 @@ pub(crate) struct Reads {
     pub(crate) pages: Vec<Paged>,
     pub(crate) anchors: Vec<String>,
     pub(crate) waiting: bool,
+    /// The run returned after catching a refusal of a collaborative field the device does not hold
+    /// (docs/spec/fields/disclosure.yaml, Manifest).
+    pub(crate) unreached: bool,
     pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
 }
@@ -109,6 +112,7 @@ impl Reads {
             pages: Vec::new(),
             anchors: Vec::new(),
             waiting: false,
+            unreached: false,
             foreign: false,
             misses: Vec::new(),
         }
@@ -483,7 +487,7 @@ fn sized(size: usize) -> String {
     }
 }
 
-fn reads_of(state: &mut State) -> Reads {
+fn reads_of(state: &mut State, unreached: bool) -> Reads {
     let tracker = std::mem::take(&mut state.tracker);
     let (waiting, foreign) = (tracker.waiting, tracker.foreign);
     let (set, pages, misses) = tracker.wire();
@@ -492,6 +496,7 @@ fn reads_of(state: &mut State) -> Reads {
         pages,
         anchors: std::mem::take(&mut state.anchored),
         waiting,
+        unreached,
         foreign,
         misses,
     }
@@ -812,6 +817,7 @@ impl Handlers {
             }
         };
         let loads = cx.store.fields().loads();
+        let met = cx.store.fields().met();
         let executed = self.execute(cx, &mut state, &name, call.kind, &bytes, (seed, time));
         match executed {
             Ok(_) => {}
@@ -829,7 +835,7 @@ impl Handlers {
         if call.kind == Kind::Mutation {
             self.finish_mutation(cx, state, &name, call, loads)
         } else {
-            self.finish_query(cx.store, state, &name)
+            self.finish_query(cx.store, state, &name, met)
         }
     }
 
@@ -942,8 +948,16 @@ impl Handlers {
         Ok(std::mem::take(&mut session.requests))
     }
 
-    fn finish_query(&mut self, store: &EmbeddedStore, mut state: State, name: &str) -> Ran {
-        let reads = reads_of(&mut state);
+    fn finish_query(
+        &mut self,
+        store: &EmbeddedStore,
+        mut state: State,
+        name: &str,
+        met: u64,
+    ) -> Ran {
+        let unreached =
+            store.fields().met() != met && matches!(state.finished, Some(Finished::Returned(_)));
+        let reads = reads_of(&mut state, unreached);
         let (done, value) = match state.finished.take() {
             Some(Finished::Returned(bytes)) => {
                 self.returned(store, name, bytes, false, state.meter.limited())

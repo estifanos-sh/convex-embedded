@@ -19,7 +19,9 @@ Union:
 Install:
   rule: >-
     The device checks the bytes' size and sha256 and installs blob and metadata in one commit under
-    the row reference's mapped id; until then the file is pending (files/reads.yaml, Pending).
+    the row reference's mapped id; until then the file is pending (files/reads.yaml, Pending). Online
+    a watch shows the deployment's copy only once every file its run met has landed; offline it
+    answers from the store.
   from: [Rows, principles.NoLoss]
   checked: [files, stored]
 
@@ -32,19 +34,21 @@ Downloads:
 
 Missing:
   rule: >-
-    A file whose URL answers 404 is the deployment's deleted file, as a page answering it `null`
-    says before or after: its download ends, its id mapped deleted for good, and a read of it answers
-    `null`, as Convex's `getUrl` answers a deleted file; it is never read again.
-  from: [Downloads, files/reads.Pending, principles.Events]
+    A file whose URL answers 404 ends nothing by itself: a proxy, a stale host or a captive portal
+    answers it as readily as a deleted file's host does. Its download stays pending
+    (files/reads.yaml, Pending), read again at the next connection event, until a page answers the
+    file `null`, which is what deletes it, as Convex's `getUrl` answers `null` for a deleted file.
+  from: [Downloads, files/reads.Pending, principles.Convex, principles.Events]
   checked: [stored]
 
 Refused:
   rule: >-
-    A file whose URL answers a whole body that is not its size and sha256 is the deployment's broken
-    copy, which reading again repeats, since a storage id's bytes never change: the download is
-    refused, read no more, and a read of the file answers `EMBEDDED_INVARIANT` naming it, online and
-    offline, until a page answers the file with other metadata, which waits as a new download.
-  from: [Install, principles.NoLoss, principles.Typed, principles.Events]
+    A whole body that is not the file's size and sha256 is transit, not a bug in the deployment: a
+    captive portal answers 200 with its own page. The body is discarded and the download stays
+    pending (files/reads.yaml, Pending), read again at the next connection event, a reconnect or the
+    network's return, never on a timer or a count; a mutation that read the file is forwarded as
+    pending, not settled rejected.
+  from: [Install, Downloads, principles.NoLoss, principles.Events]
   checked: [stored]
 
 Leaves:
