@@ -647,7 +647,7 @@ impl Handlers {
                 )));
             }
         }
-        if let Some((validator, _)) = &function.args {
+        if let Some(validator) = &function.args {
             if let Some(refusal) = validator.refusal(&args, "args", &|table| {
                 store.id().hosted().number(table).ok().flatten()
             }) {
@@ -947,7 +947,7 @@ impl Handlers {
             .get(name)
             .and_then(|function| function.returns.as_ref());
         let mut decoded = None;
-        if let Some((validator, _)) = returns {
+        if let Some(validator) = returns {
             let Ok(value) = Value::decode(bytes) else {
                 return Err(invariant());
             };

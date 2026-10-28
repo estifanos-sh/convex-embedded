@@ -69,15 +69,18 @@ export class Registered {
     );
   }
 
-  /** The declared arguments' validator as the JSON Convex's own `exportArgs` prints. */
-  get args(): ValidatorJSON | null {
+  /**
+   * The declared arguments' validator as the JSON text Convex's own `exportArgs` prints, which the
+   * pack carries as text, as a deployment does: a value would cap how deep it nests.
+   */
+  get args(): string | null {
     return typeof this.value === "function"
       ? Registered.exported(Reflect.get(this.value, "exportArgs"))
       : Registered.validators(Reflect.get(this.value, "args"), true);
   }
 
-  /** The declared return value's validator, as `exportReturns` prints it. */
-  get returns(): ValidatorJSON | null {
+  /** The declared return value's validator, as the text `exportReturns` prints. */
+  get returns(): string | null {
     return typeof this.value === "function"
       ? Registered.exported(Reflect.get(this.value, "exportReturns"))
       : Registered.validators(Reflect.get(this.value, "returns"), false);
@@ -87,20 +90,22 @@ export class Registered {
     return value === "query" || value === "mutation" || value === "action" ? value : undefined;
   }
 
-  /** A device-only function's declared validators as the JSON Convex's own `exportArgs` prints. */
-  private static validators(declared: unknown, args: boolean): ValidatorJSON | null {
+  /** A device-only function's declared validators as the text Convex's own `exportArgs` prints. */
+  private static validators(declared: unknown, args: boolean): string | null {
     if (typeof declared !== "object" || declared === null) return null;
     const isValidator = typeof Reflect.get(declared, "kind") === "string";
-    if (isValidator) return validatorJson(declared as Parameters<typeof validatorJson>[0]);
+    if (isValidator)
+      return JSON.stringify(validatorJson(declared as Parameters<typeof validatorJson>[0]));
     if (!args) return null;
-    return { type: "object", value: fieldsJson(declared as Parameters<typeof fieldsJson>[0]) };
+    const fields = fieldsJson(declared as Parameters<typeof fieldsJson>[0]);
+    return JSON.stringify({ type: "object", value: fields } satisfies ValidatorJSON);
   }
 
-  /** The JSON text of a registration's `exportArgs()` or `exportReturns()`, parsed. */
-  private static exported(read: unknown): ValidatorJSON | null {
+  /** The text of a registration's `exportArgs()` or `exportReturns()`. */
+  private static exported(read: unknown): string | null {
     if (typeof read !== "function") return null;
     const text: unknown = Reflect.apply(read, undefined, []);
-    return typeof text === "string" ? (JSON.parse(text) as ValidatorJSON | null) : null;
+    return typeof text === "string" ? text : null;
   }
 }
 

@@ -35,9 +35,9 @@ pub(crate) struct Function {
     pub(crate) kind: Kind,
     pub(crate) internal: bool,
     pub(crate) placement: Placement,
-    /// The declared arguments' validator, and the JSON it compiles from.
-    pub(crate) args: Option<(Validator, Value)>,
-    pub(crate) returns: Option<(Validator, Value)>,
+    /// The declared arguments' validator.
+    pub(crate) args: Option<Validator>,
+    pub(crate) returns: Option<Validator>,
     /// Where the declared arguments carry ids.
     pub(crate) walk: Option<storage::walk::Walk>,
     /// Where the declared return value carries ids.
@@ -63,11 +63,26 @@ fn malformed() -> StorageError {
     )
 }
 
-fn validator(declared: Option<&Value>) -> Option<(Validator, Value)> {
-    match declared {
-        Some(json @ Value::Object(_)) => Some((Validator::compile(json, &[]), json.clone())),
-        _ => None,
+/// The validator `item` declares as `field`, the JSON text its registration's `export` printed,
+/// and where it types ids: carried as text, as a deployment carries it, so it nests as deep as
+/// JSON admits rather than as a value does.
+fn declared(
+    item: &Value,
+    name: &str,
+    field: &str,
+    export: &str,
+) -> Result<(Option<Validator>, Option<storage::walk::Walk>), StorageError> {
+    let Some(text) = item.get(field).and_then(Value::as_str) else {
+        return Ok((None, None));
+    };
+    let json = runtime::validator(name, export, text).map_err(|_| malformed())?;
+    if !matches!(json, Value::Object(_)) {
+        return Ok((None, None));
     }
+    Ok((
+        Some(Validator::compile(&json, &[])),
+        storage::walk::Walk::compile(&json),
+    ))
 }
 
 impl Registry {
@@ -104,16 +119,18 @@ impl Registry {
                 Some("local") => Placement::Local,
                 _ => Placement::Replicated,
             };
+            let (args, walk) = declared(&item, name, "args", "exportArgs")?;
+            let (returns, returns_walk) = declared(&item, name, "returns", "exportReturns")?;
             functions.insert(
                 name.to_owned(),
                 Function {
                     kind,
                     internal: item.get("internal").and_then(Value::as_bool) == Some(true),
                     placement,
-                    walk: item.get("args").and_then(storage::walk::Walk::compile),
-                    returns_walk: item.get("returns").and_then(storage::walk::Walk::compile),
-                    args: validator(item.get("args")),
-                    returns: validator(item.get("returns")),
+                    walk,
+                    returns_walk,
+                    args,
+                    returns,
                 },
             );
             held.push(item);

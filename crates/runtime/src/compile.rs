@@ -10,6 +10,7 @@ use crate::modules::{self, ENGINE};
 use crate::port::Now;
 use crate::sys::{self, JSContext, JSModuleDef, JSValue};
 use crate::{Engine, ScriptError};
+use value::Value;
 
 /// Compiles an application's ES modules into a pack: each module once, with its file name and
 /// line table kept: `import()` resolves against the calling function's file name and an error's
@@ -75,7 +76,26 @@ impl Compiler {
         }
         let staged = modules::encode(entry, modules.clone(), items.clone(), None)?;
         let functions = Self::functions(staged, icu)?;
+        Self::validators(&functions)?;
         modules::encode(entry, modules, items, Some(functions))
+    }
+
+    /// Refuses the pack whose `functions` declare a validator a deployment refuses to analyze.
+    fn validators(functions: &[u8]) -> Result<(), ScriptError> {
+        let Ok(Value::Array(described)) = Value::decode(functions) else {
+            return Err(ScriptError::pack(
+                "functions described in a shape the compiler does not read",
+            ));
+        };
+        for item in &described {
+            let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+            for (field, export) in [("args", "exportArgs"), ("returns", "exportReturns")] {
+                if let Some(text) = item.get(field).and_then(Value::as_str) {
+                    modules::validator(name, export, text)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What the pack of the `app` and `shim` sections `staged` registers once its modules have

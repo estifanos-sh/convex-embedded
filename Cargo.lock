@@ -2511,6 +2511,7 @@ dependencies = [
  "rsa",
  "rustc-hash",
  "sec1",
+ "serde_json",
  "sha1",
  "sha2",
  "spki",

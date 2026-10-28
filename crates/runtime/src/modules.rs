@@ -1,4 +1,5 @@
 use ::pack::{Digest, Lease, Name, Pack};
+use value::Value;
 
 use crate::contract::CURRENT_RUNTIME_CONTRACT_ID;
 use crate::ScriptError;
@@ -54,6 +55,38 @@ pub fn functions(pack: &mut dyn Pack) -> Result<Lease, ScriptError> {
     item(FUNCTIONS)
         .and_then(|name| pack.read(&name).ok())
         .ok_or_else(|| ScriptError::pack("a pack that records no functions"))
+}
+
+/// The validator `text` spells, the JSON a registration's `export` (`exportArgs` or
+/// `exportReturns`) printed for `function`: read as a deployment reads it, by `serde_json` at its
+/// default nesting bound and no other, so a validator Convex deploys is one a pack holds however
+/// deep its value would nest, and one it refuses is refused in its words
+/// (`convex-backend` `crates/isolate/src/environment/analyze.rs`, `parse_args_validator`).
+///
+/// # Errors
+/// [`ScriptError`] for text that is not JSON, or nests past that bound.
+pub fn validator(function: &str, export: &str, text: &str) -> Result<Value, ScriptError> {
+    serde_json::from_str(text).map(plain).map_err(|error| {
+        ScriptError::load(format!(
+            "Invalid JSON returned from {function}.{export}(): {error}"
+        ))
+    })
+}
+
+fn plain(json: serde_json::Value) -> Value {
+    match json {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(value) => Value::Boolean(value),
+        serde_json::Value::Number(number) => Value::Float64(number.as_f64().unwrap_or(f64::NAN)),
+        serde_json::Value::String(text) => Value::String(text),
+        serde_json::Value::Array(items) => Value::Array(items.into_iter().map(plain).collect()),
+        serde_json::Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, field)| (name, plain(field)))
+                .collect(),
+        ),
+    }
 }
 
 /// The bytecode of the module named `name`, read when something first imports it.

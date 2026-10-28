@@ -28,5 +28,5 @@ pub use contract::CURRENT_RUNTIME_CONTRACT_ID;
 pub use engine::Engine;
 pub use error::ScriptError;
 pub use icu::DATA as ICU;
-pub use modules::{functions, APP, ENGINE, SHIM};
+pub use modules::{functions, validator, APP, ENGINE, SHIM};
 pub use port::{Answer, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
