@@ -74,6 +74,10 @@ pub(super) struct Scope {
     dirty: BTreeSet<String>,
     /// The watches answering into each retained result.
     results: BTreeMap<String, BTreeSet<Watch>>,
+    /// The retained results whose page the client has landed since it was told to hold them: a
+    /// result kept from a hold since released is no copy the deployment answers now
+    /// (docs/spec/queries/watches.yaml, Call).
+    landed: BTreeSet<String>,
 }
 
 impl Scope {
@@ -120,6 +124,18 @@ impl Scope {
         }
     }
 
+    /// The client landed the page of the retained result `key`.
+    pub(super) fn land(&mut self, key: &str) {
+        if self.results.contains_key(key) {
+            self.landed.insert(key.to_owned());
+        }
+    }
+
+    /// Whether the client landed the page of the retained result `key` since it held it.
+    pub(super) fn landed(&self, key: &str) -> bool {
+        self.landed.contains(key)
+    }
+
     /// The watches whose subscription answers into the retained result `key`.
     pub(super) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + '_ {
         self.results.get(key).into_iter().flatten().copied()
@@ -155,6 +171,7 @@ impl Scope {
                 }
                 None => {
                     if let Some((_, sent)) = self.sent.remove(&pull) {
+                        self.landed.remove(&sent.result_cache_key);
                         scope
                             .release
                             .push(Arc::try_unwrap(sent).unwrap_or_else(|sent| (*sent).clone()));

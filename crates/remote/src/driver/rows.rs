@@ -550,6 +550,9 @@ pub(crate) struct RowsLane {
     subscribed: BTreeSet<String>,
     /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
     refusals: BTreeMap<String, Option<Refused>>,
+    /// Entries whose first page landed since the turn last reported them: a host holding an entry
+    /// anew learns its retained result is the deployment's copy again, changed or not.
+    stood: BTreeSet<String>,
     /// Each held page a later page can open after, by `function \0 continue cursor`.
     ends: BTreeSet<(String, String)>,
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
@@ -772,6 +775,9 @@ impl RowsLane {
         }
         let after = *standing;
         let changed = before.landed != after.landed || before.back != after.back;
+        if after.landed && !before.landed {
+            self.stood.insert(key.to_owned());
+        }
         self.count(Some(before), Some(after));
         if before.refuses() && !after.refuses() {
             self.refusals.insert(key.to_owned(), None);
@@ -880,6 +886,9 @@ impl RowsLane {
                 back: (!subscription.paged()).then_some(Mark::Invalid),
             };
             self.count(None, Some(standing));
+            if standing.landed {
+                self.stood.insert(key.clone());
+            }
             self.standings.insert(key.clone(), standing);
             if !standing.opens() {
                 self.refusals.insert(
@@ -2408,6 +2417,19 @@ impl RowsLane {
             owned.push((answer, page));
         }
         self.apply(session, pulls, owned)
+    }
+
+    /// The retained results of the entries whose first page landed since last reported.
+    pub(crate) fn landings(&mut self, scope: &Scope) -> Vec<String> {
+        std::mem::take(&mut self.stood)
+            .into_iter()
+            .filter(|key| {
+                self.standings
+                    .get(key)
+                    .is_some_and(|standing| standing.landed)
+            })
+            .filter_map(|key| Some(scope.get(&key)?.result_cache_key.clone()))
+            .collect()
     }
 
     /// The refusals begun or ended since last reported, by the retained result their query answers.

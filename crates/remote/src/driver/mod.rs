@@ -1156,6 +1156,9 @@ impl RemoteDriver {
             tick.merge(self.uploads.drain(&mut self.session)?);
         }
         tick.merge(self.downloads.drain(&mut self.session)?);
+        for key in self.rows.landings(&self.pulls.scope) {
+            tick.result(key);
+        }
         Ok(())
     }
 

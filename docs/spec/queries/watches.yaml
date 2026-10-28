@@ -24,9 +24,11 @@ Mismatch:
 Call:
   rule: >-
     A query call answers with the first answer of a watch opened for it, so online it loads until the
-    deployment's copy lands, even for a row never held.
-  from: [Online, principles.OnePath]
-  checked: [signin]
+    deployment's copy lands, even for a row never held; a result a released watch kept is that copy
+    again only once the page held anew lands, and a row the device no longer holds is no write of
+    its own.
+  from: [Online, Pending, principles.OnePath]
+  checked: [signin, stale]
 
 Throws:
   rule: >-

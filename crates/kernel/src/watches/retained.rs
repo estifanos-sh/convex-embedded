@@ -513,8 +513,10 @@ fn edited(
     if !is_replicated(store, replicated, table) {
         return Ok(true);
     }
+    // A hosted id no mapping names is a row the device does not hold, which it never wrote.
     match store.id().resolve(table, row)? {
-        Filing::Unbound { .. } | Filing::Minted { hosted: None, .. } => Ok(true),
+        Filing::Unbound { .. } => Ok(matches!(row, value::RowId::Minted { .. })),
+        Filing::Minted { hosted: None, .. } => Ok(true),
         filing => store.remote().doc().changed(table, filing.id()),
     }
 }

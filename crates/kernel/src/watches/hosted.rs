@@ -296,6 +296,7 @@ impl Watches {
                     }
                 }
                 TickEvent::Result(key) => {
+                    self.hosts.scope.land(key);
                     self.hosts.results.insert(key.clone());
                 }
                 TickEvent::Refusal(refusal) => {
@@ -1058,10 +1059,11 @@ impl Watches {
         if let Some(refused) = self.refusal(watch) {
             return Ok(Err(refused));
         }
+        let current = self.current(&key);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        if !retained(&self.store, &mut entry.view, &key)? {
+        if !current || !retained(&self.store, &mut entry.view, &key)? {
             return Ok(Ok(Landed::Run(false)));
         }
         if !self.online() || reads.waiting || ahead(&self.store, reads)? {
@@ -1079,6 +1081,13 @@ impl Watches {
             entry.view.retained = Some(kept);
         }
         Ok(Ok(copy?.map_or(Landed::Run(false), Landed::Copy)))
+    }
+
+    /// Whether the retained result `key` may answer as the deployment's copy: offline the store
+    /// is the device's whole truth, and online only a result whose page the client landed since
+    /// it held it is the copy the deployment answers now (docs/spec/queries/watches.yaml, Call).
+    fn current(&self, key: &str) -> bool {
+        !self.online() || self.hosts.scope.landed(key)
     }
 
     /// The deployment's refusal of the subscription `watch` holds, if it refused it.
@@ -1118,13 +1127,14 @@ impl Watches {
             });
         }
         let key = self.scoping(watch, lens);
+        let current = key.as_deref().is_some_and(|key| self.current(key));
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
         let Some(key) = key else {
             return Ok(Served::run(entry.view.described.is_some()));
         };
-        if !retained(&self.store, &mut entry.view, &key)? {
+        if !current || !retained(&self.store, &mut entry.view, &key)? {
             return Ok(Served::run(false));
         }
         // A field the run read that holds the device's own record ahead of the deployment is an

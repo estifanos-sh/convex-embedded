@@ -143,6 +143,7 @@ const CHECKS = [
   "reread",
   "refile",
   "swapped",
+  "stale",
   "large",
   "unions",
   "plain",
