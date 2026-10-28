@@ -26,8 +26,8 @@ internal class Identity(private val device: Device) {
 
   val stand: Stand get() = if (current == 0L) Stand.Any else Stand.Provider(current)
 
-  suspend fun arrive() {
-    current = when (val answer = device.ask { CoreInput.Arrive(it, hosted = device.deployment != null) }) {
+  fun arrived(answer: CoreAnswer) {
+    current = when (answer) {
       is CoreAnswer.Provider -> answer.provider
       else -> throw StoreFailure("the core numbered no provider")
     }

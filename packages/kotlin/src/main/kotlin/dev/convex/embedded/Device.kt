@@ -273,31 +273,6 @@ internal class Device private constructor(
     }
   }
 
-  /**
-   * Replicates with the deployment as the provider the core decides holds the session: the core
-   * attaches, pulls, restarts after a failure on its reconnect clock, and authenticates again when
-   * the application sets another source.
-   */
-  suspend fun replicate() {
-    val deployment = deployment ?: return
-    try {
-      ask {
-        CoreInput.Start(
-          it,
-          RemoteOptions(
-            url = deployment.url,
-            schemaHash = schemaHash,
-            moduleGraphHash = moduleGraphHash,
-            contractId = Contract.WIRE,
-            convexClientHeader = deployment.clientId,
-          ),
-        )
-      }
-    } catch (error: StoreFailure) {
-      Log.e("ConvexEmbedded", error.failure.message)
-    }
-  }
-
   /** The core or this host failed: everything waiting on the core is refused with `error`. */
   fun fail(error: Throwable) {
     if (state is State.Closed) return
@@ -342,10 +317,42 @@ internal class Device private constructor(
   }
 
   private suspend fun start() {
-    ask { CoreInput.Install(it, app.root, emptyList(), key = key, cache = cache) }
-    identity.arrive()
-    withContext(host) { give(CoreInput.Jobs(local = deployment != null)) }
-    scope.launch { replicate() }
+    // Given in one turn, in this order and unawaited: the core holds the dial until the install lands.
+    val calls = withContext(host) {
+      val install = open { CoreInput.Install(it, app.root, emptyList(), key = key, cache = cache) }
+      val arrive = open { CoreInput.Arrive(it, hosted = deployment != null) }
+      give(CoreInput.Jobs(local = deployment != null))
+      listOfNotNull(
+        install,
+        arrive,
+        deployment?.let { deployment ->
+          open {
+            CoreInput.Start(
+              it,
+              RemoteOptions(
+                url = deployment.url,
+                schemaHash = schemaHash,
+                moduleGraphHash = moduleGraphHash,
+                contractId = Contract.WIRE,
+                convexClientHeader = deployment.clientId,
+              ),
+            )
+          }
+        },
+      )
+    }
+    val answers = calls.map { (call, answered) ->
+      try {
+        runCatching { answered.await() }
+      } finally {
+        withContext(NonCancellable + host) { settled(call) }
+      }
+    }
+    answers[0].getOrThrow()
+    identity.arrived(answers[1].getOrThrow())
+    answers.getOrNull(2)?.onFailure {
+      if (it is StoreFailure) Log.e("ConvexEmbedded", it.failure.message) else throw it
+    }
   }
 
   companion object {

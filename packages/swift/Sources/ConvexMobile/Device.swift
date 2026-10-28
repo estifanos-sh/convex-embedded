@@ -103,21 +103,50 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   private func start() async throws {
     guard core != nil, let placed else { return }
-    _ = try await ask { .install(call: $0, root: placed.root, files: [], key: self.key, cache: self.cache) }
     let hosted = deployment != nil
-    guard case .provider(let provider) = try await ask({ .arrive(call: $0, hosted: hosted) }) else {
+    // Given in one turn, in this order and unawaited: the core holds the dial until the install lands.
+    let results: [Result<Wire.CoreAnswer, Error>] = await withCheckedContinuation { continuation in
+      queue.async {
+        var results: [Result<Wire.CoreAnswer, Error>?] = [nil, nil, nil]
+        var waiting = hosted ? 3 : 2
+        let settle = { (index: Int) -> (Result<Wire.CoreAnswer, Error>) -> Void in
+          { result in
+            results[index] = result
+            waiting -= 1
+            if waiting == 0 { continuation.resume(returning: results.compactMap { $0 }) }
+          }
+        }
+        self.open({ .install(call: $0, root: placed.root, files: [], key: self.key, cache: self.cache) }, answered: settle(0))
+        self.open({ .arrive(call: $0, hosted: hosted) }, answered: settle(1))
+        self.give(.jobs(local: hosted))
+        if let deployment = self.deployment {
+          self.open(
+            { call in
+              .start(
+                call: call,
+                options: Wire.RemoteOptions(
+                  url: deployment.url, convexClientHeader: deployment.clientId,
+                  schemaHash: placed.schema, moduleGraphHash: placed.graph,
+                  contractId: Wire.Contract.wire))
+            }, answered: settle(2))
+        }
+      }
+    }
+    _ = try results[0].get()
+    guard case .provider(let provider) = try results[1].get() else {
       throw Wire.Refused(
         failure: Wire.Failure(code: "EMBEDDED_INVARIANT", message: "the core numbered no provider"))
     }
     try await on { self.provider = provider }
-    run { self.give(.jobs(local: self.deployment != nil)) }
     if deployment != nil {
       reachability.pathUpdateHandler = { [weak self] path in
         self?.queue.async { self?.network(online: path.status == .satisfied) }
       }
       reachability.start(queue: queue)
+      if results.count > 2, case .failure(let error) = results[2] {
+        Self.log.error("\(String(describing: error), privacy: .public)")
+      }
     }
-    await replicate()
   }
 
   /// Runs `work` on the queue.
@@ -218,25 +247,6 @@ final class Device: CorePerformer, @unchecked Sendable {
     _ = try await ask { call in
       self.source = source
       return .auth(call: call, provider: self.provider, source: source != nil, fresh: true)
-    }
-  }
-
-  /// Replicates with the deployment as the provider the core decides holds the session: the core
-  /// attaches, pulls, restarts after a failure on its reconnect clock, and authenticates again
-  /// when the application sets another source.
-  func replicate() async {
-    guard let deployment, let placed else { return }
-    do {
-      _ = try await ask { call in
-        .start(
-          call: call,
-          options: Wire.RemoteOptions(
-            url: deployment.url, convexClientHeader: deployment.clientId,
-            schemaHash: placed.schema, moduleGraphHash: placed.graph,
-            contractId: Wire.Contract.wire))
-      }
-    } catch {
-      Self.log.error("\(String(describing: error), privacy: .public)")
     }
   }
 

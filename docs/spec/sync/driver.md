@@ -8,6 +8,18 @@ The host hands the driver inputs (calls, socket frames and closes, completions, 
 wake instant) and performs the effects it answers; a completion names its operation or socket, and one
 answering nothing current is dropped and counted (`stale`).
 
+## Installed
+
+A start the host gives beside its install and arrival dials once the install has answered and, for a
+store that holds an identity, once a provider holds the session: the core holds the dial for both
+events, so a host never awaits them before it starts.
+
+## Modified
+
+Query-set modifications a turn queues go out as one `ModifyQuerySet`, a modification joining the last
+queued message only while it is a `ModifyQuerySet` unsent, so a mutation queued between two keeps its
+place in the order.
+
 ## Timerless
 
 The driver keeps no timer and waits on nothing but the store; each wait ends on a named input.

@@ -251,6 +251,16 @@ impl SyncClient {
     fn modify(&mut self, modification: QuerySetModification) {
         let base_version = self.query_set_version;
         self.query_set_version += 1;
+        if let Some(ClientMessage::ModifyQuerySet {
+            new_version,
+            modifications,
+            ..
+        }) = self.outgoing.back_mut()
+        {
+            *new_version = self.query_set_version;
+            modifications.push(modification);
+            return;
+        }
         self.outgoing.push_back(ClientMessage::ModifyQuerySet {
             base_version,
             new_version: self.query_set_version,
