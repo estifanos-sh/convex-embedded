@@ -14,8 +14,10 @@ import type { FunctionReference } from "./functions";
 import { functionName } from "./service";
 import { Value as RuntimeValue } from "./value";
 import type { StopOnUpdate } from "./watch";
+import type { Transition } from "../lib/transition";
 import type { Journal } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Held } from "../../../../docs/spec/sync/pages.yaml";
+import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
 
 /** What subscribes a query on the client's runner or its hosted session. */
 export interface QuerySource {
@@ -23,7 +25,7 @@ export interface QuerySource {
     watch: QueryWatch,
     query: FunctionReference,
     args: Record<string, unknown>,
-    publish: (value: unknown, error: unknown) => void,
+    publish: (value: unknown, error: unknown, transition: Transition | undefined) => void,
   ): Promise<StopOnUpdate>;
 }
 
@@ -303,11 +305,11 @@ export class QueryWatch {
   // deliver a late result into the subscription that replaced it.
   private open(): Promise<StopOnUpdate> {
     const generation = ++this.generation;
-    const publish = (value: unknown, error: unknown) => {
-      if (generation === this.generation) this.publish(value, error);
+    const publish = (value: unknown, error: unknown, transition: Transition | undefined) => {
+      if (generation === this.generation) this.publish(value, error, transition);
     };
     return this.source.subscribe(this, this.query, this.args, publish).catch((error: unknown) => {
-      publish(undefined, error);
+      publish(undefined, error, undefined);
       return () => undefined;
     });
   }
@@ -332,11 +334,16 @@ export class QueryWatch {
     void subscription?.then((stop) => stop());
   }
 
-  private publish(value: unknown, error: unknown): void {
+  /**
+   * Lands the result in the query set; its listeners hear it at its transition's end, once every
+   * query the transition reached holds its own ({@link TransitionLaw}).
+   */
+  private publish(value: unknown, error: unknown, transition: Transition | undefined): void {
     if (this.subscription === undefined) return;
     this.value = value;
     this.error = error;
-    this.landed();
+    if (transition === undefined) this.landed();
+    else transition.defer(this.landed);
   }
 
   notify(): void {

@@ -15,6 +15,7 @@ import {
   type Upload,
 } from "./call";
 import type { Host } from "./host";
+import { Transition } from "../lib/transition";
 import { decodeTick } from "./shape";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
@@ -48,9 +49,10 @@ export class Performer {
   private calls = 0;
   private frames = new Map<number, Array<(unread: string | undefined) => void>>();
   /**
-   * Ends once every publication the host is still delivering has. The settlement of a call or a
-   * commit waits behind it, as the core released it behind the publications of the watches it
-   * reached; the host's own calls, which a delivery itself waits on, do not.
+   * Ends once every publication the host is still delivering has. Each turn's transition ends
+   * behind it, and the settlement of a call or a commit with that transition, as the core released
+   * it behind the publications of the watches it reached; the host's own calls, which a delivery
+   * itself waits on, do not.
    */
   private delivering: Promise<void> | undefined;
   private readonly ordered = new Set<number>();
@@ -118,7 +120,9 @@ export class Performer {
       this.fail(error);
       return { busy: false };
     }
-    for (const effect of effects) this.perform(effect);
+    const transition = new Transition();
+    for (const effect of effects) this.perform(effect, transition);
+    transition.end(this.delivering);
     return step;
   }
 
@@ -150,7 +154,11 @@ export class Performer {
     for (const held of frames.values()) for (const unread of held) unread(error.message);
   }
 
-  private perform(effect: CoreEffect): void {
+  /**
+   * Performs one effect of the turn `transition` holds: the settlement of a call or a commit is
+   * told once the turn's publications are, as the core released it behind them.
+   */
+  private perform(effect: CoreEffect, transition: Transition): void {
     switch (effect.kind) {
       case "settle": {
         const answer = this.answers.get(effect.call);
@@ -160,8 +168,7 @@ export class Performer {
             answer?.reject(embeddedFailure(effect.answer.failure));
           else answer?.resolve(effect.answer);
         };
-        const ordered = this.ordered.delete(effect.call);
-        if (ordered && this.delivering !== undefined) void this.delivering.then(settle);
+        if (this.ordered.delete(effect.call)) transition.defer(settle);
         else settle();
         return;
       }
@@ -223,6 +230,7 @@ export class Performer {
         const delivery = this.host.publish(effect.subscribers, {
           answer: effect.answer,
           edits: effect.edits,
+          transition,
         });
         if (delivery !== undefined) this.deliver(delivery);
         return;

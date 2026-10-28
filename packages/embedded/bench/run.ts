@@ -140,6 +140,7 @@ const CHECKS = [
   "priority",
   "collect",
   "reread",
+  "refile",
   "large",
   "unions",
   "plain",

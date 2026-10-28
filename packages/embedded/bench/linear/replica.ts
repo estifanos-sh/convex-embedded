@@ -200,6 +200,34 @@ export class Replica implements ReplicaPort {
   }
 
   /**
+   * Watches every query of `watched` and, on each update any of them is handed, calls `seen` with
+   * what each answers then, `undefined` while it loads: Convex's client lands a transition's
+   * results in every query before it notifies any, so each call shows one transition whole.
+   */
+  together(
+    watched: readonly { reference: FunctionReference<"query">; args: Record<string, Value> }[],
+    seen: (answers: unknown[]) => void,
+  ): () => void {
+    const watches: Watch<unknown>[] = watched.map(({ reference, args }) =>
+      this.client().watchQuery(reference, args),
+    );
+    const read = () =>
+      seen(
+        watches.map((watch) => {
+          try {
+            return watch.localQueryResult();
+          } catch {
+            return undefined;
+          }
+        }),
+      );
+    const stops = watches.map((watch) => watch.onUpdate(read));
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }
+
+  /**
    * Clears the store as the devtools panel does: the partition's rows go, and the store takes a
    * fresh replica, keeping the one it left for the deployment to retire.
    */

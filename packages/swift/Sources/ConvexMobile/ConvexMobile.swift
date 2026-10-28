@@ -57,6 +57,10 @@ public class ConvexClient {
   /// with ``ClientError/EmbeddedError(msg:code:refusal:)``, and any other failure with
   /// ``ClientError/ServerError(msg:)``; a value that is not a `T` is ``ClientError/InternalError(msg:)``.
   ///
+  /// Values are published on the main thread, every subscription's value of one change in one
+  /// block, as Convex's client lands one transition in every query: work the main queue runs after
+  /// a value (a `DispatchQueue.main.async` from its sink) sees every subscription's value of it.
+  ///
   /// - Parameters:
   ///   - name: A value in "module:query_name"  format that will be used when calling the backend
   ///   - args: An optional ``Dictionary`` of arguments to be sent to the backend query function
@@ -573,11 +577,17 @@ private class SubscriptionAdapter<T: Decodable>: TypedSubscriber {
   }
 
   func onUpdate(value: String) {
+    decoded(value: value)()
+  }
+
+  func decoded(value: String) -> () -> Void {
+    let publisher = self.publisher
     do {
-      publisher.send(try JSONDecoder().decode(Publisher.Output.self, from: Data(value.utf8)))
+      let output = try JSONDecoder().decode(Publisher.Output.self, from: Data(value.utf8))
+      return { publisher.send(output) }
     } catch {
-      publisher.send(
-        completion: .failure(ClientError.InternalError(msg: error.localizedDescription)))
+      let failure = ClientError.InternalError(msg: error.localizedDescription)
+      return { publisher.send(completion: .failure(failure)) }
     }
   }
 }

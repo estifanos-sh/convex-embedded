@@ -239,24 +239,24 @@ class MobileConvexClient(
     }
 
     private class Watcher(private val subscriber: QuerySubscriber) : Watching {
-        override fun publish(answer: CoreAnswer?) {
+        override fun publish(answer: CoreAnswer?): (() -> Unit)? =
             when (answer) {
-                is CoreAnswer.Returned -> subscriber.onUpdate(json(answer.value))
+                is CoreAnswer.Returned -> deliver(Held.Data(json(answer.value)))
                 is CoreAnswer.Threw -> deliver(failed(answer.failure))
                 is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
-                else -> {}
+                else -> null
             }
-        }
 
-        private fun deliver(held: Held) {
-            when (held) {
-                is Held.Data -> subscriber.onUpdate(held.json)
+        private fun deliver(held: Held): () -> Unit {
+            val typed = subscriber as? TypedSubscriber
+            return when (held) {
+                is Held.Data -> typed?.decoded(held.json) ?: { subscriber.onUpdate(held.json) }
                 is Held.Error -> {
-                    val typed = subscriber as? TypedSubscriber
                     if (held.data == null && held.code != null && typed != null) {
-                        typed.onEmbeddedError(coded(held.code, held.message, held.refusal))
+                        val error = coded(held.code, held.message, held.refusal)
+                        ({ typed.onEmbeddedError(error) })
                     } else {
-                        subscriber.onError(held.message, held.data)
+                        ({ subscriber.onError(held.message, held.data) })
                     }
                 }
             }

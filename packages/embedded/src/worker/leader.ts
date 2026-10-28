@@ -11,6 +11,7 @@ import {
   type RemoteInit,
   type RuntimeIdentity,
   type Term,
+  type WatchAnswer,
   type WorkerFrame,
   type WorkerRequest,
   type WorkerResponse,
@@ -21,6 +22,7 @@ import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
 import { Once } from "../lib/once";
+import type { Transition } from "../lib/transition";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
@@ -41,6 +43,8 @@ export interface RunnerState {
   remoteConfigured: boolean;
   /** The page's watches by the page's number, each one subscriber of the core's. */
   watches: Map<number, RunnerWatch>;
+  /** The answers of the transition still landing, posted together at its end. */
+  landing?: { transition: Transition; answers: WatchAnswer[] };
 }
 
 /** One watch a page opened, which the leader subscribes to the core as that page's. */
@@ -414,19 +418,36 @@ export class Leader {
         request.name,
         request.args,
         (value, info) =>
-          runner.post(
+          this.land(
+            runner,
             info?.patch === undefined
-              ? { op: "watch.value", value, watchId: request.watchId }
-              : { op: "watch.patch", patch: info.patch, watchId: request.watchId },
+              ? { value, watchId: request.watchId }
+              : { patch: info.patch, watchId: request.watchId },
+            info?.transition,
           ),
-        (error) =>
-          runner.post({
-            error: serializeError(error),
-            op: "watch.error",
-            watchId: request.watchId,
-          }),
+        (error, info) =>
+          this.land(
+            runner,
+            { error: serializeError(error), watchId: request.watchId },
+            info?.transition,
+          ),
         { hosted: runner.remoteConfigured, provider },
       ),
+    });
+  }
+
+  /** Posts `answer` with the rest of its transition's answers to the page, at the transition's end. */
+  private land(runner: RunnerState, answer: WatchAnswer, transition: Transition | undefined): void {
+    if (transition === undefined) return runner.post({ answers: [answer], op: "watches" });
+    if (runner.landing?.transition === transition) {
+      runner.landing.answers.push(answer);
+      return;
+    }
+    const landing = { transition, answers: [answer] };
+    runner.landing = landing;
+    transition.defer(() => {
+      if (runner.landing === landing) runner.landing = undefined;
+      runner.post({ answers: landing.answers, op: "watches" });
     });
   }
 

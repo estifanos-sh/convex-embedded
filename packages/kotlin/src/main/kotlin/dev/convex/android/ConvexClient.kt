@@ -157,6 +157,10 @@ open class ConvexClient(
      * emitted until it lands on the device; offline, results come from the device's store. A coded
      * failure arrives as a [ServerError] carrying its [ServerError.code] and [ServerError.refusal].
      *
+     * Results are sent from the main thread, every subscription's result of one change in one
+     * message, as Convex's client lands one transition in every query: work the main thread runs
+     * after a result (a post from its collector) sees every subscription's result of it.
+     *
      * @param T result data type that will be decoded from JSON
      */
     inline fun <reified T> subscribe(
@@ -167,9 +171,13 @@ open class ConvexClient(
             args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf(),
             object : QuerySubscriber, TypedSubscriber {
                 override fun onUpdate(value: String) {
+                    decoded(value)()
+                }
+
+                override fun decoded(value: String): () -> Unit {
                     try {
                         val data = jsonApi.decodeFromString<T>(value)
-                        trySend(Result.success(data))
+                        return { trySend(Result.success(data)) }
                     } catch (e: Throwable) {
                         // Don't catch when https://github.com/mozilla/uniffi-rs/issues/2194 is fixed.
                         // Ideally any unchecked exception that happens here goes uncaught and triggers
@@ -177,7 +185,7 @@ open class ConvexClient(
                         // data.
                         val message = "error handling data from FFI"
                         Log.e("QuerySubscriber.onUpdate", message, e)
-                        cancel(message, e)
+                        return { cancel(message, e) }
                     }
                 }
 

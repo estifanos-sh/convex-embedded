@@ -11,7 +11,9 @@ struct Deployment {
 /// One subscriber of a watch the core shares among every subscription of its query: each answer
 /// the core releases to it, whole, as Convex's SDK hands it on; nil while it loads.
 protocol Watching: AnyObject {
-  func publish(_ answer: Wire.CoreAnswer?)
+  /// Reads `answer` on the host's queue and answers what hands it to the subscriber, which runs
+  /// on the main thread with the rest of its turn's answers; nil hands nothing.
+  func publish(_ answer: Wire.CoreAnswer?) -> (() -> Void)?
 }
 
 /// A token source: the ID token the application's provider holds, fresh when `refresh` asks.
@@ -38,6 +40,8 @@ final class Device: CorePerformer, @unchecked Sendable {
   private(set) var state = State.open
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
   private var watches: [UInt32: Watching] = [:]
+  /// The turns whose answers the main thread is still to hand their subscribers.
+  private var landings = 0
   /// What the application's token provider reads from, nil before it set one or once it cleared it.
   private var source: TokenSource?
   /// The public key the build signed the pack with, nil for an unsigned build.
@@ -302,10 +306,24 @@ final class Device: CorePerformer, @unchecked Sendable {
   func perform(_ reply: [UInt8]) {
     run {
       do {
-        for effect in try Self.effects(reply) { self.perform(effect) }
+        var landing: [() -> Void] = []
+        for effect in try Self.effects(reply) { self.perform(effect, &landing) }
+        self.land(landing)
       } catch {
         self.fail(error)
       }
+    }
+  }
+
+  /// Hands a turn's answers to their subscribers in one block on the main thread, so every watch
+  /// holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
+  /// Transition); the settlements behind them follow in the same block.
+  private func land(_ landing: [() -> Void]) {
+    guard !landing.isEmpty else { return }
+    landings += 1
+    DispatchQueue.main.async {
+      for hand in landing { hand() }
+      self.queue.async { self.landings -= 1 }
     }
   }
 
@@ -321,20 +339,27 @@ final class Device: CorePerformer, @unchecked Sendable {
     }
   }
 
-  private func perform(_ effect: Wire.CoreEffect) {
+  /// Performs one effect of a turn whose answers `landing` gathers: a settlement waits behind
+  /// every answer the main thread is still to hand, as the core released it behind them.
+  private func perform(_ effect: Wire.CoreEffect, _ landing: inout [() -> Void]) {
     switch effect {
     case .settle(let call, let answer):
       guard let answered = answers.removeValue(forKey: call) else { return }
-      if case .failed(let failure) = answer {
-        answered(.failure(Wire.Refused(failure: failure)))
-      } else {
-        answered(.success(answer))
+      let settle = {
+        if case .failed(let failure) = answer {
+          answered(.failure(Wire.Refused(failure: failure)))
+        } else {
+          answered(.success(answer))
+        }
       }
+      if landing.isEmpty && landings == 0 { settle() } else { landing.append(settle) }
     case .status(let status):
       self.status = status
       onStatus?(status)
     case .publish(_, let subscribers, _, let answer, _):
-      for subscriber in subscribers { watches[subscriber]?.publish(answer) }
+      for subscriber in subscribers {
+        if let hand = watches[subscriber]?.publish(answer) { landing.append(hand) }
+      }
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
     case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch:

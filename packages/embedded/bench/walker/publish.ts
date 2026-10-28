@@ -22,6 +22,7 @@ import { Answers } from "../../src/client/answers";
 import { Patch } from "../../src/client/patch";
 import { Watch } from "../../src/client/watch";
 import { Reader } from "../../src/lib/reader";
+import { Transition } from "../../src/lib/transition";
 import { Writer } from "../../src/lib/writer";
 import type { CallRequest, CoreAnswer, WatchEdit } from "../../src/storage/call";
 import type { BlobUrlSurface, FileMetadata, WatchHandler } from "../../src/storage/types";
@@ -60,7 +61,12 @@ export class PublishCost {
     const watch = PublishCost.watch(store);
     watch.open(makeFunctionReference<"query">("watch:window"), {}, () => undefined);
     const publish = async (value: unknown, edits?: WatchEdit[]): Promise<void> => {
-      await handler?.publish({ answer: PublishCost.encoded(value), edits, recipients: 1 });
+      await handler?.publish({
+        answer: PublishCost.encoded(value),
+        edits,
+        recipients: 1,
+        transition: new Transition(),
+      });
     };
     const changed = [2, Math.floor(rows * 0.9)];
     const edits = changed.map((row): WatchEdit => ({ kind: "set", path: [String(row), "title"] }));
@@ -118,6 +124,7 @@ export class PublishCost {
     const released = {
       answer: PublishCost.encoded(PublishCost.answer(rows, [])),
       edits: undefined,
+      transition: new Transition(),
     };
     let revoked = 0;
     const first = watch.open(query, {}, () => first());

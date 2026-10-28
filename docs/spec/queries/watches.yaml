@@ -135,6 +135,18 @@ Publish:
     and before the settlement of any write that changed it, so hosts check nothing for staleness.
   from: [mutations/settlement.Answered, Fan]
 
+Transition:
+  rule: >-
+    The answers one turn of the core publishes reach their subscribers as one transition, as
+    Convex's client lands a server transition: on a JavaScript host every query holds its new
+    result before any listener hears, and a worker posts the turn's answers to its page in one
+    message; on iOS and Android the turn's values are sent in one block on the main thread, the
+    settlements behind them after, so main-thread work queued after a value sees every one. Two
+    watches over the same rows (a refile's minted and hosted id among them) never show two states
+    at once.
+  from: [Publish, principles.Convex, principles.Deterministic]
+  checked: [refile]
+
 Urls:
   rule: >-
     A publication holds the local URLs of the files it names until each subscriber was handed it or

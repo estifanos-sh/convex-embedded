@@ -21,6 +21,8 @@ import dev.convex.embedded.wire.Transport
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import dev.convex.android.EmbeddedStore
 import java.io.FileNotFoundException
@@ -69,7 +71,11 @@ internal class Deployment(val url: String, val clientId: String)
  * the core releases to it, whole, as Convex's SDK hands it on; `null` while it loads.
  */
 internal interface Watching {
-  fun publish(answer: CoreAnswer?)
+  /**
+   * Reads [answer] on the host's thread and returns what hands it to the subscriber, run on the
+   * main thread with the rest of its turn's answers; `null` hands nothing.
+   */
+  fun publish(answer: CoreAnswer?): (() -> Unit)?
 }
 
 /**
@@ -97,6 +103,9 @@ internal class Device private constructor(
 
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val watches = HashMap<Long, Watching>()
+  private val main = Handler(Looper.getMainLooper())
+  /** The turns whose answers the main thread is still to hand their subscribers. */
+  private var landings = 0
 
   /** The state of the host. */
   var state: State = State.Open
@@ -177,7 +186,9 @@ internal class Device private constructor(
     turn.get(reply)
     scope.launch {
       try {
-        for (effect in effects(reply)) perform(effect)
+        val landing = ArrayList<() -> Unit>()
+        for (effect in effects(reply)) perform(effect, landing)
+        land(landing)
       } catch (error: Exception) {
         fail(error)
       }
@@ -224,7 +235,7 @@ internal class Device private constructor(
       watches[watch] = handler
     } else {
       val failure = (closed.error as? StoreFailure)?.failure ?: ENDED
-      handler.publish(CoreAnswer.Failed(failure))
+      handler.publish(CoreAnswer.Failed(failure))?.invoke()
     }
     return watch
   }
@@ -249,16 +260,37 @@ internal class Device private constructor(
     }
   }
 
-  private fun perform(effect: CoreEffect) {
+  /**
+   * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
+   * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
+   * Transition); the settlements behind them follow in the same block.
+   */
+  private fun land(landing: List<() -> Unit>) {
+    if (landing.isEmpty()) return
+    landings += 1
+    main.post {
+      for (hand in landing) hand()
+      scope.launch { landings -= 1 }
+    }
+  }
+
+  /**
+   * Performs one effect of a turn whose answers [landing] gathers: a settlement waits behind every
+   * answer the main thread is still to hand, as the core released it behind them.
+   */
+  private fun perform(effect: CoreEffect, landing: MutableList<() -> Unit>) {
     when (effect) {
       is CoreEffect.Settle -> {
         val answered = answers.remove(effect.call) ?: return
         val answer = effect.answer
-        if (answer is CoreAnswer.Failed) {
-          answered.completeExceptionally(StoreFailure(answer.failure))
-        } else {
-          answered.complete(answer)
+        val settle = {
+          if (answer is CoreAnswer.Failed) {
+            answered.completeExceptionally(StoreFailure(answer.failure))
+          } else {
+            answered.complete(answer)
+          }
         }
+        if (landing.isEmpty() && landings == 0) settle() else landing.add { settle() }
       }
       is CoreEffect.Connect -> sockets.connect(effect.socket, effect.url, effect.convexClientHeader)
       is CoreEffect.Send -> sockets.send(effect.socket, effect.message)
@@ -280,7 +312,10 @@ internal class Device private constructor(
         status = effect.status
         onStatus?.invoke(effect.status)
       }
-      is CoreEffect.Publish -> effect.subscribers.forEach { watches[it]?.publish(effect.answer) }
+      is CoreEffect.Publish ->
+        effect.subscribers.forEach { subscriber ->
+          watches[subscriber]?.publish(effect.answer)?.let { landing.add(it) }
+        }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
     }

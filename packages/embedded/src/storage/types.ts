@@ -14,6 +14,7 @@ import type {
   WatchChange,
   WatchEdit,
 } from "./call";
+import type { Transition } from "../lib/transition";
 import type { Publish } from "../../../../docs/spec/queries/watches.yaml";
 import type { Answered as Settled } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
@@ -319,6 +320,8 @@ export interface Released {
   readonly edits: readonly WatchEdit[] | undefined;
   /** The subscribers the host hands it to, each handed it once, delivered or closed. */
   readonly recipients: number;
+  /** The turn it was published in, whose end its subscribers hear it at. */
+  readonly transition: Transition;
 }
 
 /** What a watch's subscriber asks of its host when the core released an answer to it. */

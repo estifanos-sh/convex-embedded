@@ -7,10 +7,13 @@
 import { makeFunctionReference } from "convex/server";
 
 import { Queries, QueryWatch } from "../../src/client/queries";
+import type { Transition } from "../../src/lib/transition";
 
 export class ShellCost {
   static async optimistic(watches: number): Promise<number> {
-    const publishers: Array<(value: unknown, error: unknown) => void> = [];
+    const publishers: Array<
+      (value: unknown, error: unknown, transition: Transition | undefined) => void
+    > = [];
     const queries = new Queries({
       subscribe: (_watch, _query, _args, publish) => {
         publishers.push(publish);
@@ -21,7 +24,7 @@ export class ShellCost {
       makeFunctionReference<"query">(`q:q${index}`),
     );
     for (const ref of refs) queries.listen(ref, {}, () => undefined);
-    for (const publish of publishers) publish([], undefined);
+    for (const publish of publishers) publish([], undefined, undefined);
     const [first] = refs;
     if (first === undefined) return 0;
     queries.apply((store) => {
@@ -40,7 +43,7 @@ export class ShellCost {
       },
     });
     try {
-      publishers[watches - 1]?.(["landed"], undefined);
+      publishers[watches - 1]?.(["landed"], undefined, undefined);
     } finally {
       Object.defineProperty(QueryWatch.prototype, "settled", settled);
     }

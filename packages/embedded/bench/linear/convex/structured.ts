@@ -1,10 +1,11 @@
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/structured";
 
-// The `plain` and `structured` product checks (`bench/plain.ts`, `bench/structured.ts`): every
-// write names the run's one sheet and its blocks by position, so a device and the deployment run
-// the same write whatever ids each holds.
+// The `plain`, `structured` and `refile` product checks (`bench/plain.ts`, `bench/structured.ts`,
+// `bench/refile.ts`): every write names the run's one sheet and its blocks by position, so a device
+// and the deployment run the same write whatever ids each holds.
 
 const clamp = (at: number, length: number): number => Math.max(0, Math.min(at, length));
 
@@ -176,6 +177,22 @@ export const outline = replicated.query({
     if (found === null) return [];
     const sheet = await ctx.db.get(found._id);
     return sheet?.body.blocks ?? [];
+  },
+});
+
+/** A page of the sheet's blocks, its rows read by its index, as the notes demo's `blocks`. */
+export const page = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) return { page: [], isDone: true, continueCursor: "" };
+    return await ctx.db
+      .query("blocks")
+      .withIndex("by_sheet", (q) => q.eq("sheet", sheet._id))
+      .paginate(paginationOpts);
   },
 });
 

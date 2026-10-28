@@ -1,6 +1,8 @@
 package dev.convex.embedded.notes
 
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
@@ -89,9 +91,6 @@ class Body(
     /** The id each block made here answers now, held until it answers another (or none). */
     private val made = HashMap<String, Live<String?>>()
 
-    /** Blocks refiled, by their old id, until both reads show them under the new one. */
-    private val refiled = HashMap<String, String>()
-
     /** Each refiled block's first id, which the list keeps as its key so the block's item stays. */
     private val keys = HashMap<String, String>()
 
@@ -105,9 +104,28 @@ class Body(
     private val outline = client.live<List<String>>(scope, "documents:outline", mapOf("id" to documentId))
     private val pages = client.pages<BlockRow>(scope, "documents:blocks", mapOf("id" to documentId), 64.0) { it.id }
 
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Whether a read is queued behind the results the main thread is still handing out. */
+    private var reading = false
+
     init {
-        outline.changed = { read() }
-        pages.changed = { read() }
+        outline.changed = { answer() }
+        pages.changed = { answer() }
+    }
+
+    /**
+     * Reads the rows once the main thread has handed out every result of the change that reached
+     * one: the client sends a change's results together, one subscription after another, so the
+     * read sees the outline, the pages and each followed id at the same change.
+     */
+    private fun answer() {
+        if (reading) return
+        reading = true
+        main.post {
+            reading = false
+            read()
+        }
     }
 
     val readFailure: String?
@@ -257,12 +275,13 @@ class Body(
 
     /**
      * Holds the id [id] answers until it answers another: a block made here is filed under its
-     * minted id until its insert settles, and is refiled under its hosted id then.
+     * minted id until its insert settles, and is refiled under its hosted id then. A minted id is
+     * spelled with a `|`; a hosted one never changes.
      */
     private fun follow(id: String) {
         if ('|' !in id || id in made) return
         val live = client.live<String?>(scope, "documents:block", mapOf("id" to id))
-        live.changed = { read() }
+        live.changed = { answer() }
         made[id] = live
     }
 
@@ -297,21 +316,7 @@ class Body(
             if (live.state !is Live.State.Ready || now == id) continue
             live.close()
             made.remove(id)
-            if (now != null) refiled[id] = now
-        }
-        val listed = HashSet(order)
-        for (row in rows.values) listed.addAll(row.children.blocks.orEmpty())
-        // A refile moves a block from its old id to its new one in both reads, which answer apart;
-        // the rows stand as they are until the two agree and the new id is known, so the block's
-        // field and the cursor in it carry over instead of leaving with the old id.
-        fun agree(id: String) = (id in rows) == (id in listed)
-        val waiting = made.keys.any { !agree(it) || (it in blocks && it !in rows) } ||
-            refiled.any { (old, new) -> !agree(old) || !agree(new) }
-        if (waiting) return
-        for ((old, new) in refiled.entries.toList()) {
-            if (old in rows || old in listed) continue
-            refiled.remove(old)
-            rename(old, new)
+            if (now != null) rename(id, now)
         }
         for (row in pages.results) blocks.getOrPut(row.id) { Block(row.id) }.read(row)
         blocks.keys.retainAll(rows.keys)

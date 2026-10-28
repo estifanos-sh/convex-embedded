@@ -108,8 +108,10 @@ final class Body {
   @ObservationIgnored private var files: [String: Live<String?>] = [:]
   /// The id each block this editor made answers now, held until it answers another (or none).
   @ObservationIgnored private var made: [String: Live<String?>] = [:]
-  /// Blocks refiled, by their old id, until both reads show them under the new one.
-  @ObservationIgnored private var refiled: [String: String] = [:]
+  /// Whether a read is queued behind the answers the main queue is still handing out.
+  @ObservationIgnored private var reading = false
+  /// Whether the pages of blocks answered since the last read.
+  @ObservationIgnored private var paged = false
 
   private struct Intent {
     let name: String
@@ -125,11 +127,10 @@ final class Body {
     self.documentId = documentId
     outline = Live(client, "documents:outline", ["id": documentId])
     blocks = Pages(client, "documents:blocks", ["id": documentId], numItems: 64)
-    outline.changed = { [weak self] in self?.read() }
+    outline.changed = { [weak self] in self?.answer() }
     blocks.changed = { [weak self] in
-      guard let self else { return }
-      self.read()
-      self.timed?(self.blocks.began)
+      self?.paged = true
+      self?.answer()
     }
   }
 
@@ -245,17 +246,37 @@ final class Body {
   }
 
   /// Holds the id `id` answers until it answers another: a block made here is filed under its
-  /// minted id until its insert settles, and is refiled under its hosted id then.
+  /// minted id until its insert settles, and is refiled under its hosted id then. A minted id is
+  /// spelled with a `|`; a hosted one never changes.
   private func follow(_ id: String) {
     guard id.contains("|"), made[id] == nil else { return }
     let live = Live<String?>(client, "documents:block", ["id": id])
-    live.changed = { [weak self] in self?.read() }
+    live.changed = { [weak self] in self?.answer() }
     made[id] = live
   }
 
   /// Whether the block `id` is one this editor made whose new id is still to be shown.
   func follows(_ id: String) -> Bool {
-    made[id] != nil || refiled[id] != nil
+    made[id] != nil
+  }
+
+  /// Reads the rows once the main queue has handed out every answer of the change that reached
+  /// one: the client publishes a change's answers together, one subscription after another, so
+  /// the read sees the outline, the pages and each followed id at the same change.
+  private func answer() {
+    guard !reading else { return }
+    reading = true
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.reading = false
+        self.read()
+        if self.paged {
+          self.paged = false
+          self.timed?(self.blocks.began)
+        }
+      }
+    }
   }
 
   /// Moves every intent still to be sent about `old` to `new`: a write naming `old` reaches the
@@ -295,31 +316,16 @@ final class Body {
       guard let now = live.value, now != id else { continue }
       live.close()
       made[id] = nil
-      if let now { refiled[id] = now }
-    }
-    var listed = Set(order)
-    for row in next.values { listed.formUnion(row.children.blocks ?? []) }
-    // A refile moves a block from its old id to its new one in both reads, which answer apart; the
-    // rows stand as they are until the two agree and the new id is known, so the block's input and
-    // the caret in it carry over instead of leaving with the old id.
-    let agree = { (id: String) in (next[id] != nil) == listed.contains(id) }
-    let waiting =
-      made.keys.contains { !agree($0) || (rows[$0] != nil && next[$0] == nil) }
-      || refiled.contains { !agree($0.key) || !agree($0.value) }
-    guard !waiting else {
-      changed?()
-      return
+      if let now {
+        rename(id, now)
+        renamed?(id, now)
+      }
     }
     let reordered = order != top
     for id in rows.keys where next[id] == nil { moved.insert(id) }
     guard !moved.isEmpty || reordered || !loaded else {
       changed?()
       return
-    }
-    for (old, new) in refiled where next[old] == nil && !listed.contains(old) {
-      refiled[old] = nil
-      rename(old, new)
-      renamed?(old, new)
     }
     rows = next
     top = order

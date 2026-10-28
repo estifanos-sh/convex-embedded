@@ -9,13 +9,16 @@ import type { CallRequest } from "../storage/call";
 import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
 import { Patch, type WatchPatch } from "./patch";
+import type { Transition } from "../lib/transition";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
 export interface WatchUpdateInfo {
   /** The edits that turn the answer the subscriber was handed last into this one. */
   patch?: WatchPatch;
+  /** The turn the answer was published in: its holder lands it now and tells its listeners at its end. */
+  transition?: Transition;
 }
-export type OnUpdateErrorCallback = (error: unknown) => void;
+export type OnUpdateErrorCallback = (error: unknown, info?: WatchUpdateInfo) => void;
 export type StopOnUpdate = Stop;
 
 type Shown =
@@ -36,6 +39,7 @@ class Publication {
   constructor(
     readonly shown: Shown,
     readonly patch: WatchPatch | undefined,
+    readonly transition: Transition | undefined,
     private readonly lease: Lease | undefined,
     recipients: number,
   ) {
@@ -65,7 +69,10 @@ class Subscriber implements WatchHandler {
   }
 
   end(error: Error): void {
-    void this.watch.hand(this, new Publication({ kind: "error", error }, undefined, undefined, 1));
+    void this.watch.hand(
+      this,
+      new Publication({ kind: "error", error }, undefined, undefined, undefined, 1),
+    );
   }
 }
 
@@ -168,22 +175,35 @@ export class Watch {
     return publication;
   }
 
-  private decode({ answer, edits, recipients }: Released): Publication | Promise<Publication> {
+  private decode({
+    answer,
+    edits,
+    transition,
+    recipients,
+  }: Released): Publication | Promise<Publication> {
+    const failed = (error: unknown) =>
+      new Publication({ kind: "error", error }, undefined, transition, undefined, recipients);
     if (answer === undefined)
-      return new Publication({ kind: "loading" }, undefined, undefined, recipients);
+      return new Publication({ kind: "loading" }, undefined, transition, undefined, recipients);
     let decoded: Decoded;
     try {
       decoded = Answers.plain(answer);
     } catch (error) {
-      return new Publication({ kind: "error", error }, undefined, undefined, recipients);
+      return failed(error);
     }
     const lease = this.core.objects.lease();
     const shown = (value: unknown) =>
-      new Publication({ kind: "value", value }, Watch.patch(edits, value), lease, recipients);
+      new Publication(
+        { kind: "value", value },
+        Watch.patch(edits, value),
+        transition,
+        lease,
+        recipients,
+      );
     if (decoded.spots.length === 0) return shown(decoded.value);
     return this.answers.swapped(decoded, lease).then(shown, (error: unknown) => {
       lease.release();
-      return new Publication({ kind: "error", error }, undefined, undefined, recipients);
+      return failed(error);
     });
   }
 
@@ -202,13 +222,13 @@ export class Watch {
     // The new answer's lease already holds what it names; the last one lets go after it.
     subscriber.held?.release();
     subscriber.held = publication;
-    const { shown, patch } = publication;
+    const { shown, patch, transition } = publication;
     if (shown.kind === "error") {
-      if (subscriber.onError) callSafely(() => subscriber.onError?.(shown.error));
+      if (subscriber.onError) callSafely(() => subscriber.onError?.(shown.error, { transition }));
       return;
     }
     const value = shown.kind === "value" ? shown.value : undefined;
-    callSafely(() => subscriber.callback(value, patch === undefined ? undefined : { patch }));
+    callSafely(() => subscriber.callback(value, { patch, transition }));
   }
 }
 

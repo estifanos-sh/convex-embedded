@@ -365,9 +365,11 @@ export class Coordinator {
       this.post({ error: serializeError(settle), id, op: "result" });
     }
     this.pending.clear();
-    for (const request of this.watches.values()) {
-      this.post({ error: serializeError(error), op: "watch.error", watchId: request.watchId });
-    }
+    const answers = Array.from(this.watches.values(), ({ watchId }) => ({
+      error: serializeError(error),
+      watchId,
+    }));
+    if (answers.length > 0) this.post({ answers, op: "watches" });
     this.watches.clear();
   }
 

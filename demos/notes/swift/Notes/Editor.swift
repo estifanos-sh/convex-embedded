@@ -170,7 +170,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// The rows answered: the list takes their order, and each block whose row changed shows it again.
   private func answer(_ changed: Set<String>) {
     let next = content.lines
-    let caret = active.flatMap { $0.isFirstResponder ? ($0.id, $0.selectedRange.location) : nil }
     var stale = changed
     if let active { stale.insert(active.id) }
     let same = next.count == lines.count && zip(next, lines).allSatisfy { $0.id == $1.id }
@@ -208,11 +207,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       for id in kept where !reshaped.contains(id) { refill(id) }
     }
     if places.isEmpty == false || content.loaded { empty.isHidden = !lines.isEmpty }
-    // The two reads answer apart, so a block moving between orders can leave the lines for one
-    // answer, taking its cell and the caret with it; the caret goes back once the block is laid out.
-    if let caret, target == nil, active?.id != caret.0 || active?.isFirstResponder != true {
-      target = (caret.0, caret.1, nil, false)
-    }
     if let target, places[target.id] == nil, !content.follows(target.id) {
       self.target = nil
       release()

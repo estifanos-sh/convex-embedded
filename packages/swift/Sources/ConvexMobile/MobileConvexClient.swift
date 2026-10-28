@@ -261,6 +261,8 @@ private actor Opening {
 /// `QuerySubscriber.onError` takes, which drop its code.
 protocol TypedSubscriber: QuerySubscriber {
   func onError(_ error: ClientError)
+  /// Decodes `value` now, off the main thread, and answers what sends it.
+  func decoded(value: String) -> () -> Void
 }
 
 /// A subscription's handler: each answer the core releases reaches the subscriber as Convex JSON.
@@ -271,29 +273,35 @@ private final class Watcher: Watching {
     self.subscriber = subscriber
   }
 
-  func publish(_ answer: Wire.CoreAnswer?) {
+  func publish(_ answer: Wire.CoreAnswer?) -> (() -> Void)? {
+    let subscriber = self.subscriber
     do {
       switch answer {
-      case .returned(let value)?: subscriber.onUpdate(value: try MobileConvexClient.json(value))
+      case .returned(let value)?:
+        let json = try MobileConvexClient.json(value)
+        if let typed = subscriber as? TypedSubscriber { return typed.decoded(value: json) }
+        return { subscriber.onUpdate(value: json) }
       case .threw(let failure)?:
         guard failure.data == nil, let typed = subscriber as? TypedSubscriber else {
           let (message, data) = try MobileConvexClient.held(failure)
-          return subscriber.onError(message: message, value: data)
+          return { subscriber.onError(message: message, value: data) }
         }
-        typed.onError(MobileConvexClient.serverError(failure))
+        let error = MobileConvexClient.serverError(failure)
+        return { typed.onError(error) }
       case .failed(let failure)?:
         guard let typed = subscriber as? TypedSubscriber else {
-          return subscriber.onError(message: failure.message, value: nil)
+          return { subscriber.onError(message: failure.message, value: nil) }
         }
-        typed.onError(MobileConvexClient.serverError(failure))
-      default: return
+        let error = MobileConvexClient.serverError(failure)
+        return { typed.onError(error) }
+      default: return nil
       }
     } catch {
       let failure = MobileConvexClient.failure(error)
       guard let typed = subscriber as? TypedSubscriber else {
-        return subscriber.onError(message: failure.localizedDescription, value: nil)
+        return { subscriber.onError(message: failure.localizedDescription, value: nil) }
       }
-      typed.onError(failure)
+      return { typed.onError(failure) }
     }
   }
 }

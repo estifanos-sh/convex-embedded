@@ -21,6 +21,7 @@ import { functionName } from "./service";
 import type { Runner } from "./runner";
 import type { AuthSource } from "../storage/types";
 import type { StopOnUpdate } from "./watch";
+import type { Transition } from "../lib/transition";
 import { Queries, type QuerySource, type QueryWatch } from "./queries";
 import { Logger, type ConvexLogger } from "./logger";
 import {
@@ -648,7 +649,7 @@ export class EmbeddedClient implements QuerySource {
     watch: QueryWatch,
     query: QueryReference,
     args: Record<string, unknown>,
-    publish: (value: unknown, error: unknown) => void,
+    publish: (value: unknown, error: unknown, transition: Transition | undefined) => void,
   ): Promise<StopOnUpdate> {
     this.ensureNotClosed();
     if (!this.opened) this.start().catch(() => undefined);
@@ -660,8 +661,8 @@ export class EmbeddedClient implements QuerySource {
         const stop = runner.watch(
           target,
           args,
-          (value) => publish(value, undefined),
-          (error) => publish(undefined, error),
+          (value, info) => publish(value, undefined, info?.transition),
+          (error, info) => publish(undefined, error, info?.transition),
         );
         return () => {
           this.watches.delete(watch);

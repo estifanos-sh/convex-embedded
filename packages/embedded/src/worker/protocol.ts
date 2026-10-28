@@ -17,6 +17,7 @@ export interface WorkerFrame extends ConnectionFrame {
 import type { RunnerPath } from "../client/runner";
 import type { WatchPatch } from "../client/patch";
 import type { Span } from "../client/trace";
+import type { Transition } from "../../../../docs/spec/queries/watches.yaml";
 
 /** One leader's term: its fence and the worker that holds it, which leads at most once. */
 export interface Term {
@@ -120,15 +121,20 @@ export type WorkerRequest =
   /** Deletes the scope's store and reopens it; answered once this worker reaches the fresh one. */
   | { id: number; op: "reset" };
 
+/** One watch's answer in a transition the worker posts ({@link Transition}). */
+export type WatchAnswer =
+  | { value: unknown; watchId: number }
+  | { patch: WatchPatch; watchId: number }
+  | { error: SerializedError; watchId: number };
+
 export type WorkerResponse =
   | { error?: SerializedError; id: number; op: "result"; result?: unknown }
   /**
-   * A watch's answer, whole or as the edits from the one its subscriber holds, posted in the
-   * order the core released it: before the result of any mutation whose commit changed it.
+   * The answers of one transition, each whole or as the edits from the one its subscriber holds,
+   * posted in the order the core released them: before the result of any mutation whose commit
+   * changed them. The page lands every one before any listener hears.
    */
-  | { op: "watch.value"; value: unknown; watchId: number }
-  | { op: "watch.patch"; patch: WatchPatch; watchId: number }
-  | { error: SerializedError; op: "watch.error"; watchId: number }
+  | { answers: WatchAnswer[]; op: "watches" }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
   /** `runner`'s page's provider holds the replication session of `leader`'s term, if any does. */

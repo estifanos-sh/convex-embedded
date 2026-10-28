@@ -17,6 +17,7 @@ import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { PagedCheck } from "./paged";
 import { RefusedCheck } from "./refused";
+import { RefileCheck } from "./refile";
 import { RereadCheck } from "./reread";
 import { SpanCheck } from "./span";
 import { WithheldCheck } from "./withheld";
@@ -57,7 +58,12 @@ import { SessionCheck } from "./session";
 import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
-import type { OwnWrites, Settled, StoreRefused } from "../../../docs/spec/queries/watches.yaml";
+import type {
+  OwnWrites,
+  Settled,
+  StoreRefused,
+  Transition,
+} from "../../../docs/spec/queries/watches.yaml";
 import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
 import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
@@ -189,6 +195,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `reread`: {@link Settled}: a row the device inserted, which the deployment's copy of
  *   a query answered without before the row reached it, is read by every later call of the query,
  *   online, offline and in a store reopened (`reread.ts`).
+ * - `refile`: {@link Transition}: a device's outline and page of blocks never list different
+ *   blocks in one update across the refile of the blocks it adds (`refile.ts`).
  * - `offline` (browsers): `drain` with the returning device's network going down and up
  *   (`context.setOffline`) while its store stays open, which its page hears as `offline` and
  *   `online`: it must report offline, and every keystroke it typed meanwhile lands once it is back.
@@ -317,7 +325,7 @@ const SPECS: Record<string, Spec> = {
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
   // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`,
   // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `spread.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
-  // `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `unions.ts`): the rest of this file never
+  // `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `refile.ts`, `unions.ts`): the rest of this file never
   // reads them.
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
@@ -361,6 +369,7 @@ const SPECS: Record<string, Spec> = {
   priority: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
+  refile: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
   plain: { devices: 2, notes: 0, into: one },
@@ -668,6 +677,8 @@ if (workload === "search") {
   await new StructuredCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reread") {
   await new RereadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "refile") {
+  await new RefileCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (spanned) {
   await new SpanCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "collect") {

@@ -5,7 +5,12 @@ import type {
   RunMutationOptions,
   RunOptions,
 } from "../client/runner";
-import type { StopOnUpdate } from "../client/watch";
+import type {
+  OnUpdateCallback,
+  OnUpdateErrorCallback,
+  StopOnUpdate,
+  WatchUpdateInfo,
+} from "../client/watch";
 import { functionName } from "../client/service";
 import type { ConnectionFrame } from "../client/connection";
 import type { EmbeddedRunner } from "../client/client";
@@ -13,12 +18,14 @@ import type { AuthSource } from "../storage/types";
 import type { FunctionReference } from "../client/functions";
 import { EmbeddedClosedError, EmbeddedError, IndeterminateMutationError } from "../lib/error";
 import { Signal } from "../lib/signal";
+import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
 import {
   deserializeError,
   serializeError,
   type SerializedError,
+  type WatchAnswer,
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
@@ -51,10 +58,10 @@ interface PendingRequest {
  */
 export interface Watch {
   args: Record<string, unknown>;
-  callback(value: unknown): void;
+  callback: OnUpdateCallback;
   lastValue: unknown;
   name: string;
-  onError(error: unknown): void;
+  onError: OnUpdateErrorCallback;
   options: RunOptions;
   started: boolean;
   stopped: boolean;
@@ -176,8 +183,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   watch(
     ref: FunctionReference,
     args: Record<string, unknown>,
-    callback: (value: unknown) => void,
-    onError: (error: unknown) => void = () => undefined,
+    callback: OnUpdateCallback,
+    onError: OnUpdateErrorCallback = () => undefined,
     options: RunOptions = {},
   ): StopOnUpdate {
     this.ensureOpen();
@@ -325,17 +332,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     switch (message.op) {
       case "result":
         return this.settle(message.id, message.error, message.result);
-      case "watch.value":
-        return this.deliver(message.watchId, message.value);
-      case "watch.patch":
-        return this.patch(message.watchId, message.patch);
-      case "watch.error": {
-        const watch = this.watches.get(message.watchId);
-        if (watch === undefined || watch.stopped) return;
-        const error = deserializeError(message.error);
-        callSafely(() => watch.onError(error));
-        return;
-      }
+      case "watches":
+        return this.land(message.answers);
       case "span":
         return this.trace.publish(message.span);
       case "connection":
@@ -361,11 +359,23 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     else pending.resolve(result);
   }
 
-  private deliver(watchId: number, value: unknown): void {
-    const watch = this.watches.get(watchId);
-    if (!watch || watch.stopped) return;
-    watch.lastValue = value;
-    callSafely(() => watch.callback(value));
+  /** Lands a transition's answers in their watches, which hear them once all have landed. */
+  private land(answers: readonly WatchAnswer[]): void {
+    const transition = new Transition();
+    const info: WatchUpdateInfo = { transition };
+    for (const answer of answers) {
+      const watch = this.watches.get(answer.watchId);
+      if (watch === undefined || watch.stopped) continue;
+      if ("error" in answer) {
+        const error = deserializeError(answer.error);
+        callSafely(() => watch.onError(error, info));
+      } else if ("patch" in answer) this.patch(watch, answer.patch, info);
+      else {
+        watch.lastValue = answer.value;
+        callSafely(() => watch.callback(answer.value, info));
+      }
+    }
+    transition.end(undefined);
   }
 
   protected drop(watchId: number, watch: Watch): void {
@@ -373,15 +383,13 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.watches.delete(watchId);
   }
 
-  private patch(watchId: number, patch: WatchPatch): void {
-    const watch = this.watches.get(watchId);
-    if (!watch || watch.stopped) return;
+  private patch(watch: Watch, patch: WatchPatch, info: WatchUpdateInfo): void {
     try {
       const value = Patch.apply(watch.lastValue, patch);
       watch.lastValue = value;
-      callSafely(() => watch.callback(value));
+      callSafely(() => watch.callback(value, info));
     } catch (error) {
-      callSafely(() => watch.onError(error));
+      callSafely(() => watch.onError(error, info));
     }
   }
 
