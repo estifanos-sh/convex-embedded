@@ -251,14 +251,24 @@ export type BlockWrite = {
   children: BlockWrite[];
 };
 
+/** A block the editor left as its row holds it, its children too: only its place is written. */
+export type BlockKept = { id: string };
+
+/** A block a save writes: one the editor changed, its children each changed or kept. */
+export type BlockSaved = Omit<BlockWrite, "children"> & { children: (BlockSaved | BlockKept)[] };
+
 /** How deep a body's writes nest blocks, each level typed so a replay maps every row id in it. */
 const NESTING = 8;
+
+const blockKeptValidator: Validator<BlockKept, "required", string> = v.object({
+  id: v.id("blocks"),
+});
 
 /**
  * A block write whose children are typed `depth` more levels down: a replay maps the row ids a
  * write names through its validator, which an untyped child would hide from it.
  */
-function blockWrite(depth: number): Validator<BlockWrite, "required", string> {
+function blockWrite(depth: number): Validator<BlockSaved, "required", string> {
   return v.object({
     id: v.optional(v.id("blocks")),
     key: v.string(),
@@ -273,11 +283,12 @@ function blockWrite(depth: number): Validator<BlockWrite, "required", string> {
     props: v.record(v.string(), v.any()),
     content: v.object({ text: v.string(), marks: v.array(markValidator) }),
     table: v.optional(v.any()),
-    children: depth === 0 ? v.array(v.any()) : v.array(blockWrite(depth - 1)),
+    children:
+      depth === 0 ? v.array(v.any()) : v.array(v.union(blockKeptValidator, blockWrite(depth - 1))),
   });
 }
 
-const blockWriteValidator = blockWrite(NESTING);
+const blockSavedValidator = v.union(blockKeptValidator, blockWrite(NESTING));
 
 /** The order of a document's top-level blocks. */
 export const outline = replicated.query({
@@ -340,16 +351,17 @@ function rebasedContent(current: Content, base: string | undefined, next: Conten
 }
 
 /**
- * Writes the editor's blocks: each block the device holds is patched to what the editor shows,
- * each new one inserted as a row, each the editor removed deleted, and every order written as
- * the list of ids it shows. A new block's marks and children land with the next write, since a
- * row's collaborative fields are written by a later mutation than the one that inserts it.
- * Returns each new block's row id, by the id the editor gave it.
+ * Writes the editor's blocks: each block the editor changed is patched to what it shows, each
+ * new one inserted as a row, each the editor removed deleted, and every order the editor changed
+ * written as the list of ids it shows; a block it left alone travels as its id alone, its place.
+ * A new block's marks and children land with the next write, since a row's collaborative fields
+ * are written by a later mutation than the one that inserts it. Returns each new block's row id,
+ * by the id the editor gave it.
  */
 export const saveBody = replicated.mutation({
   args: {
     id: v.id("documents"),
-    blocks: v.array(blockWriteValidator),
+    blocks: v.array(blockSavedValidator),
     base: v.array(v.id("blocks")),
     removed: v.array(v.id("blocks")),
   },
@@ -358,11 +370,16 @@ export const saveBody = replicated.mutation({
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
     const created: Record<string, GenericId<"blocks">> = {};
-    const write = async (blocks: readonly BlockWrite[]): Promise<GenericId<"blocks">[]> => {
-      const ids: GenericId<"blocks">[] = [];
+    const write = async (blocks: readonly (BlockSaved | BlockKept)[]): Promise<Written> => {
+      const written: Written = { ids: [], kept: new Set() };
       for (const block of blocks) {
-        const children = block.children;
-        const known = block.id === undefined ? null : ctx.db.normalizeId("blocks", block.id);
+        const known = ctx.db.normalizeId("blocks", block.id ?? "");
+        if (!("key" in block)) {
+          if (known === null) continue;
+          written.ids.push(known);
+          written.kept.add(known);
+          continue;
+        }
         const existing = known === null ? null : await ctx.db.get(known);
         if (existing === null || existing.documentId !== args.id) {
           const id = await ctx.db.insert("blocks", {
@@ -376,11 +393,14 @@ export const saveBody = replicated.mutation({
             children: {},
           });
           created[block.key] = id;
-          ids.push(id);
+          written.ids.push(id);
           continue;
         }
-        const nested = await write(children);
-        const order = rebased(() => existing.children.blocks ?? [], block.base?.children, nested);
+        const order = await reorder(
+          () => existing.children.blocks ?? [],
+          block.base?.children,
+          await write(block.children),
+        );
         await ctx.db.patch(existing._id, {
           ...(block.base?.content === false
             ? {}
@@ -392,12 +412,34 @@ export const saveBody = replicated.mutation({
               }),
           ...(order === undefined ? {} : { children: { blocks: order } }),
         });
-        ids.push(existing._id);
+        written.ids.push(existing._id);
       }
-      return ids;
+      return written;
     };
-    const top = await write(args.blocks);
-    const order = rebased(() => document.body.blocks ?? [], args.base, top);
+    /**
+     * The order the editor changed, laid over the row's; a kept block another writer removed
+     * stays removed. `undefined` when the editor changed nothing.
+     */
+    const reorder = async (
+      current: () => readonly GenericId<"blocks">[],
+      base: readonly string[] | undefined,
+      next: Written,
+    ): Promise<GenericId<"blocks">[] | undefined> => {
+      // An order the editor left alone is never read: a read of a collaborative field witnesses
+      // it, and a replay whose witness moved under a concurrent writer is rebased.
+      if (same(base ?? [], next.ids)) return undefined;
+      const present: GenericId<"blocks">[] = [];
+      for (const id of next.ids) {
+        if (next.kept.has(id) && (await ctx.db.get(id))?.documentId !== args.id) continue;
+        present.push(id);
+      }
+      return rebased(current, base, present);
+    };
+    const order = await reorder(
+      () => document.body.blocks ?? [],
+      args.base,
+      await write(args.blocks),
+    );
     // A body edit leaves the document's plain fields alone, as an edit of the body's text does.
     if (order !== undefined) await ctx.db.patch(args.id, { body: { blocks: order } });
     for (const removed of args.removed) {
@@ -407,6 +449,13 @@ export const saveBody = replicated.mutation({
     return created;
   },
 });
+
+/** The ids a level of a save names, in order, and those of blocks it kept as they were. */
+type Written = { ids: GenericId<"blocks">[]; kept: Set<GenericId<"blocks">> };
+
+function same(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((id, at) => right[at] === id);
+}
 
 export const del = replicated.mutation({
   args: { id: v.id("documents") },
@@ -435,17 +484,14 @@ export const del = replicated.mutation({
 /**
  * An order the editor changed from `base` to `next`, laid over the order the row holds now: what
  * the editor removed goes, what it added or moved lands after the block before it in `next`, and
- * a block another writer added stays. `undefined` when the editor changed nothing.
+ * a block another writer added stays.
  */
 function rebased<Id extends string>(
   current: () => readonly Id[],
   base: readonly string[] | undefined,
   next: readonly Id[],
-): Id[] | undefined {
+): Id[] {
   const prior = base ?? [];
-  // An order the editor left alone is never read: a read of a collaborative field witnesses it,
-  // and a replay whose witness moved under a concurrent writer is rebased.
-  if (prior.length === next.length && prior.every((id, at) => next[at] === id)) return undefined;
   const at = new Map(prior.map((id, index) => [id, index]));
   const kept = new Set<string>(next);
   // A block whose predecessor changed was placed anew, so it is placed again.

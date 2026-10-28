@@ -117,10 +117,10 @@ data class BlockRow(
 
 /**
  * A document's body as one text, a line per top-level block of text. Each keystroke is written
- * by `documents:saveBody`, as the web editor writes it: every block the editor shows, each named
- * by its row and marked with the text it last read, the blocks it removed, and the order it
- * last read. Blocks the editor cannot show as text (a table, a file, a nested block) are written
- * back as they are, beside the line before them.
+ * by `documents:saveBody`, as the web editor writes it: every block the editor shows, a changed
+ * one named by its row and marked with the text it last read and an unchanged one by its row
+ * alone, the blocks it removed, and the order it last read. Blocks the editor cannot show as
+ * text (a table, a file, a nested block) keep their place beside the line before them.
  */
 class Body(
     private val scope: CoroutineScope,
@@ -281,11 +281,12 @@ class Body(
         )
         val row = rows[id]
         val base = baseText[id] ?: row?.content?.text ?: ""
+        if (line.text == base) return mapOf("id" to id)
         val children = childIds(row)
         return buildMap {
             put("id", id)
             put("key", line.key)
-            put("base", mapOf("content" to (line.text != base), "text" to base, "children" to children))
+            put("base", mapOf("content" to true, "text" to base, "children" to children))
             put("type", row?.type ?: "paragraph")
             put("props", row?.props?.mapValues { it.value.plain() } ?: PARAGRAPH)
             put(
@@ -297,21 +298,8 @@ class Body(
         }
     }
 
-    /** A block the editor does not change, written as the row holds it. */
-    private fun kept(id: String): Map<String, Any?>? {
-        val row = rows[id] ?: return null
-        val children = childIds(row)
-        return buildMap {
-            put("id", id)
-            put("key", id)
-            put("base", mapOf("content" to false, "text" to row.content.text, "children" to children))
-            put("type", row.type)
-            put("props", row.props.mapValues { it.value.plain() })
-            put("content", mapOf("text" to row.content.text, "marks" to row.content.marks.map { it.plain() }))
-            put("children", children.mapNotNull(::kept))
-            row.table?.let { put("table", it.plain()) }
-        }
-    }
+    /** A block the editor does not change: only its place is written. */
+    private fun kept(id: String): Map<String, Any?>? = if (id in rows) mapOf("id" to id) else null
 
     private fun childIds(row: BlockRow?): List<String> = row?.children?.blocks.orEmpty().filter { it in rows }
 

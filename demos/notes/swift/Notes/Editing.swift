@@ -98,10 +98,10 @@ struct BlockRow: Decodable, Equatable, Identifiable {
 }
 
 /// A document's body as one text, a line per top-level block of text. Each keystroke is written
-/// by `documents:saveBody`, as the web editor writes it: every block the editor shows, each named
-/// by its row and marked with the text it last read, the blocks it removed, and the order it
-/// last read. Blocks the editor cannot show as text (a table, a file, a nested block) are written
-/// back as they are, beside the line before them.
+/// by `documents:saveBody`, as the web editor writes it: every block the editor shows, a changed
+/// one named by its row and marked with the text it last read and an unchanged one by its row
+/// alone, the blocks it removed, and the order it last read. Blocks the editor cannot show as
+/// text (a table, a file, a nested block) keep their place beside the line before them.
 @MainActor @Observable
 final class Body {
   private struct Line {
@@ -277,12 +277,13 @@ final class Body {
     }
     let row = rows[id]
     let base = baseText[id] ?? row?.content.text ?? ""
+    guard line.text != base else { return .object(["id": .string(id)]) }
     let children = childIds(row)
     var write: [String: JSON] = [
       "id": .string(id),
       "key": .string(line.key),
       "base": .object([
-        "content": .bool(line.text != base),
+        "content": .bool(true),
         "text": .string(base),
         "children": .array(children.map(JSON.string)),
       ]),
@@ -298,25 +299,9 @@ final class Body {
     return .object(write)
   }
 
-  /// A block the editor does not change, written as the row holds it.
+  /// A block the editor does not change: only its place is written.
   private func kept(_ id: String) -> JSON? {
-    guard let row = rows[id] else { return nil }
-    let children = childIds(row)
-    var write: [String: JSON] = [
-      "id": .string(id),
-      "key": .string(id),
-      "base": .object([
-        "content": .bool(false),
-        "text": .string(row.content.text),
-        "children": .array(children.map(JSON.string)),
-      ]),
-      "type": .string(row.type),
-      "props": .object(row.props),
-      "content": .object(["text": .string(row.content.text), "marks": .array(row.content.marks)]),
-      "children": .array(children.compactMap(kept)),
-    ]
-    if let table = row.table { write["table"] = table }
-    return .object(write)
+    rows[id] == nil ? nil : .object(["id": .string(id)])
   }
 
   private func childIds(_ row: BlockRow?) -> [String] {

@@ -4,7 +4,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Pages } from "../../../lib/pages";
 
-import type { BlockWrite } from "../../../convex/documents";
+import type { BlockKept, BlockSaved, BlockWrite } from "../../../convex/documents";
 
 import { blocksOf, idsOf, writesOf, writesOfRows, type BlockRow } from "./blocks";
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
@@ -242,20 +242,30 @@ export class Body {
     return trailing ? writes.slice(0, -1) : writes;
   }
 
-  /** Each written row marked with what the editor last read of it. */
-  #based(blocks: BlockWrite[]): BlockWrite[] {
+  /**
+   * Each written row marked with what the editor last read of it; a row the editor left as it
+   * read it, with every block under it, travels as its id alone.
+   */
+  #based(blocks: readonly BlockWrite[]): (BlockSaved | BlockKept)[] {
     return blocks.map((block) => {
-      const base = block.id === undefined ? undefined : this.#base.get(block.id);
+      const id = block.id;
+      const base = id === undefined ? undefined : this.#base.get(id);
       const children = this.#based(block.children);
-      if (base === undefined) return { ...block, children };
+      if (id === undefined || base === undefined) return { ...block, children };
+      const content = JSON.stringify(own(block)) !== JSON.stringify(own(base));
+      const read = base.children.flatMap((child) => (child.id === undefined ? [] : [child.id]));
+      const kept =
+        read.length === children.length &&
+        children.every((child, at) => !("key" in child) && child.id === read[at]);
+      if (!content && kept) return { id };
       return {
         ...block,
         base: {
-          content: JSON.stringify(own(block)) !== JSON.stringify(own(base)),
+          content,
           // The text the editor last showed: the save lays only the editor's own edit since then
           // onto the row, so a removal another writer made is not typed back from a stale view.
           text: base.content.text,
-          children: base.children.flatMap(({ id }) => (id === undefined ? [] : [id])),
+          children: read,
         },
         children,
       };
@@ -321,11 +331,12 @@ function own({ type, props, content, table }: BlockWrite): unknown {
 }
 
 /** Whether a new block among `blocks` holds marks or children its inserting write left out. */
-function owed(blocks: readonly BlockWrite[]): boolean {
+function owed(blocks: readonly (BlockSaved | BlockKept)[]): boolean {
   return blocks.some(
     (block) =>
-      (block.id === undefined && (block.content.marks.length > 0 || block.children.length > 0)) ||
-      owed(block.children),
+      "key" in block &&
+      ((block.id === undefined && (block.content.marks.length > 0 || block.children.length > 0)) ||
+        owed(block.children)),
   );
 }
 
