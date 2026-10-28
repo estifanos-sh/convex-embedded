@@ -1704,7 +1704,7 @@ impl RowsLane {
             opening.late = Some(waiting.into());
         }
         // Every late open goes in this request even when it continues another's page, which it
-        // re-anchors in place (docs/spec/queries/pagination.md, Provisional): holding it back would
+        // re-anchors in place (docs/spec/queries/pagination.yaml, Provisional): holding it back would
         // cost a round trip for each page of a chain.
         let late = opening.late.get_or_insert_with(VecDeque::new);
         let mut batch = Batch::open(session, self.epoch)?;
@@ -2093,7 +2093,7 @@ impl RowsLane {
 
     /// What a hold's `answers` leave to take up, its rows read at `snapshot` with the results at
     /// `seen`, or `None` when nothing is; a read older than a push answered since is `behind`
-    /// (docs/spec/queries/watches.md, Stale).
+    /// (docs/spec/queries/watches.yaml, Settled).
     fn held(
         &mut self,
         then: &Then,
@@ -2458,7 +2458,7 @@ impl RowsLane {
 
     /// Whether the entry's pages run to the end of the range, which a first page that pins
     /// nothing yet keeps: one a previous run left not done ended where that run's journal
-    /// pinned it, so it opens again unpinned (docs/spec/queries/pagination.md, Reloaded).
+    /// pinned it, so it opens again unpinned (docs/spec/queries/pagination.yaml, Reloaded).
     fn done(&self, key: &str) -> bool {
         self.entry_pages(key)
             .filter_map(|(_, page_id)| self.pages.get(page_id))

@@ -32,7 +32,7 @@ That data is a Convex value inside the system, JSON only on the Convex wire.
 ## Page
 
 A page refused for a thrown `ConvexError` carries its data alike, and its watch throws the
-`ConvexError` a Convex client would, `data` and all (queries/watches.md, RefusalCodes).
+`ConvexError` a Convex client would, `data` and all (queries/watches.yaml, RefusalCodes).
 
 ## Only
 

@@ -184,7 +184,7 @@ impl Envelope<'_> {
     /// The queued push after the one `previous` names by its commit sequence and mutation id, or
     /// the front when it names none, as the push lane sends it: each image what its write changed
     /// against its row's queued base, never rebuilt whole. None past the barrier: those wait for
-    /// the call the deployment answers in its place (docs/spec/mutations/online.md, Barrier).
+    /// the call the deployment answers in its place (docs/spec/mutations/online.yaml, Barrier).
     pub fn after(
         &self,
         previous: Option<(i64, &str)>,
@@ -367,7 +367,7 @@ impl RemoteDoc<'_> {
     }
 
     /// Whether the device changed the row since the deployment last answered it, or never
-    /// projected it (docs/spec/queries/watches.md, Pending).
+    /// projected it (docs/spec/queries/watches.yaml, Pending).
     pub fn changed(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
@@ -378,7 +378,7 @@ impl RemoteDoc<'_> {
 
     /// The rows a write of this device left pending since the commit `since`, by table and local
     /// id, and the commit to ask from next, which with no `since` is the last any pending write
-    /// took (docs/spec/queries/watches.md, Readback).
+    /// took (docs/spec/principles.yaml, Cost).
     pub fn dirtied(&self, since: Option<i64>) -> Result<(i64, Vec<RowKey>), StorageError> {
         self.store.read(|txn| txn.dirty_since(since))
     }

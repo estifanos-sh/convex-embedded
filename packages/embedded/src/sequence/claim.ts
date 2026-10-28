@@ -10,7 +10,7 @@ import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { editsBytes, type Record } from "./op";
 import { Values } from "./values";
-import type { Claim as ClaimLaw } from "../../../../docs/spec/mutations/admission.md";
+import type { Claim as ClaimLaw } from "../../../../docs/spec/mutations/admission.yaml";
 
 /** What a replay's record means beside its fields: the mutation it replays and how. */
 export interface Claim {

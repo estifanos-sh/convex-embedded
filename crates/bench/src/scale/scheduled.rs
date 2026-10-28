@@ -1,5 +1,5 @@
 //! `schedule <pack> [dir]`: a replicated mutation that schedules a hosted one
-//! (docs/spec/mutations/scheduler.md, Once), over the bench application's pack
+//! (docs/spec/mutations/scheduler.yaml, Once), over the bench application's pack
 //! (`bench/linear/convex/deferred.ts`), against a deployment the gate plays as `embedded:push`
 //! answers a record.
 //!
@@ -14,7 +14,7 @@
 //! - A replicated query of the deployment's own table is refused `EMBEDDED_UNSUPPORTED` in the
 //!   deployment's words, not as an unknown table.
 //!
-//! A query call waits for its page online (docs/spec/queries/watches.md, Call), which lands only
+//! A query call waits for its page online (docs/spec/queries/watches.yaml, Call), which lands only
 //! once no push is on the wire, so the job's state before its push is read with the socket
 //! closed, from the store.
 //!

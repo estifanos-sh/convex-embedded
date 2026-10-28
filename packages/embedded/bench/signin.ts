@@ -10,7 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Call } from "../../../docs/spec/queries/watches.md";
+import type { Call } from "../../../docs/spec/queries/watches.yaml";
 
 const enroll = makeFunctionReference<"mutation">("signin:enroll");
 const read = makeFunctionReference<"query">("signin:read");

@@ -1,0 +1,14 @@
+# Delete: what deleting a row does to its collaborative fields.
+
+Detach:
+  rule: >-
+    Deleting a row detaches its fields: no query reaches them, and a replay that writes one fails as a
+    `patch` of a missing document does, settling `rejected` and archived as any refusal.
+  from: [principles.Convex, mutations/revisions.Archive]
+
+Collected:
+  rule: >-
+    The component collects a deleted row's fields, each whole; rows that name the deleted one never
+    cascade, as Convex deletes nothing a reference names.
+  from: [Detach, principles.Convex, principles.Cost]
+  checked: [collect]

@@ -427,7 +427,7 @@ impl Txn<'_> {
         {
             // The push names the collaborative fields its write wrote, whose values the field
             // store renders at the write's record while it is pending
-            // (docs/spec/mutations/revisions.md, Named); every other field the row holds is
+            // (docs/spec/mutations/revisions.yaml, Named); every other field the row holds is
             // rendered as the device holds it now.
             let mut value = value.clone();
             if let value::Value::Object(fields) = &mut value {

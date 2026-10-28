@@ -1,4 +1,4 @@
-import type { Inserts as InsertsLaw } from "../../../../docs/spec/mutations/replay.md";
+import type { Inserts as InsertsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 
 /** The device's inserts as the deployment's run settles them. */
 export interface Matched {

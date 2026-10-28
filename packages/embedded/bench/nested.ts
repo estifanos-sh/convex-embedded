@@ -11,7 +11,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Load, Nested } from "../../../docs/spec/runtime/meta.md";
-import type { Cost } from "../../../docs/spec/mutations/nested.md";
+import type { Join } from "../../../docs/spec/mutations/nested.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const fan = makeFunctionReference<"mutation">("nests:fan");
@@ -39,7 +39,7 @@ const WRITTEN = Number(process.env.EMBEDDED_NESTED_WRITTEN ?? 6);
 const TEXT = Number(process.env.EMBEDDED_NESTED_TEXT ?? 1_000_000);
 
 /**
- * The `nested` product check: {@link Cost}, {@link Nested} and {@link Load}, against the private backend `run.ts --venue backend` deployed the
+ * The `nested` product check: {@link Join}, {@link Nested} and {@link Load}, against the private backend `run.ts --venue backend` deployed the
  * bench's application to, with one device on the addon in this process.
  *
  * 1. `scale`: a device runs `nests:fan`, whose nested calls each write a row of their own, at

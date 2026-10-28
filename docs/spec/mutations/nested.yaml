@@ -1,0 +1,45 @@
+# Nested: a replicated mutation's `ctx.runMutation`, run in its caller's transaction as Convex's
+# subtransaction (convex-backend `isolate/src/environment/udf/async_syscall.rs`).
+
+Staged:
+  rule: >-
+    On the device a nested call stages into the caller's run: the caller's record holds its
+    collaborative writes, its inserts, schedules, upload URLs and revision checkpoints follow the
+    caller's in run order, and its writes count toward the caller's limits and 256 commands.
+  from: [principles.Convex, principles.OnePath]
+
+Join:
+  rule: >-
+    On the deployment a nested call joins the replay's run through the component's join, rows only
+    the run's transaction holds, ended before it commits so no outside call joins it: the run flushes
+    what it wrote before each nested call, the call reads only what it reads and flushes its writes as
+    it returns, so a nested call costs what it reads and writes, and the run settles every write as
+    the caller's.
+  from: [Staged, principles.Cost]
+  checked: [nested]
+
+Rollback:
+  rule: >-
+    A nested call that throws rolls back on both sides (the device rewinds to the call's mark: staged
+    rows, edits, effects, checkpoints; Convex drops the subtransaction, join rows included), so a
+    catching caller goes on as if it never wrote.
+  from: [principles.Convex]
+
+Returned:
+  rule: >-
+    A nested call whose return value its validator refuses has returned: its writes and join rows
+    stay.
+  from: [principles.Convex]
+
+Random:
+  rule: >-
+    A nested call of an application function runs on a generator seeded by its caller's next draw
+    (convex-backend `start_nested_udf`), on the device and the replay alike, so later draws agree
+    whatever it drew or threw; a call of the embedded component draws nothing.
+  from: [principles.Convex, principles.Deterministic]
+
+Placements:
+  rule: >-
+    A hosted run joins its nested calls the same way, and a local mutation's nested call stages as a
+    replicated one's does; a call across placements is `EMBEDDED_INVALID_ARGUMENT`.
+  from: [Staged, Join, principles.Typed]

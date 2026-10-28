@@ -71,7 +71,7 @@ TypeScript both reproduce. Everything else is hand-written. See
 - **Time and entropy enter through the host.** Every core call takes one `Time`; the core reads no
   clock and draws no randomness of its own beyond an action's crypto (`docs/engineering/shape.md`, Time, Entropy).
 - **`commitTs`.** A `CommitTs` placeholder is resolved in place to the commit's timestamp
-  (Timestamps, `docs/spec/mutations/commit/timestamps.md`, Written).
+  (Timestamps, `docs/spec/mutations/commit/timestamps.yaml`, Written).
 
 ## Where the cost lives
 

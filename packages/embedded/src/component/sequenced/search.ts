@@ -8,7 +8,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
 import type { Kept } from "../../../../../docs/spec/search/handles.md";
 import type { Collect, Table, Versions } from "../../../../../docs/spec/search/versions.md";
-import type { Written } from "../../../../../docs/spec/mutations/commit/timestamps.md";
+import type { Written } from "../../../../../docs/spec/mutations/commit/timestamps.yaml";
 
 /**
  * Where a searched text's versions go ({@link Table}): the row and field

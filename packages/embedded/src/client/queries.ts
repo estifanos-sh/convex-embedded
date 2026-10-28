@@ -14,7 +14,7 @@ import type { FunctionReference } from "./functions";
 import { functionName } from "./service";
 import { Value as RuntimeValue } from "./value";
 import type { StopOnUpdate } from "./watch";
-import type { Journal } from "../../../../docs/spec/queries/pagination.md";
+import type { Journal } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Held } from "../../../../docs/spec/sync/pages.yaml";
 
 /** What subscribes a query on the client's runner or its hosted session. */

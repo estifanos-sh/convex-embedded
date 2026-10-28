@@ -2,7 +2,7 @@ import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/nests";
-import type { Join } from "../../../../../docs/spec/mutations/nested.md";
+import type { Join } from "../../../../../docs/spec/mutations/nested.yaml";
 
 /**
  * The `nested` check (`bench/nested.ts`): a replicated mutation whose nested calls each write a

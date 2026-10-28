@@ -18,7 +18,7 @@ import type {
   Rooted,
 } from "../../../../docs/spec/fields/merge.md";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
-import type { Verdict } from "../../../../docs/spec/mutations/admission.md";
+import type { Verdict } from "../../../../docs/spec/mutations/admission.yaml";
 
 export type Step = { readonly key: string } | { readonly item: Id };
 export type Path = readonly Step[];

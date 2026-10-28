@@ -38,10 +38,10 @@ import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
 import type { Install } from "../../../../docs/spec/fields/feeds.md";
-import type { Copies } from "../../../../docs/spec/mutations/admission.md";
+import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.md";
-import type { Run } from "../../../../docs/spec/mutations/replay.md";
+import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * What `embedded:push` takes: a batch, an upload and its landing, a snapshot's `open` and `close`
@@ -204,7 +204,7 @@ export class Push {
    * before the call's handler (`Meter.guard`), so every crossing is typed. The replica's pins go
    * last, under half of what the call has left, each answered taken or refused in order. A record
    * answered `reclaimed` or `acked` was pushed by a copy of its device's store (a store restored
-   * from an older copy, {@link Copies}): every record after it past the counter the
+   * from an older copy, {@link Reclaimed}): every record after it past the counter the
    * replica is settled through is answered `out-of-order`, writing nothing, so its device sends it
    * again under the fresh replica it takes, and every pin of the writer is released.
    */

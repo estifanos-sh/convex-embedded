@@ -1,6 +1,6 @@
 import { internalMutationGeneric } from "convex/server";
 import { v } from "convex/values";
-import type { Pending } from "../../../../../docs/spec/mutations/scheduler.md";
+import type { Pending } from "../../../../../docs/spec/mutations/scheduler.yaml";
 
 /**
  * The hosted mutation `deferred:defer` schedules: the device names it and never runs it

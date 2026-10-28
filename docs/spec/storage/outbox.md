@@ -159,8 +159,8 @@ The deployment's run decides what it writes, as for a record of no field (fields
 
 ## Rejected
 
-A refusal settles it `rejected` with one `rejected` revision per image (mutations/revisions.md,
-Outbox): its `mutationId`, the plain values its run left, the refusal's `code` and `data`.
+A refusal settles it `rejected` with one `rejected` revision per image (mutations/revisions.yaml,
+Archive): its `mutationId`, the plain values its run left, the refusal's `code` and `data`.
 
 ## Hidden
 

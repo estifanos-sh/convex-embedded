@@ -1280,7 +1280,7 @@ impl Txn<'_> {
 
     /// Archive a merged record the deployment wrote a Head for: each row its write changed, as its
     /// device showed it, and the revisions listed, beside what the page already archived, naming
-    /// why when the sequencer refused it (docs/spec/mutations/revisions.md, Sequenced).
+    /// why when the sequencer refused it (docs/spec/mutations/revisions.yaml, Sequenced).
     fn archive_late(
         &self,
         Late {

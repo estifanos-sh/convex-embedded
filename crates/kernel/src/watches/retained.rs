@@ -1,4 +1,4 @@
-//! One retained hosted result read back over the store (docs/spec/queries/watches.md, Readback):
+//! One retained hosted result read back over the store (docs/spec/queries/watches.yaml, Overlay):
 //! whether it answers a watch over the run's own value, and the value it answers, each row and id
 //! it names translated to the device's.
 
@@ -493,7 +493,7 @@ fn is_replicated(store: &EmbeddedStore, held: &mut BTreeMap<String, bool>, table
 }
 
 /// Whether the row `id` is a local edit worth showing over a retained result
-/// (docs/spec/queries/watches.md, Overlay). Each is a probe of the row's keys, never of its
+/// (docs/spec/queries/watches.yaml, Overlay). Each is a probe of the row's keys, never of its
 /// value.
 fn edited(
     store: &EmbeddedStore,

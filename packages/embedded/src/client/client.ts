@@ -51,10 +51,10 @@ import {
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { Once } from "../lib/once";
 import { UnsavedWarning } from "./unsaved";
-import type { Experimental } from "../../../../docs/spec/queries/pagination.md";
-import type { Offline, Online } from "../../../../docs/spec/queries/watches.md";
-import type { Device } from "../../../../docs/spec/mutations/optimistic.md";
-import type { Logged } from "../../../../docs/spec/mutations/settlement.md";
+import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Online } from "../../../../docs/spec/queries/watches.yaml";
+import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
+import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
 import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.md";
@@ -520,7 +520,7 @@ export class EmbeddedClient implements QuerySource {
    * Convex's `watchQuery`: a stateless watch of a query. The client subscribes the query once
    * however many watches listen, and any watch of the same query reads its latest result while
    * one listens: online the deployment's copy once it landed, offline the store's
-   * ({@link Online}, {@link Offline}). Watching opens the client if it was not opened.
+   * ({@link Online}). Watching opens the client if it was not opened.
    *
    * @typeParam Query Query reference or public local query declaration.
    * @param query Callable query reference.

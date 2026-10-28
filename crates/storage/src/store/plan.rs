@@ -450,7 +450,7 @@ impl Txn<'_> {
             plan.order == Order::Desc,
         )?;
         scan.budget = lsm::STEP;
-        // docs/spec/queries/pagination.md, Stops
+        // docs/spec/queries/pagination.yaml, Reached
         scan.until.clone_from(&plan.end);
         let rendering = Rendering::new(&runtime.def, plan);
         // The run is held for the whole read: nothing the walk reaches takes it again.

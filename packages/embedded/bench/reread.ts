@@ -8,7 +8,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Settled } from "../../../docs/spec/queries/watches.md";
+import type { Settled } from "../../../docs/spec/queries/watches.yaml";
 import type { Scope } from "../../../docs/spec/sync/status.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");

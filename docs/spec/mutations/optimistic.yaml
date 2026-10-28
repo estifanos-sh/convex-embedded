@@ -1,0 +1,19 @@
+# Optimistic: `client.mutation(ref, args, { optimisticUpdate })` and `useMutation`'s
+# `withOptimisticUpdate`.
+
+Plain:
+  rule: >-
+    The update runs as Convex's client runs it (`optimistic_updates_impl.ts`) only for a plain
+    mutation the deployment runs: from routing until it returns, laid over query results and rerun in
+    order over each result that lands, a query it set reading its value (`undefined` loading); it is
+    lifted once the deployment's queries reflect the mutation, a replicated query's when pages bring
+    the write back.
+  from: [principles.Convex]
+
+Device:
+  rule: >-
+    A replicated or local mutation's update never runs: a run that returns has answered every watch
+    it changes before the call returns, and one sent to the deployment (mutations/online.yaml,
+    Deployment) renders nothing until the deployment's answer lands, so nothing renders a value that
+    later swaps.
+  from: [principles.Deterministic, mutations/online.Deployment]

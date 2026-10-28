@@ -21,7 +21,7 @@ import { Expression } from "./expression";
 import type { Installation } from "./installation";
 import { SearchCopy } from "./search";
 import { Terms } from "./terms";
-import type { Split } from "../../../../docs/spec/queries/pagination.md";
+import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Counts } from "../../../../docs/spec/search/hosted.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">;

@@ -22,7 +22,7 @@ import type { Refused } from "../../../../docs/spec/search/handles.md";
 import type { Mark } from "../../../../docs/spec/search/versions.md";
 import type { Branches, Expiry } from "../../../../docs/spec/fields/conflicts.md";
 import type { Carried } from "../../../../docs/spec/fields/lineage.md";
-import type { Admission, Receipts } from "../../../../docs/spec/mutations/admission.md";
+import type { Admission, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Head } from "../../../../docs/spec/storage/component/heads.md";
 import type { Copy } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
@@ -33,7 +33,7 @@ import type { Pairs } from "../../../../docs/spec/sync/reclaim.yaml";
 /**
  * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies ({@link Copy}),
  * the id index ({@link Ids}) and pages ({@link Pages}); overrides and floors ({@link Branches},
- * {@link Expiry}), each writer's admission and receipts ({@link Admission}, {@link Receipts}), the
+ * {@link Expiry}), each writer's admission and receipts ({@link Admission}, {@link Resend}), the
  * rows replicas inserted offline ({@link Carried}), a text's fold cursors ({@link Cursor}) and
  * reclaim ancestry ({@link Pairs}); `searchMarks` holds {@link Mark}, `owed` what {@link Refused}
  * records.

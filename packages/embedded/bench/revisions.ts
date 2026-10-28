@@ -12,7 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
-import type { Restore } from "../../../docs/spec/mutations/revisions.md";
+import type { Restore } from "../../../docs/spec/mutations/revisions.yaml";
 
 /**
  * The `revisions` product check: {@link Restore} on three

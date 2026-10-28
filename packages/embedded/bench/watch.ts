@@ -7,8 +7,8 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Halves, Position, Unnamed } from "../../../docs/spec/queries/pagination.md";
-import type { Refused } from "../../../docs/spec/queries/watches.md";
+import type { Halves, Position, Unnamed } from "../../../docs/spec/queries/pagination.yaml";
+import type { Refused } from "../../../docs/spec/queries/watches.yaml";
 import type { Cost } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");

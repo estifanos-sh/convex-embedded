@@ -10,7 +10,7 @@ import {
 import { WIRE_SURFACE } from "../contract/generated";
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
-import type { Transport as ReplayTransport } from "../../../../docs/spec/mutations/replay.md";
+import type { Transport as ReplayTransport } from "../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * Where a replicated function's transport lives ({@link TransportLaw}, {@link ReplayTransport}):

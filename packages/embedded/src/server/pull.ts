@@ -31,14 +31,14 @@ import {
   watchedValidator,
 } from "./page";
 import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.md";
-import type { Tiling } from "../../../../docs/spec/queries/pagination.md";
+import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * What `embedded:pull` reads: the identity, a field's feed ({@link Feed}) or snapshot
  * ({@link Snapshot}), or a page's watch, span, rows, open or re-run ({@link Watch},
- * {@link Tiling}).
+ * {@link Split}).
  */
 const pullRequestValidator = v.union(
   v.object({

@@ -1,0 +1,97 @@
+# Replay: how the deployment runs a device's batch (`embedded:push`): each record's replicated
+# mutation, once.
+
+Transport:
+  rule: >-
+    A replicated mutation runs on the deployment through its transport (sync/pages.yaml, Transport):
+    an internal mutation taking its arguments plus the reserved `embeddedTransport`, with the same
+    handler and `ctx.meta.getFunctionMetadata()` answering the mutation's own name and visibility, so
+    the mutation registers exactly the arguments and return value it declares, and a call of it no
+    replicated mutation runs is a hosted run.
+  from: [principles.Convex, sync/pages.Transport]
+
+Manifest:
+  rule: >-
+    Every record and page is checked against the deployment's one manifest; a module's replicated
+    functions run on its generated builders' manifest, its own functions and every one a reference in
+    its import closure names (a computed reference naming every function under its static part), and
+    nested calls are checked against it, so a module's bundle changes only when its functions, or the
+    placements of those it reaches, do.
+  from: [principles.OnePath]
+
+Unplaced:
+  rule: >-
+    A record naming an internal mutation (`EMBEDDED_UNSUPPORTED`) or a function the manifest lacks, an
+    older or newer deployment's (`EMBEDDED_INVALID_ARGUMENT`, with Convex's text), is refused: its run
+    throws that error, which settles it `EMBEDDED_REJECTED` with the error as its data.
+  from: [Manifest, mutations/admission.Verdict, principles.Typed]
+
+Stale:
+  rule: >-
+    A transport module refuses an application module it was not generated from, so a deploy before
+    regeneration fails.
+  from: [Transport, principles.NoCompat]
+
+Alone:
+  rule: >-
+    A record applies or is refused alone, and the batch commits as if its records ran back to back in
+    device commit order.
+  from: [mutations/admission.Verdict, principles.Deterministic]
+
+Run:
+  rule: >-
+    Each admitted record runs its mutation through its transport in a nested `ctx.runMutation` of its
+    own, under what the call has left less what settling a refusal spends; a record whose admission or
+    read-ahead throws is refused as a run that throws is, so only Convex's own rollback (time, memory,
+    conflict past retries) leaves a call untyped.
+  from: [Alone, principles.Typed, principles.NoLoss]
+
+Budget:
+  rule: >-
+    A later record the call's budget cannot hold, or that crosses a Convex limit, ends the call, which
+    answers the records it ran; a first record crossing a limit is refused `limitExceeded`.
+  from: [Run, principles.OnePath]
+
+Truth:
+  rule: >-
+    The replay runs the device's handler on what the deployment holds and is the truth: for plain
+    fields the later sync wins unless the handler reads and decides.
+  from: [principles.Authorization, principles.Convex]
+
+Written:
+  rule: >-
+    The device writes each row the answer carries (collaborative-only writes included: its plain
+    fields, beside the record's `follow`, each moved field's ref and seq) over its optimistic write in
+    the settling transaction, unless a later local write stands on the row.
+  from: [Truth, queries/watches.OwnWrites]
+
+Untouched:
+  rule: >-
+    A row the device's run wrote that the answer omits settles onto its base, the version its pages
+    hold; one with no base leaves the device.
+  from: [Truth]
+
+Based:
+  rule: >-
+    A page arriving while a write of its row is queued updates the row's base, leaving the optimistic
+    row until the mutation settles.
+  from: [Written]
+
+Inserts:
+  rule: >-
+    Per table the device's inserts take the run's in order: the settlement names each by the device's
+    ordinal, bound to its hosted id, and rows the run did not make leave in the settling transaction.
+  from: [Truth, storage/ids.Settled]
+
+Extra:
+  rule: >-
+    A row the run made beyond them is the deployment's, seeded as a hosted insert, reaching devices by
+    sync.
+  from: [Inserts]
+
+Deployment:
+  rule: >-
+    A replicated function's read of a deployment-only table (a plain `defineTable`, `kind: "table"` in
+    the pack) is `EMBEDDED_UNSUPPORTED` with the deployment's words on both sides; a name in no schema
+    is `EMBEDDED_INVALID_ARGUMENT`.
+  from: [principles.Authorization, principles.Typed]

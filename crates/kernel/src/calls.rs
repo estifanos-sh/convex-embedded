@@ -112,7 +112,7 @@ pub(crate) struct Calls {
     loading: VecDeque<Waiting>,
     /// The mutations the deployment answers that it has not been sent yet, oldest first: each
     /// runs on the device again once the deployment is out of reach
-    /// (docs/spec/mutations/online.md, Offline). No mutation waits behind them.
+    /// (docs/spec/mutations/online.yaml, Offline). No mutation waits behind them.
     deferred: VecDeque<Waiting>,
     /// A field may have landed, or reachability moved, since the loading mutations last ran.
     landed: bool,

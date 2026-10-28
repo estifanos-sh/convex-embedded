@@ -1,4 +1,4 @@
-import type { Online } from "../../../../docs/spec/queries/watches.md";
+import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Judge } from "../../../../docs/spec/runtime/tabs.md";
 import type { Holder } from "../../../../docs/spec/sync/auth/claims.yaml";
 /**

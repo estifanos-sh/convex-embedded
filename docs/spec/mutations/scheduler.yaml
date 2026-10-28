@@ -1,0 +1,61 @@
+# Scheduler: `ctx.scheduler` in a replicated mutation, and how long the device keeps a finished job.
+
+Any:
+  rule: >-
+    A replicated mutation schedules any function Convex's would, hosted ones (`mutation`, `action`,
+    `internalMutation`, `internalAction`) included.
+  from: [principles.Convex]
+
+Named:
+  rule: >-
+    The pack names every hosted function by path and kind, so the device refuses a path no function
+    has, or a query, `EMBEDDED_INVALID_ARGUMENT`, committing nothing.
+  from: [Any, principles.Convex, principles.Typed]
+
+Pending:
+  rule: >-
+    The call answers at once with a device-minted id (`_scheduled_functions|…`), the job pending in
+    `_scheduled_functions` for `ctx.db.system` reads and never leased while it replicates: the device
+    runs no hosted code.
+  from: [Any, principles.Authorization]
+
+Once:
+  rule: >-
+    The record carries an ordinal per job and the replay schedules in its own transaction, matching
+    ids to ordinals; a replay that throws or is refused schedules nothing, and a resent, `acked` or
+    `reclaimed` record never reruns, so each job is scheduled once.
+  from: [mutations/admission.Resend, principles.NoLoss]
+
+Mapped:
+  rule: >-
+    The settlement maps device ids to the deployment's, as inserts are (storage/ids.md, Settled): the
+    device job reads `success` once the deployment holds it, the deployment's id names it on the
+    device too, and a stored id is the device's on the device and the deployment's there, localized as
+    the row lands, and never swaps; a refused record's job reads `failed` with the refusal's code.
+  from: [Once, storage/ids.Settled, principles.Deterministic]
+
+Cancel:
+  rule: >-
+    `ctx.scheduler.cancel` cancels the device's job, pending or settled; its record waits until the id
+    is mapped, and its replay cancels the deployment's job.
+  from: [Mapped, principles.Convex]
+
+Unreplicated:
+  rule: >-
+    A device that does not replicate runs every job itself; a hosted one fails as an unregistered
+    function.
+  from: [principles.Convex]
+
+Placement:
+  rule: >-
+    A local function schedules only local ones, and a replicated one no local one:
+    `EMBEDDED_INVALID_ARGUMENT`.
+  from: [mutations/nested.Placements]
+
+Retention:
+  rule: >-
+    A finished job (succeeded, failed, canceled) stays as long as Convex keeps it
+    (`SCHEDULED_JOB_RETENTION`, one week from its `updated_time`), then is deleted with its id
+    mapping, the get answering `null` and the query omitting it; a pending or running job never
+    expires. Expiry is the store's deadline wake, and finding the expired jobs reads only them.
+  from: [principles.Convex, principles.Events, principles.Cost]

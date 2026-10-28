@@ -12,7 +12,7 @@ import { CommitTsPlaceholder } from "convex/values";
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
 import schema from "../../src/component/schema";
-import type { Written } from "../../../../docs/spec/mutations/commit/timestamps.md";
+import type { Written } from "../../../../docs/spec/mutations/commit/timestamps.yaml";
 
 type Value = unknown;
 type Doc = Record<string, Value> & { _id: string; _creationTime: number };

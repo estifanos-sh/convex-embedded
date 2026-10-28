@@ -10,7 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Diff } from "../../../docs/spec/fields/kinds.md";
-import type { Archive as ArchiveLaw } from "../../../docs/spec/mutations/revisions.md";
+import type { Archive as ArchiveLaw } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Staged } from "../../../docs/spec/storage/ids.md";
 import type { Rendered } from "../../../docs/spec/fields/lineage.md";
 

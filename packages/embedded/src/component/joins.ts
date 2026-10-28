@@ -6,9 +6,9 @@ import { LIMITS } from "../lib/limits";
 import type { Meter } from "./meter";
 import { carriedValidator } from "./uploads";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import type { Join, Ledger } from "../../../../docs/spec/mutations/nested.md";
+import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 
-/** One revision checkpoint a device's run made, in run order ({@link Ledger}). */
+/** One revision checkpoint a device's run made, in run order ({@link Join}). */
 export const checkpointValidator = v.union(
   v.object({
     ordinal: v.number(),

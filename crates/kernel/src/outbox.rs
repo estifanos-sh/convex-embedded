@@ -150,7 +150,7 @@ impl Outbox {
     }
 
     /// Hands `subscriber` loading in place of the store's answer of a watch that reads the
-    /// deployment's copy from now on (docs/spec/queries/watches.md, Joined; Principle 4).
+    /// deployment's copy from now on (docs/spec/queries/watches.yaml, Joined; Principle 4).
     pub(crate) fn rescoped(&mut self, subscriber: u32) {
         if let Some((watch, at)) = self.fan.forget(subscriber) {
             CoreEffect::Publish {

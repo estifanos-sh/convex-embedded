@@ -1,0 +1,29 @@
+# Online: a replicated mutation whose device run throws while the device is online.
+
+Deployment:
+  rule: >-
+    Online the outcome is the deployment's, since the store is only part of what a handler reads
+    (released, unlisted or manifest-only data): a returning run is decided by its replay, and a
+    throwing one commits and records nothing and sends the call itself as a hosted run, which waits
+    for and answers what the deployment answers, as a hosted mutation does; its writes arrive by
+    pages.
+  from: [principles.Deterministic, principles.Convex]
+  checked: [unlanded, unions]
+
+Barrier:
+  rule: >-
+    The call is a barrier in the push queue, not the run queue: sent once earlier pushes settle,
+    later pushes sent once it is answered, while later mutations still run and resolve on the device.
+  from: [Deployment, principles.NoLoss]
+  checked: [unlanded]
+
+Offline:
+  rule: >-
+    Offline, or out of reach before sending, the mutation runs on the device again and its outcome is
+    the answer.
+  from: [Deployment, principles.Deterministic]
+
+Own:
+  rule: >-
+    The device's own refusals (a bound, what a device does not run) stay the device's.
+  from: [principles.OnePath, principles.Typed]

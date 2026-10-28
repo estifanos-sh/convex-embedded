@@ -1,5 +1,5 @@
 //! The edits that turn the answer a watch last published into its next
-//! (docs/spec/queries/watches.md, Edits). Strings are compared in UTF-16 units, a host's string
+//! (docs/spec/queries/watches.yaml, Publish). Strings are compared in UTF-16 units, a host's string
 //! positions, and an array's items pairwise when both sides have as many. A file URL is set whole,
 //! since a host swaps it for a local URL of its own. An edit carries no payload: it names where
 //! its value stands in the new answer, which the host decoded once.

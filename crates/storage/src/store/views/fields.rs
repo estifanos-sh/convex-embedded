@@ -191,7 +191,7 @@ impl Fields<'_> {
     }
 
     /// Each record of `counters`' after-image of `field`
-    /// (docs/spec/mutations/revisions.md, `AfterImage`), what an archive of it holds: `None` for
+    /// (docs/spec/mutations/revisions.yaml, `AfterImage`), what an archive of it holds: `None` for
     /// one that is not pending there.
     #[cfg(feature = "bench")]
     pub fn images(

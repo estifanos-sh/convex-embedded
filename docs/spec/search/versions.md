@@ -55,7 +55,7 @@ writer writes the app row.
 
 At most one version, mark and settlement per field a transaction, a push's records sharing one: a
 writer first looks for a mark at `db.vars.commitTs` (the greatest int64 until commit,
-docs/spec/mutations/commit/timestamps.md, Written).
+docs/spec/mutations/commit/timestamps.yaml, Written).
 
 ## Replace
 

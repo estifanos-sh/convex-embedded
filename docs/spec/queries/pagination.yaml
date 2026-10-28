@@ -1,0 +1,124 @@
+# Pagination: how a paginated query's pages are watched, pinned and joined.
+
+Paginated:
+  rule: >-
+    `usePaginatedQuery` runs unchanged: each page watches the query at `{ numItems, cursor, id }`, the
+    first at `cursor: null`, each later at the `continueCursor` the page before answered, `id` keeping
+    one pagination session's pages from another's; a page is `undefined` while it loads, with
+    `splitCursor` and `pageStatus` as the device's run sets them.
+  from: [principles.Convex]
+
+Journal:
+  rule: Watches answer no `journal` and restore none; the pin carries what a journal would.
+  from: [Pin]
+
+Experimental:
+  rule: "`usePaginatedQuery_experimental` is refused `EMBEDDED_UNSUPPORTED`."
+  from: [principles.Typed]
+
+Pin:
+  rule: >-
+    A page's first complete answer pins its end: a page not done at its `continueCursor`, a done page
+    at the range's end, which then grows with every row written past its start.
+  from: [principles.Deterministic]
+
+Reached:
+  rule: >-
+    A write reaches a page's watch only where it changes a row the page read or its row's index key
+    falls within the page's window, from its start to its pinned end, or to the last key it read while
+    unpinned, inside the read's equality prefix and range, and a pinned page's read walks its index to
+    its end and the one key past it, never the keys beyond; so a write to one page of a list runs that
+    page again, never the pages beside it.
+  from: [Pin, principles.Cost]
+
+Complete:
+  rule: >-
+    A store answer given before the deployment's copy arrived is not complete and pins nothing.
+  from: [Pin, queries/watches.Online]
+
+Sent:
+  rule: >-
+    The device sends its pin with the page's subscription, and the deployment's page ends there too.
+  from: [Pin, principles.Deterministic]
+
+Halves:
+  rule: >-
+    A page the hook splits is two watches, each the query at `{ numItems, cursor, endCursor }`, and a
+    half's hosted subscription carries its `endCursor` as the pinned end, so the deployment's copy
+    runs to it as the device's run does, never only its first `numItems` rows.
+  from: [Sent, principles.Convex]
+  checked: [watch]
+
+Position:
+  rule: >-
+    The deployment counts a pinned page to the end's position, not its row, so a copy formed with an
+    asked `endCursor` answers it as `continueCursor` even once the end's row is deleted or moved.
+  from: [Sent]
+  checked: [watch]
+
+Unnamed:
+  rule: >-
+    A copy ends where the deployment's `continueCursor` puts it, by the position its key spells past
+    the read's equality prefix, so a page whose rows were deleted still names its end; one whose
+    cursor names no position, or whose watch pinned another end, is no answer: while connected the
+    watch loads until a copy it can name the end of lands.
+  from: [Position, principles.Deterministic]
+  checked: [watch]
+
+Reloaded:
+  rule: >-
+    A watch whose journal pins nothing yet, as after the store reopens, asks a first page as Convex's
+    reloaded client does: a held page a previous run left not done opens again unpinned, so it ends
+    in the deployment's new page, never at an end whose rows the deployment deleted; a done one stays.
+    A copy holding no row while not done pins nothing, so the page it answers opens again this way.
+  from: [Journal, principles.Convex]
+
+Cursors:
+  rule: >-
+    Every cursor an application sees is a device cursor; the deployment's never leave row sync.
+  from: [principles.OnePath]
+
+Provisional:
+  rule: >-
+    A done page's `continueCursor` is a provisional end, wherever the page first pins, which the
+    device never contradicts: a page chained from it starts at the end of the range until then and
+    re-anchors in place at the pin, so pages tile in any order their loads and the first complete
+    answer come.
+  from: [Pin, principles.Deterministic]
+
+Repin:
+  rule: >-
+    A moved pin keeps the deployment pages already ending there, reopens the others in place, and
+    releases what it leaves only behind the new pages' writes, never a page the deployment answers
+    again under its old id, so no answered row or field leaves the store or its feed.
+  from: [Pin, sync/pages.Release]
+
+Keep:
+  rule: >-
+    A page that leaves keeps its part and rows until its query's result is next written, so a
+    reopened result never shrinks before it grows.
+  from: [principles.Deterministic]
+
+Single:
+  rule: >-
+    A query makes at most one paginated read, a nested query sharing its caller's
+    (`MultiplePaginatedDatabaseQueries`, with Convex's text on both sides); a run over an index spends
+    none, streaming it as `queryPage` does.
+  from: [principles.Convex]
+
+Split:
+  rule: >-
+    A watch whose run is not the whole page answers `split` with its base, and the device re-runs the
+    rest on that answer, never on a clock: past a search's one `paginate` (search/hosted.md, Page), or
+    past a run once the remaining limits cannot hold its largest.
+  from: [Grown, principles.Events]
+
+Grown:
+  rule: >-
+    A pinned page runs to its end, taking each row only while the remaining limits hold its costliest
+    row so far, so a grown page is split, never refused.
+  from: [Pin, principles.OnePath]
+
+Asked:
+  rule: No run of a page's query asks for more rows than the device asked for.
+  from: [principles.Convex]

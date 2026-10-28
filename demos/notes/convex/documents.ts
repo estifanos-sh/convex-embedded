@@ -437,7 +437,7 @@ export const saveBody = replicated.mutation({
       parent: GenericId<"blocks"> | undefined,
     ): Promise<GenericId<"blocks">[] | undefined> => {
       // A handler discloses what it reads and the push reads ahead the base of every field a record
-      // reads, so an order the editor left alone is not read (docs/spec/mutations/replay.md, Ahead).
+      // reads, so an order the editor left alone is not read (docs/spec/principles.yaml, Cost).
       if (same(base ?? [], next.ids)) return undefined;
       const held = current();
       const now = new Set<string>(held);

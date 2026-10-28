@@ -72,7 +72,7 @@ import type { Cursor } from "../../../../docs/spec/fields/cost.md";
 import type { Slice } from "../../../../docs/spec/fields/floor.md";
 import type { Head as HeadLaw } from "../../../../docs/spec/fields/merge.md";
 import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.md";
-import type { Run } from "../../../../docs/spec/mutations/replay.md";
+import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
 import type { Filter } from "../../../../docs/spec/search/versions.md";

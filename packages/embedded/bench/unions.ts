@@ -10,7 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Deployment } from "../../../docs/spec/mutations/online.md";
+import type { Deployment } from "../../../docs/spec/mutations/online.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const notes = makeFunctionReference<"query">("notes:list");

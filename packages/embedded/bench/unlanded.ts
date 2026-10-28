@@ -11,7 +11,7 @@ import { Hop } from "./reload";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
-import type { Watches } from "../../../docs/spec/queries/watches.md";
+import type { Watches } from "../../../docs/spec/queries/watches.yaml";
 import type { Unlanded } from "../../../docs/spec/storage/ids.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");

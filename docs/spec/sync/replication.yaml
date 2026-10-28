@@ -18,7 +18,7 @@ Mismatch:
 
 Waiting:
   rule: >-
-    Until accepted, every answer waiting on the deployment is that error (queries/watches.md,
+    Until accepted, every answer waiting on the deployment is that error (queries/watches.yaml,
     Mismatch), and committed writes stay in the outbox, counted in flight, for a store a build of the
     deployment's contract opens.
   from: [Mismatch, principles.NoLoss]

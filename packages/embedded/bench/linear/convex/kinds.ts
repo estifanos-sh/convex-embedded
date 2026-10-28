@@ -3,7 +3,7 @@ import { type GenericId, type Value, v } from "convex/values";
 
 import { Apps } from "../../walker/apps";
 import { replicated, revisions } from "./_embedded/kinds";
-import type { Rollback } from "../../../../../docs/spec/mutations/nested.md";
+import type { Rollback } from "../../../../../docs/spec/mutations/nested.yaml";
 
 /**
  * The `kinds` product check (`bench/checks.ts`): `crates/bench/src/merge/apps.rs`'s edit mix, each

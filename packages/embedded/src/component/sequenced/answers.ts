@@ -2,7 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import { headValidator } from "./head";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.md";
-import type { Receipts, Verdict } from "../../../../../docs/spec/mutations/admission.md";
+import type { Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.md";
 
 /**
@@ -33,8 +33,9 @@ export const effectsValidator = v.object({
 export type Effects = Infer<typeof effectsValidator>;
 
 /**
- * Why a refused record's run wrote nothing: its handler threw (`EMBEDDED_REJECTED`, with the
- * `ConvexError` data it threw, which a Convex client reads as `error.data`), or it crossed a
+ * Why a refused record's run wrote nothing: it threw, its handler or the deployment refusing to run
+ * it (`EMBEDDED_REJECTED`, with the `ConvexError` data thrown, which a Convex client reads as
+ * `error.data`), or it crossed a
  * Convex limit (`EMBEDDED_INADMISSIBLE` `limitExceeded`, with Convex's text).
  */
 export const errorValidator = v.object({
@@ -47,7 +48,7 @@ export type Refused = Infer<typeof errorValidator>;
 
 /**
  * A record's receipt on its writer's admission row, until its device acknowledges it
- * ({@link Receipts}).
+ * ({@link Resend}).
  */
 export const receiptValidator = v.object({
   counter: v.number(),

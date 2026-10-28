@@ -111,7 +111,7 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
   protocol's command bound is refused `limitExceeded` and writes nothing.
 - **Ids and widths**: Ids (`docs/spec/fields/ids.md`, Owner, Widths),
   Fields limits (`docs/spec/runtime/limits/fields.md`).
-- **Claim**: Admission (`docs/spec/mutations/admission.md`, Claim).
+- **Claim**: Admission (`docs/spec/mutations/admission.yaml`, Claim).
 - **Drops, purges, expiry and reclaim aliases**: `docs/spec/fields/drops.md`, `docs/spec/sync/reclaim.yaml`.
 
 ## Where the cost lives

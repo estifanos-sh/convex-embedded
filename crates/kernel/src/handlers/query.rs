@@ -1086,7 +1086,7 @@ impl Session<'_, '_> {
         after: Option<&Vec<ColValue>>,
         cut: Option<Vec<ColValue>>,
     ) {
-        // docs/spec/queries/pagination.md, Reached
+        // docs/spec/queries/pagination.yaml, Reached
         self.state.tracker.range(
             &stream.def.name,
             stream.index.as_deref().unwrap_or(CREATION_INDEX),

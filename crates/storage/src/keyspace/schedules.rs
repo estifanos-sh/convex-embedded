@@ -4,7 +4,7 @@
 //! indexed under `[local by state]`, so a device that replicates finds the jobs it runs without
 //! passing the deployment's. A finished job is in no state index: `[by expiry][identity][expiry
 //! time][job]` → empty holds it until Convex's retention ends
-//! (docs/spec/mutations/scheduler.md, Queue).
+//! (docs/spec/mutations/scheduler.yaml, Retention).
 
 use super::fronts::Queue;
 use super::record::{Record, Values};

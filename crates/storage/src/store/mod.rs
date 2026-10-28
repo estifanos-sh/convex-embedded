@@ -143,7 +143,7 @@ pub struct EmbeddedStore {
     /// Every shape a page has named, by id (`Txn::shape_id`).
     shapes: Guarded<FxHashMap<u32, Arc<[String]>>>,
     /// The commit sequence the push lane sends no queued push past, while a call the
-    /// deployment answers in its place is unanswered (docs/spec/mutations/online.md, Barrier).
+    /// deployment answers in its place is unanswered (docs/spec/mutations/online.yaml, Barrier).
     barrier: Guarded<Option<i64>>,
 }
 

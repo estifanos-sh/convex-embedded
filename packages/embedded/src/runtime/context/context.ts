@@ -7,7 +7,7 @@ import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { decodeValue } from "./values";
-import type { Random } from "../../../../../docs/spec/mutations/nested.md";
+import type { Random } from "../../../../../docs/spec/mutations/nested.yaml";
 
 type Visibility = "public" | "internal";
 

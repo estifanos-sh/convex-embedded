@@ -1,4 +1,4 @@
-//! The host's subscribers of the watched queries (docs/spec/queries/watches.md, Fan). A store
+//! The host's subscribers of the watched queries (docs/spec/queries/watches.yaml, Fan). A store
 //! reopened under the core opens the same watches again under the same ids.
 
 use std::collections::BTreeMap;

@@ -60,9 +60,9 @@ disclosed fields) against each commit and reruns only the watches a commit reach
 
 ## Answered
 
-The core decides a watch's answer (queries/watches.md, Online), forms its hosted subscription and
+The core decides a watch's answer (queries/watches.yaml, Online), forms its hosted subscription and
 pins, holds their scope with the replication client, and publishes only a moved answer, once for all
-subscribers, with edits from what each holds (queries/watches.md, Fan, Edits); a host hands it to the subscribers it
+subscribers, with edits from what each holds (queries/watches.yaml, Fan, Publish); a host hands it to the subscribers it
 names.
 
 ## Rev

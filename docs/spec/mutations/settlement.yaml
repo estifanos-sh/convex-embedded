@@ -1,0 +1,58 @@
+# Settlement: how a replicated mutation's outcome is decided, kept, reported and ordered
+# (`docs/content/features/guarantees/+page.md` is the normative matrix).
+
+Outcomes:
+  rule: >-
+    A settlement keeps its decisions apart: applied as `merge`, `head` or `none` (fields/merge.md);
+    `EMBEDDED_INADMISSIBLE` with its `refusal`, a crossed bound, in the refusal vocabulary both
+    languages share; `EMBEDDED_REJECTED`, its run threw, the handler or the deployment refusing to run
+    it (mutations/replay.yaml, Unplaced, Run), with the thrown error's data; `EMBEDDED_REPLAY_RECLAIMED`,
+    another store copy pushed the counter (sync/reclaim.yaml).
+  from: [mutations/admission.Verdict, principles.Typed]
+
+Disposition:
+  rule: >-
+    A write's durable lifecycle is its `Disposition`: `absent`, `failed`, `queued`, `committed`, or
+    `rejected` with its `Rejection` code and, for `EMBEDDED_REJECTED`, the thrown `ConvexError` data
+    (errors/redaction.md, Settlement), which a same-id retry answers as `EmbeddedError.data`.
+  from: [Outcomes, principles.NoLoss]
+
+Oversized:
+  rule: >-
+    A rejection whose data would carry either side's receipt past Convex's document bounds (16 levels,
+    1 MiB) settles `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text, its thrown data dropped
+    (its revision reads `{ refusal: "limitExceeded" }`, mutations/revisions.yaml, Origin), so no
+    commit fails untyped.
+  from: [Outcomes, principles.OnePath, principles.Typed]
+
+Local:
+  rule: >-
+    A mutation whose device run returns resolves on the device and waits on no verdict; one whose run
+    throws online waits on the deployment (mutations/online.yaml, Deployment).
+  from: [mutations/online.Deployment, principles.Deterministic]
+  checked: [unlanded]
+
+Logged:
+  rule: >-
+    Every client of a store logs a refused write through its `logger` as Convex logs a failed mutation
+    (`[CONVEX M(<function>)]`, the code and words of its `ConvexError` data, which redaction leaves
+    out of the reason, else code and reason).
+  from: [principles.Convex]
+
+Answered:
+  rule: >-
+    When a write resolves, every subscribed watch it changed has answered at or after it and no older
+    answer follows, on every runner, a browser leader's followers included.
+  from: [principles.Deterministic]
+
+Urls:
+  rule: >-
+    A host delivering an answer after minting its files' local URLs holds every settlement released
+    behind it until that answer, or a superseding one, is delivered.
+  from: [Answered, queries/watches.Urls]
+
+Started:
+  rule: >-
+    A write committed before or during a remote's start, on any leader the store passes to, is pushed
+    exactly once after the start completes.
+  from: [principles.NoLoss, mutations/admission.Resend]

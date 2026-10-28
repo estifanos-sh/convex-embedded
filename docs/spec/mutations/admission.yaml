@@ -1,0 +1,51 @@
+# Admission: what the deployment admits of a replica's records, and what each record's verdict
+# writes.
+
+Verdict:
+  rule: >-
+    A record's verdict is a function of its bytes, its replica's admission row and its run on the
+    deployment, never of delivery order or path: `merge`, `head` and `none` apply the run's writes;
+    `rejected` (its run threw, or the deployment refused to run it) and `limitExceeded` (a Convex
+    limit or record bound) write only its receipt; every verdict spends the counter, decided per
+    record, a batch's in sequence.
+  from: [principles.Deterministic, principles.NoLoss]
+
+Writer:
+  rule: >-
+    A push admits only its replica id's writer's records; another is `EMBEDDED_INVALID_ARGUMENT`.
+  from: [principles.Authorization, principles.Typed]
+
+Counter:
+  rule: >-
+    Records are admitted in the replica's counter order across fields, next `readyThrough + 1`; a
+    later one is answered `out-of-order` with `readyThrough`, writing and settling nothing, and resent
+    from there.
+  from: [Verdict]
+
+Clock:
+  rule: >-
+    A record minting below its replica's clock is answered `clock` with it, writing nothing; every
+    settled record, whatever its outcome, moves the clock past every id it minted.
+  from: [Verdict]
+
+Claim:
+  rule: >-
+    A record's claim is one digest (`record-claim`) over the record and its envelope: deployment,
+    replica, mutation id, logical fingerprint, runtime, function, arguments, id paths, time, seed,
+    schedules, uploads, revisions and inserts, so two sends are one record only when every input of
+    its run agrees.
+  from: [Verdict]
+
+Resend:
+  rule: >-
+    A settled counter resent with the same claim is answered from its receipt as it was first
+    answered (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
+    error); one resent with another claim is answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), and
+    one at or below the acknowledged counter `acked`, which retired its receipt, `acked`.
+  from: [Claim, principles.NoLoss]
+
+Empty:
+  rule: >-
+    A mutation writing no collaborative field is a fieldless record in the same counter; a run writing
+    nothing a field lacks settles `none`, its plain writes applied.
+  from: [Verdict, sync/push.Author]

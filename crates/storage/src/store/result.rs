@@ -25,8 +25,8 @@ impl Txn<'_> {
 
     /// Writes one part of a result, the one `entry.position` names; whether it changed.
     /// A part whose stored record has the same digest is unchanged, and is not read at all. The
-    /// rows the part it replaces kept are let go of either way (docs/spec/queries/pagination.md,
-    /// Parts).
+    /// rows the part it replaces kept are let go of either way (docs/spec/queries/pagination.yaml,
+    /// Keep).
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let holds = self.result_held(entry)?;

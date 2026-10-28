@@ -6,7 +6,7 @@ import type { QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.md";
-import type { Collected } from "../../../../../docs/spec/mutations/delete.md";
+import type { Collected } from "../../../../../docs/spec/mutations/delete.yaml";
 
 /**
  * Why a sequenced read refused the capability it was handed: none, one this deployment did not

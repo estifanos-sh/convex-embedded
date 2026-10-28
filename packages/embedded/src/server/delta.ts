@@ -1,9 +1,9 @@
 import { hostedError } from "../lib/error";
 import { Value } from "../client/value";
-import type { Delta as DeltaLaw } from "../../../../docs/spec/mutations/nested.md";
+import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 
 /**
- * A collaborative value as an edit of the `B` it was written over ({@link DeltaLaw}): a text or
+ * A collaborative value as an edit of the `B` it was written over ({@link Join}): a text or
  * list as the run between its unchanged ends, an object as its changed fields, and anything else
  * whole, so a join holds what a write changed rather than the value it left.
  */

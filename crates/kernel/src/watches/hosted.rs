@@ -1,5 +1,4 @@
-//! What a watch answers while its store replicates (docs/spec/queries/watches.md, Online;
-//! docs/spec/queries/watches.md, Offline). The core forms each watch's hosted subscription from its
+//! What a watch answers while its store replicates (docs/spec/queries/watches.yaml, Online). The core forms each watch's hosted subscription from its
 //! arguments and the ends its paginated reads pinned, holds the scope those subscriptions make with
 //! the replication client, and reads each answer back from the retained result the client lands.
 
@@ -78,7 +77,7 @@ pub(super) struct View {
     /// The pagination cursor its arguments carry, at its pointer; `Err` for more than one.
     cursor: Result<Option<(String, Cursor)>, ()>,
     /// The `endCursor` its arguments pin their paginated read at, at the pointer of the pagination
-    /// options naming it (docs/spec/queries/pagination.md, Halves).
+    /// options naming it (docs/spec/queries/pagination.yaml, Halves).
     end: Option<(String, Cursor)>,
     described: Option<Described>,
     /// The retained result the last run decoded, under the digest the store held it at.
@@ -685,7 +684,7 @@ impl Watches {
         if others.is_some() {
             return Ok(None);
         }
-        // docs/spec/queries/pagination.md, Ends
+        // docs/spec/queries/pagination.yaml, Halves
         if let Some((at, _)) = &view.end {
             let apart = cursor
                 .as_ref()
@@ -910,7 +909,7 @@ impl Watches {
             .map(Ok)
     }
 
-    /// Whether the device's own commit answers the run (docs/spec/queries/watches.md, Overlay).
+    /// Whether the device's own commit answers the run (docs/spec/queries/watches.yaml, Overlay).
     /// A refusal the deployment gave before the write refused what the write since changed, so it
     /// is dropped, never handed again once the write settles. Each row
     /// is asked of the store once, then again only once a write of this device reaches it, or
@@ -1028,7 +1027,7 @@ impl Watches {
         Shown::Error(answer)
     }
 
-    /// What a run that threw answers by (docs/spec/queries/watches.md, Throws): online, the
+    /// What a run that threw answers by (docs/spec/queries/watches.yaml, Throws): online, the
     /// deployment's copy of what `watch` reads, read back once it landed; else whether its error
     /// answers, or the deployment's refusal. A watch of the device alone, one whose subscription
     /// is not formed, and one whose run read the device's own write have no copy to wait for.
@@ -1231,7 +1230,7 @@ impl Watches {
     }
 
     /// A served page with the device's cursor at its end, never the deployment's
-    /// (docs/spec/queries/pagination.md, Unnamed): the `endCursor` its arguments asked, once its
+    /// (docs/spec/queries/pagination.yaml, Unnamed): the `endCursor` its arguments asked, once its
     /// subscription was formed with that end; its provisional end once it is done (the end it
     /// pinned, once it has); or else the device's cursor at the position the deployment's cursor
     /// names, which holds even once the rows of the page were deleted. A value that paginated
@@ -1247,7 +1246,7 @@ impl Watches {
             return None;
         }
         // A copy whose end row was deleted or moved is still its page
-        // (docs/spec/queries/pagination.md, Position). An end re-anchored at another page's pin
+        // (docs/spec/queries/pagination.yaml, Position). An end re-anchored at another page's pin
         // formed the subscription at that pin instead.
         let asked = self.watched.get(&watch).and_then(|entry| {
             let (_, end) = entry.view.end.as_ref()?;
@@ -1318,7 +1317,7 @@ impl Watches {
                 continued.to_owned(),
             ))
         });
-        // docs/spec/queries/pagination.md, Reloaded
+        // docs/spec/queries/pagination.yaml, Reloaded
         let emptied = served.cache.as_ref().is_some_and(|value| {
             value.get("isDone") == Some(&Value::Boolean(false))
                 && value

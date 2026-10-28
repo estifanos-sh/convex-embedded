@@ -5,7 +5,7 @@ import { Writer } from "../../lib/writer";
 import { recordClaim } from "../../sequence/claim";
 import type { Record } from "../../sequence/op";
 import { Bytes } from "./bytes";
-import type { Claim as ClaimLaw } from "../../../../../docs/spec/mutations/admission.md";
+import type { Claim as ClaimLaw } from "../../../../../docs/spec/mutations/admission.yaml";
 
 /** What a push carries of the mutation a record ran, which its claim names. */
 export const envelopeValidator = v.object({

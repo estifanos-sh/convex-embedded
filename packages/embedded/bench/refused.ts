@@ -8,7 +8,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { StoreRefused } from "../../../docs/spec/queries/watches.md";
+import type { StoreRefused } from "../../../docs/spec/queries/watches.yaml";
 import type { States } from "../../../docs/spec/sync/status.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");

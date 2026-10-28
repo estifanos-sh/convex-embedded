@@ -33,7 +33,7 @@ A request and its answer each reach one worker. A follower closing before its re
 ## Watch
 
 An answer reaches each subscriber once and no other worker, in release order; a page's watch is one
-subscriber of the core's one watch per query (`queries/watches.md`, Publish).
+subscriber of the core's one watch per query (`queries/watches.yaml`, Publish).
 
 ## Handoff
 

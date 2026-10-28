@@ -9,9 +9,9 @@
 //! its result stays, still listing the note (docs/spec/sync/pages.yaml, Closing). The list's run on
 //! the device reads that note, whose rich text no page will ever load, and throws
 //! `EMBEDDED_FIELD_PENDING`, which online answers the deployment's copy all the same
-//! (docs/spec/queries/watches.md, Throws); and the held page, pinned at a note the deployment
+//! (docs/spec/queries/watches.yaml, Throws); and the held page, pinned at a note the deployment
 //! deleted, holds none of the notes that stand, so the reloaded first page opens again and ends
-//! in the deployment's new page (docs/spec/queries/pagination.md, Reloaded).
+//! in the deployment's new page (docs/spec/queries/pagination.yaml, Reloaded).
 //!
 //! - `listed after a mass delete`: the list's first page answers the [`KEPT`] notes the
 //!   deployment still holds.

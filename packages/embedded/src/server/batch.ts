@@ -11,8 +11,8 @@ import type { Envelope } from "../component/sequenced/claim";
 import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
 import { changeValidator } from "../component/model";
 import type { Replayed } from "../../../../docs/spec/files/storage.md";
-import type { Claim } from "../../../../docs/spec/mutations/admission.md";
-import type { Run } from "../../../../docs/spec/mutations/replay.md";
+import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a

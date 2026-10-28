@@ -101,7 +101,7 @@ core combines them.
 
 - **No timer, every wait ends on its input** (Driver, `docs/spec/sync/driver.yaml`; enforced by `crates/remote/clippy.toml`).
 - **One push batch at a time; settlements in order, each one store transaction**
-  (Push, `docs/spec/sync/push.yaml`; Admission, `docs/spec/mutations/admission.md`).
+  (Push, `docs/spec/sync/push.yaml`; Admission, `docs/spec/mutations/admission.yaml`).
 - **The session is fenced to its identity partition**: a job for an old partition is refused
   (Partitions, `docs/spec/sync/auth/partitions.yaml`, Session).
 - **A field is held while a held page discloses it or an own record is pending in it**

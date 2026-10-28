@@ -11,11 +11,11 @@ import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
-import type { Oversized } from "../../../../../docs/spec/mutations/settlement.md";
+import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
   Admission,
   Writer as WriterLaw,
-} from "../../../../../docs/spec/mutations/admission.md";
+} from "../../../../../docs/spec/mutations/admission.yaml";
 
 /** One record a push carries: its bytes, and what its claim names of the mutation that ran it. */
 export interface Pushed {

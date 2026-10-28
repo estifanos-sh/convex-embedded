@@ -15,7 +15,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Handles as HandlesLaw } from "../../../docs/spec/fields/sequencer.md";
-import type { Sequenced } from "../../../docs/spec/mutations/revisions.md";
+import type { Sequenced } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Moved, Unrecognised } from "../../../docs/spec/search/handles.md";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");

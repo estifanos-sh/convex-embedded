@@ -156,7 +156,7 @@ impl Core {
     /// Whether the deployment answers the application's call of a replicated mutation whose
     /// device run ended `done` while the deployment is reachable: online its outcome is the
     /// deployment's run, and a run that threw leaves nothing to replay
-    /// (docs/spec/mutations/online.md, Deployment). The handler's throw is an application's error,
+    /// (docs/spec/mutations/online.yaml, Deployment). The handler's throw is an application's error,
     /// a `ConvexError` or Convex's refusal of an argument or write; any other code is the device's
     /// own refusal. A field the device holds only as a manifest, met by the handler or by the
     /// commit of a blind write, is the deployment's too: its run reads the field's value
@@ -211,7 +211,7 @@ impl Core {
         self.setup.as_ref().is_some_and(|setup| !setup.answered())
     }
 
-    /// Answers the query call `call` (docs/spec/queries/watches.md, Call).
+    /// Answers the query call `call` (docs/spec/queries/watches.yaml, Call).
     fn first_answer(&mut self, call: u32, request: CallRequest) {
         self.next_first = self.next_first.wrapping_add(1) & !FIRST;
         let watch = FIRST | self.next_first;

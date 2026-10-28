@@ -16,7 +16,7 @@ asked.
 
 ## Paginated
 
-`usePaginatedQuery_experimental` is refused (queries/pagination.md, Experimental).
+`usePaginatedQuery_experimental` is refused (queries/pagination.yaml, Experimental).
 
 ## Opfs
 

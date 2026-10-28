@@ -1,4 +1,4 @@
-import type { Named } from "../../../../docs/spec/mutations/revisions.md";
+import type { Named } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /**
  * A local mutation as its device queues it for its push: everything the replay sends, and nothing

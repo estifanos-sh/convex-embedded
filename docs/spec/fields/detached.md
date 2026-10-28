@@ -38,7 +38,7 @@ event ending the last (a pin released, a hold closed, a batch placed), never for
 ## Revisions
 
 Revisions hold values, never field documents, and restore only over standing rows, so none holds a
-deleted row's fields back (mutations/revisions.md, Kept).
+deleted row's fields back (mutations/revisions.yaml, Kept).
 
 ## Lineage
 

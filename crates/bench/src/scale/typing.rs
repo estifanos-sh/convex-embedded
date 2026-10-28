@@ -4,8 +4,8 @@
 //! time under the index's equality on `run`, each page watched from the cursor the one before it
 //! continued at, as a long note's blocks are watched a page at a time; a keystroke is one
 //! `watch:bump` of the first row, its body one character longer. A write reaches only the page
-//! whose window holds its row (docs/spec/queries/pagination.md, Reached), and that page's run
-//! reads to its pinned end (docs/spec/queries/pagination.md, Stops), so a keystroke's work is
+//! whose window holds its row (docs/spec/queries/pagination.yaml, Reached), and that page's run
+//! reads to its pinned end (docs/spec/queries/pagination.yaml, Reached), so a keystroke's work is
 //! flat as the list grows.
 //!
 //! Each count is printed per keystroke with no page watched and with every page watched.

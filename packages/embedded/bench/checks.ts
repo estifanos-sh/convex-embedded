@@ -54,11 +54,11 @@ import { SessionCheck } from "./session";
 import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
-import type { OwnWrites, Settled, StoreRefused } from "../../../docs/spec/queries/watches.md";
+import type { OwnWrites, Settled, StoreRefused } from "../../../docs/spec/queries/watches.yaml";
 import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.md";
 import type { Taken } from "../../../docs/spec/fields/pins.md";
-import type { Cost } from "../../../docs/spec/mutations/nested.md";
+import type { Join } from "../../../docs/spec/mutations/nested.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.md";
 import type {
   Failover as FailoverRule,
@@ -116,7 +116,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   in a nested call, and one that throws after storing stores none; the deployment keeps one copy
  *   of each, the device's upload, every read by minted or hosted id answers the bytes, and the
  *   device refuses `ctx.auth.signJwt` `EMBEDDED_UNSUPPORTED` (`stored.ts`).
- * - `nested`: {@link Cost}: what a replicated mutation's run spends grows
+ * - `nested`: {@link Join}: what a replicated mutation's run spends grows
  *   linearly with its nested calls, and a run whose texts and ledger pass Convex's 16 MiB of a
  *   function's arguments before a nested call lands (`nested.ts`).
  * - `ceiling`: {@link Predicted}: the largest replicated write a device runs, its

@@ -11,7 +11,7 @@ import { Hop } from "./reload";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
-import type { Archive } from "../../../docs/spec/mutations/revisions.md";
+import type { Archive } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Ids } from "../../../docs/spec/storage/ids.md";
 
 const seed = makeFunctionReference<"mutation">("settled:seed");

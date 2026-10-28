@@ -9,7 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Fan, OwnWrites } from "../../../docs/spec/queries/watches.md";
+import type { Fan, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { Query } from "../../../docs/spec/runtime/limits/transactions.md";
 
 const insert = makeFunctionReference<"mutation">("reads:insert");
