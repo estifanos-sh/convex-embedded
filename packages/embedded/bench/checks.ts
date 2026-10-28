@@ -45,6 +45,7 @@ import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
+import { SpreadCheck } from "./spread";
 import { SettledCheck } from "./settled";
 import { HandshakeCheck } from "./handshake";
 import { ReadsCheck } from "./reads";
@@ -66,6 +67,7 @@ import type {
 } from "../../../docs/spec/runtime/tabs.md";
 import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.md";
 import type { Bound } from "../../../docs/spec/storage/ids.md";
+import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
 
@@ -132,6 +134,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `refs`: {@link Bound}: an id a device minted offline, held in an
  *   argument validated `v.string()` and stored as a string, reaches the deployment as the row's
  *   hosted id, whether its row settled before the write naming it or queued with it (`refs.ts`).
+ * - `spread`: {@link Plain}: a document field reads exactly its declared object on a device and
+ *   the deployment, so a write that spreads it back as read lands, online, offline, on a fresh
+ *   store and a reopened one (`spread.ts`).
  * - `reads`: Principle 1 and {@link OwnWrites} (a device's own write reads back at once): offline,
  *   a held watch, a query call and a store reopened answer the device's commit, a built view
  *   joined with a rewritten row, an unindexed read with an inserted row and a refused watch with
@@ -308,7 +313,7 @@ const SPECS: Record<string, Spec> = {
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
   // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`,
-  // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
+  // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `spread.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
   // `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `unions.ts`): the rest of this file never
   // reads them.
   search: { devices: 3, notes: 0, into: one },
@@ -325,6 +330,7 @@ const SPECS: Record<string, Spec> = {
   unlanded: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
+  spread: { devices: 2, notes: 0, into: one },
   settled: { devices: 1, notes: 0, into: one },
   handshake: { devices: 1, notes: 0, into: one },
   reads: { devices: 1, notes: 0, into: one },
@@ -563,6 +569,8 @@ if (workload === "search") {
   await new SigninCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refs") {
   await new RefsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "spread") {
+  await new SpreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "settled") {
   await new SettledCheck(
     { url, scale, operations, out, stores, settleMs, guardMs },

@@ -214,6 +214,24 @@ export default defineEmbeddedSchema({
     ),
   }).index("by_run", ["run"]),
   /**
+   * The `spread` check's rows (`linear/convex/spreads.ts`): a block as the notes demo shapes one,
+   * whose document fields a write spreads back as it read them.
+   */
+  spreads: replicatedTable({
+    run: v.string(),
+    content: e.text({ marks: true }),
+    children: e.doc(
+      v.object({ blocks: v.optional(e.list(v.id("spreads"))), stamp: v.optional(v.number()) }),
+    ),
+    nested: e.doc(
+      v.object({
+        inner: v.optional(v.object({ n: v.number() })),
+        items: v.optional(e.list(v.object({ n: v.number() }))),
+      }),
+    ),
+    props: v.record(v.string(), v.any()),
+  }).index("by_run", ["run"]),
+  /**
    * The `plain` and `structured` checks' documents (`linear/convex/structured.ts`): a plain name
    * beside a collaborative title, and a body ordering the document's blocks by their ids.
    */

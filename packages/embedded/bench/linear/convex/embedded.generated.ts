@@ -164,6 +164,12 @@ export const embeddedManifest = {
     read: { kind: "query", placement: "replicated", visibility: "public" },
     require: { kind: "query", placement: "replicated", visibility: "public" },
   },
+  spreads: {
+    place: { kind: "mutation", placement: "replicated", visibility: "public" },
+    rows: { kind: "query", placement: "replicated", visibility: "public" },
+    seed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    spread: { kind: "mutation", placement: "replicated", visibility: "public" },
+  },
   storage: {
     copies: { kind: "query", placement: "remote", visibility: "public" },
   },
@@ -227,7 +233,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "242b834ac7df615d91b11760c771a2833620eb0c4cd4d5f67cefc814b01ff180";
+export const moduleGraphHash = "64594ab4c3d19156ab7de4902b84d29daf101f6a1670ed5166508e74a677999f";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
@@ -236,6 +242,7 @@ export const localModules = {
   "local/files": "../local/files.js",
   "local/jobs": "../local/jobs.js",
   "local/linear": "../local/linear.js",
+  "local/spreads": "../local/spreads.js",
 };
 
 // Pure, so a deployment module that imports only the manifest leaves the device's builders out.
