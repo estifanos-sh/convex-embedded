@@ -52,7 +52,7 @@ truth:
 | crosses a Convex limit, or a record crosses a bound | `EMBEDDED_INADMISSIBLE` `limitExceeded` | keeps its write as a `rejected` revision on its device alone; the deployment stores nothing it denied             |
 | returns, over whatever the deployment holds         | applied (`merge`, `head` or `none`)     | writes every row its run wrote, and every row the deployment's run wrote that it holds, as the deployment left it |
 
-A device holds its run of a replicated mutation to Convex's limits with what the deployment's run
+A device holds its run of a replicated mutation to [Convex's limits](https://docs.convex.dev/production/state/limits) with what the deployment's run
 of it will add (its record, the rows it files for inserts, the rows it reads again), so a write
 that would cross a limit there throws `EMBEDDED_INADMISSIBLE` `limitExceeded` at once on the device
 and writes nothing; the deployment refuses only what the device could not see, such as rows it did
@@ -217,7 +217,7 @@ Legend: **Y** = guaranteed. **U** = unsupported; the claim is not made. **—** 
 | replica writer, counter and clock across restart         | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
 
 A record commits in the same store transaction as its rows and envelope, so every crash law of the
-store ("Acknowledged writes are durable", below) holds for it as for a row, natively and on OPFS. A
+store ("Acknowledged writes are durable", below) holds for it as for a row, natively and on [OPFS](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system). A
 process kill at any lifecycle edge keeps every row with its acknowledged disposition and every
 record with its counter, clock and pending state; a kill or power cut after any file operation
 reopens to a whole prefix of committed transactions. A record whose push the device lost the
@@ -289,8 +289,8 @@ survives a power cut only once a later `flush` or `close` has returned:
   the store, for every tab's writes.
 - Natively (the Node addon and the iOS and Android libraries), a commit returns once its frame is
   written to the log file with `pwrite`, into the operating system's cache. An acknowledged write
-  survives a killed or crashed process. `flush` and `close` call `fdatasync` (`F_FULLFSYNC` on
-  Apple platforms, as Rust's `File::sync_data` does there), and a new file's directory is synced
+  survives a killed or crashed process. `flush` and `close` call `fdatasync` ([`F_FULLFSYNC` on
+  Apple platforms](https://developer.apple.com/documentation/xcode/reducing-disk-writes), as Rust's `File::sync_data` does there), and a new file's directory is synced
   when the file is created.
 
 A power cut before that fence may drop any acknowledged write since the previous one. Reopening

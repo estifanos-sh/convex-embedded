@@ -24,7 +24,7 @@ gap are ordered by the sequence the deployment's log gave their records, so ever
 applies the same records reaches the same order. Deletes leave the item in place, marked, so a
 later insert can still find its origin (Conflicts, `docs/spec/fields/conflicts.yaml`, Tombstone).
 
-Placement follows FugueMax, from Weidner and Kleppmann's "The Art of the Fugue": the scan from the
+Placement follows [FugueMax, from Weidner and Kleppmann's "The Art of the Fugue"](https://arxiv.org/abs/2305.00583): the scan from the
 item after the left origin passes every item the record could not have known that stands in the
 origin's subtree, and stops at the first item it knew or one outside that subtree, which keeps two
 writers' concurrent runs from interleaving character by character (`v2/integrate.rs`). What we
@@ -32,7 +32,7 @@ changed: FugueMax names a left and a right origin and breaks ties between replic
 here the deployment's log is the one sequencer, so a record names only its left origin (the item
 its author saw after it is implied by the record's base), and a tie goes to the earlier sequence.
 
-Merging by replay comes from Gentle and Kleppmann's Eg-walker: rather than keeping a merge
+Merging by replay comes from [Gentle and Kleppmann's Eg-walker](https://arxiv.org/abs/2409.14252): rather than keeping a merge
 structure for all history, a version is merged by replaying the edits since a common version onto
 the current state. Here that history is linear, since the deployment orders every record, so there
 is no event graph to walk: a device folds its pending records onto the canonical version in counter
@@ -40,9 +40,9 @@ order, and a writer's branch replays from the lowest base its records reach (`v2
 `docs/spec/storage/fields/cost.md`, Reopen). The engine was first built as Eg-walker's replay with FugueMax
 placement and kept both ideas as the v2 engine replaced it.
 
-That order is kept in a **counted B+ tree** of runs: each node knows how many items and visible
+That order is kept in a **counted [B+ tree](https://doi.org/10.1145/356770.356776)** of runs: each node knows how many items and visible
 scalars lie beneath each child, so a position is one descent and an insert touches one path. The
-visible text beside it is a **rope**, the same tree over chunks of text, so an edit splices a
+visible text beside it is a **[rope](https://doi.org/10.1002/spe.4380251203)**, the same tree over chunks of text, so an edit splices a
 chunk instead of copying the string. A third structure, the **view tree**, holds what renders in
 pages whose boundaries are decided by the content (a key's hash decides where a page closes), so
 the same value always has the same pages and the same digest, and an edit rewrites only the pages
@@ -141,12 +141,8 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
 
 ## Further reading
 
-- M. Weidner, M. Kleppmann, [The Art of the Fugue: Minimizing Interleaving in Collaborative Text Editing](https://arxiv.org/abs/2305.00583),
-  IEEE Transactions on Parallel and Distributed Systems, 2025: FugueMax, the placement rule.
-- J. Gentle, M. Kleppmann, [Collaborative Text Editing with Eg-walker: Better, Faster, Smaller](https://arxiv.org/abs/2409.14252),
-  EuroSys 2025: merging by replay.
-- D. Comer, [The Ubiquitous B-Tree](https://doi.org/10.1145/356770.356776), ACM Computing
-  Surveys, 1979: the tree the order, rope and marks are built on.
-- H.-J. Boehm, R. Atkinson, M. Plass, [Ropes: an Alternative to Strings](https://doi.org/10.1002/spe.4380251203),
-  Software: Practice and Experience, 1995.
+- [The Art of the Fugue](https://arxiv.org/abs/2305.00583), Weidner and Kleppmann, IEEE TPDS 2025: FugueMax, the placement rule.
+- [Eg-walker](https://arxiv.org/abs/2409.14252), Gentle and Kleppmann, EuroSys 2025: merging by replay.
+- [The Ubiquitous B-Tree](https://doi.org/10.1145/356770.356776), Comer, ACM Computing Surveys 1979: the tree the order, rope and marks are built on.
+- [Ropes: an Alternative to Strings](https://doi.org/10.1002/spe.4380251203), Boehm, Atkinson and Plass, Software: Practice and Experience 1995.
 - [Collaborative fields](/features/collaborative-fields) for how an application uses them.

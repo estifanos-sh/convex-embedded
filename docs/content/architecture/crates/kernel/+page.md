@@ -4,7 +4,7 @@ description: The core, the device runtime that owns the store, the replication c
 ---
 
 `crates/kernel` is the core every host drives. `Core` owns the store, the replication driver and
-its supervisor, the application's handlers (a warm QuickJS engine over the installed pack), the
+its supervisor, the application's handlers (a warm [QuickJS](https://bellard.org/quickjs/) engine over the installed pack), the
 call gate and identity admission, the watches and the fan of their subscribers, the
 deployment-hosted calls on the session, the scheduler, upload URLs, schema setup, and the journal
 that replays a host's requests into a reopened store.
@@ -24,11 +24,11 @@ store, so no handler sees another's partial writes.
 
 The second idea is ownership by one thread. Rather than locks around shared state, the core is
 not `Sync`, and its clippy configuration bans mutexes, channels, threads and sleeping: the host
-hands it a turn's inputs and takes the effects back, the sans-I/O shape `crates/remote` also has.
+hands it a turn's inputs and takes the effects back, the [sans-I/O](https://sans-io.readthedocs.io/) shape `crates/remote` also has.
 That makes every host drive the same code the same way, and it makes a turn's outcome a function
 of its inputs, its time and its entropy alone (`docs/engineering/shape.md`, Waits).
 
-Index ranges a watch read sit in an interval tree built as a treap ordered by lower end, each
+Index ranges a watch read sit in an interval tree built as a [treap](https://doi.org/10.1007/BF01940876) ordered by lower end, each
 node keeping the highest upper end beneath it (`watches/intervals.rs`), so a written key finds the
 watches whose ranges hold it in O(log readers + hits). Its priorities are the readers' ids mixed,
 so the tree's shape is a function of its contents.
@@ -138,10 +138,8 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.md`, Departure).
 
 ## Further reading
 
-- [How Convex works](https://stack.convex.dev/how-convex-works): read sets, subscriptions and
-  serial transactions on the deployment, which the core reproduces on the device.
-- Seidel and Aragon, [Randomized Search Trees](https://doi.org/10.1007/BF01940876) (1996): the
-  treap under the index-range interval tree.
-- [Sans-I/O protocol libraries](https://sans-io.readthedocs.io/): the input-and-effect shape of
-  `Core::exchange`.
+- [How Convex Works](https://stack.convex.dev/how-convex-works), Convex: read sets, subscriptions and serial transactions on the deployment, which the core reproduces on the device.
+- [Randomized Search Trees](https://doi.org/10.1007/BF01940876), Seidel and Aragon, Algorithmica 1996: the treap under the index-range interval tree.
+- [Network protocols, sans I/O](https://sans-io.readthedocs.io/), Sans-I/O documentation: the input-and-effect shape of `Core::exchange`.
+- [execution_size.rs](https://github.com/convex/convex-backend/blob/main/crates/database/src/execution_size.rs), convex-backend: `TransactionLimits`, the meter on replicated runs.
 - [Design history](/architecture/decisions) and [influences](/architecture/influences).

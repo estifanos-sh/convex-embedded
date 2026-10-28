@@ -17,7 +17,7 @@ The store is a document database built on an ordered key-value engine, the way m
 databases layer a data model over a key-value core. Every kind of state is a **keyspace**: a key
 prefix with a typed key and a fixed-order record codec, so a table's rows, each index, search
 postings, field pages and queues are all ranges of one sorted key space. Keys use an
-order-preserving tuple encoding, as FoundationDB's tuple layer does, so the engine's byte order is
+order-preserving tuple encoding, as [FoundationDB's tuple layer](https://apple.github.io/foundationdb/data-modeling.html) does, so the engine's byte order is
 the index's order and an index scan is one range read. There is no SQL: the store had one, and
 the queries Convex functions run need ranges, not a planner (see [design history](/architecture/decisions)).
 
@@ -30,13 +30,13 @@ device has not yet sent go to the outbox, a small write-ahead file whose format 
 A queue in an ordered store has a classic trap: popping from the front leaves deletion markers
 that every later read of the front steps over, until a merge drops them, so K pops cost O(K²).
 Each queue here keeps its front, the first key it holds, in a record written with each push and
-pop, and every read starts there (`keyspace/fronts.rs`), as RocksDB's queue guidance keeps each
+pop, and every read starts there (`keyspace/fronts.rs`), as [RocksDB's queue guidance](https://github.com/facebook/rocksdb/wiki/Implement-Queue-Service-Using-RocksDB) keeps each
 queue's first sequence id. A pop steps 3 entries at 2k, 20k and 200k entries.
 
 ## Where it sits
 
 - **Depends on:** `lsm`, `sequence` (the field engine), `value`; `pack` in the browser build, where
-  the store's OPFS files also serve the pack.
+  the store's [OPFS](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system) files also serve the pack.
 - **Used by:** `kernel`, `remote`, `binding`, `host`, `node`, `bench`.
 
 ## Main types
@@ -138,9 +138,7 @@ is a refusal, never a deletion.
 
 ## Further reading
 
-- FoundationDB, [Data Modeling](https://apple.github.io/foundationdb/data-modeling.html): the
-  tuple layer's order-preserving key encoding.
-- RocksDB, [Implement Queue Service Using RocksDB](https://github.com/facebook/rocksdb/wiki/Implement-Queue-Service-Using-RocksDB):
-  why a queue remembers its first sequence id instead of iterating over tombstones.
+- [Data Modeling](https://apple.github.io/foundationdb/data-modeling.html), FoundationDB: the tuple layer's order-preserving key encoding.
+- [Implement Queue Service Using RocksDB](https://github.com/facebook/rocksdb/wiki/Implement-Queue-Service-Using-RocksDB), RocksDB: why a queue remembers its first sequence id instead of iterating over tombstones.
 - [The lsm crate](/architecture/crates/lsm), and [design history](/architecture/decisions) for
   why the store is built on it.

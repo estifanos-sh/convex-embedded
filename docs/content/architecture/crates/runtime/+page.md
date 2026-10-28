@@ -4,29 +4,29 @@ description: QuickJS-ng, the one JavaScript engine that runs an application's ha
 ---
 
 `crates/runtime` is the engine that runs an application's functions on the device. It embeds
-QuickJS-ng (fetched and patched by `node tools/build.ts sources`, never in the tree), loads the
+[QuickJS-ng](https://github.com/quickjs-ng/quickjs) (fetched and patched by `node tools/build.ts sources`, never in the tree), loads the
 pack's bytecode once into a warm `Engine`, and is the engine's half of the handler port. The same
 engine runs inside the core on every host: the browser's WASM module, the Node and Bun addon, and
 the host library. No host runs a handler in its own JavaScript realm.
 
 ## The idea
 
-A Convex function is JavaScript that a deployment runs in V8 isolates, with Convex's own
+A Convex function is JavaScript that a deployment runs in [V8 isolates](https://v8.dev/docs/embed), with Convex's own
 globals, a seeded `Math.random`, a clock the runtime controls, and no way to reach the network
 from a query or mutation. To run the same function on a device and get the same
 answer, the device needs an engine it can embed in the core on every host, including inside a
 WebAssembly module in the browser, and make deterministic in the same places Convex does.
 
-The engine is QuickJS-ng, the maintained fork of Fabrice Bellard's QuickJS: a small interpreter
+The engine is QuickJS-ng, the maintained fork of Fabrice Bellard's [QuickJS](https://bellard.org/quickjs/): a small interpreter
 written in C, with no JIT, that compiles JavaScript to bytecode and can run that bytecode without
 its parser. The runtime keeps one engine warm per store and gives each run a fresh `ctx`, rather
 than an isolate per run; Convex's runtime remains the specification, and the compatibility gate
-compares the two row by row (`docs/spec/runtime/handlers.md`, Gate). Why QuickJS-ng and not V8, Hermes or
-JavaScriptCore, and what we changed in it, is told on [design history](/architecture/decisions).
+compares the two row by row (`docs/spec/runtime/handlers.md`, Gate). Why QuickJS-ng and not [V8](https://v8.dev/), [Hermes](https://github.com/facebook/hermes) or
+[JavaScriptCore](https://docs.webkit.org/Deep%20Dive/JSC/JavaScriptCore.html), and what we changed in it, is told on [design history](/architecture/decisions).
 
 ## Where it sits
 
-- **Depends on:** `pack`, `icu`, `value`, `temporal_rs`, RustCrypto crates, `encoding_rs`, `url`
+- **Depends on:** `pack`, `icu`, `value`, [`temporal_rs`](https://github.com/boa-dev/temporal), RustCrypto crates, `encoding_rs`, `url`
   and `multer` (for `Request`/`Response` bodies).
 - **Used by:** `kernel`, `bench`. The `pack` binary (`src/bin/pack.rs`, the `compile` feature) is
   run by the bundler to compile a device pack.
@@ -91,11 +91,9 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
 
 ## Further reading
 
-- [QuickJS](https://bellard.org/quickjs/), Fabrice Bellard's engine, and
-  [QuickJS-ng](https://github.com/quickjs-ng/quickjs) with its [documentation](https://quickjs-ng.github.io/quickjs/).
-- [Getting started with embedding V8](https://v8.dev/docs/embed): isolates and contexts, the
-  model Convex's runtime is built on.
-- [How Convex works](https://stack.convex.dev/how-convex-works): how a deployment runs a function.
-- [temporal_rs](https://github.com/boa-dev/temporal), the `Temporal` implementation the runtime
-  binds, as V8 binds it through `temporal_capi`.
+- [QuickJS](https://bellard.org/quickjs/), Bellard, Fabrice Bellard's engine, and [QuickJS-ng](https://github.com/quickjs-ng/quickjs), QuickJS-ng project with its [documentation](https://quickjs-ng.github.io/quickjs/).
+- [Getting started with embedding V8](https://v8.dev/docs/embed), V8: isolates and contexts, the model Convex's runtime is built on.
+- [How Convex Works](https://stack.convex.dev/how-convex-works), Convex: how a deployment runs a function.
+- [temporal_rs](https://github.com/boa-dev/temporal), Boa project: the `Temporal` implementation the runtime binds, as V8 binds it through `temporal_capi`.
+- [phase.rs](https://github.com/convex/convex-backend/blob/main/crates/isolate/src/environment/udf/phase.rs), convex-backend; [async_syscall.rs](https://github.com/convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs), convex-backend; [execution_size.rs](https://github.com/convex/convex-backend/blob/main/crates/database/src/execution_size.rs), convex-backend: the isolate's phases, nested calls and limits the engine follows.
 - [Design history](/architecture/decisions) and [influences](/architecture/influences).

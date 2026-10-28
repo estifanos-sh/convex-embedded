@@ -86,6 +86,6 @@ TypeScript both reproduce. Everything else is hand-written. See
 
 ## Further reading
 
-- [Convex data types](https://docs.convex.dev/database/types): the value model this crate encodes.
+- [Data types](https://docs.convex.dev/database/types), Convex documentation: the value model this crate encodes.
 - [Contracts and generated code](/architecture/contracts): how limits and domains are declared once.
 - [Influences](/architecture/influences).

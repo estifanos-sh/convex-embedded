@@ -4,7 +4,7 @@ description: The replication driver, Convex's sync protocol over the device stor
 ---
 
 `crates/remote` replicates the device store with a Convex deployment. It speaks Convex's sync
-protocol (the same messages `convex/browser`'s `BaseConvexClient` sends) and the three embedded
+protocol (the same messages `convex/browser`'s [`BaseConvexClient`](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts) sends) and the three embedded
 endpoints. It is a state machine: the core gives it an `Input` and drains the `Effect`s it
 answers with. It owns no socket, keeps no timer, holds no thread, lock or channel, and runs
 `async` nowhere; every wait is a state that a named input ends.
@@ -17,7 +17,7 @@ per request, a channel between them. That shape puts the protocol's decisions in
 executor the host provides, so it differs between the browser, Node, iOS and Android, and its
 behaviour depends on how loaded each one is.
 
-The driver takes the other classic shape, the **sans-I/O** protocol implementation: the protocol
+The driver takes the other classic shape, the **[sans-I/O](https://sans-io.readthedocs.io/)** protocol implementation: the protocol
 is a pure state machine that consumes events (bytes received, a connection opened or closed, a
 completion) and emits actions (send these bytes, open a socket, wake me at this instant), and the
 host does the I/O. `crates/remote` became this in the lane that made the driver synchronous
@@ -27,11 +27,11 @@ state machine is a state that one named input ends, and only three clocks exist,
 Convex's own.
 
 The protocol itself is Convex's. The messages are the ones `convex/browser`'s `BaseConvexClient`
-sends, and the reconnect behaviour is `WebSocketManager`'s: the first backoff chosen by how the
+sends, and the reconnect behaviour is [`WebSocketManager`](https://github.com/convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts)'s: the first backoff chosen by how the
 socket closed (`nextBackoff`), doubling to a cap, reset only after the session has synced past
 its last reconnect (`hasSyncedPastLastReconnect`). A paused socket during a token change follows
-convex-js's `AuthenticationManager`. Inbound backpressure leans on the deployment's own bound,
-convex-backend's `SYNC_MAX_SEND_TRANSITION_COUNT`: a device that reads slowly gets fewer, coarser
+convex-js's [`AuthenticationManager`](https://github.com/convex/convex-js/blob/main/src/browser/sync/authentication_manager.ts). Inbound backpressure leans on the deployment's own bound,
+convex-backend's [`SYNC_MAX_SEND_TRANSITION_COUNT`](https://github.com/convex/convex-backend/blob/main/crates/common/src/knobs.rs): a device that reads slowly gets fewer, coarser
 transitions and loses nothing (Frames, `docs/spec/sync/frames.yaml`, Coarser).
 
 ## Where it sits
@@ -129,12 +129,8 @@ core combines them.
 
 ## Further reading
 
-- [Sans-I/O protocol libraries](https://sans-io.readthedocs.io/): the pattern the driver follows.
-- Convex's client: [`BaseConvexClient`](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts)
-  and [`WebSocketManager`](https://github.com/convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts),
-  the reference for every wait and clock here.
-- convex-backend's [`knobs.rs`](https://github.com/convex/convex-backend/blob/main/crates/common/src/knobs.rs),
-  where `SYNC_MAX_SEND_TRANSITION_COUNT` bounds the transitions a sync worker queues.
-- [How Convex works](https://stack.convex.dev/how-convex-works): the sync protocol from the
-  deployment's side.
+- [Network protocols, sans I/O](https://sans-io.readthedocs.io/), Sans-I/O documentation: the pattern the driver follows.
+- [BaseConvexClient](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts), convex-js; [WebSocketManager](https://github.com/convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts), convex-js; [AuthenticationManager](https://github.com/convex/convex-js/blob/main/src/browser/sync/authentication_manager.ts), convex-js: the reference for every wait and clock here.
+- [knobs.rs](https://github.com/convex/convex-backend/blob/main/crates/common/src/knobs.rs), convex-backend: where `SYNC_MAX_SEND_TRANSITION_COUNT` bounds the transitions a sync worker queues.
+- [How Convex Works](https://stack.convex.dev/how-convex-works), Convex: the sync protocol from the deployment's side.
 - [Influences](/architecture/influences) maps every outside design to where it shows up here.

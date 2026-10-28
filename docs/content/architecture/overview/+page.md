@@ -87,8 +87,8 @@ Architecture describe each part in more depth. For how an application uses the p
 ones it builds with `replicated.query` and `replicated.mutation` (`packages/embedded/src/server`)
 run in two places: on the deployment as ordinary Convex functions, and on the device. Functions
 built with `local.*` run only on the device. The bundler (`packages/embedded/src/bundler`)
-compiles every function the device runs to QuickJS bytecode and writes the device pack: the
-application's modules, the runtime's shim, and Convex's ICU data, each a section named by its
+compiles every function the device runs to [QuickJS](https://bellard.org/quickjs/) bytecode and writes the device pack: the
+application's modules, the runtime's shim, and Convex's [ICU](https://icu.unicode.org/) data, each a section named by its
 digest beside a manifest (`crates/pack`).
 
 **The core.** `crates/kernel` is the device runtime. Its `Core` owns the store, the replication
@@ -102,7 +102,7 @@ one instant its host's single timer should wake it at. The core never reads a cl
 socket or waits: time arrives with every call as a `value::Time`, entropy once at open (an action's
 crypto draws the operating system's), and every wait ends on an input.
 
-**Handlers.** `crates/runtime` is QuickJS-ng, kept warm over the installed pack. A handler's
+**Handlers.** `crates/runtime` is [QuickJS-ng](https://github.com/quickjs-ng/quickjs), kept warm over the installed pack. A handler's
 `ctx.db` reads and writes reach the core synchronously through a two-phase port
 (`runtime::Port`): reads and writes answer within the run, and an action's effects (`fetch`, for
 one) park a promise the core completes later. A replicated run is metered to Convex's
@@ -115,7 +115,7 @@ engine's log. File bytes live in two append-only arenas beside it, and the repli
 yet sent are also kept in a small two-file outbox whose format is frozen for good, so a later
 version that cannot read the store can still replay them.
 
-**The replication driver.** `crates/remote` speaks Convex's sync protocol over the store. It is a
+**The replication driver.** `crates/remote` speaks [Convex's sync protocol](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts) over the store. It is a
 state machine: the core hands it inputs (a command, a frame, a completion) and takes effects
 back; it owns no socket and keeps no timer. It pushes queued mutations through `embedded:push`,
 opens and re-runs the deployment's copies of replicated queries through `embedded:pull` and holds
@@ -218,7 +218,7 @@ onto the crates, and each crate has a page of its own under Crates.
 ## Why it is built this way
 
 [Design history](/architecture/decisions) tells why the store is its own log-structured engine
-rather than the SQLite-based store it replaced, why handlers run in QuickJS-ng, and why a device
+rather than the [SQLite](https://sqlite.org/)-based store it replaced, why handlers run in QuickJS-ng, and why a device
 runs a pack compiled ahead of time, with the numbers each decision was made on.
 [The CAS model](/architecture/cas) explains the one rule every replicated write is decided by,
 and the prior art it rests on. [Influences](/architecture/influences) maps the databases, papers and Convex sources the design

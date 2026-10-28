@@ -134,8 +134,7 @@ late transfer) is refused as closed rather than reaching another store.
 
 ## Further reading
 
-- [Sans-I/O protocol libraries](https://sans-io.readthedocs.io/): the split between the core and
-  this loop.
+- [Network protocols, sans I/O](https://sans-io.readthedocs.io/), Sans-I/O documentation: the split between the core and this loop.
 - The platform pages: [iOS](/platform/ios), [Android](/platform/android),
   [React Native](/platform/native).
 - [Influences](/architecture/influences).

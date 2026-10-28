@@ -62,8 +62,6 @@ the OPFS handles the worker opened (`crates/storage/src/opfs.rs`), and ICU is a 
 
 ## Further reading
 
-- [WASI](https://wasi.dev/) and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), the target
-  and toolchain the browser module and its C sources are built with.
-- MDN, [Origin private file system](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system):
-  the sync access handles the browser's store files are.
+- [WASI](https://wasi.dev/), WebAssembly and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), WebAssembly: the target and toolchain the browser module and its C sources are built with.
+- [Origin private file system](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system), MDN; [FileSystemSyncAccessHandle](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemSyncAccessHandle), MDN: the sync access handles the browser's store files are.
 - The [browser](/platform/browser) and [Node and Bun](/platform/node) platform pages.
