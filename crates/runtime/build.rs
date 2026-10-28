@@ -5,7 +5,9 @@
 //! each size class keeping its last emptied arena, an embedder's lazy property, and a pack's
 //! modules written against one atom table and read in place, each function's body at its first
 //! call; then Bellard's `set_loc_check` and `slice`/`splice` ports, `set-loc-check.patch` and
-//! `array-slice-splice.patch`) with `JSValue` the 16-byte struct on every
+//! `array-slice-splice.patch`; and `json.patch`: `JSON.stringify` writing straight into its
+//! output, `JSON.parse` building an object from the shape its predecessor took, and Schubfach's
+//! shortest digits for a number's string) with `JSValue` the 16-byte struct on every
 //! target (`sys.rs` declares that one layout) at the profile's own optimization level, but never
 //! for size: a profile built for size (the browser module's) compiles it at 2
 //! (docs/engineering/size.yaml, Interpreter). Without the

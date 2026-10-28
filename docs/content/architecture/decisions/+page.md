@@ -368,8 +368,8 @@ no realm of the application's, no `ctx` and no entropy or clock swap (`docs/spec
 Owned).
 
 **What we changed in QuickJS-ng.** The engine is QuickJS-ng 0.17.0, fetched by digest
-(`tools/sources.ts`) and patched by `crates/runtime/quickjs/convex-embedded.patch`. The patch makes
-it answer as Convex's V8 does and run the core's workloads cheaply:
+(`tools/sources.ts`) and patched by `crates/runtime/quickjs/convex-embedded.patch`, the ports
+below and `crates/runtime/quickjs/json.patch`. The patches make it answer as Convex's V8 does and run the core's workloads cheaply:
 
 - V8's error messages and callee names, and code generation from strings and dynamic `import`
   refused with V8's text.
@@ -393,6 +393,13 @@ it answer as Convex's V8 does and run the core's workloads cheaply:
   ten times as long. His inlined equality and float comparisons measured no win on our code and
   were left out; his global variables as closure references measured at most 1.9% even as a
   ceiling and were not ported.
+- `JSON.stringify` writes keys, strings and numbers straight into its output, reads a plain
+  object's keys and values from its shape, and keeps its cycle stack in C; `JSON.parse` builds an
+  object from the shape the previous object at its depth took while the keys follow it, and
+  defines the rest in place; a number's string takes Schubfach's shortest digits, which V8's
+  agree with on 20 M doubles where QuickJS's own search printed 34,761 of them longer. Each
+  nesting level costs no more stack than before. Measured in instructions on 2,000 handler rows:
+  stringify 64.5 M to 17.0 M, parse 38.4 M to 27.2 M, `String` of a double 2,951 to 1,713.
 
 Around the patch: application modules evaluate at their first call, as Convex loads only the
 called function's module graph, which took the engine's heap at 400 modules from 15.38 MB to

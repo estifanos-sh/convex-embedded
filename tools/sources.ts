@@ -67,6 +67,7 @@ export const SOURCES: Source[] = [
       "crates/runtime/quickjs/convex-embedded.patch",
       "crates/runtime/quickjs/set-loc-check.patch",
       "crates/runtime/quickjs/array-slice-splice.patch",
+      "crates/runtime/quickjs/json.patch",
     ],
   },
 ];
