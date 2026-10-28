@@ -333,6 +333,16 @@ pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<
         .ok();
 }
 
+/// Reads the application's pack whose manifest is `root` where the build put it, nothing copied
+/// (`kernel::mapped`), on a thread of its own, since reading a package's directory blocks;
+/// `placed` settles from it.
+pub fn map(root: String, placed: Settled<kernel::Placed>) {
+    std::thread::Builder::new()
+        .name("convex-embedded-map".to_owned())
+        .spawn(move || placed.send(kernel::mapped(&root)))
+        .ok();
+}
+
 /// The number of the call or watch `input` opens, which the store gives when the host leaves
 /// it 0; none for an input that opens neither.
 fn opened<'a>(input: &'a mut CoreInput<'_>) -> Option<&'a mut u32> {

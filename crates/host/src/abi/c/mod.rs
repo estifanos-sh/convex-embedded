@@ -336,6 +336,29 @@ pub unsafe extern "C" fn cem_place(
     .ok();
 }
 
+/// Reads the application's pack whose manifest is `root` where the build put it, its sections
+/// mapped there and nothing copied, without waiting: a thread the library owns answers through
+/// `settle(context, placement, error)` exactly once (`CemPlaced`), and `root` is the root to
+/// install.
+///
+/// # Safety
+///
+/// `root` must be a valid NUL-terminated C string, copied before this returns. `settle` must
+/// accept `context` on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_map(root: *const c_char, context: *mut c_void, settle: CemPlaced) {
+    let placed = Placing { context, settle }.once();
+    catch_unwind(AssertUnwindSafe(move || {
+        // SAFETY: this exported function's contract requires a valid, NUL-terminated C string
+        // for the duration of this call.
+        match unsafe { required_string(root, "root") } {
+            Ok(root) => crate::map(root, placed),
+            Err(error) => placed.send(Err(error.failure())),
+        }
+    }))
+    .ok();
+}
+
 /// # Safety
 ///
 /// `files` points to `count` initialized files for the duration of the call, or `count` is zero.
@@ -361,7 +384,7 @@ unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + S
     #[cfg(all(target_os = "android", feature = "abi-jni"))]
     if !assets.is_null() {
         // SAFETY: the caller's contract above.
-        return Box::new(unsafe { super::jni::Assets::new(assets.cast(), origin, None) });
+        return Box::new(unsafe { super::jni::Assets::new(assets.cast(), origin) });
     }
     #[cfg(not(all(target_os = "android", feature = "abi-jni")))]
     let _ = assets;

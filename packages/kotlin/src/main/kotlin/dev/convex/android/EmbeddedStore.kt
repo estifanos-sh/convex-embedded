@@ -7,16 +7,16 @@ import java.io.File
 /**
  * Where this device keeps its store, and the application whose functions it runs: what
  * [MobileConvexClient] opens besides the deployment. The application is the build's assets: the
- * pack the Gradle plugin packed under `<name>.pack/`, its manifest beside each section, which the
- * client places under the app's files once, off the calling thread, when it opens the store.
+ * pack the Gradle plugin packed under `<name>.pack/`, its manifest beside each section, stored
+ * uncompressed, which the client maps where it lies in the app's package.
  */
 class EmbeddedStore internal constructor(
     /** The store's absolute path. */
     val path: String,
     internal val assets: AssetManager,
-    internal val pack: String,
     internal val key: String,
-    internal val placed: String,
+    /** The pack's manifest inside the app's package, the root the core installs. */
+    internal val root: String,
 ) {
     companion object {
         private const val NAME = "convex-embedded"
@@ -32,7 +32,8 @@ class EmbeddedStore internal constructor(
             val requested = File(path)
             val resolved = if (requested.isAbsolute) requested else File(files, path)
             resolved.parentFile?.mkdirs()
-            return EmbeddedStore(resolved.absolutePath, context.assets, "$name.pack", "$name.key", File(files, "$name.pack").absolutePath)
+            val root = "${context.applicationInfo.sourceDir}!/assets/$name.pack/manifest"
+            return EmbeddedStore(resolved.absolutePath, context.assets, "$name.key", root)
         }
 
         /** The store a client opens when its caller names none: the application's own context. */

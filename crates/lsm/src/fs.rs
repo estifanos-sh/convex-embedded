@@ -32,16 +32,18 @@ impl FsIo {
     }
 }
 
-impl Io for FsIo {
-    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
-        let created = !self.has(name)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.dir.join(name))
-            .map_err(|error| failed(name, &error))?;
+impl FsIo {
+    /// The files `names`, each created when absent, their names made durable by one sync of the
+    /// directory: a store's first open creates its whole pool at once.
+    pub fn files(&self, names: &[&str]) -> Result<Vec<Arc<dyn File>>, Error> {
+        let mut created = false;
+        let files = names
+            .iter()
+            .map(|name| {
+                created |= !self.has(name)?;
+                self.file(name)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         // A new file's name is durable only once its directory syncs; a manifest can name a
         // segment only after that segment's sync, which would otherwise not cover its name.
         #[cfg(unix)]
@@ -52,10 +54,29 @@ impl Io for FsIo {
         }
         #[cfg(not(unix))]
         let _ = created;
+        Ok(files)
+    }
+
+    fn file(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join(name))
+            .map_err(|error| failed(name, &error))?;
         Ok(Arc::new(FsFile {
             name: name.to_owned(),
             file,
         }))
+    }
+}
+
+impl Io for FsIo {
+    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        self.files(&[name])?
+            .pop()
+            .ok_or_else(|| failed(name, &std::io::ErrorKind::NotFound.into()))
     }
 
     fn delete(&self, name: &str) -> Result<(), Error> {

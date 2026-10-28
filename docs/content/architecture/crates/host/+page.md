@@ -42,14 +42,14 @@ loop.
 
 ## Main types
 
-| Item              | Role                                                                                                 |
-| ----------------- | ---------------------------------------------------------------------------------------------------- |
-| `Host`            | a store's handle: `open`, `call`, `give`, `frame`, `chunk`, `append`, `export`, `close`              |
-| `Performer`       | what a platform implements: `perform(Turn)` for a turn's effects, `failed` for a failure             |
-| `Turn`            | a turn's reply: the step, and each effect, which the platform performs or leaves for the application |
-| `Answer`, `Once`  | reply channels that settle exactly once, and settle as closed if dropped unsent                      |
-| `Clock`           | samples the monotonic and wall clocks into `value::Time`, and draws the 32 bytes of entropy at open  |
-| `delete`, `place` | removing a store's files; placing a pack (one at a time per process), each file verified as copied   |
+| Item                     | Role                                                                                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `Host`                   | a store's handle: `open`, `call`, `give`, `frame`, `chunk`, `append`, `export`, `close`                                                   |
+| `Performer`              | what a platform implements: `perform(Turn)` for a turn's effects, `failed` for a failure                                                  |
+| `Turn`                   | a turn's reply: the step, and each effect, which the platform performs or leaves for the application                                      |
+| `Answer`, `Once`         | reply channels that settle exactly once, and settle as closed if dropped unsent                                                           |
+| `Clock`                  | samples the monotonic and wall clocks into `value::Time`, and draws the 32 bytes of entropy at open                                       |
+| `delete`, `place`, `map` | removing a store's files; placing a pack (one at a time per process), each file verified as copied; reading a pack where the build put it |
 
 ## The ABIs
 
@@ -59,7 +59,7 @@ loop.
 | `cem_open_path`                                                | opens a store with the platform's performer table                                           |
 | `cem_call`, `cem_give`, `cem_frame`, `cem_network`             | a call answered at once; inputs for a turn, numbered; a socket's frame; the network's state |
 | `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file` | file bytes, a chunk at a time                                                               |
-| `cem_place`, `cem_delete_path`, `cem_close`                    | placing a pack; deleting a store; closing                                                   |
+| `cem_map`, `cem_place`, `cem_delete_path`, `cem_close`         | mapping or placing a pack; deleting a store; closing                                        |
 | `cem_rows_walk`                                                | walks a page's rows (`binding::rows`) into a sink                                           |
 | `CemPerformer`                                                 | the performer table: `perform`, `app` and `release`                                         |
 | `Java_dev_convex_embedded_host_Native_*`                       | the JNI entry points                                                                        |

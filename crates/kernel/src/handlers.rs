@@ -263,7 +263,7 @@ fn installed(root: &Root) -> Result<pack::Installed, pack::Error> {
 fn opened(root: &Root) -> Result<pack::Installed, pack::Error> {
     #[cfg(unix)]
     let (place, root) = {
-        let (folder, file) = pack::Folder::of(&root.manifest);
+        let (folder, file) = pack::Folder::of(&root.manifest)?;
         let folder = match &root.icu {
             Some(icu) => {
                 let section = pack::Section::new("icu", runtime::ICU, 0)
@@ -301,26 +301,37 @@ pub struct Placed {
 #[cfg(unix)]
 pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
     let install = pack::Install::open(dir).map_err(|error| refused(&error))?;
-    let manifest = install
+    install
         .place(origin, &runtime::ENGINE)
         .map_err(|error| refused(&error))?;
-    let root = install.root().to_string_lossy().into_owned();
+    mapped(&install.root().to_string_lossy())
+}
+
+/// The application's pack whose manifest is `root`, where the build put it: a directory of the
+/// application's bundle, or one inside its Android package (`pack::INSIDE`), mapped there and
+/// never copied (docs/spec/runtime/pack/placing.md, Package).
+///
+/// # Errors
+/// The pack's own refusal: `EMBEDDED_INVARIANT` for a pack that is incomplete, of another engine,
+/// or stored compressed in a package.
+#[cfg(unix)]
+pub fn mapped(root: &str) -> Result<Placed, Failure> {
+    let bundled = Root {
+        manifest: root.to_owned(),
+        icu: None,
+        key: None,
+    };
+    let mut pack = opened(&bundled).map_err(|error| refused(&error))?;
+    let (graph, schema) = (pack.manifest().graph.hex(), pack.manifest().schema.hex());
     let store = pack::Name::decode(STORE_SCHEMA)
         .ok_or_else(|| pack::Error::Malformed(STORE_SCHEMA.to_owned()))
-        .and_then(|name| {
-            let bundled = Root {
-                manifest: root.clone(),
-                icu: None,
-                key: None,
-            };
-            pack::Pack::read(&mut opened(&bundled)?, &name)
-        })
+        .and_then(|name| pack::Pack::read(&mut pack, &name))
         .map_err(|error| refused(&error))?
         .to_vec();
     Ok(Placed {
-        graph: manifest.graph.hex(),
-        schema: manifest.schema.hex(),
-        root,
+        root: bundled.manifest,
+        graph,
+        schema,
         store,
     })
 }

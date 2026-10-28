@@ -61,8 +61,8 @@ environment to disk, a relative one read from the package's or Xcode project's d
 public half as `convex-embedded.key`, the key the device verifies every pack it installs under; a
 build without one installs its pack unverified. `EmbeddedStore.open(path:name:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory
-unless absolute) and the pack (default `convex-embedded`); the client places the pack once, off the calling thread, when it
-opens the store. Pass a store as `ConvexClient(deploymentUrl:store:)`.
+unless absolute) and the pack (default `convex-embedded`), which the client maps where it lies in
+the app's bundle, nothing copied. Pass a store as `ConvexClient(deploymentUrl:store:)`.
 
 Beside `convex-swift`'s API the client has:
 

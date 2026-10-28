@@ -819,6 +819,7 @@ const C_SYMBOLS = [
   "cem_transfer_append",
   "cem_close",
   "cem_rows_walk",
+  "cem_map",
   "cem_place",
   "cem_json_read",
   "cem_json_write",
@@ -827,7 +828,7 @@ const C_SYMBOLS = [
 const JNI_SYMBOLS = [
   "admit",
   "open",
-  "place",
+  "map",
   "post",
   "give",
   "frame",

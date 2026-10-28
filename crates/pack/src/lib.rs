@@ -12,6 +12,8 @@
 //!
 //! Architecture: `docs/content/architecture/crates/pack/+page.md`.
 
+#[cfg(unix)]
+mod archive;
 mod dat;
 #[cfg(unix)]
 mod install;
@@ -26,7 +28,7 @@ pub use dat::{encode, Dat, Memory, Source};
 #[cfg(unix)]
 pub use install::{Directory, Install, Kept, Origin, Part, Renamed};
 #[cfg(unix)]
-pub use manifest::Folder;
+pub use manifest::{Folder, INSIDE};
 pub use manifest::{Installed, Key, Manifest, Place, Section, Verifier};
 
 use sha2::{Digest as _, Sha256};

@@ -10,7 +10,8 @@ import dev.convex.embedded.path
 
 /**
  * Packs the application's Convex functions into the assets `EmbeddedStore.open` reads: the pack's
- * directory, its manifest beside each section, which the client places under the app's files once.
+ * directory, its manifest beside each section, stored uncompressed, which the client maps where
+ * they lie in the package.
  * Include this build in the app's settings and apply the plugin to the app module:
  *
  *     pluginManagement { includeBuild("<path to packages/kotlin>/plugin") }
@@ -75,5 +76,7 @@ pluginManager.withPlugin("com.android.application") {
       sources.from(functions)
     }
     variant.sources.assets?.addGeneratedSourceDirectory(pack, PackConvexEmbedded::assets)
+    // Stored, so the core maps each file where it lies in the package and never copies it.
+    variant.androidResources.noCompress.addAll(".sec", "manifest")
   }
 }

@@ -137,10 +137,11 @@ impl Driver {
     fn outbox_files(path: &str) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
         let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
         let [first, second] = crate::outbox::names(Self::name(path));
-        Ok([
-            lsm::Io::open(&files, &first).map_err(engine)?,
-            lsm::Io::open(&files, &second).map_err(engine)?,
-        ])
+        files
+            .files(&[&first, &second])
+            .map_err(engine)?
+            .try_into()
+            .map_err(|_| StorageError::Invariant("the outbox is two files".to_owned()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -205,10 +206,12 @@ impl Driver {
     #[cfg(not(target_arch = "wasm32"))]
     fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
         let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
-        let slots = Self::slots(path)
-            .map(|slot| lsm::Io::open(&files, Self::name(&slot)))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(engine)?;
+        let slots = Self::slots(path).collect::<Vec<_>>();
+        let names = slots
+            .iter()
+            .map(|slot| Self::name(slot))
+            .collect::<Vec<_>>();
+        let slots = files.files(&names).map_err(engine)?;
         let pool = lsm::PoolIo::open(slots).map_err(|error| match error {
             lsm::Error::Corrupt { .. } => StorageError::Layout(error.to_string()),
             other => engine(other),

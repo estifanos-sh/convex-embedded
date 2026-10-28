@@ -38,9 +38,6 @@ unsafe extern "C" {
 pub(crate) struct Assets {
     manager: *mut AAssetManager,
     dir: String,
-    /// The Java `AssetManager` the native one belongs to, kept alive while this reads, when
-    /// the caller holds no reference of its own.
-    _held: Option<jni::refs::Global<jni::objects::JObject<'static>>>,
 }
 
 // SAFETY: the NDK's asset manager may be used from any thread, and each asset this opens is
@@ -49,17 +46,9 @@ unsafe impl Send for Assets {}
 
 impl Assets {
     /// # Safety
-    /// `manager` is a valid asset manager that outlives this value, or that `held` keeps alive.
-    pub(crate) const unsafe fn new(
-        manager: *mut AAssetManager,
-        dir: String,
-        held: Option<jni::refs::Global<jni::objects::JObject<'static>>>,
-    ) -> Self {
-        Self {
-            manager,
-            dir,
-            _held: held,
-        }
+    /// `manager` is a valid asset manager that outlives this value.
+    pub(crate) const unsafe fn new(manager: *mut AAssetManager, dir: String) -> Self {
+        Self { manager, dir }
     }
 }
 

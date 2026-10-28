@@ -2,8 +2,8 @@ package dev.convex.embedded
 
 import dev.convex.embedded.host.Native
 import dev.convex.embedded.host.closed
+import dev.convex.embedded.host.mapped
 import dev.convex.embedded.host.opened
-import dev.convex.embedded.host.placed
 import dev.convex.embedded.host.Performer
 import dev.convex.embedded.host.Settle
 import dev.convex.embedded.wire.CallKind
@@ -23,6 +23,7 @@ import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
 import android.util.Log
 import dev.convex.android.EmbeddedStore
+import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
@@ -349,7 +350,7 @@ internal class Device private constructor(
   companion object {
     /**
      * Opens the store `store` names and installs the application's functions in its core, its pack
-     * placed while the store opens.
+     * read while the store opens.
      */
     suspend fun open(store: EmbeddedStore, deployment: Deployment?): Device = coroutineScope {
       try {
@@ -357,8 +358,8 @@ internal class Device private constructor(
       } catch (error: IllegalStateException) {
         throw StoreFailure.bridge(error.message ?: "the native library was not admitted")
       }
-      // Held as a result, so a failed placing leaves the open it runs beside to finish and be closed.
-      val placing = async { runCatching { Native.placed(store.assets, store.pack, store.placed) } }
+      // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
+      val placing = async { runCatching { Native.mapped(store.root) } }
       val device = Device(deployment)
       try {
         device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, device.performer)
@@ -370,9 +371,11 @@ internal class Device private constructor(
       try {
         device.app = placing.await().getOrThrow()
         device.key =
-          if (store.assets.list("")?.contains(store.key) == true)
+          try {
             store.assets.open(store.key).use { String(it.readBytes()) }
-          else null
+          } catch (_: FileNotFoundException) {
+            null
+          }
         device.start()
       } catch (error: Exception) {
         device.close()

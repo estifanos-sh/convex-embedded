@@ -436,29 +436,54 @@ impl Pack for Installed {
     }
 }
 
-/// A directory of the host's file system: a section is mapped read-only, so a lease is a range of
-/// the mapping and the operating system pages in only what a read touches. A file the host holds
-/// outside the directory (the package's ICU data, which every application on Node and Bun shares)
-/// is read from its own path.
+/// A directory of the host's file system, or of an Android package: a section is mapped
+/// read-only where it lies, so a lease is a range of the mapping and the operating system pages in
+/// only what a read touches. A file the host holds outside the directory (the package's ICU data,
+/// which every application on Node and Bun shares) is read from its own path.
 #[cfg(unix)]
 pub struct Folder {
-    dir: std::path::PathBuf,
+    dir: Dir,
     outside: Option<(String, std::path::PathBuf)>,
 }
 
 #[cfg(unix)]
+enum Dir {
+    Files(std::path::PathBuf),
+    Package(crate::archive::Archive),
+}
+
+/// What separates a package's path from the path of a root inside it
+/// (`/data/app/…/base.apk!/assets/convex-embedded.pack/manifest`).
+#[cfg(unix)]
+pub const INSIDE: &str = "!/";
+
+#[cfg(unix)]
 impl Folder {
-    /// The directory a root's path names its files in, and the root's own file name.
-    #[must_use]
-    pub fn of(root: &str) -> (Self, String) {
-        let path = std::path::Path::new(root);
+    /// The directory a root's path names its files in, and the root's own file name. A root
+    /// inside a package names the package's path, [`INSIDE`], and the root's path within it.
+    ///
+    /// # Errors
+    /// The package's refusal: [`Error::Missing`] for one that cannot be read,
+    /// [`Error::Malformed`] for one that is not a zip archive or holds the pack compressed.
+    pub fn of(root: &str) -> Result<(Self, String), Error> {
+        let (package, inner) = root
+            .split_once(INSIDE)
+            .map_or((None, root), |(package, inner)| (Some(package), inner));
+        let path = std::path::Path::new(inner);
         let file = path
             .file_name()
             .map_or_else(String::new, |file| file.to_string_lossy().into_owned());
-        let dir = path
+        let parent = path
             .parent()
             .map_or_else(std::path::PathBuf::new, std::path::Path::to_path_buf);
-        (Self { dir, outside: None }, file)
+        let dir = match package {
+            Some(package) => Dir::Package(crate::archive::Archive::open(
+                package,
+                &parent.to_string_lossy(),
+            )?),
+            None => Dir::Files(parent),
+        };
+        Ok((Self { dir, outside: None }, file))
     }
 
     /// The folder with the file `file` read from `path` rather than from the directory.
@@ -470,34 +495,45 @@ impl Folder {
         }
     }
 
-    fn path(&self, file: &str) -> Result<String, Error> {
-        let joined;
-        let path = match &self.outside {
-            Some((named, path)) if named == file => path,
-            _ => {
-                joined = self.dir.join(file);
-                &joined
-            }
+    /// Where `file` lies: its path, the offset of its bytes there and, inside a package, their
+    /// length.
+    fn find(&self, file: &str) -> Result<(String, u64, Option<u64>), Error> {
+        let text = |path: &std::path::Path| {
+            path.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Missing(file.to_owned()))
         };
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| Error::Missing(file.to_owned()))
+        match (&self.outside, &self.dir) {
+            (Some((named, path)), _) if named == file => Ok((text(path)?, 0, None)),
+            (_, Dir::Files(dir)) => Ok((text(&dir.join(file))?, 0, None)),
+            (_, Dir::Package(archive)) => {
+                let (at, length) = archive.find(file)?;
+                Ok((archive.path.clone(), at, Some(length)))
+            }
+        }
     }
 }
 
 #[cfg(unix)]
 impl Place for Folder {
     fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
-        std::fs::read(self.path(file)?).map_err(|_| Error::Missing(file.to_owned()))
+        match (&self.dir, self.find(file)?) {
+            (Dir::Package(archive), (_, _, Some(_))) => archive.read(file),
+            (_, (path, _, _)) => std::fs::read(path).map_err(|_| Error::Missing(file.to_owned())),
+        }
     }
 
     fn size(&self, file: &str) -> Result<u64, Error> {
-        std::fs::metadata(self.path(file)?)
-            .map(|metadata| metadata.len())
-            .map_err(|_| Error::Missing(file.to_owned()))
+        match self.find(file)? {
+            (_, _, Some(length)) => Ok(length),
+            (path, _, None) => std::fs::metadata(path)
+                .map(|metadata| metadata.len())
+                .map_err(|_| Error::Missing(file.to_owned())),
+        }
     }
 
     fn open(&self, file: &str, size: u64) -> Result<Box<dyn Source>, Error> {
-        Ok(Box::new(crate::Mapped::open(&self.path(file)?, 0, size)?))
+        let (path, at, _) = self.find(file)?;
+        Ok(Box::new(crate::Mapped::open(&path, at, size)?))
     }
 }

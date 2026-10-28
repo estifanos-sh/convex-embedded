@@ -66,8 +66,8 @@ after changing the functions, then push them.
 
 `EmbeddedStore.open(context, path, name)` names the store's path (default `embedded.store`, under
 the app's files' `convex-embedded` directory unless absolute) and the pack (default
-`convex-embedded`); the client places the pack once, off the calling thread, when it opens
-the store. A `ConvexClient` opens the default store of the application's context; another store
+`convex-embedded`), which the plugin stores uncompressed and the client maps where it lies in
+the app's package, nothing copied. A `ConvexClient` opens the default store of the application's context; another store
 goes through its client factory:
 `ConvexClient(url) { url, id, sub -> MobileConvexClient(url, id, sub, EmbeddedStore.open(context, "other.store")) }`.
 

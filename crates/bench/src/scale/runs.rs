@@ -73,7 +73,7 @@ fn start(engine: &mut Engine, id: u64, function: &str, kind: Kind) -> Result<(),
 
 /// An engine over the pack at `root` holding `n` actions, each awaiting one effect.
 fn held(root: &str, n: u64) -> Result<Engine, String> {
-    let (folder, file) = pack::Folder::of(root);
+    let (folder, file) = pack::Folder::of(root).map_err(|error| error.to_string())?;
     let pack = pack::Installed::open(Rc::new(folder), &file, &ENGINE)
         .map_err(|error| error.to_string())?;
     let mut engine = Engine::open(pack, NOW, SEED).map_err(|error| error.to_string())?;

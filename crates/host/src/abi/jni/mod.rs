@@ -523,50 +523,24 @@ fn direct_with<'local>(
     Ok(buffer)
 }
 
-/// Places the application's pack the package's assets hold under the directory `from` in the
-/// directory `dir` on a thread of its own, each section verified as it is copied, once, and
-/// returns at once: that thread calls `placed.placed(graph, schema, store, null)` with the
-/// manifest's hashes and the store's encoded schema, or `placed.placed(null, null, null, error)`,
-/// exactly once. The root to install is `<dir>/manifest`.
+/// Reads the application's pack whose manifest is `root`, inside the application's package
+/// (`pack::INSIDE`), where the build stored it, on a thread of its own, and returns at once: that
+/// thread calls `placed.placed(graph, schema, store, null)` with the manifest's hashes and the
+/// store's encoded schema, or `placed.placed(null, null, null, error)`, exactly once.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_place<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_map<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    assets: JObject<'local>,
-    from: JString<'local>,
-    dir: JString<'local>,
+    root: JString<'local>,
     placed: JObject<'local>,
 ) {
-    bridge(&mut env, "place", &mut |env| {
+    bridge(&mut env, "map", &mut |env| {
         let settle = placed_into(env, &placed).map_err(|error| error.marker())?;
-        let parsed = (|| {
-            let required = |value: Option<String>, label: &str| {
-                value.ok_or_else(|| BridgeError::Protocol(format!("{label} must not be null")))
-            };
-            let from = required(java_string(env, &from, "from")?, "from")?;
-            let dir = required(java_string(env, &dir, "dir")?, "dir")?;
-            if assets.is_null() {
-                return Err(BridgeError::Protocol("assets must not be null".to_owned()));
-            }
-            let held = env
-                .new_global_ref(&assets)
-                .map_err(|error| host_error(format!("no assets reference: {error}")))?;
-            // SAFETY: `env` is this call's environment and `held` a live reference to an
-            // `AssetManager`, whose native manager lives as long as it does.
-            let manager = unsafe { assets::AAssetManager_fromJava(env.get_raw(), held.as_raw()) };
-            if manager.is_null() {
-                return Err(BridgeError::Protocol(
-                    "assets is no AssetManager".to_owned(),
-                ));
-            }
-            // SAFETY: `held` keeps the Java `AssetManager`, and so `manager`, alive while the
-            // placing reads it.
-            let origin = unsafe { Assets::new(manager, from, Some(held)) };
-            Ok::<_, BridgeError>((dir, origin))
-        })();
-        match parsed {
-            Ok((dir, origin)) => crate::place(Box::new(origin), dir, settle),
+        match java_string(env, &root, "root").and_then(|root| {
+            root.ok_or_else(|| BridgeError::Protocol("root must not be null".to_owned()))
+        }) {
+            Ok(root) => crate::map(root, settle),
             Err(error) => settle.send(Err(error.failure())),
         }
         Ok(())

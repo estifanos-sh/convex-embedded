@@ -2,14 +2,13 @@ import Foundation
 
 /// Where this device keeps its store, and the application whose functions it runs: what
 /// ``MobileConvexClient`` opens besides the deployment. The application is the pack the build put
-/// in the app's bundle as `<name>.pack/`, which the client places under Application Support once,
-/// off the calling thread, when it opens the store.
+/// in the app's bundle as `<name>.pack/`, which the client maps where it lies in the bundle.
 public struct EmbeddedStore {
   /// The store's absolute path.
   public let path: String
-  let pack: String
+  /// The pack's manifest in the app's bundle, the root the core installs.
+  let root: String
   let key: String
-  let placed: String
 
   /// The store at `path` under Application Support's `convex-embedded` directory (or `path` itself
   /// when absolute), running the application the bundle holds as `name`. Touches no file: the
@@ -20,9 +19,9 @@ public struct EmbeddedStore {
     let resolved = path.hasPrefix("/") ? URL(fileURLWithPath: path) : support.appendingPathComponent(path)
     let bundled = Bundle.main.resourceURL ?? Bundle.main.bundleURL
     return EmbeddedStore(
-      path: resolved.path, pack: bundled.appendingPathComponent("\(name).pack").path,
-      key: bundled.appendingPathComponent("\(name).key").path,
-      placed: support.appendingPathComponent("\(name).pack").path)
+      path: resolved.path,
+      root: bundled.appendingPathComponent("\(name).pack/manifest").path,
+      key: bundled.appendingPathComponent("\(name).key").path)
   }
 
   /// The store a client opens when its caller names none: `open()`, `embedded.store` running
@@ -30,10 +29,7 @@ public struct EmbeddedStore {
   public static var `default`: EmbeddedStore { open() }
 
   func prepare() throws {
-    let files = FileManager.default
-    try files.createDirectory(
+    try FileManager.default.createDirectory(
       at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true)
-    try files.createDirectory(
-      at: URL(fileURLWithPath: placed).deletingLastPathComponent(), withIntermediateDirectories: true)
   }
 }

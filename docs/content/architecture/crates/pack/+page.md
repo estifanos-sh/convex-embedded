@@ -37,7 +37,7 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 | `Manifest`          | the engine's digest, the module graph's and schema's digests, then each section's name, digest, size |
 | `Name`              | an entry name, `<section>/<item>`                                                                    |
 | `Pack`, `Installed` | read access to an installed pack; a section opens at the first read of any of its entries            |
-| `Place`             | the host's file access, which a platform implements                                                  |
+| `Place`, `Folder`   | the host's file access: `Folder` maps a directory's files, or an Android package's stored entries    |
 | `Dat`               | the one container format (ICU's common-data offset table), written by `encode`                       |
 | `Mapped`, `Memory`  | a section memory-mapped (Unix) or in memory                                                          |
 | `Lease`             | bytes held in place for as long as a reader uses them                                                |

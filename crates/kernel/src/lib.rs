@@ -47,7 +47,7 @@ use value::Entropy;
 pub use value::Time;
 
 #[cfg(unix)]
-pub use crate::handlers::{place, Placed};
+pub use crate::handlers::{mapped, place, Placed};
 
 use crate::calls::{Calls, Standing};
 use crate::client::{Arrived, Client};

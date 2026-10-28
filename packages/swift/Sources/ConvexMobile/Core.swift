@@ -62,14 +62,10 @@ final class Core: Wire.Transport, Sendable {
       })
   }
 
-  /// Places the application's pack the build put in the directory `origin` in the directory `dir`,
-  /// each section verified as it is copied, once.
-  static func place(
-    origin: String, dir: String, placed: @escaping (Result<Placed, Error>) -> Void
-  ) {
-    let root = URL(fileURLWithPath: dir).appendingPathComponent("manifest").path
-    cem_place(
-      dir, nil, 0, origin, nil, retained(Placing(root: root, placed: placed)),
+  /// Reads the application's pack whose manifest is `root` where the build put it, nothing copied.
+  static func map(root: String, placed: @escaping (Result<Placed, Error>) -> Void) {
+    cem_map(
+      root, retained(Placing(root: root, placed: placed)),
       { context, placement, error in
         let placing: Placing = taken(context)
         guard let placement = placement?.pointee, error.len == 0 else {

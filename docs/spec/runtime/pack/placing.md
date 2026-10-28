@@ -24,7 +24,7 @@ Placing a bundled pack makes it bundled and current, and the one it replaced pre
 ## Icu
 
 ICU's section is the package's own `icudtl.dat`, never copied into an application's pack directory:
-Node and Bun map it in place, a browser downloads it, and a native build places it from the package.
+Node and Bun map it in place, a browser downloads it, and a native build carries it in its pack.
 
 ## Range
 
@@ -46,11 +46,18 @@ whether an over-the-air update carries a pack is open.
 Natively the core maps each section read-only, a lease a range paged in on touch, nothing copied;
 Node and Bun install `embedded.generated.pack/` in place.
 
+## Package
+
+A Swift or Kotlin application installs its pack where the build put it, nothing copied or written
+(`host::map`: C `cem_map`, Kotlin `Native.map`): iOS from `<name>.pack/` in its bundle, Android from
+`assets/<name>.pack/` in its package, a root `<package>!/assets/<name>.pack/manifest`, each file of
+which the Gradle plugin stores uncompressed; a file stored compressed is refused `Malformed`.
+
 ## Install
 
-A native build whose files nothing maps places them through the core (`host::place`: C `cem_place`,
-Kotlin `Native.place`): Android's from its assets (compressed or not), a React Native release
-build's from beside its bundle, each streamed once into a directory of the device's own.
+A native build whose files nothing maps places them through the core (`host::place`, C
+`cem_place`): a React Native build's from its Android assets (compressed or not) or from beside its
+bundle, each streamed once into a directory of the device's own.
 
 ## Part
 

@@ -1,9 +1,7 @@
 package dev.convex.embedded.host
 
-import android.content.res.AssetManager
 import dev.convex.embedded.EmbeddedApp
 import dev.convex.embedded.StoreFailure
-import java.io.File
 import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -28,8 +26,8 @@ fun interface Settled {
 }
 
 /**
- * Where a placing answers: once, on a thread the library owns, with the manifest's hashes and the
- * store's encoded schema, or with `error` and nothing else.
+ * Where a pack's reading answers: once, on a thread the library owns, with the manifest's hashes
+ * and the store's encoded schema, or with `error` and nothing else.
  */
 fun interface Placed {
   fun placed(graph: String?, schema: String?, store: ByteArray?, error: String?)
@@ -68,10 +66,10 @@ internal object Native {
   )
 
   /**
-   * Places the application's pack the assets hold under `from` in the directory `dir`, each section
-   * verified as it is copied, once; `placed` receives its hashes and schema.
+   * Reads the application's pack whose manifest is `root`, inside the app's package, where the
+   * build stored it; `placed` receives its hashes and schema.
    */
-  external fun place(assets: AssetManager, from: String, dir: String, placed: Placed)
+  external fun map(root: String, placed: Placed)
 
   /** Posts the first `length` bytes of the direct buffer `request` and answers through `settle`. */
   external fun post(handle: Long, request: ByteBuffer, length: Int, settle: Settle)
@@ -118,19 +116,19 @@ internal suspend fun Native.opened(
   performer: Performer,
 ): Long = settling { open(path, selectorKey, defaultIdentityKey, performer, it) }
 
-/** The application the assets hold under `from`, placed in the directory `dir`, whose manifest the core installs. */
-internal suspend fun Native.placed(assets: AssetManager, from: String, dir: String): EmbeddedApp =
+/** The application whose manifest is `root`, inside the app's package, which the core installs. */
+internal suspend fun Native.mapped(root: String): EmbeddedApp =
   suspendCancellableCoroutine { continuation ->
     try {
-      place(assets, from, dir) { graph, schema, store, error ->
+      map(root) { graph, schema, store, error ->
         if (error != null || graph == null || schema == null || store == null) {
-          continuation.resumeWithException(StoreFailure.bridge(error ?: "the pack was not placed"))
+          continuation.resumeWithException(StoreFailure.bridge(error ?: "the pack was not read"))
         } else {
-          continuation.resume(EmbeddedApp(File(dir, "manifest").path, schema, graph, store))
+          continuation.resume(EmbeddedApp(root, schema, graph, store))
         }
       }
     } catch (error: IllegalStateException) {
-      continuation.resumeWithException(StoreFailure(error.message ?: "the pack was not placed"))
+      continuation.resumeWithException(StoreFailure(error.message ?: "the pack was not read"))
     }
   }
 

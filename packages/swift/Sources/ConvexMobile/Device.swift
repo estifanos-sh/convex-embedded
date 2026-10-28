@@ -55,11 +55,11 @@ final class Device: CorePerformer, @unchecked Sendable {
   }
 
   /// Opens the store `store` names and installs the application's functions in its core, its pack
-  /// placed while the store opens.
+  /// read while the store opens.
   static func open(store: EmbeddedStore, deployment: Deployment?) async throws -> Device {
     try Core.admit()
     try store.prepare()
-    async let placing = Self.place(store)
+    async let placing = Self.map(store)
     let device = Device(deployment: deployment)
     if FileManager.default.fileExists(atPath: store.key) {
       device.key = try String(contentsOfFile: store.key, encoding: .utf8)
@@ -93,9 +93,9 @@ final class Device: CorePerformer, @unchecked Sendable {
     return device
   }
 
-  private static func place(_ store: EmbeddedStore) async throws -> Placed {
+  private static func map(_ store: EmbeddedStore) async throws -> Placed {
     try await withCheckedThrowingContinuation { continuation in
-      Core.place(origin: store.pack, dir: store.placed) { continuation.resume(with: $0) }
+      Core.map(root: store.root) { continuation.resume(with: $0) }
     }
   }
 

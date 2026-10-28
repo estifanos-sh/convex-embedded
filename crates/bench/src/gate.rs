@@ -56,7 +56,7 @@ impl Harness {
     fn open(path: &Path, icu: &str) -> Self {
         let (folder, root) = path.to_str().map_or_else(
             || fail("pack", "the manifest's path is not UTF-8"),
-            pack::Folder::of,
+            |root| pack::Folder::of(root).unwrap_or_else(|error| fail("pack", &error.to_string())),
         );
         let section = pack::Section::new("icu", runtime::ICU, 0)
             .unwrap_or_else(|| fail("pack", "no icu section"));
