@@ -498,6 +498,9 @@ impl Clone for Steps {
     }
 }
 
+/// Whether a directory leaf's key names an entry a walk may read from its page again.
+pub type Kept<'a> = &'a dyn Fn(&[u8]) -> bool;
+
 /// One container's view tree, by the item naming its top page.
 #[derive(Clone, Debug, Default)]
 pub struct View {
@@ -515,6 +518,9 @@ pub struct View {
     /// Pages not read standing in rows another version retired, which the next persist reads
     /// and writes again (`unshare`).
     forgotten: Vec<Stub>,
+    /// Whether a lean tree's persist left a written page its leaves' data, for an entry on it a
+    /// walk may read again: stripped once nothing waits.
+    kept: bool,
     /// Items a stab, a placement, a search or a span stepped onto so far.
     #[cfg(feature = "bench")]
     steps: Steps,
@@ -645,6 +651,7 @@ impl View {
             loose: Vec::new(),
             cut: Vec::new(),
             forgotten: Vec::new(),
+            kept: false,
             #[cfg(feature = "bench")]
             steps: Steps(AtomicU64::new(0)),
         }
@@ -713,6 +720,30 @@ impl View {
         }
         leaves * (size_of::<Slot>() + leaf)
             + pages * (size_of::<Slot>() + ARC + size_of::<Block>() + ARC)
+    }
+
+    /// The data bytes its leaves hold: in the pages it made or changed, and in the pages it read
+    /// as their rows stand, a page not read holding none.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn resident(&self) -> (u64, u64) {
+        let mut bytes = (0, 0);
+        let mut stack: Vec<(&Slot, bool)> = self.top.iter().map(|top| (top, false)).collect();
+        while let Some((slot, read)) = stack.pop() {
+            if let Held::Leaf(leaf) = &slot.held {
+                let data = leaf.data().map_or(0, |data| data.len() as u64);
+                if read {
+                    bytes.1 += data;
+                } else {
+                    bytes.0 += data;
+                }
+            }
+            let read = read || matches!(slot.held, Held::Stub(_));
+            if let Some(block) = slot.read() {
+                stack.extend(block.slots.iter().map(|slot| (slot, read)));
+            }
+        }
+        bytes
     }
 
     #[must_use]
@@ -1630,17 +1661,18 @@ impl View {
         nodes: &mut dyn Nodes,
         hashes: &mut Hashes,
     ) -> Result<Option<Item>, Error> {
-        let lean = self.lean();
-        self.persist_as(nodes, hashes, lean)
+        self.persist_as(nodes, hashes, None)
     }
 
-    /// [`Self::persist`], its written pages' leaves keeping their data unless `lean`: a directory
-    /// whose entries still wait, unrestored, is where they are read from again.
+    /// [`Self::persist`], a lean tree's written page keeping its leaves' data while one of its
+    /// leaves' keys is one `waiting` names: a directory entry still waiting, unrestored, is read
+    /// from there again. With none waiting, every page a persist kept so is stripped
+    /// (docs/engineering/size.yaml, Resident).
     pub fn persist_as(
         &mut self,
         nodes: &mut dyn Nodes,
         hashes: &mut Hashes,
-        lean: bool,
+        waiting: Option<Kept<'_>>,
     ) -> Result<Option<Item>, Error> {
         // Every row it needs is read before any leaves its list, so a read that fails leaves
         // them to the next persist.
@@ -1680,10 +1712,13 @@ impl View {
             ..
         }) = &top
         {
-            if lean {
-                let written = key.version;
-                if let Some(top) = &mut self.top {
-                    Self::strip(top, Some(written))?;
+            if let (true, Some(top)) = (self.lean(), &mut self.top) {
+                if let Some(waiting) = waiting {
+                    self.kept |= Self::strip(top, Some(key.version), waiting)?;
+                } else {
+                    let written = (!self.kept).then_some(key.version);
+                    Self::strip(top, written, &|_| false)?;
+                    self.kept = false;
                 }
             }
         }
@@ -2221,30 +2256,40 @@ impl View {
             .ok_or_else(|| Error::mismatch("a directory leaf whose data no row holds"))
     }
 
-    /// Drop the data of the leaves under `slot` in pages written at `written` (every page when
-    /// none): a lean tree reads it back from their rows when a persist rewrites them.
-    fn strip(slot: &mut Slot, written: Option<u64>) -> Result<(), value::Refusal> {
+    /// Drop the data of the leaves under `slot` in the pages written at `written` (every page
+    /// written when none) but a page holding a leaf whose key `keep` names: a lean tree reads it
+    /// back from their rows when a persist rewrites them. Answers whether it kept a page so.
+    fn strip(
+        slot: &mut Slot,
+        written: Option<u64>,
+        keep: Kept<'_>,
+    ) -> Result<bool, value::Refusal> {
         let Held::Page(block) = &mut slot.held else {
-            return Ok(());
+            return Ok(false);
         };
-        if written.is_some_and(|written| {
-            block
-                .stored()
-                .is_none_or(|stored| stored.key.version != written)
-        }) {
-            return Ok(());
+        let Some(stored) = block.stored() else {
+            return Ok(false);
+        };
+        if written.is_some_and(|written| stored.key.version != written) {
+            return Ok(false);
         }
+        let held = block
+            .slots
+            .iter()
+            .any(|child| matches!(&child.held, Held::Leaf(leaf) if keep(leaf.key())));
         let block = Arc::make_mut(block);
+        let mut kept = held;
         for child in &mut block.slots {
             match &mut child.held {
-                Held::Leaf(leaf) => *leaf = leaf.with_data(None)?,
-                Held::Page(_) | Held::Stub(_) => Self::strip(child, written)?,
+                Held::Leaf(leaf) if !held => *leaf = leaf.with_data(None)?,
+                Held::Leaf(_) => {}
+                Held::Page(_) | Held::Stub(_) => kept |= Self::strip(child, written, keep)?,
             }
         }
         if let Some(first) = block.slots.first() {
             block.anchor = first.first();
         }
-        Ok(())
+        Ok(kept)
     }
 
     /// The tree a version's top item names, read whole from its rows.

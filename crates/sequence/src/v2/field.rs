@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(feature = "bench")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use value::{Object, Value};
@@ -24,7 +26,7 @@ use super::held::Held;
 use super::inline::Inline;
 use super::integrate::FOLD;
 use super::keyed::{KeyedEdit, Map, Set};
-use super::list::{Filing, List, Settle};
+use super::list::{Climb, Filing, List, Settle};
 use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
 #[cfg(feature = "bench")]
@@ -76,6 +78,12 @@ struct Node {
     /// Whether its directory entry holds its pages (`Inline`).
     inline: bool,
 }
+
+/// The most data bytes a directory's leaves held just after a persist, in the pages it made or
+/// changed and in those it read as they stand (`View::resident`), which the bench reads and
+/// resets.
+#[cfg(feature = "bench")]
+pub static RESIDENT: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 /// The magnitude within which an integer `f64` sum is exact in any order.
 const EXACT: f64 = 9_007_199_254_740_992.0;
@@ -714,7 +722,9 @@ impl Field {
         let root = match &self.held(handle).body {
             Container::List(list) => {
                 let mut slots = HashMap::new();
-                for item in list.stale()? {
+                let mut walk = list.stale();
+                list.climb(&mut walk)?;
+                for item in walk.nodes {
                     match self.item(handle, &item) {
                         Ok(Some(child)) => {
                             slots.insert(item, self.slot(child, hashes)?);
@@ -1260,12 +1270,34 @@ impl Field {
             entries.push((key.finish(), Some(data.finish()), once));
         }
         self.enter(&*nodes, entries)?;
-        let lean = self.unread.is_none() && !self.paged;
-        let top = self.directory.persist_as(nodes, hashes, lean)?;
+        let top = self.persist_directory(nodes, hashes)?;
         let mut out = value::Writer::new();
         out.option(top.as_ref(), &mut |out, top| top.write(out));
         out.u32(self.next);
         Ok(out.finish())
+    }
+
+    /// Write the directory's changed pages, each keeping its leaves' data only while an entry on
+    /// it waits there (docs/engineering/size.yaml, Resident): its top item.
+    fn persist_directory(
+        &mut self,
+        nodes: &mut dyn Nodes,
+        hashes: &mut Hashes,
+    ) -> Result<Option<super::view::Item>, Error> {
+        let mut directory = std::mem::take(&mut self.directory);
+        let top = if self.unread.is_none() && !self.paged {
+            directory.persist_as(nodes, hashes, None)
+        } else {
+            directory.persist_as(nodes, hashes, Some(&|key| self.pending(key)))
+        };
+        self.directory = directory;
+        #[cfg(feature = "bench")]
+        {
+            let (written, read) = self.directory.resident();
+            RESIDENT[0].fetch_max(written, Ordering::Relaxed);
+            RESIDENT[1].fetch_max(read, Ordering::Relaxed);
+        }
+        top
     }
 
     /// The field of `kind` its tops name, read whole from its pages: every container its
@@ -1476,25 +1508,24 @@ impl Field {
         if let Miss::Entry(item) = miss {
             // A root reads each stale item of the list in turn: they are restored together, so
             // it walks again once, not once an item.
-            let mut items = vec![*item];
-            // A paged tree's stale items climb to their parents through runs and sibling lists
-            // it may not have read yet: each is read in, and the climb goes again.
+            let mut walk = match &self.held(container).body {
+                Container::List(list) => list.stale(),
+                _ => Climb::default(),
+            };
+            // A paged tree's stale items climb to their parents through runs, sibling lists and
+            // order pages it may not have read yet: each is read in, and the climb goes on.
             loop {
-                let stale = match &self.held(container).body {
-                    Container::List(list) => list.stale(),
-                    _ => Ok(Vec::new()),
+                let step = match &self.held(container).body {
+                    Container::List(list) => list.climb(&mut walk),
+                    _ => Ok(()),
                 };
-                match stale {
-                    Ok(stale) => {
-                        items.extend(stale);
-                        break;
-                    }
-                    Err(Error::Unreached(held, missed @ (Miss::Placement(_) | Miss::List(_)))) => {
-                        self.fill_order(nodes, held, &missed)?;
-                    }
-                    Err(error) => return Err(error),
+                match step {
+                    Err(Error::Unreached(held, missed)) => self.fill_order(nodes, held, &missed)?,
+                    done => break done?,
                 }
             }
+            let mut items = vec![*item];
+            items.extend(walk.nodes);
             return self.read_items(nodes, container, &items, None);
         }
         if let Miss::Placement(_) | Miss::List(_) = miss {
@@ -1544,6 +1575,52 @@ impl Field {
                 .is_some_and(|(held, ())| held == list)
                 && unread.read.below(&key).is_none_or(|(held, ())| held != key)
         })
+    }
+
+    /// Whether directory key `key` names an entry a walk may read from the directory again: a
+    /// waiting item's, or a paged tree's run or sibling list not restored. A key it cannot place
+    /// is kept.
+    fn pending(&self, key: &[u8]) -> bool {
+        match Self::first_item(key) {
+            Ok(Some((start, item, _))) => {
+                return self.unread.is_some()
+                    && key
+                        .get(..start)
+                        .and_then(|list| self.resolved(list).ok())
+                        .is_none_or(|list| self.waits(list, item));
+            }
+            Ok(None) => {}
+            Err(_) => return true,
+        }
+        if !self.paged {
+            return false;
+        }
+        let mut reader = value::Reader::new(key);
+        let mut path = Vec::new();
+        if Self::unkeyed(&mut reader, &mut path).is_err() {
+            return true;
+        }
+        let sibling = match reader.rest() {
+            [RUN, ..] => None,
+            [SIBLING, ..] => {
+                let parent = reader
+                    .byte()
+                    .and_then(|_| reader.option(&mut |reader| super::codec::read_key_id(reader)));
+                let Ok(parent) = parent else {
+                    return true;
+                };
+                Some(parent)
+            }
+            _ => return false,
+        };
+        let Ok(handle) = self.handle(&path) else {
+            return true;
+        };
+        match (&self.held(handle).body, sibling) {
+            (Container::List(list), Some(parent)) => list.paged() && !list.restored(parent),
+            (Container::List(list), None) => list.paged(),
+            _ => false,
+        }
     }
 
     /// Restore the containers list `list`'s items `items` hold from their directory entries, and
@@ -2009,11 +2086,12 @@ impl Field {
     /// placement `key`'s node to its root (`List::climb`): a walk that looks a node up in a tree
     /// walks its ancestors next, so the work it reaches runs again once, not once a level.
     fn climb(&mut self, nodes: &dyn Nodes, handle: u32, key: &Id) -> Result<(), Error> {
+        let mut walk = Climb::placed(*key);
         loop {
             let Container::List(list) = &self.held(handle).body else {
                 return Err(Error::mismatch("a climb of no tree"));
             };
-            match list.climb(key) {
+            match list.climb(&mut walk) {
                 Err(Error::Unreached(container, miss)) => match miss {
                     Miss::Placement(_) | Miss::List(_) => {
                         self.page_in(nodes, handle, &miss, None)?;

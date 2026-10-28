@@ -71,6 +71,16 @@ Blocks:
       what: the block format each segment block is compressed in
       url: https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
 
+Resident:
+  rule: >-
+    A field's directory holds its leaves' data only where a walk may read an entry from it again:
+    a persist strips each page it writes unless an entry on it still waits (a list item not
+    restored, a paged tree's run or sibling list not read), and strips the pages it kept so once
+    none waits. A composite field stays in memory only for the operation that opened it, or while a
+    snapshot installs, so what an answer holds is the pages it read and those holding waiting
+    entries, never its whole directory; the bench reports both (`resident wait`), never gates them.
+  from: [principles.Cost]
+
 Dependencies:
   rule: >-
     A crate earns its bytes: no runtime, TLS stack or HTTP client ships where the host provides

@@ -47,6 +47,8 @@ pub mod text;
 pub mod view;
 
 pub use aliases::Aliases;
+#[cfg(feature = "bench")]
+pub use field::RESIDENT;
 pub use field::{Container, Field};
 pub use frame::{Frame, Override, Segment};
 pub use held::{Held, Track};
@@ -54,7 +56,9 @@ pub use held::{Held, Track};
 pub use integrate::known;
 pub use integrate::{absent, Integrate, Placement, FOLD};
 pub use keyed::{KeyedEdit, Map, Set};
-pub use list::{Content, List, ListEdit, ListOp, Settle, Sibling};
+#[cfg(feature = "bench")]
+pub use list::CLIMBED;
+pub use list::{Climb, Content, List, ListEdit, ListOp, Settle, Sibling};
 pub use marks::{MarkEdit, MarkOp, Rendered};
 pub use mint::Mint;
 pub use ops::{Edit, EditForm, Op, OpForm};

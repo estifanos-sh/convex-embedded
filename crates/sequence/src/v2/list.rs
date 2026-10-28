@@ -16,6 +16,8 @@
 //! Fix).
 
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+#[cfg(feature = "bench")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use value::{Domain, Reader, Refusal, Value, Writer as Bytes};
@@ -420,6 +422,39 @@ impl Runs {
     }
 }
 
+/// The parent lookups the walks from a tree's nodes to its roots took (`List::stale`,
+/// `List::climb`), which the bench reads.
+#[cfg(feature = "bench")]
+pub static CLIMBED: AtomicU64 = AtomicU64::new(0);
+
+/// The nodes a walk to a tree's roots reached: those it started from, then each one's parent,
+/// once; `at` the first whose parent it has not looked up, and `key` a placement whose node it
+/// starts from once looked up.
+#[derive(Debug, Default)]
+pub struct Climb {
+    pub nodes: Vec<Id>,
+    seen: HashSet<Id>,
+    at: usize,
+    key: Option<Id>,
+}
+
+impl Climb {
+    /// A walk from the node placement `key` places, none for a placement the list does not hold.
+    #[must_use]
+    pub fn placed(key: Id) -> Self {
+        Self {
+            key: Some(key),
+            ..Self::default()
+        }
+    }
+
+    fn reached(&mut self, node: Id) {
+        if self.seen.insert(node) {
+            self.nodes.push(node);
+        }
+    }
+}
+
 /// An item's leaf before its slot is known, holding a plain item's value encoded: rebuilt, as
 /// every stale leaf, when a root is read.
 fn pending(item: &Id, value: Option<&Value>) -> Result<Leaf, value::Refusal> {
@@ -817,16 +852,27 @@ impl List {
         Ok(parent.filter(|_| spot.run.visible()))
     }
 
-    /// Walk from the node placement `key` places to its root, through the placements that
-    /// render: what a paged tree reads in on a lookup (`Field::climb`).
-    pub fn climb(&self, key: &Id) -> Result<(), Error> {
-        let Some((_, spot)) = found(self.spot(key))? else {
+    /// Walk a tree's `walk` on to the roots, each node's parent looked up once, through the
+    /// placements that render: a list's walk holds its stale items alone. A lookup that steps
+    /// onto what a paged tree has not read fails, and the walk, once that is read in, goes on
+    /// from the node it stood at (`Field::climb`, `Field::fill_order`).
+    pub fn climb(&self, walk: &mut Climb) -> Result<(), Error> {
+        if !self.tree {
             return Ok(());
-        };
-        let mut seen = HashSet::new();
-        let mut at = Some(Self::item(&spot));
-        while let Some(item) = at.filter(|item| seen.insert(*item)) {
-            at = self.parent(&item)?;
+        }
+        if let Some(key) = walk.key {
+            if let Some((_, spot)) = found(self.spot(&key))? {
+                walk.reached(Self::item(&spot));
+            }
+            walk.key = None;
+        }
+        while let Some(item) = walk.nodes.get(walk.at).copied() {
+            #[cfg(feature = "bench")]
+            CLIMBED.fetch_add(1, Ordering::Relaxed);
+            if let Some(parent) = self.parent(&item)? {
+                walk.reached(parent);
+            }
+            walk.at += 1;
         }
         Ok(())
     }
@@ -1860,23 +1906,15 @@ impl List {
         Ok(fresh)
     }
 
-    /// Every item whose leaf a root rebuilds: the stale ones, and in a tree every node above
-    /// one, whose leaf holds its children's tree.
-    pub fn stale(&self) -> Result<Vec<Id>, Error> {
-        let mut out: Vec<Id> = self.stale.all().map(|(item, ())| *item).collect();
-        if self.tree {
-            let mut seen: HashSet<Id> = out.iter().copied().collect();
-            let mut at = 0;
-            while at < out.len() {
-                if let Some(parent) = self.parent(&out[at])? {
-                    if seen.insert(parent) {
-                        out.push(parent);
-                    }
-                }
-                at += 1;
-            }
+    /// A walk from every stale item: what a root rebuilds once [`Self::climb`] takes it to the
+    /// roots, in a tree every node above one, whose leaf holds its children's tree.
+    #[must_use]
+    pub fn stale(&self) -> Climb {
+        let mut walk = Climb::default();
+        for (item, ()) in self.stale.all() {
+            walk.reached(*item);
         }
-        Ok(out)
+        walk
     }
 
     /// The node depth of `item` in a tree: its ancestors through placements that render.

@@ -41,9 +41,23 @@
 //!   of each in turn, answered alone on the field the store keeps resident: every answer applies,
 //!   and the value then read is the deployment's. A tree's stale roots climb through sibling lists
 //!   still waiting (docs/spec/storage/fields/overlay.md, Waiting).
+//! - `strip wait <list of texts | tree>`: small items or sibling lists, several to a directory
+//!   page, opened cold, the device's own records placed one after another while the next waits:
+//!   every answer applies and reads as a fold of the pending records, its checkpoint's pages
+//!   keeping the data of every entry still waiting on them.
+//! - `wide wait tree of texts`: four roots of 192 children written by interleaved records, so each
+//!   sibling list's order spans pages read only where a walk steps; three children of one record
+//!   edited a page: every answer applies.
+//! - `climb depth`: one answer of an edit of the deepest node of a chain of 3 and 30 nodes opened
+//!   cold, in parent lookups: linear, for a climb to the roots goes on from where it stepped onto
+//!   what it had not read, never from its start.
+//! - `resident wait written` / `read` (reported): the most directory leaf bytes an answer holds
+//!   after a persist, in the pages it wrote and those it read, for 4 and 40 items of a page each
+//!   edited in turn (docs/engineering/size.yaml, Resident).
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use sequence::{Answer, Entry, Kind, Own, Writer};
 use storage::{EmbeddedStore, Fed, Field, FieldAt, StorageError, Value};
@@ -467,6 +481,25 @@ impl Bench {
         Ok(true)
     }
 
+    /// Push the device's oldest unsent record, its run writing what the record wrote: its own
+    /// entry, which the canonical version places and the overlay promotes where its fold stands.
+    fn place(&mut self) -> Result<(), StorageError> {
+        let fields = self.store().fields();
+        let unsent = fields
+            .batch(0, usize::MAX)?
+            .into_iter()
+            .find(|held| !held.answered && !self.sent.contains(&held.record.counter));
+        if let Some(held) = unsent {
+            let shown = fields
+                .images(&self.field, &[held.record.counter])?
+                .into_iter()
+                .next()
+                .flatten();
+            self.push(&|value| shown.clone().unwrap_or_else(|| value.clone()))?;
+        }
+        Ok(())
+    }
+
     /// The log entries past what the device holds, at most `page`, with their Heads.
     fn page(&self, page: usize) -> Result<(&[Entry], BTreeMap<u64, Own>), StorageError> {
         let seq = usize::try_from(self.store().fields().seq(&self.field)?).unwrap_or(usize::MAX);
@@ -480,6 +513,28 @@ impl Bench {
             })
             .collect();
         Ok((entries, heads))
+    }
+
+    /// The bench on its store closed and opened again: every field it holds opens cold.
+    fn reopen(self) -> Result<Self, StorageError> {
+        let path = self.device.path.clone();
+        let Self {
+            device,
+            field,
+            deployment,
+            other,
+            log,
+            sent,
+        } = self;
+        drop(device);
+        Ok(Self {
+            device: Device::reopened(&path)?,
+            field,
+            deployment,
+            other,
+            log,
+            sent,
+        })
     }
 
     fn feed(&mut self, page: usize) -> Result<Fed, StorageError> {
@@ -966,14 +1021,10 @@ fn reclaim_wait(dir: &Path) -> Result<bool, StorageError> {
 /// answers before wrote. The answers that failed or read apart from the deployment's value.
 fn answer_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
     const ITEMS: usize = 8;
-    let node = Box::new(Kind::Map(vec![
-        ("n".to_owned(), Kind::Count),
-        ("s".to_owned(), Kind::Text),
-    ]));
     let (name, kind) = if tree {
-        ("tree of texts", Kind::Tree(node))
+        ("tree of texts", Kind::Tree(Box::new(texts())))
     } else {
-        ("list of texts", Kind::List(node))
+        ("list of texts", Kind::List(Box::new(texts())))
     };
     let label = format!("scale-composite-answer-wait-{}", u8::from(tree));
     let mut bench = Bench::open(dir, &label, &kind)?;
@@ -990,53 +1041,17 @@ fn answer_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
         )
     })?;
     retire_feed(&mut bench)?;
-    let path = bench.device.path.clone();
-    let Bench {
-        device,
-        field,
-        deployment,
-        other,
-        log,
-        sent,
-    } = bench;
-    drop(device);
-    let mut bench = Bench {
-        device: Device::reopened(&path)?,
-        field,
-        deployment,
-        other,
-        log,
-        sent,
-    };
+    let mut bench = bench.reopen()?;
     // The device's own record, never sent, keeps the field's overlay resident between answers.
     bench.write(&|value| retire_edit(value, false, (0, 0), ('D', 40)))?;
-    let mut first = None;
-    let mut apart = 0u64;
-    for round in 0..3 * ITEMS {
-        let at = round % ITEMS;
-        bench.theirs(&|value| retire_edit(value, false, (at, round * 7), ('X', 2_000)))?;
-        let read = bench.feed(32).and_then(|fed| match fed {
-            Fed::Applied { .. } => bench.store().fields().read(&bench.field),
-            fed => Err(StorageError::Invariant(format!("an answer: {fed:?}"))),
-        });
-        let parity = read.and_then(|_| bench.store().fields().parity(&bench.field));
-        match parity {
-            Ok(parity) if parity.kept == parity.folded => {}
-            Ok(_) => {
-                apart += 1;
-                first.get_or_insert_with(|| format!("round {round}: a value apart"));
-            }
-            Err(error) => {
-                apart += 1;
-                first.get_or_insert_with(|| format!("round {round}: {error}"));
-                break;
-            }
-        }
-    }
-    if let Some(first) = &first {
+    let edit = |value: &Value, round: usize| {
+        retire_edit(value, false, (round % ITEMS, round * 7), ('X', 2_000))
+    };
+    let answered = answers(&mut bench, (3 * ITEMS, 1), &edit)?;
+    if let Some(first) = &answered.first {
         eprintln!("answer wait {name}: {first}");
     }
-    let pass = apart == 0;
+    let pass = answered.apart == 0;
     println!(
         "{}",
         super::gate(
@@ -1044,11 +1059,377 @@ fn answer_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
             &format!("answer wait {name}"),
             "answers failed or apart (N answers)",
             (3 * ITEMS as u64, 3 * ITEMS as u64),
-            (apart, apart),
+            (answered.apart, answered.apart),
             "0",
             pass
         )
     );
+    Ok(pass)
+}
+
+/// What a run of answers met: how many failed or read apart from a fold of the pending records,
+/// the first of them, and the most directory leaf bytes an answer held after a persist in the
+/// pages it wrote.
+struct Answered {
+    apart: u64,
+    first: Option<String>,
+    resident: u64,
+    /// The most an answer held in directory pages it read as they stand.
+    read: u64,
+}
+
+/// Another writer's `edit`s `per * round..per * (round + 1)` of each round in `0..rounds`, each
+/// round's answered in one page on the field the store keeps resident, then read and checked
+/// against a fold of the pending records.
+fn answers(
+    bench: &mut Bench,
+    (rounds, per): (usize, usize),
+    edit: &dyn Fn(&Value, usize) -> Value,
+) -> Result<Answered, StorageError> {
+    let mut answered = Answered {
+        apart: 0,
+        first: None,
+        resident: 0,
+        read: 0,
+    };
+    for round in 0..rounds {
+        for at in per * round..per * (round + 1) {
+            bench.theirs(&|value| edit(value, at))?;
+        }
+        for resident in &sequence::v2::RESIDENT {
+            resident.store(0, Ordering::Relaxed);
+        }
+        let fed = bench.feed(32);
+        let [written, read] = &sequence::v2::RESIDENT;
+        answered.resident = answered.resident.max(written.load(Ordering::Relaxed));
+        answered.read = answered.read.max(read.load(Ordering::Relaxed));
+        let read = fed.and_then(|fed| match fed {
+            Fed::Applied { .. } => bench.store().fields().read(&bench.field),
+            fed => Err(StorageError::Invariant(format!("an answer: {fed:?}"))),
+        });
+        let parity = read.and_then(|_| bench.store().fields().parity(&bench.field));
+        match parity {
+            Ok(parity) => {
+                if parity.kept != parity.folded {
+                    answered.apart += 1;
+                    answered
+                        .first
+                        .get_or_insert_with(|| format!("round {round}: a value apart"));
+                }
+            }
+            Err(error) => {
+                answered.apart += 1;
+                answered
+                    .first
+                    .get_or_insert_with(|| format!("round {round}: {error}"));
+                break;
+            }
+        }
+    }
+    Ok(answered)
+}
+
+/// A tree node of `kind` `Map { n, s }`: numbered `at`, its text `s`.
+fn texted_node(at: usize, s: &str) -> Value {
+    Value::Object(Object::from([
+        ("n", number(at)),
+        ("s", Value::String(s.to_owned())),
+    ]))
+}
+
+/// `value` with the node at `path` of a tree, or the item at `[at]` of a list, given `count` of
+/// `mark` at the end of its text.
+fn node_edit(value: &Value, path: &[usize], (mark, count): (char, usize)) -> Value {
+    let mut items = items(value);
+    if let Some((last, parent)) = path.split_last() {
+        if let Some(Value::Object(node)) =
+            siblings(&mut items, parent).and_then(|list| list.get_mut(*last))
+        {
+            let mut text = match node.get("s") {
+                Some(Value::String(text)) => text.clone(),
+                _ => String::new(),
+            };
+            text.extend(std::iter::repeat_n(mark, count));
+            node.insert("s", Value::String(text));
+        }
+    }
+    Value::Array(items)
+}
+
+/// A node or item of a count `n` and a text `s`.
+fn texts() -> Kind {
+    Kind::Map(vec![
+        ("n".to_owned(), Kind::Count),
+        ("s".to_owned(), Kind::Text),
+    ])
+}
+
+/// `value` with the child numbered `n` of tree root `root` given `count` of `mark` at the end of
+/// its text.
+fn child_edit(value: &Value, (root, n): (usize, usize), mark: (char, usize)) -> Value {
+    let mut items = items(value);
+    let at = siblings(&mut items, &[root]).and_then(|list| {
+        list.iter().position(
+            |child| matches!(child, Value::Object(node) if node.get("n") == Some(&number(n))),
+        )
+    });
+    match at {
+        Some(at) => node_edit(&Value::Array(items), &[root, at], mark),
+        None => Value::Array(items),
+    }
+}
+
+/// A tree of texts opened cold whose roots' sibling lists are long and written by interleaved
+/// records, so each one's order spans several pages and is read only where a walk steps: then
+/// another writer's edits of three children one record placed far apart under one root, answered
+/// in one page on the field the store keeps resident. The first child's climb files the run of
+/// keys all three share, so the second's stale climb, at the third's restore, finds its run and
+/// sibling list read and steps onto an order page not read yet
+/// (docs/spec/storage/fields/overlay.md, Waiting).
+fn wide_wait(dir: &Path) -> Result<bool, StorageError> {
+    const ROOTS: usize = 4;
+    const PASSES: usize = 8;
+    const ADDED: usize = 24;
+    const ROUNDS: usize = 8;
+    let mut bench = Bench::open(
+        dir,
+        "scale-composite-wide-wait",
+        &Kind::Tree(Box::new(texts())),
+    )?;
+    bench.theirs(&|_| Value::Array((0..ROOTS).map(|at| texted_node(at, "root")).collect()))?;
+    for pass in 0..PASSES {
+        for root in 0..ROOTS {
+            bench.theirs(&|value| {
+                let mut items = items(value);
+                if let Some(list) = siblings(&mut items, &[root]) {
+                    for added in 0..ADDED {
+                        let at = (added * (pass + 1)).min(list.len());
+                        list.insert(at, texted_node(pass * ADDED + added, "child"));
+                    }
+                }
+                Value::Array(items)
+            })?;
+        }
+    }
+    // Later records move the writer's pin past the seed's, so collection finds the children's
+    // texts holding no history and leaves them waiting in the directory.
+    for _ in 0..2 {
+        bench.theirs(&|value| node_edit(value, &[ROOTS - 1], ('R', 1)))?;
+    }
+    retire_feed(&mut bench)?;
+    let mut bench = bench.reopen()?;
+    bench.write(&|value| child_edit(value, (0, 0), ('D', 4)))?;
+    // The last record's children, which every earlier one's interleave, three a round.
+    let edit = |value: &Value, at: usize| {
+        let (round, nth) = (at / 3, at % 3);
+        let child = (PASSES - 3) * ADDED + (round + nth * ADDED / 3) % ADDED;
+        child_edit(value, (round % ROOTS, child), ('X', 2))
+    };
+    let answered = answers(&mut bench, (ROUNDS, 3), &edit)?;
+    if let Some(first) = &answered.first {
+        eprintln!("wide wait: {first}");
+    }
+    let pass = answered.apart == 0;
+    println!(
+        "{}",
+        super::gate(
+            "overlay",
+            "wide wait tree of texts",
+            "answers failed or apart (N answers)",
+            (ROUNDS as u64, ROUNDS as u64),
+            (answered.apart, answered.apart),
+            "0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+/// The parent lookups one answer takes on a tree of texts opened cold that is one chain of
+/// `depth` nodes, another writer's edit of its deepest node's text: the node's climb to its root,
+/// and its stale ancestors', each level read in where the walk steps.
+fn climb_cost(dir: &Path, depth: usize) -> Result<u64, StorageError> {
+    let label = format!("scale-composite-climb-{depth}");
+    let mut bench = Bench::open(dir, &label, &Kind::Tree(Box::new(texts())))?;
+    bench.theirs(&|_| {
+        let mut node = texted_node(depth, "leaf");
+        for at in (0..depth.saturating_sub(1)).rev() {
+            let Value::Object(mut fields) = texted_node(at, "node") else {
+                continue;
+            };
+            fields.insert("children", Value::Array(vec![node]));
+            node = Value::Object(fields);
+        }
+        Value::Array(vec![node])
+    })?;
+    retire_feed(&mut bench)?;
+    let mut bench = bench.reopen()?;
+    bench.theirs(&|value| node_edit(value, &vec![0; depth], ('X', 2)))?;
+    let before = sequence::v2::CLIMBED.load(Ordering::Relaxed);
+    let fed = bench.feed(32)?;
+    let climbed = sequence::v2::CLIMBED.load(Ordering::Relaxed) - before;
+    if !matches!(fed, Fed::Applied { .. }) {
+        return Err(StorageError::Invariant(format!("{label}: {fed:?}")));
+    }
+    let held = bench.store().fields().read(&bench.field)?;
+    let canonical = bench
+        .other
+        .overlay()
+        .and_then(|field| field.value())
+        .map_err(|error| engine(&error))?;
+    if held != canonical {
+        return Err(StorageError::Invariant(format!(
+            "{label}: the device reads another value than the deployment's"
+        )));
+    }
+    Ok(climbed)
+}
+
+/// The most directory leaf bytes an answer holds after a persist in the pages it wrote, for a
+/// list of `n` items opened cold, each holding a text of about a directory page: another writer's
+/// edit of each item in turn, each answered alone while the device's own record keeps an overlay.
+/// A written page keeps its leaves' data only while an entry on it waits.
+fn resident_wait(dir: &Path, n: usize) -> Result<Answered, StorageError> {
+    let label = format!("scale-composite-resident-{n}");
+    let mut bench = Bench::open(dir, &label, &Kind::List(Box::new(texts())))?;
+    bench.theirs(&|_| {
+        Value::Array(
+            (0..n)
+                .map(|at| texted_node(at, &format!("{at:020000}")))
+                .collect(),
+        )
+    })?;
+    retire_feed(&mut bench)?;
+    let mut bench = bench.reopen()?;
+    bench.write(&|value| node_edit(value, &[0], ('D', 4)))?;
+    let edit = |value: &Value, round: usize| node_edit(value, &[round], ('X', 2));
+    answers(&mut bench, (n, 1), &edit)
+}
+
+/// A list of texts, or a tree whose roots hold four children each, small enough that the
+/// directory holds several items' or sibling lists' entries a page, opened cold: the device's own
+/// records of one item's text or child after another, each placed while the next is pending, so
+/// each answer places the device's own entry and checkpoints the canonical version while the
+/// pending record's item still waits on a page it writes (docs/spec/storage/fields/overlay.md,
+/// Waiting).
+fn strip_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
+    const ITEMS: usize = 8;
+    const ROUNDS: usize = 3 * ITEMS;
+    let (name, kind) = if tree {
+        ("tree", Kind::Tree(Box::new(texts())))
+    } else {
+        ("list of texts", Kind::List(Box::new(texts())))
+    };
+    let label = format!("scale-composite-strip-wait-{}", u8::from(tree));
+    let mut bench = Bench::open(dir, &label, &kind)?;
+    bench.theirs(&|_| {
+        Value::Array(
+            (0..ITEMS)
+                .map(|at| {
+                    let Value::Object(mut node) = texted_node(at, &format!("{at:0100}")) else {
+                        return Value::Null;
+                    };
+                    if tree {
+                        let children = (0..4).map(|child| texted_node(child, "c")).collect();
+                        node.insert("children", Value::Array(children));
+                    }
+                    Value::Object(node)
+                })
+                .collect(),
+        )
+    })?;
+    retire_feed(&mut bench)?;
+    let mut bench = bench.reopen()?;
+    let edit = |value: &Value, round: usize| {
+        let at = round % ITEMS;
+        if tree {
+            node_edit(value, &[at, round % 4], ('D', 2))
+        } else {
+            node_edit(value, &[at], ('D', 2))
+        }
+    };
+    bench.write(&|value| edit(value, 0))?;
+    let mut tally = Tally::default();
+    for round in 0..ROUNDS {
+        bench.write(&|value| edit(value, round + 1))?;
+        bench.place()?;
+        let parity = retire_feed(&mut bench)
+            .and_then(|_| bench.store().fields().read(&bench.field))
+            .and_then(|_| bench.store().fields().parity(&bench.field));
+        match parity {
+            Ok(parity) => {
+                tally.checks += 1;
+                if parity.kept != parity.folded {
+                    tally.apart += 1;
+                    tally
+                        .first
+                        .get_or_insert_with(|| format!("round {round}: a value apart"));
+                }
+            }
+            Err(error) => {
+                tally.apart += 1;
+                tally
+                    .first
+                    .get_or_insert_with(|| format!("round {round}: {error}"));
+                break;
+            }
+        }
+    }
+    if let Some(first) = &tally.first {
+        eprintln!("strip wait {name}: {first}");
+    }
+    let pass = tally.apart == 0;
+    println!(
+        "{}",
+        super::gate(
+            "overlay",
+            &format!("strip wait {name}"),
+            "answers failed or apart (N answers)",
+            (ROUNDS as u64, ROUNDS as u64),
+            (tally.apart, tally.apart),
+            "0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+/// The waiting gates: answers on fields opened cold whose entries wait in the directory.
+fn waits(dir: &Path) -> Result<bool, StorageError> {
+    let mut pass = answer_wait(dir, false)?;
+    pass &= answer_wait(dir, true)?;
+    pass &= strip_wait(dir, false)?;
+    pass &= strip_wait(dir, true)?;
+    pass &= wide_wait(dir)?;
+    let small = climb_cost(dir, 3)?;
+    let large = climb_cost(dir, 30)?;
+    pass &= super::linear("overlay", "climb depth", "parent lookups", 3, small, large);
+    let small = resident_wait(dir, 4)?;
+    let large = resident_wait(dir, 40)?;
+    for (n, answered) in [(4, &small), (40, &large)] {
+        if let Some(first) = &answered.first {
+            eprintln!("resident wait {n}: {first}");
+        }
+    }
+    pass &= small.apart == 0 && large.apart == 0;
+    // Memory is reported, never gated (docs/engineering/size.yaml, Resident).
+    for (name, held) in [
+        ("resident wait written", (small.resident, large.resident)),
+        ("resident wait read", (small.read, large.read)),
+    ] {
+        println!(
+            "{}",
+            super::gate(
+                "overlay",
+                name,
+                "directory leaf bytes",
+                (4, 40),
+                held,
+                "reported",
+                true
+            )
+        );
+    }
     Ok(pass)
 }
 
@@ -1173,19 +1554,7 @@ fn retire_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
         // Every sixth round the device's oldest record is placed as it wrote it: its own entry,
         // which the canonical version places and the overlay promotes where its fold stands.
         if round % 6 == 5 {
-            let fields = bench.store().fields();
-            let unsent = fields
-                .batch(0, usize::MAX)?
-                .into_iter()
-                .find(|held| !held.answered && !bench.sent.contains(&held.record.counter));
-            if let Some(held) = unsent {
-                let shown = fields
-                    .images(&bench.field, &[held.record.counter])?
-                    .into_iter()
-                    .next()
-                    .flatten();
-                bench.push(&|value| shown.clone().unwrap_or_else(|| value.clone()))?;
-            }
+            bench.place()?;
         }
         match retire_feed(&mut bench) {
             Ok(placed) => own += placed,
@@ -1381,8 +1750,7 @@ const SALTS: usize = 4;
 /// Every kind's gates, in `shapes` order or, with `reverse`, last to first.
 pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
     let blocks = "allocations";
-    let mut pass = answer_wait(dir, false)?;
-    pass &= answer_wait(dir, true)?;
+    let mut pass = waits(dir)?;
     pass &= reclaim_wait(dir)?;
     pass &= retire_wait(dir, false)?;
     pass &= retire_wait(dir, true)?;
