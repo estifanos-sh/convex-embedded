@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use remote::{ChangedRow, RemoteDriver};
 use remote::{Command, Effect, Input, Operations, RemoteScope, RemoteSubscription};
-use storage::{EmbeddedStore, Field, FieldAt, StorageError, Value};
+use storage::{EmbeddedStore, Epoch, Field, FieldAt, StorageError, Value};
 use value::Object;
 
 use crate::fixture::device::schema;
@@ -298,6 +298,12 @@ impl Played {
         store
             .migration()
             .prepare(&schema())
+            .map_err(|error| error.to_string())?;
+        // A store opens no snapshot before an identity read names its epoch
+        // (docs/spec/sync/reset.md, Pushed): this one has read it.
+        store
+            .deployment()
+            .epoch_write(&Epoch::Before)
             .map_err(|error| error.to_string())?;
         let reader = Arc::clone(&store);
         let config = remote::RemoteConfig::new(

@@ -142,6 +142,9 @@ pub struct Core {
     /// The application's calls such a reopen carries to the reopened instance, in order: those not
     /// yet run when the instance began to end, and those made since.
     carried: Vec<CoreInput<'static>>,
+    /// The replicated mutations the deployment answers that such a reopen carries unsent, oldest
+    /// first: they keep their place among the device's pushes rather than run again.
+    deferred: Vec<(u32, binding::CallRequest)>,
     /// The host asked the store to close: what it refuses from then on is `EMBEDDED_CLOSED`, where
     /// a store that ended under it refuses `EMBEDDED_STORE_ENDED`.
     closed: bool,
@@ -310,6 +313,7 @@ impl Core {
             reopening: false,
             emptying: false,
             carried: Vec::new(),
+            deferred: Vec::new(),
             closed: false,
             unrouted: Vec::new(),
         })
@@ -557,7 +561,7 @@ impl Core {
         // An ending instance runs no watch: its queue is the reopened instance's to run.
         let unwritten = self.watches.owing() && !self.reopening
             || self.calls.owed()
-            || self.hosted.owes(self.calls.epoch())
+            || self.hosted.owes(self.calls.epoch()) && (self.is_open() || !self.carrying())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
                 && self.watches.unwritten())
             || self.startable(now);
@@ -935,10 +939,10 @@ impl Core {
                 self.setup_close();
                 self.closed = true;
                 self.asked.closes.push(call);
+                self.hosted.stir();
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;
                     self.end_firsts();
-                    self.hosted.stir();
                     if let ClientState::Active(client) = &mut self.client {
                         client.close();
                     }
@@ -1189,7 +1193,10 @@ impl Core {
             }
         }
         if self.phase != Phase::Open && self.carrying() {
-            return self.carried.push(input.owned());
+            return match input.owned() {
+                CoreInput::Call { call, request } => self.carry_call(call, request),
+                input => self.carried.push(input),
+            };
         }
         let before = self.calls.moves();
         let refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
@@ -1234,6 +1241,7 @@ impl Core {
                 self.failure.get_or_insert_with(|| error.into());
             }
         }
+        self.place();
     }
 
     /// Notices a move of the store and writes the identity a provider that names no one moves it
@@ -1340,6 +1348,9 @@ impl Core {
                 // A reopen that carries the calls closes in one unit, so no call of the host's
                 // between units meets the closing instance (docs/spec/sync/reset.md, Epoch).
                 let closed = if self.reopening && self.carrying() {
+                    if let Err(error) = self.hosted.anchor(&self.store) {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
                     self.store.close().map(|()| true)
                 } else {
                     self.store.close_step()
@@ -1568,19 +1579,36 @@ impl Core {
 
     /// Takes the calls not yet run out of the ending instance, for the reopened one to run.
     pub(crate) fn carry_calls(&mut self) {
-        if self.carrying() {
-            self.carried.append(&mut self.calls.carry());
+        if !self.carrying() {
+            return;
         }
+        let carried = self.calls.carry();
+        for (call, request) in carried.calls {
+            self.carry_call(call, request);
+        }
+        self.deferred.extend(carried.deferred);
     }
 
-    /// The host closed the store while a reopen was to carry its calls: each ends as the close
-    /// ends every other.
+    /// Carries `call` to the reopened instance, but for a scheduled job's run: the emptying takes
+    /// the job's row, and a job whose row is gone does not run (docs/spec/sync/reset.md, Carried).
+    fn carry_call(&mut self, call: u32, request: binding::CallRequest) {
+        if request.job.is_some() {
+            return self.outbox.settle(call, failed(&self.refused().into()));
+        }
+        self.carried.push(CoreInput::Call { call, request });
+    }
+
+    /// The host closed the store while a reopen was to carry its calls, or the reopen failed: each
+    /// ends as the close or the instance's end ends every other.
     fn refuse_carried(&mut self) {
         let refused = failed(&self.refused().into());
         for input in std::mem::take(&mut self.carried) {
             if let CoreInput::Call { call, .. } = input {
                 self.outbox.settle(call, refused.clone());
             }
+        }
+        for (call, _) in std::mem::take(&mut self.deferred) {
+            self.outbox.settle(call, refused.clone());
         }
     }
 
@@ -1604,7 +1632,9 @@ impl Core {
         let mut fresh = match opened {
             Ok(fresh) => fresh,
             Err(error) => {
+                self.emptying = false;
                 self.refuse_carried();
+                self.hosted.stir();
                 self.outbox.effect(&binding::CoreEffect::Ended {
                     failure: error.into(),
                 });
@@ -1627,6 +1657,7 @@ impl Core {
         fresh.scope = std::mem::take(&mut self.scope);
         fresh.hosted.carry(&mut self.hosted);
         let carried = std::mem::take(&mut self.carried);
+        let deferred = std::mem::take(&mut self.deferred);
         let journal = std::mem::take(&mut self.journal);
         *self = fresh;
         let (providers, sets, inputs) = journal.replay();
@@ -1651,6 +1682,9 @@ impl Core {
         // The watches the host's subscribers share keep their ids and the answers they hold.
         for input in self.outbox.fan.reopened() {
             self.open_watch(input);
+        }
+        for (call, request) in deferred {
+            self.calls.carried(call, request);
         }
         for input in carried {
             self.order(input);

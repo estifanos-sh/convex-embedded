@@ -173,6 +173,34 @@ impl Keys<'_> {
         Ok(watermarks)
     }
 
+    /// The watermark of the first queued push past commit sequence `commit_seq`.
+    pub(crate) fn remote_past(
+        &mut self,
+        identity: &str,
+        commit_seq: i64,
+    ) -> Result<Option<String>, StorageError> {
+        let queue = self.envelopes(identity)?;
+        // Every entry of a later sequence extends this key, and every entry of one at or below it
+        // orders before it.
+        let after = self
+            .scoped(Table::RemoteEnvelopes, identity)?
+            .ordinal(commit_seq.saturating_add(1).cast_unsigned())
+            .into_bytes();
+        let mut past = None;
+        self.queue_range(
+            &queue,
+            Some(&after),
+            lsm::Order::Asc,
+            1,
+            &mut |mut fields, _| {
+                fields.ordinal()?;
+                past = Some(fields.packed()?);
+                Ok(false)
+            },
+        )?;
+        Ok(past)
+    }
+
     /// The wall time the first queued push by commit sequence was queued at.
     pub(crate) fn remote_oldest(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
         let Some(watermark) = self.remote_queued(identity, None, 1)?.pop() else {

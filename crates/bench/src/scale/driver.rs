@@ -72,8 +72,8 @@ use remote::{
     RemoteSubscription,
 };
 use storage::{
-    EmbeddedStore, RemoteHeldPage, RemotePageReceipt, RemotePageWrite, RunEffects, RunFinish,
-    RunPush, RunRoom, RunStart, RunWrite, Value,
+    EmbeddedStore, Epoch, RemoteHeldPage, RemotePageReceipt, RemotePageWrite, RunEffects,
+    RunFinish, RunPush, RunRoom, RunStart, RunWrite, StoreSchema, Value,
 };
 use value::Object;
 
@@ -97,11 +97,15 @@ fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy),
 /// (docs/spec/storage/migration.md, Setup).
 fn laid(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, entropy) = store(dir, name)?;
-    store
-        .migration()
-        .prepare(&schema())
-        .map_err(|error| error.to_string())?;
+    prepare(&store, &schema()).map_err(|error| error.to_string())?;
     Ok((store, entropy))
+}
+
+/// Lays `store` out for `schema` as one that has read its epoch: a store sends no push
+/// before an identity read names one (docs/spec/sync/reset.md, Pushed).
+fn prepare(store: &EmbeddedStore, schema: &StoreSchema) -> Result<(), storage::StorageError> {
+    store.migration().prepare(schema)?;
+    store.deployment().epoch_write(&Epoch::Before)
 }
 
 pub(super) fn open(
@@ -292,7 +296,7 @@ fn crowded(
 ) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, entropy) = store(dir, name)?;
     (|| {
-        store.migration().prepare(&schema())?;
+        prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         if push {
@@ -382,7 +386,7 @@ fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRow {
 fn refused(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, entropy) = store(dir, &format!("refused-{n}"))?;
     (|| {
-        store.migration().prepare(&schema())?;
+        prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         for at in 0..n {
@@ -515,7 +519,7 @@ fn framed(dir: &Path, n: usize) -> Result<u64, String> {
 fn pins(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("pins-{n}"))?;
     (|| {
-        store.migration().prepare(&schema())?;
+        prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         let other = field_at(0);
@@ -700,7 +704,7 @@ fn refusal(data: usize) -> String {
 fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("dispatch-{n}"))?;
     (|| {
-        store.migration().prepare(&schema())?;
+        prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         queue(&store, "q0", None)?;
@@ -745,7 +749,7 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
 fn bound(dir: &Path, k: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("bound-{k}"))?;
     (|| {
-        store.migration().prepare(&super::refs::schema())?;
+        prepare(&store, &super::refs::schema())?;
         let rows = (0..k).map(super::refs::pulled).collect::<Vec<_>>();
         let ids = rows
             .iter()
@@ -830,7 +834,7 @@ const ROW_BYTES: usize = 16 << 10;
 fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("carried-{n}-{args}-{row}"))?;
     (|| {
-        store.migration().prepare(&schema())?;
+        prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         for at in 0..n {
@@ -919,7 +923,7 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
 fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     let (store, mut entropy) = store(dir, &format!("pending-{n}"))?;
     (|| {
-        store.migration().prepare(&schema())?;
+        prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         let unsettled = crate::fixture::minted("notes", 0);
@@ -1564,7 +1568,7 @@ fn mutations(effects: &[Effect]) -> usize {
 fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
     let (store, entropy) = store(dir, &format!("resent-{moves}"))?;
     (|| {
-        store.migration().prepare(&schema())?;
+        prepare(&store, &schema())?;
         store.identity().write("unauthenticated", None)?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
@@ -1680,7 +1684,7 @@ fn identity_read(effects: &[Effect]) -> Option<(u64, u64)> {
 fn ordered(dir: &Path) -> Result<(usize, bool), String> {
     let (store, entropy) = store(dir, "ordered")?;
     (|| {
-        store.migration().prepare(&schema())?;
+        prepare(&store, &schema())?;
         store.identity().write("unauthenticated", None)
     })()
     .map_err(|error| error.to_string())?;
@@ -1746,10 +1750,7 @@ pub(super) fn watching(
     partition: Option<&str>,
 ) -> Result<Deployment, String> {
     let (store, mut entropy) = store(dir, name)?;
-    store
-        .migration()
-        .prepare(&schema())
-        .map_err(|error| error.to_string())?;
+    prepare(&store, &schema()).map_err(|error| error.to_string())?;
     if let Some(partition) = partition {
         store
             .identity()

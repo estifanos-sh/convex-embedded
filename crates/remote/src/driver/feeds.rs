@@ -1035,6 +1035,11 @@ impl Feeds {
         if self.owing.is_empty() {
             return Ok(());
         }
+        // Opens and closes name the epoch the store replicated: they wait, owed, for the identity
+        // read that names it (docs/spec/sync/reset.md, Pushed).
+        let Some(epoch) = session.epoch()? else {
+            return Ok(());
+        };
         let mut opens = Vec::new();
         let mut reads = Vec::new();
         let mut closes = Vec::new();
@@ -1060,7 +1065,10 @@ impl Feeds {
         let replica = session.replica()?;
         let runtime = session.config.runtime.clone();
         let deployment = session.config.deployment_url.origin().to_owned();
-        let snapshot = Snapshot { runtime: &runtime };
+        let snapshot = Snapshot {
+            runtime: &runtime,
+            epoch: &epoch,
+        };
         let push = protocol::push_function()?;
         let pull = protocol::pull_function()?;
         for (fields, named) in Self::chunks(opens, &|fields| {

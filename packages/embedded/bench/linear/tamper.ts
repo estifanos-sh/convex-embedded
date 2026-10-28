@@ -13,8 +13,19 @@ import { record } from "../../src/lib/record";
  *   open of a read that names several is refused and the others are not.
  * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
  *   with does: the device's session sends it again on its next connection (the `epochs` check).
+ * - `unnamed`: nothing is broken; each `embedded:push` that writes and names no epoch is counted
+ *   (the `epochs` check).
+ * - `{ mutation }`: each call of the deployment's mutation `mutation` never leaves the device, as
+ *   `pushes`, and each identity answer the device has taken in is counted beside them (the
+ *   `epochs` check).
  */
-export type Breaks = "rows" | "members" | "pushes" | { members: string };
+export type Breaks =
+  | "rows"
+  | "members"
+  | "pushes"
+  | "unnamed"
+  | { members: string }
+  | { mutation: string };
 
 /**
  * Which side the `mismatch` check builds against another wire contract, `FOREIGN`:
@@ -61,6 +72,8 @@ export class Tamper {
   poison: string | null = null;
   /** The frames altered or held back. */
   tampered = 0;
+  /** An identity answer arrived in a transition whose last chunk has not (`delivered`). */
+  private identifying = false;
 
   /** `text` as the deployment receives it, or nothing when it never leaves the device. */
   sent(text: string): string | undefined {
@@ -68,6 +81,14 @@ export class Tamper {
     if (this.breaks === "pushes" && pushes(text)) {
       this.tampered += 1;
       return undefined;
+    }
+    if (this.breaks === "unnamed" && unnamed(text)) this.tampered += 1;
+    if (typeof this.breaks === "object" && this.breaks !== null && "mutation" in this.breaks) {
+      const frame = record(JSON.parse(text));
+      if (frame?.type === "Mutation" && frame.udfPath === this.breaks.mutation) {
+        this.tampered += 1;
+        return undefined;
+      }
     }
     if (this.speaks !== "device" || !text.includes("contractId")) return text;
     const frame: unknown = JSON.parse(text);
@@ -81,11 +102,31 @@ export class Tamper {
     if (this.speaks === "deployment" || this.speaks === "older") return this.refuse(text);
     if (this.speaks === "device") return this.swap(text);
     if (this.speaks === "rotated") return this.rotate(text);
-    if (this.breaks === null || this.breaks === "pushes") return text;
+    const breaks = this.breaks;
+    if (breaks === null || breaks === "pushes" || breaks === "unnamed") return text;
+    if (typeof breaks === "object" && "mutation" in breaks) return text;
     const frame: unknown = JSON.parse(text);
-    if (!this.alter(frame, this.breaks)) return text;
+    if (!this.alter(frame, breaks)) return text;
     this.tampered += 1;
     return JSON.stringify(frame);
+  }
+
+  /**
+   * `text` reached the device: under `{ mutation }`, each identity answer is counted once the
+   * device has taken in the whole transition carrying it, its last chunk when Convex chunked it.
+   */
+  delivered(text: string): void {
+    const breaks = this.breaks;
+    if (typeof breaks !== "object" || breaks === null || !("mutation" in breaks)) return;
+    this.identifying ||= new RegExp(`contractId(\\\\?"):\\1${CURRENT_WIRE_CONTRACT_ID}`).test(text);
+    const frame = record(JSON.parse(text));
+    const whole =
+      frame?.type === "Transition" ||
+      (frame?.type === "TransitionChunk" &&
+        Number(frame.partNumber) + 1 === Number(frame.totalParts));
+    if (!this.identifying || !whole) return;
+    this.identifying = false;
+    this.tampered += 1;
   }
 
   /** The frames to hand the device on receiving `text`, in order, holding back in `withheld`. */
@@ -192,7 +233,7 @@ export class Tamper {
   }
 
   /** Breaks each page answer `value` holds; whether it held one. */
-  private alter(value: unknown, breaks: Breaks): boolean {
+  private alter(value: unknown, breaks: "rows" | "members" | { members: string }): boolean {
     if (Array.isArray(value)) {
       let found = false;
       for (const item of value) found = this.alter(item, breaks) || found;
@@ -233,6 +274,19 @@ function ended(frame: Record<string, unknown> | undefined): boolean {
 function pushes(text: string): boolean {
   const frame = record(JSON.parse(text));
   return frame?.type === "Mutation" && frame.udfPath === "embedded:push";
+}
+
+/** Whether `text` is a call of `embedded:push` that writes and names no epoch. */
+function unnamed(text: string): boolean {
+  const frame = record(JSON.parse(text));
+  const args = Array.isArray(frame?.args) ? record(frame.args[0]) : undefined;
+  const request = record(args?.request);
+  return (
+    pushes(text) &&
+    typeof request?.kind === "string" &&
+    ["batch", "upload", "uploaded", "open", "close"].includes(request.kind) &&
+    !("epoch" in request)
+  );
 }
 
 /** Names `FOREIGN` for every contract id `value` holds; whether it held one. */

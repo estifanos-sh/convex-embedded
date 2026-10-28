@@ -756,6 +756,12 @@ impl Session {
         self.store.read(|store| Ok(store.deployment().epoch()?))
     }
 
+    /// The epoch a lane read before it began the round trip that names it again.
+    pub(crate) fn read_epoch(&self) -> RemoteResult<Epoch> {
+        self.epoch()?
+            .ok_or_else(|| RemoteError::protocol("the store has read no epoch"))
+    }
+
     /// Begins the reset an identity read answered `resetting`: a deployment whose reset runs, or
     /// whose state is current, does nothing.
     pub(crate) fn reset(&mut self) -> RemoteResult<()> {

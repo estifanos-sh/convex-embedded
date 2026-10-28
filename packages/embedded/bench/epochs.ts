@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmod } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
@@ -13,7 +14,7 @@ import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Mismatch } from "../../../docs/spec/queries/watches.yaml";
-import type { Epoch } from "../../../docs/spec/sync/reset.md";
+import type { Carried, Epoch, Pushed } from "../../../docs/spec/sync/reset.md";
 
 const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
 const issue = makeFunctionReference<"query">("local/linear:get");
@@ -25,6 +26,7 @@ const page = makeFunctionReference<"query">("papers:page");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 
 const MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH";
+const ENDED = "EMBEDDED_STORE_ENDED";
 /** How long the device-only action the reopen waits for sleeps: the calls made meanwhile cross it. */
 const SLEEP_MS = 3000;
 
@@ -48,7 +50,15 @@ type Kinds = { run: string; text: string };
  *    state is reset meanwhile, and the device's session sends that push again on its next
  *    connection, before it reads the moved epoch: the deployment refuses it
  *    `EMBEDDED_PROTOCOL_MISMATCH` (counted in the function log), and the write lands once, replayed
- *    from the reopened store's outbox.
+ *    from the reopened store's outbox; no push that writes leaves the device naming no epoch
+ *    ({@link Pushed}, `tamper.ts`, `unnamed`).
+ * 4. `closed`: the device's host closes the store while its epoch reopen waits on a device-only
+ *    action, a mutation of the deployment's unanswered on the dropped socket: the close answers,
+ *    and the mutation answers a refusal ({@link Carried}). A running session reads its identity
+ *    once, so a replicated write made offline is what learns the moved epoch: its push is refused,
+ *    and the identity read again names the epoch; the close goes once the device has taken it in.
+ * 5. `failed`: the reopen cannot empty the store (its directory read-only): every call made after
+ *    answers `EMBEDDED_STORE_ENDED` rather than waiting for a reopen that will not come.
  */
 export class EpochsCheck {
   constructor(private readonly setting: Setting) {}
@@ -241,7 +251,7 @@ export class EpochsCheck {
       }),
     );
     await c.online(false);
-    await c.tamper(null);
+    const named = await c.tamper("unnamed");
     reset = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     await bounded(
@@ -254,8 +264,10 @@ export class EpochsCheck {
       c.idle().then(() => true),
     );
     const landedPushed = ((await hosted.query(rows, { run: pushedRun })) as Kinds[]).length;
+    const unnamed = (await c.tamper(null)) - named;
     const pushed = {
       landed: landedPushed,
+      unnamed,
       refused:
         out === undefined
           ? 0
@@ -263,9 +275,105 @@ export class EpochsCheck {
     };
     if (landedPushed !== 1)
       failures.push(`${stage}: the write landed ${landedPushed} times, not once`);
+    if (unnamed > 0) failures.push(`${stage}: ${unnamed} writing pushes named no epoch`);
     if (pushed.refused < 1)
       failures.push(
         `${stage}: no push of the earlier epoch was refused: it ran on the reset state`,
+      );
+
+    stage = "closed";
+    const d = new Replica(join(stores, `epochs-${run}`, "d.db"), url);
+    await d.open(true);
+    await bounded(
+      "device D to come online",
+      d.idle().then(() => true),
+    );
+    await d.online(false);
+    reset = ResetCheck.current(live);
+    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await bounded(
+      "the third reset to end",
+      reset.then(() => true),
+    );
+    // The deployment's mutation goes on the session's first socket, which drops it, so the epoch
+    // reopen finds it unanswered and carries it.
+    await d.tamper({ mutation: "sequencer:mark" });
+    const marked = d.mutation(mark, {}).then(
+      () => "answered",
+      (error: unknown) => code(error),
+    );
+    const sleeping = d.action(sleeper, { ms: SLEEP_MS }).catch(() => undefined);
+    const seeded = d
+      .mutation(seed, { run: `${run}:closed`, n: 0, text: "closed" })
+      .catch(() => undefined);
+    await d.online(true);
+    // The close reaches the core behind the identity answer naming the moved epoch, while the
+    // reopen waits on the action.
+    let taking = true;
+    await bounded(
+      "device D to send the deployment's mutation and take in the moved epoch",
+      new Promise<true>((resolve) => {
+        const check = async () => {
+          if ((await d.tamper({ mutation: "sequencer:mark" })) > 1) resolve(true);
+          else if (taking) setTimeout(() => void check(), 10);
+        };
+        void check();
+      }),
+    );
+    taking = false;
+    const closedD = await bounded(
+      "device D to close while its reopen waits on the action",
+      d.close().then(() => true),
+    );
+    const closed = {
+      closed: closedD === true,
+      mutation: await bounded("the deployment's mutation to settle", marked),
+    };
+    await Promise.all([sleeping, seeded]);
+    if (closed.mutation === "answered")
+      failures.push(`${stage}: the deployment's mutation answered after the store closed`);
+
+    stage = "failed";
+    const directory = join(stores, `epochs-${run}-failed`);
+    const f = new Replica(join(directory, "f.db"), url);
+    await f.open(true);
+    await bounded(
+      "device F to come online",
+      f.idle().then(() => true),
+    );
+    await f.online(false);
+    reset = ResetCheck.current(live);
+    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await bounded(
+      "the fourth reset to end",
+      reset.then(() => true),
+    );
+    // A directory the store cannot remove its files from fails the reopen's emptying.
+    await chmod(directory, 0o555);
+    await f.online(true);
+    const failedRun = `${run}:failed`;
+    const answers: string[] = [];
+    let ended = 0;
+    for (let n = 0; ended < 2 && n < 200; n += 1) {
+      const answer = await bounded(
+        `call ${n} to settle`,
+        f.mutation(seed, { run: failedRun, n, text: `failed ${n}` }).then(
+          () => "answered",
+          (error: unknown) => code(error),
+        ),
+      );
+      if (answer === undefined) break;
+      answers.push(answer);
+      if (answer === ENDED) ended += 1;
+    }
+    await chmod(directory, 0o755);
+    const failed = { calls: answers.length, ended, answers: [...new Set(answers)] };
+    if (ended < 2)
+      failures.push(`${stage}: ${ended} calls answered ${ENDED} after the reopen failed`);
+    if (ended === 2)
+      await bounded(
+        "device F to close",
+        f.close().then(() => true),
       );
 
     clearTimeout(guard);
@@ -290,6 +398,8 @@ export class EpochsCheck {
       rotated,
       carried,
       pushed,
+      closed,
+      failed,
       check: { pass: failures.length === 0, failures },
     };
     console.log(`check epochs: ${JSON.stringify({ ...report, rows: undefined })}`);

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use sequence::{Record, Writer};
-use storage::{EmbeddedStore, Filing, WIRE_ENDPOINT_PUSH};
+use storage::{EmbeddedStore, Epoch, Filing, WIRE_ENDPOINT_PUSH};
 use value::Limits;
 
 use super::{
@@ -676,16 +676,15 @@ impl PushLane {
     }
 
     /// Send the pins alone: the device holds no record that can go now.
-    fn pin(&mut self, session: &mut Session, pins: Vec<Pin>) -> RemoteResult<()> {
+    fn pin(&mut self, session: &mut Session, pins: Vec<Pin>, epoch: &Epoch) -> RemoteResult<()> {
         if pins.is_empty() || !self.connect(session, &pins)? {
             return Ok(());
         }
         let replica = session.replica()?;
         let root = session.root()?;
-        let epoch = session.epoch()?;
         let args = Batch {
             deployment: session.config.deployment_url.origin(),
-            epoch: epoch.as_ref(),
+            epoch,
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
@@ -723,6 +722,11 @@ impl PushLane {
         if self.busy() || feeds.installing() {
             return Ok(tick);
         }
+        // A push names the epoch its store replicated, which the session's first identity read
+        // names: none goes before it answers (docs/spec/sync/reset.md, Pushed).
+        let Some(epoch) = session.epoch()? else {
+            return Ok(tick);
+        };
         self.load(session, feeds)?;
         // A reclaimed replica sends nothing until it takes a fresh one, unless a record the
         // deployment settled through is still to be answered under it.
@@ -749,7 +753,7 @@ impl PushLane {
                     .mutations
                     == 0)
         {
-            self.pin(session, pins)?;
+            self.pin(session, pins, &epoch)?;
             return Ok(tick);
         }
         if !self.connect(session, &pins)? {
@@ -760,11 +764,10 @@ impl PushLane {
         let writer = Writer::replica(replica.as_str());
         let remainder = self.remainder || feeds.waiting();
         let current = session.config.runtime.clone();
-        let epoch = session.epoch()?;
         let failed = self.failure.clone();
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
-            epoch: epoch.as_ref(),
+            epoch: &epoch,
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
@@ -779,13 +782,13 @@ impl PushLane {
             .write(move |store| Self::next(store, writer, remainder, &current, frame, &failed))?
         {
             Next::Hold => {
-                self.pin(session, pins)?;
+                self.pin(session, pins, &epoch)?;
                 return Ok(tick);
             }
             Next::Drained => {
                 self.remainder = false;
                 self.failure = Failed::None;
-                self.pin(session, pins)?;
+                self.pin(session, pins, &epoch)?;
                 return Ok(tick);
             }
             Next::Send {
@@ -821,10 +824,10 @@ impl PushLane {
             .collect::<VecDeque<_>>();
         tick.push_attempted += sent.len();
         let root = session.root()?;
-        let epoch = session.epoch()?;
+        let epoch = session.read_epoch()?;
         let args = Batch {
             deployment: session.config.deployment_url.origin(),
-            epoch: epoch.as_ref(),
+            epoch: &epoch,
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,

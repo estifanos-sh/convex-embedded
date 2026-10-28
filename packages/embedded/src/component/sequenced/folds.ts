@@ -76,7 +76,9 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * counter, each a batch-mate of `mates` (the batch's writes of the field, in counter order) or a
    * row read (a record that wrote the field and merged or was Head'ed; any other has none), once a
    * `Folds`. Past its cursor when the cursor
-   * stands at `base` from the same `since` and folded records before this one only, else whole.
+   * stands at `base` and folded records before this one only, from the same `since` or an earlier
+   * one past which canonical(`base`) lacks none of the writer's records before this `since`, so the
+   * records the cursor folded beyond this record's own fold nothing; else whole.
    * Its pin is the record's floor, `min(base, bases of O)`. A write no record carries (a hosted
    * one) folds nothing.
    */
@@ -119,7 +121,12 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     }
     const row = await this.#row(writer);
     const cursor =
-      row !== null && row.base === base && row.since === span.since && row.through < span.counter
+      row !== null &&
+      row.base === base &&
+      row.through < span.counter &&
+      (row.since === span.since ||
+        (row.since < span.since &&
+          (await this.#lacking(writer, row.since, span.since, base)) === span.since))
         ? row
         : undefined;
     // canonical(base) already holds the writer's records placed at or below it: they fold nothing,

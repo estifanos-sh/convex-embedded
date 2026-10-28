@@ -216,6 +216,33 @@ impl Envelope<'_> {
         })
     }
 
+    /// The mutation id of the first queued push past commit sequence `commit_seq`.
+    pub fn past(&self, commit_seq: i64) -> Result<Option<String>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            let watermark = txn
+                .driver
+                .keys(&mut |keys| keys.remote_past(&identity, commit_seq))?;
+            Ok(watermark.and_then(|watermark| {
+                watermark
+                    .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
+                    .map(str::to_owned)
+            }))
+        })
+    }
+
+    /// The commit sequence of the queued push `mutation_id`, while it is queued.
+    pub fn seq(&self, mutation_id: &str) -> Result<Option<i64>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            let watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}");
+            let row = txn
+                .driver
+                .keys(&mut |keys| keys.remote_read(&identity, &watermark))?;
+            Ok(row.filter(|row| row.queued).map(|row| row.commit_seq))
+        })
+    }
+
     /// Holds back every queued push past commit sequence `barrier`, or none.
     pub fn hold(&self, barrier: Option<i64>) {
         self.store.barrier.write(barrier);

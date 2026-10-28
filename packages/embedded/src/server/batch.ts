@@ -85,14 +85,16 @@ export type Pushed = Infer<typeof pushedValidator>;
  * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
  * answer it holds, and its records.
  */
+/**
+ * The epoch of the deployment's state the device's store replicated, which every push that writes
+ * names ({@link Pushed}): `null` before any reset.
+ */
+export const epochValidator = v.union(v.string(), v.null());
+
 export const batchValidator = v.object({
   kind: v.literal("batch"),
   deployment: v.string(),
-  /**
-   * The epoch of the deployment's state the device's store replicated ({@link Pushed}): `null`
-   * before any reset, absent from a store that never read one.
-   */
-  epoch: v.optional(v.union(v.string(), v.null())),
+  epoch: epochValidator,
   replicaId: v.string(),
   replicaRoot: v.string(),
   runtime: runtimeRequestValidator,

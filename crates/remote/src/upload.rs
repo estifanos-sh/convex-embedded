@@ -1,9 +1,9 @@
-use storage::PendingUpload;
+use storage::{Epoch, PendingUpload};
 
 use crate::{
     codec::Object,
     fields::Fields,
-    push::{ReplicaId, RuntimeWireIdentity},
+    push::{epoch, ReplicaId, RuntimeWireIdentity},
     sync::Value,
     RemoteError, RemoteResult,
 };
@@ -58,6 +58,7 @@ pub(crate) struct Upload<'a> {
     pub(crate) replica: &'a ReplicaId,
     pub(crate) pending: &'a PendingUpload,
     pub(crate) runtime: &'a RuntimeWireIdentity,
+    pub(crate) epoch: &'a Epoch,
 }
 
 impl Upload<'_> {
@@ -87,6 +88,7 @@ impl Upload<'_> {
             .text("replicaId", self.replica.as_str())
             .text("localStorageId", &self.pending.local_storage_id)
             .value("runtime", self.runtime.value())
+            .value("epoch", epoch(self.epoch))
     }
 }
 

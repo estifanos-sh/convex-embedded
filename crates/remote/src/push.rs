@@ -385,11 +385,19 @@ impl Pinned {
 /// deployment retires its receipts, `pending`, the replica's merged records still pending
 /// before the batch, which each field's `B` folds on with the batch's records before each one,
 /// `pins`, the replica's pins the deployment holds otherwise, and `epoch`, the epoch of the
-/// deployment's state the store replicated, none before it read one
-/// (docs/spec/sync/reset.md, Pushed).
+/// deployment's state the store replicated (docs/spec/sync/reset.md, Pushed).
+/// The epoch of the deployment's state a store replicated, as every push that writes names it:
+/// `null` before any reset (docs/spec/sync/reset.md, Pushed).
+pub(crate) fn epoch(epoch: &Epoch) -> Value {
+    match epoch {
+        Epoch::Before => Value::Null,
+        Epoch::Named(id) => Value::String(id.clone()),
+    }
+}
+
 pub(crate) struct Batch<'a> {
     pub deployment: &'a str,
-    pub epoch: Option<&'a Epoch>,
+    pub epoch: &'a Epoch,
     pub replica: &'a ReplicaId,
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
@@ -406,11 +414,7 @@ impl<'a> Batch<'a> {
             ("acked", Json::Owned(acked)),
             ("deployment", Json::Text(self.deployment)),
         ];
-        match self.epoch {
-            Some(Epoch::Before) => request.push(("epoch", Json::Owned(Value::Null))),
-            Some(Epoch::Named(epoch)) => request.push(("epoch", Json::Text(epoch))),
-            None => {}
-        }
+        request.push(("epoch", Json::Owned(epoch(self.epoch))));
         request.extend([
             ("kind", Json::Text("batch")),
             (

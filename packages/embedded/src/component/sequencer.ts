@@ -76,6 +76,7 @@ import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
+import type { Pushed } from "../../../../docs/spec/sync/reset.md";
 
 // The sequencer's functions: the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
@@ -101,6 +102,11 @@ import type { Filter } from "../../../../docs/spec/search/versions.yaml";
  * fields the device names, at the seqs it names them, from documents a later batch never rewrites
  * and collects only once a floor passes them; a field the device did not name stands at its head,
  * which the run reads (`ahead`) in the push's own transaction ({@link Run}) ({@link DriverLaw}).
+ * Given the batch's `epoch`, it answers `moved` instead when the state is at another
+ * ({@link Pushed}), so its push refuses the whole batch rather than each record. The push's
+ * snapshot is enough: each component mutation the push writes through reads the stamp in its
+ * transaction (`Stamp.admit`), and a reset writes the stamp in the mutation that inserts its epoch
+ * and again as it ends, so a reset committed after the snapshot conflicts with the push.
  */
 export const prepare = query({
   args: {
@@ -114,15 +120,22 @@ export const prepare = query({
         bases: basesValidator,
       }),
     ),
+    epoch: v.optional(v.union(v.string(), v.null())),
   },
-  returns: v.object({
-    answers: v.array(v.union(v.null(), answerValidator)),
-    reads: v.array(readValidator),
-    /** Each record's `B` reads by their stored pages, a read each: its run's own cost to reserve. */
-    pages: v.array(v.number()),
-  }),
-  handler: async (ctx, { writer, identity, records }) => {
-    await new Stamp(ctx.db).ensure();
+  returns: v.union(
+    v.object({
+      answers: v.array(v.union(v.null(), answerValidator)),
+      reads: v.array(readValidator),
+      /** Each record's `B` reads by their stored pages, a read each: its run's own cost to reserve. */
+      pages: v.array(v.number()),
+    }),
+    /** The state is at another epoch than the batch names: the push writes nothing. */
+    v.object({ moved: v.literal(true) }),
+  ),
+  handler: async (ctx, { writer, identity, records, epoch }) => {
+    const stamp = new Stamp(ctx.db);
+    await stamp.ensure();
+    if (epoch !== undefined && epoch !== (await stamp.epoch())) return { moved: true as const };
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
     const replicaId = records[0]?.push.replicaId ?? "";
     // Before any field or receipt exists there is no secret, and nothing to seal or hand out.

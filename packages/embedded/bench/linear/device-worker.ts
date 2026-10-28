@@ -269,6 +269,7 @@ class DeviceHost implements ThreadHost {
             for (const text of this.tamper.order(this.tamper.frame(received), withheld)) {
               told("received", text);
               await events.message(text);
+              this.tamper.delivered(text);
             }
           },
         });

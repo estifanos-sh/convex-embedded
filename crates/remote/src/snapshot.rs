@@ -5,7 +5,7 @@ use crate::{
     codec::Object,
     fields::Fields,
     pull::Capability,
-    push::{count, ReplicaId, RuntimeWireIdentity},
+    push::{count, epoch, ReplicaId, RuntimeWireIdentity},
     sync::{ConvexError, FunctionResult, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
@@ -35,6 +35,7 @@ pub(crate) struct SnapshotPage {
 /// caller's page disclosed; the deployment answers them in order, as many as it holds room for.
 pub(crate) struct Snapshot<'a> {
     pub runtime: &'a RuntimeWireIdentity,
+    pub epoch: &'a storage::Epoch,
 }
 
 impl Snapshot<'_> {
@@ -60,6 +61,7 @@ impl Snapshot<'_> {
         Object::default()
             .text("kind", "open")
             .text("deployment", deployment)
+            .value("epoch", epoch(self.epoch))
             .text("replicaId", replica.as_str())
             .value("runtime", self.runtime.value())
             .value("fields", Value::Array(fields))
@@ -117,6 +119,7 @@ impl Snapshot<'_> {
     pub(crate) fn close(&self, holds: Vec<Value>) -> ConvexArgs {
         Object::default()
             .text("kind", "close")
+            .value("epoch", epoch(self.epoch))
             .value("runtime", self.runtime.value())
             .value("holds", Value::Array(holds))
             .request()

@@ -175,7 +175,9 @@ impl Uploads {
     /// its end for the next, which waits for the clock.
     pub(super) fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if !matches!(self.step, Step::Idle) || self.retry.waiting() {
+        // A reservation names the epoch the store replicated: the lane stays owed until the
+        // identity read that names it (docs/spec/sync/reset.md, Pushed).
+        if !matches!(self.step, Step::Idle) || self.retry.waiting() || session.epoch()?.is_none() {
             return Ok(tick);
         }
         self.owed = false;
@@ -315,6 +317,7 @@ impl Uploads {
                         replica: &Self::replica(replica)?,
                         pending: &upload,
                         runtime: &session.config.runtime,
+                        epoch: &session.read_epoch()?,
                     }
                     .reserve();
                     match request {
@@ -346,6 +349,7 @@ impl Uploads {
             replica: &Self::replica(receipt.replica)?,
             pending: &upload,
             runtime: &session.config.runtime,
+            epoch: &session.read_epoch()?,
         }
         .bind(&receipt.storage_id);
         session.mutation(Waiter::Upload, protocol::push_function()?, request)?;

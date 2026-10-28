@@ -33,24 +33,26 @@ enum Verdict {
     Offline,
 }
 
+/// A call waiting to run, and its place among the calls in the order they arrived.
 struct Waiting {
     call: u32,
     request: CallRequest,
+    arrival: u64,
 }
 
 /// The calls blocked on each provider, each under the order it arrived in.
 #[derive(Default)]
 struct Blocked {
-    arrivals: u64,
     by_provider: BTreeMap<(u32, u64), Waiting>,
     places: BTreeMap<u32, (u32, u64)>,
 }
 
 impl Blocked {
     fn push(&mut self, provider: u32, waiting: Waiting) {
-        self.arrivals += 1;
-        self.places.insert(waiting.call, (provider, self.arrivals));
-        self.by_provider.insert((provider, self.arrivals), waiting);
+        self.places
+            .insert(waiting.call, (provider, waiting.arrival));
+        self.by_provider
+            .insert((provider, waiting.arrival), waiting);
     }
 
     fn remove(&mut self, call: u32) {
@@ -93,6 +95,16 @@ pub(crate) struct Ready {
     pub(crate) request: CallRequest,
     pub(crate) identity: Option<Value>,
     pub(crate) partition: String,
+    pub(crate) arrival: u64,
+}
+
+/// What a reopen carries of the calls not yet run: those it runs again, in the order they
+/// arrived, and the mutations the deployment answers, which keep their place among the device's
+/// pushes rather than run again.
+#[derive(Default)]
+pub(crate) struct Carried {
+    pub(crate) calls: Vec<(u32, CallRequest)>,
+    pub(crate) deferred: Vec<(u32, CallRequest)>,
 }
 
 pub(crate) struct Calls {
@@ -116,6 +128,8 @@ pub(crate) struct Calls {
     deferred: VecDeque<Waiting>,
     /// A field may have landed, or reachability moved, since the loading mutations last ran.
     landed: bool,
+    /// How many calls have arrived: each call's place in their order.
+    arrivals: u64,
     /// The calls judged against a gate or the partition, which the scale gates count.
     #[cfg(feature = "bench")]
     visits: u64,
@@ -133,6 +147,7 @@ impl Calls {
             loading: VecDeque::new(),
             deferred: VecDeque::new(),
             landed: false,
+            arrivals: 0,
             #[cfg(feature = "bench")]
             visits: 0,
         }
@@ -148,7 +163,18 @@ impl Calls {
     ) {
         match input {
             CoreInput::Call { call, request } => match refused {
-                None => self.arrive(Waiting { call, request }, outbox),
+                None => {
+                    self.arrivals += 1;
+                    let arrival = self.arrivals;
+                    self.arrive(
+                        Waiting {
+                            call,
+                            request,
+                            arrival,
+                        },
+                        outbox,
+                    );
+                }
                 Some(refused) => outbox.settle(call, refused.clone()),
             },
             CoreInput::Abandon { call } => {
@@ -189,22 +215,31 @@ impl Calls {
         std::mem::take(&mut self.ready)
     }
 
-    /// Lets go of every call not yet run, in the order each waits in, for the instance a reset of
-    /// the deployment's state reopens to take (docs/spec/sync/reset.md, Epoch).
-    pub(crate) fn carry(&mut self) -> Vec<CoreInput<'static>> {
-        self.loading
+    /// Lets go of every call not yet run, for the instance a reset of the deployment's state
+    /// reopens to take (docs/spec/sync/reset.md, Carried).
+    pub(crate) fn carry(&mut self) -> Carried {
+        let mut calls: Vec<Waiting> = self
+            .loading
             .drain(..)
-            .chain(self.deferred.drain(..))
             .chain(self.blocked.drain())
             .chain(self.ready.drain(..).map(|ready| Waiting {
                 call: ready.call,
                 request: ready.request,
+                arrival: ready.arrival,
             }))
-            .map(|waiting| CoreInput::Call {
-                call: waiting.call,
-                request: waiting.request,
-            })
-            .collect()
+            .collect();
+        calls.sort_unstable_by_key(|waiting| waiting.arrival);
+        Carried {
+            calls: calls
+                .into_iter()
+                .map(|waiting| (waiting.call, waiting.request))
+                .collect(),
+            deferred: self
+                .deferred
+                .drain(..)
+                .map(|waiting| (waiting.call, waiting.request))
+                .collect(),
+        }
     }
 
     /// Whether no call waits to run: the store may close.
@@ -216,8 +251,12 @@ impl Calls {
     }
 
     /// `call` waits for a field a held page disclosed to land, or runs behind one that does.
-    pub(crate) fn load(&mut self, call: u32, request: CallRequest) {
-        self.loading.push_back(Waiting { call, request });
+    pub(crate) fn load(&mut self, call: u32, request: CallRequest, arrival: u64) {
+        self.loading.push_back(Waiting {
+            call,
+            request,
+            arrival,
+        });
     }
 
     /// Whether a mutation waits for a field to land: every mutation after it runs behind it.
@@ -226,8 +265,20 @@ impl Calls {
     }
 
     /// `call` waits to be sent to the deployment, which answers it.
-    pub(crate) fn defer(&mut self, call: u32, request: CallRequest) {
-        self.deferred.push_back(Waiting { call, request });
+    pub(crate) fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
+        self.deferred.push_back(Waiting {
+            call,
+            request,
+            arrival,
+        });
+    }
+
+    /// `call`, a mutation the deployment answers that a reopen carried unsent, waits to be sent
+    /// again (docs/spec/sync/reset.md, Carried).
+    pub(crate) fn carried(&mut self, call: u32, request: CallRequest) {
+        self.arrivals += 1;
+        let arrival = self.arrivals;
+        self.defer(call, request, arrival);
     }
 
     /// `call` went to the deployment: only its answer ends it now.
@@ -367,6 +418,7 @@ impl Calls {
                 request: waiting.request,
                 identity: self.identity(),
                 partition: self.stands.key.clone(),
+                arrival: waiting.arrival,
             }),
             Verdict::Wait(provider) => self.blocked.push(provider, waiting),
             Verdict::Left => outbox.settle(waiting.call, CoreAnswer::Left),

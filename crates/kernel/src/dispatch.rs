@@ -98,7 +98,7 @@ impl Core {
         let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
         for ready in self.calls.serve(refused.as_ref(), &mut self.outbox) {
             if ready.request.kind == CallKind::Mutation && self.calls.loading() {
-                self.calls.load(ready.call, ready.request);
+                self.calls.load(ready.call, ready.request, ready.arrival);
                 continue;
             }
             self.run_call(now, ready);
@@ -117,6 +117,7 @@ impl Core {
             request,
             identity,
             partition,
+            arrival,
         } = ready;
         if request.kind == CallKind::Action
             && self
@@ -147,10 +148,10 @@ impl Core {
                 .map(|settled| &settled.ran);
             if ran.is_some_and(|ran| ran.loading) {
                 advanced.settled.retain(|settled| settled.call != call);
-                self.calls.load(call, request);
+                self.calls.load(call, request, arrival);
             } else if ran.is_some_and(|ran| self.decides(&request, ran)) {
                 advanced.settled.retain(|settled| settled.call != call);
-                self.defer(call, request);
+                self.defer(call, request, arrival);
             }
         }
         self.absorb(now, advanced);
@@ -189,7 +190,7 @@ impl Core {
     /// Hands the call `call` to the deployment, a barrier in the push queue: it is sent once the
     /// pushes queued before it settle, and the pushes queued after it wait for its answer. The
     /// mutations called after it run on the device as ever.
-    fn defer(&mut self, call: u32, request: CallRequest) {
+    fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self.outbox.settle(call, not_object());
         };
@@ -206,7 +207,7 @@ impl Core {
         };
         self.hosted.defer(call, request.name.clone(), args, barrier);
         self.store.remote().envelope().hold(self.hosted.barrier());
-        self.calls.defer(call, request);
+        self.calls.defer(call, request, arrival);
         self.outbox.track(call);
     }
 

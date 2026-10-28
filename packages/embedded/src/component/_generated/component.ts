@@ -1038,6 +1038,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
+          epoch?: string | null;
           identity?: string;
           records: Array<{
             bases: Array<{ base: number; ref: string }>;
@@ -1066,88 +1067,89 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           writer: ArrayBuffer;
         },
-        {
-          answers: Array<null | {
-            clock?: number;
-            effects?: {
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
-              revisions: Array<{ ordinal: number; revId: string }>;
-              schedules: Array<{ id: string; ordinal: number }>;
-              uploads: Array<{ ordinal: number; url: string }>;
-            };
-            error?: {
-              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-              data?: any;
-              reason?: string;
-              refusal?: "limitExceeded";
-            };
-            follow?: Array<{ cap: string; field: string; seq: number }>;
-            handle?: string;
-            outcome:
-              | "merge"
-              | "head"
-              | "none"
-              | "rejected"
-              | "limitExceeded"
-              | "reclaimed"
-              | "acked"
-              | "out-of-order"
-              | "clock";
-            readyThrough: number;
-            seq: number;
-          }>;
-          pages: Array<number>;
-          reads: Array<
-            Array<{
-              fields: Array<{
-                base: {
-                  base: number;
-                  fixes?: ArrayBuffer;
-                  folded?: number;
-                  frame?: ArrayBuffer;
-                  head?: {
-                    _creationTime: number;
-                    _id: string;
-                    count: number;
-                    dropped: number;
-                    droppedAt?: number;
-                    field: string;
-                    kind?: any;
-                    last?: { seq: number; writer: string };
-                    lists?: ArrayBuffer;
-                    name?: string;
-                    pages?: number;
-                    prior: number;
-                    roots?: ArrayBuffer;
-                    rowId?: string;
-                    search?: { field: string; id: string; table: string };
-                    seq: number;
-                    swept?: number;
-                    table?: string;
-                    tops?: ArrayBuffer;
+        | {
+            answers: Array<null | {
+              clock?: number;
+              effects?: {
+                inserts: Array<{ id: string; ordinal: number; table: string }>;
+                revisions: Array<{ ordinal: number; revId: string }>;
+                schedules: Array<{ id: string; ordinal: number }>;
+                uploads: Array<{ ordinal: number; url: string }>;
+              };
+              error?: {
+                code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+                data?: any;
+                reason?: string;
+                refusal?: "limitExceeded";
+              };
+              follow?: Array<{ cap: string; field: string; seq: number }>;
+              handle?: string;
+              outcome:
+                | "merge"
+                | "head"
+                | "none"
+                | "rejected"
+                | "limitExceeded"
+                | "reclaimed"
+                | "acked"
+                | "out-of-order"
+                | "clock";
+              readyThrough: number;
+              seq: number;
+            }>;
+            pages: Array<number>;
+            reads: Array<
+              Array<{
+                fields: Array<{
+                  base: {
+                    base: number;
+                    fixes?: ArrayBuffer;
+                    folded?: number;
+                    frame?: ArrayBuffer;
+                    head?: {
+                      _creationTime: number;
+                      _id: string;
+                      count: number;
+                      dropped: number;
+                      droppedAt?: number;
+                      field: string;
+                      kind?: any;
+                      last?: { seq: number; writer: string };
+                      lists?: ArrayBuffer;
+                      name?: string;
+                      pages?: number;
+                      prior: number;
+                      roots?: ArrayBuffer;
+                      rowId?: string;
+                      search?: { field: string; id: string; table: string };
+                      seq: number;
+                      swept?: number;
+                      table?: string;
+                      tops?: ArrayBuffer;
+                    };
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    needs: number;
+                    pin?: number;
+                    state?: ArrayBuffer;
+                    text?: string;
+                    token: string;
+                    value?: any;
                   };
-                  marks?: Array<{
-                    from: number;
-                    key: string;
-                    to: number;
-                    value: any;
-                  }>;
-                  needs: number;
-                  pin?: number;
-                  state?: ArrayBuffer;
-                  text?: string;
-                  token: string;
-                  value?: any;
-                };
-                field: string;
-                ref: string;
-              }>;
-              lineage: string;
-              rowId: string;
-              table: string;
-            }>
-          >;
-        },
+                  field: string;
+                  ref: string;
+                }>;
+                lineage: string;
+                rowId: string;
+                table: string;
+              }>
+            >;
+          }
+        | { moved: true },
         Name
       >;
       read: FunctionReference<

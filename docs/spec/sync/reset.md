@@ -123,10 +123,15 @@ holding part of the earlier epoch.
 
 The reopen ends no call, as a reconnect fails no pending mutation in Convex: every call of the
 application's not yet run when the instance began to end, made while it ends, or waiting on a watch
-of the core's own runs on the reopened instance, and every action and mutation of the deployment's
-not answered goes on its session, a mutation under the request id it was numbered with. The ending
-instance closes in one unit, so no call of the host's meets it closing. A host's close ends them as
-it ends every other call.
+of the core's own runs on the reopened instance, in the order the calls arrived, and every action
+and mutation of the deployment's not answered goes on its session, a mutation under the request id
+it was numbered with. A replicated mutation the deployment answers keeps its place among the
+device's writes: the pushes its device made before it settle before it is sent, and those after it
+wait for its answer, as the reopened store's outbox replays them. A call naming a scheduled job
+(`job`) is not run: the emptying took its job's row, and Convex runs no job whose row is gone; it
+answers `EMBEDDED_STORE_ENDED`. The ending instance closes in one unit, so no call of the host's
+meets it closing. A host's close ends them as it ends every other call, and a reopen that fails ends
+them as the instance's end does, `EMBEDDED_STORE_ENDED`, as it refuses every call after.
 
 ## Pending
 
@@ -136,10 +141,12 @@ again, is the event that empties it.
 
 ## Pushed
 
-Each push names the epoch its store replicated, or none before the store read one, and the
-deployment refuses one naming another `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing
-nothing: a push the session sends again on a new connection after a reset, as Convex resends every
-unanswered mutation, is held (Held), and its record replays from the reopened store's outbox.
+Each push that writes (a batch, an upload's reservation or binding, a snapshot's open or close)
+names the epoch its store replicated, and the deployment refuses one naming another
+`EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing: a push the session sends
+again on a new connection after a reset, as Convex resends every unanswered mutation, is held
+(Held), and its record replays from the reopened store's outbox. A store that has read no epoch
+sends none of them: the session's first identity read, whose answer names the epoch, ends the wait.
 
 ## Late
 

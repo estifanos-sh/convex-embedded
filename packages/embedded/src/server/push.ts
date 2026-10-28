@@ -33,6 +33,7 @@ import {
   batchAnswerValidator,
   batchValidator,
   Envelopes,
+  epochValidator,
   type RecordAnswer,
   runtimeRequestValidator,
 } from "./batch";
@@ -60,6 +61,7 @@ const pushRequestValidator = v.union(
     sha256: v.string(),
     size: v.number(),
     runtime: runtimeRequestValidator,
+    epoch: epochValidator,
   }),
   v.object({
     kind: v.literal("uploaded"),
@@ -67,6 +69,7 @@ const pushRequestValidator = v.union(
     localStorageId: v.string(),
     storageId: v.string(),
     runtime: runtimeRequestValidator,
+    epoch: epochValidator,
   }),
   // Snapshots of fields: `open` pins each field's head under a hold for the device whose records
   // `pending` are still in flight, and `close` releases each once installed; each answers its
@@ -76,6 +79,7 @@ const pushRequestValidator = v.union(
     deployment: v.string(),
     replicaId: v.string(),
     runtime: runtimeRequestValidator,
+    epoch: epochValidator,
     fields: v.array(
       v.object({
         field: v.string(),
@@ -88,6 +92,7 @@ const pushRequestValidator = v.union(
   v.object({
     kind: v.literal("close"),
     runtime: runtimeRequestValidator,
+    epoch: epochValidator,
     holds: v.array(v.object({ hold: v.string(), cap: v.optional(v.string()) })),
   }),
   v.object({ kind: v.literal("reset"), runtime: runtimeRequestValidator }),
@@ -133,6 +138,8 @@ interface Prepared {
   readonly crossed?: string;
   /** What the admission of the segment's first record alone threw: its record is refused. */
   readonly failed?: unknown;
+  /** The read-ahead found the state at another epoch than the batch names ({@link Pushed}). */
+  readonly moved?: true;
 }
 
 /** The endpoint as Convex names it in a refusal of its arguments. */
@@ -220,11 +227,6 @@ export class Push {
     )
       throw Push.#replicaIdRefused();
     const runtime = currentRuntime(request.runtime);
-    if (
-      request.epoch !== undefined &&
-      request.epoch !== (await ctx.runQuery(component.contracts.epoch, {}))
-    )
-      throw Push.#epochRefused();
     const { deployment, replicaId, replicaRoot, acked } = request;
     const writer = Writer.replica(replicaId).bytes.slice().buffer;
     const records = request.records.map((pushed) => decodeRecord(new Uint8Array(pushed.record)));
@@ -252,6 +254,21 @@ export class Push {
      * record of the call reads it again.
      */
     const settled = new Set<string>();
+    /**
+     * Whether the batch's epoch is checked ({@link Pushed}): by the first read-ahead that answers,
+     * else by its own read before anything writes.
+     */
+    let checked = false;
+    const refuse = async (
+      pushed: Batch["records"][number],
+      push: ReturnType<typeof Envelopes.of>,
+      error: Refused,
+      stood: { field: string; needs: number }[] = [],
+    ): Promise<RecordAnswer> => {
+      if (!checked) await this.#epoch(ctx, request.epoch);
+      checked = true;
+      return await this.#refuse(ctx, request, writer, pushed, push, error, stood);
+    };
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
       if (push === undefined) break;
@@ -263,10 +280,7 @@ export class Push {
       if (due) {
         const short = await meter.shortfall(Meter.plus(need, Meter.plus(Meter.CALL, Meter.CALL)));
         if (short !== undefined) {
-          if (at === 0)
-            answers.push(
-              await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(short)),
-            );
+          if (at === 0) answers.push(await refuse(pushed, push, Push.#limited(short)));
           break;
         }
         if (at > folded) folded = await this.#fold(ctx, writer, records, meter, folded, at);
@@ -279,19 +293,19 @@ export class Push {
           caller,
           at,
           predicted,
+          !checked,
         );
+        if (prepared.moved === true) throw Push.#epochRefused();
+        checked ||= !("failed" in prepared) && prepared.crossed === undefined;
       }
       if (prepared.crossed !== undefined) {
-        if (at === 0)
-          answers.push(
-            await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(prepared.crossed)),
-          );
+        if (at === 0) answers.push(await refuse(pushed, push, Push.#limited(prepared.crossed)));
         break;
       }
       if ("failed" in prepared) {
         predicted = false;
         const refusal = await Push.#refusal(ctx, prepared.failed, undefined);
-        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal));
+        answers.push(await refuse(pushed, push, refusal));
         continue;
       }
       const answered = prepared.answers[at - prepared.from];
@@ -318,16 +332,13 @@ export class Push {
         Meter.SETTLE,
       );
       if (typeof limits === "string") {
-        if (at === 0)
-          answers.push(
-            await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(limits)),
-          );
+        if (at === 0) answers.push(await refuse(pushed, push, Push.#limited(limits)));
         break;
       }
       if (pushed.oversize !== undefined) {
         predicted = false;
         const reason = Limit.arguments(PUSH, pushed.oversize);
-        answers.push(await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(reason)));
+        answers.push(await refuse(pushed, push, Push.#limited(reason)));
         continue;
       }
       if (pushed.failed !== undefined) {
@@ -336,7 +347,7 @@ export class Push {
           code: "EMBEDDED_REJECTED",
           reason: Push.#bounded(pushed.failed),
         };
-        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal));
+        answers.push(await refuse(pushed, push, refusal));
         continue;
       }
       const { args, ...rest } = pushed;
@@ -382,10 +393,11 @@ export class Push {
         const limit = await Push.#limit(meter, error);
         if (limit !== undefined && at > 0) break;
         const refusal = await Push.#refusal(ctx, error, limit);
-        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal, standing));
+        answers.push(await refuse(pushed, push, refusal, standing));
         for (const top of standing) settled.add(Push.#top(top));
       }
     }
+    if (!checked) await this.#epoch(ctx, request.epoch);
     if (answers.length < request.records.length && answers.length > folded)
       await this.#fold(ctx, writer, records, meter, folded, answers.length);
     // A record that ran read the replica's admission row in this transaction (`enqueue`,
@@ -527,8 +539,10 @@ export class Push {
     caller: { identity?: string },
     from: number,
     predicted: boolean,
+    checks: boolean,
   ): Promise<Prepared> {
     const { component } = this.installation;
+    const epoch = checks ? { epoch: request.epoch } : {};
     const records = request.records
       .slice(from, from + LIMITS.sequencerBatch)
       .flatMap((pushed, at) => {
@@ -544,14 +558,14 @@ export class Push {
     const half = Push.#half(await meter.residual(Meter.SETTLE));
     const snapshot = from === 0 ? { useStaleSnapshot: true } : {};
     try {
-      return {
+      return Push.#prepared(
         from,
-        ...(await ctx.runQuery(
+        await ctx.runQuery(
           component.sequencer.prepare,
-          { writer, records, ...caller },
+          { writer, records, ...caller, ...epoch },
           { transactionLimits: half, ...snapshot },
-        )),
-      };
+        ),
+      );
     } catch {
       // Admission alone, of the segment and then of its first record: a record whose admission
       // throws is refused, and the records beside it go on, as a record whose run throws is.
@@ -559,14 +573,14 @@ export class Push {
       let failed: unknown;
       for (const admitted of alone.length > 1 ? [alone, alone.slice(0, 1)] : [alone]) {
         try {
-          return {
+          return Push.#prepared(
             from,
-            ...(await ctx.runQuery(
+            await ctx.runQuery(
               component.sequencer.prepare,
-              { writer, ...caller, records: admitted },
+              { writer, ...caller, records: admitted, ...epoch },
               { transactionLimits: await meter.residual(Meter.SETTLE), ...snapshot },
-            )),
-          };
+            ),
+          );
         } catch (error) {
           const crossed = await meter.refuse(error);
           if (crossed !== undefined)
@@ -576,6 +590,17 @@ export class Push {
       }
       return { from, answers: [], reads: [], pages: [], failed };
     }
+  }
+
+  /** The read-ahead `answer` of the segment from `from`, or the epoch it found moved. */
+  static #prepared(
+    this: void,
+    from: number,
+    answer: Omit<Prepared, "from" | "crossed" | "failed" | "moved"> | { moved: true },
+  ): Prepared {
+    return "moved" in answer
+      ? { from, answers: [], reads: [], pages: [], moved: true }
+      : { from, ...answer };
   }
 
   /** The Convex limit a record's run crossed, by Convex's text or the component's compile. */
@@ -645,6 +670,7 @@ export class Push {
     if (request.localStorageId.length === 0) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An upload's localStorageId is empty.");
     }
+    await this.#epoch(ctx, request.epoch);
     const identity = await Identities.of(ctx);
     const key = {
       ...(identity === undefined ? {} : { identity }),
@@ -697,6 +723,7 @@ export class Push {
   ): Promise<Infer<typeof openedAnswerValidator>> {
     if (ReplicaId.decode(request.replicaId) === undefined) throw Push.#replicaIdRefused();
     currentRuntime(request.runtime);
+    await this.#epoch(ctx, request.epoch);
     const identity = await Identities.of(ctx);
     const opened = await ctx.runMutation(this.installation.component.sequencer.open, {
       writer: Writer.replica(request.replicaId).bytes.slice().buffer,
@@ -713,6 +740,7 @@ export class Push {
     request: Extract<Request, { kind: "close" }>,
   ): Promise<Infer<typeof closedAnswerValidator>> {
     currentRuntime(request.runtime);
+    await this.#epoch(ctx, request.epoch);
     const identity = await Identities.of(ctx);
     const closed = await ctx.runMutation(this.installation.component.sequencer.close, {
       holds: request.holds,
@@ -720,6 +748,12 @@ export class Push {
       ...(await this.installation.search.handed()),
     });
     return { closed };
+  }
+
+  /** Refuses a push naming another epoch than the deployment's state is at ({@link Pushed}). */
+  async #epoch(ctx: Ctx, epoch: Infer<typeof epochValidator>): Promise<void> {
+    if (epoch !== (await ctx.runQuery(this.installation.component.contracts.epoch, {})))
+      throw Push.#epochRefused();
   }
 
   /**
