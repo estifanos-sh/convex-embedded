@@ -19,6 +19,10 @@ pub const ENGINE: Digest = Digest::spelled(CURRENT_RUNTIME_CONTRACT_ID.as_bytes(
 
 const ENTRY: &str = "entry";
 
+/// The item of the [`APP`] section the atom table every module is written against is
+/// (`Compiler::compile`): an engine installs it before it interns any atom of its own.
+pub(crate) const ATOMS: &str = "atoms";
+
 /// The item of the [`APP`] section the pack compiler records the registered functions as: the
 /// value encoding of what `__script.describe` answers once the modules have evaluated.
 const FUNCTIONS: &str = "functions";
@@ -71,6 +75,11 @@ pub fn validator(function: &str, export: &str, text: &str) -> Result<Value, Scri
             "Invalid JSON returned from {function}.{export}(): {error}"
         ))
     })
+}
+
+/// The atom table of the application `pack` holds.
+pub(crate) fn atoms(pack: &mut dyn Pack) -> Option<Lease> {
+    pack.read(&item(ATOMS)?).ok()
 }
 
 /// The bytecode of the module named `name`, read when something first imports it.

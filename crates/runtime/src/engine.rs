@@ -58,6 +58,10 @@ pub(crate) struct State {
     /// Every module read from the pack, by name, so a module evaluated by name after an import
     /// read it is that same module.
     read: FxHashMap<Box<str>, NonNull<JSModuleDef>>,
+    /// The bytes of every module read, by name, which its functions use in place
+    /// (docs/spec/runtime/modules.yaml, Bodies): each read once, dropped with the state, after
+    /// the runtime.
+    leases: FxHashMap<Box<str>, ::pack::Lease>,
     /// Each module whose import ended in what QuickJS does not keep as its evaluation's error, by
     /// name: every later evaluation of it ends the same way.
     pub(crate) failed: FxHashMap<Box<str>, Failed>,
@@ -369,6 +373,19 @@ impl Engine {
         let mut pack: Box<dyn ::pack::Pack> = Box::new(pack);
         let entry = modules::entry(&mut *pack)?;
         let runtime = NonNull::new(runtime()).ok_or_else(|| ScriptError::engine("no runtime"))?;
+        let atoms = modules::atoms(&mut *pack);
+        // SAFETY: the runtime was just made and has interned no atom of its own; the table's bytes
+        // are copied into the atoms it interns.
+        let installed = atoms.is_some_and(|atoms| unsafe {
+            sys::JS_InstallPackAtoms(runtime.as_ptr(), atoms.as_ptr(), atoms.len()) == 0
+        });
+        if !installed {
+            // SAFETY: nothing else holds the runtime.
+            unsafe { sys::JS_FreeRuntime(runtime.as_ptr()) };
+            return Err(ScriptError::pack(
+                "a pack whose atoms the engine cannot install",
+            ));
+        }
         let pack = NonNull::from(Box::leak(Box::new(pack)));
         let state = NonNull::from(Box::leak(Box::new(State {
             port: None,
@@ -377,6 +394,7 @@ impl Engine {
             now,
             import: (now, seed),
             read: FxHashMap::default(),
+            leases: FxHashMap::default(),
             failed: FxHashMap::default(),
             unlinked: None,
             origin: now.wall_ms,
@@ -454,6 +472,7 @@ impl Engine {
             sys::JS_SetContextOpaque(ctx, opaque);
             sys::JS_SetModuleLoaderFunc(self.rt(), None, Some(load), ptr::null_mut());
             sys::JS_SetInterruptHandler(self.rt(), Some(interrupt), opaque);
+            sys::JS_SetPackRefusal(self.rt(), Some(unreadable));
             sys::JS_SetHostPromiseRejectionTracker(self.rt(), Some(track), opaque);
             let global = sys::JS_GetGlobalObject(ctx);
             let port = sys::JS_NewObject(ctx);
@@ -508,15 +527,16 @@ impl Engine {
     fn load(&mut self, entry: &str) -> Result<(), ScriptError> {
         let ctx = self.ctx();
         self.begin(RunId(0), Kind::Query, 0, Some(budget::CALLS));
-        // SAFETY: the pack lives as long as the engine and nothing else reads it now;
-        // `JS_ReadObject` copies what it reads.
-        let code = unsafe { modules::module(&mut **self.pack.as_mut(), entry) }
-            .ok_or_else(|| ScriptError::pack("a pack without its entry module"))?;
-        // SAFETY: the context is live and `code` holds the bytes read.
+        let code = leased(ctx, entry, |held| {
+            // SAFETY: the pack lives as long as the engine and nothing else reads it now.
+            modules::module(unsafe { &mut **held.pack.as_ptr() }, entry)
+        })
+        .ok_or_else(|| ScriptError::pack("a pack without its entry module"))?;
+        // SAFETY: the context is live and `code` is the bytes the state keeps until after the
+        // runtime is freed, which the module's functions use in place.
         let module = unsafe {
             sys::JS_ReadObject(ctx, code.as_ptr(), code.len(), sys::JS_READ_OBJ_BYTECODE)
         };
-        drop(code);
         if module.is_exception() {
             return Err(ScriptError::load(self.exception()));
         }
@@ -1491,6 +1511,23 @@ unsafe extern "C" fn interrupt(_rt: *mut JSRuntime, opaque: *mut c_void) -> c_in
     0
 }
 
+/// QuickJS's refusal of a function body that fails its bounds at its first call: the run ends
+/// past every catch, failed as a pack the engine refuses at open is
+/// (docs/spec/runtime/modules.yaml, Bodies).
+unsafe extern "C" fn unreadable(ctx: *mut JSContext, reason: *const c_char) {
+    // SAFETY: QuickJS hands a NUL-terminated reason, live for this call.
+    let reason = unsafe { CStr::from_ptr(reason) }.to_string_lossy();
+    let message = format!("a function body the engine cannot read: {reason}");
+    let code = ScriptError::pack(&message).code();
+    let segment = &mut state(ctx).segment;
+    if segment.failed.is_none() {
+        segment.failed = Some(Ending {
+            code: Some(code),
+            message,
+        });
+    }
+}
+
 /// QuickJS's promise rejection tracker: a promise rejected with no handler is kept until one is
 /// added, and fails its run if none is by the time the run settles.
 unsafe extern "C" fn track(
@@ -1807,6 +1844,23 @@ unsafe extern "C" fn load(
     module(ctx, name).map_or(ptr::null_mut(), NonNull::as_ptr)
 }
 
+/// The bytes of the module `name`, which `read` reads from its pack once however often a read
+/// of the module is tried: the state keeps them until after the runtime is freed.
+pub(crate) fn leased(
+    ctx: *mut JSContext,
+    name: &str,
+    read: impl FnOnce(&mut State) -> Option<::pack::Lease>,
+) -> Option<&'static [u8]> {
+    if !state(ctx).leases.contains_key(name) {
+        let code = read(state(ctx))?;
+        state(ctx).leases.insert(name.into(), code);
+    }
+    let code: &[u8] = state(ctx).leases.get(name)?;
+    // SAFETY: a lease's bytes never move while it lives, and the state drops its leases only
+    // after the runtime, the last reader of the bytes, is freed.
+    Some(unsafe { std::slice::from_raw_parts(code.as_ptr(), code.len()) })
+}
+
 /// The module `name`, read from the pack the first time an import or a run names it and the same
 /// module after; `None` with the context's exception pending.
 pub(crate) fn module(ctx: *mut JSContext, name: &str) -> Option<NonNull<JSModuleDef>> {
@@ -1814,18 +1868,19 @@ pub(crate) fn module(ctx: *mut JSContext, name: &str) -> Option<NonNull<JSModule
     if let Some(definition) = held.read.get(name) {
         return Some(*definition);
     }
-    let pack = held.pack;
-    // SAFETY: the pack lives as long as the engine and is read by no one else while a module
-    // loads; `JS_ReadObject` copies what it reads.
-    let Some(code) = modules::module(unsafe { &mut **pack.as_ptr() }, name) else {
+    let Some(code) = leased(ctx, name, |held| {
+        // SAFETY: the pack lives as long as the engine and is read by no one else while a module
+        // loads.
+        modules::module(unsafe { &mut **held.pack.as_ptr() }, name)
+    }) else {
         throw(ctx, "an import names a module the pack does not hold");
         return None;
     };
-    // SAFETY: `code` is bytecode the pack holds; the module value is released once its
-    // definition, which the context keeps, is taken.
+    // SAFETY: `code` is the bytes the state keeps until after the runtime is freed, which the
+    // module's functions use in place. The module value is released once its definition, which
+    // the context keeps, is taken.
     let definition = unsafe {
         let module = sys::JS_ReadObject(ctx, code.as_ptr(), code.len(), sys::JS_READ_OBJ_BYTECODE);
-        drop(code);
         if module.is_exception() {
             return None;
         }

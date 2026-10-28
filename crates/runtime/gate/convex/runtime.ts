@@ -94,6 +94,24 @@ export const returnsInvalidValue = queryGeneric({
   handler: async () => ({ fn: answer, nested: [undefined] }),
 });
 
+// The result's prototype set away and back leaves its shape its own, which a getter read while the
+// result encodes then grows.
+export const returnGrownByGetter = queryGeneric({
+  args: {},
+  handler: async () => {
+    const result: Record<string, unknown> = { a: 1, inner: null };
+    Object.setPrototypeOf(result, null);
+    Object.setPrototypeOf(result, Object.prototype);
+    result.inner = {
+      get grow() {
+        for (let i = 0; i < 20; i++) result[`n${i}`] = i;
+        return "grew";
+      },
+    };
+    return result;
+  },
+});
+
 export const globalObject = query(() => [
   typeof Reflect.get(globalThis, "global"),
   Reflect.get(globalThis, "self") === globalThis,

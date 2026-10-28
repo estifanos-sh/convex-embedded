@@ -6,6 +6,24 @@ Lazy:
     its functions, so open time and heap cost only the modules calls reach.
   from: [principles.Cost]
 
+Bodies:
+  rule: >-
+    A function's body is read at its first call, in place in the pack's bytes, against the pack's
+    one atom table, which the engine installs before any atom of its own, so open time and heap
+    cost only the functions calls reach and grow with no function never called. The pack's bytes
+    are trusted by their SHA-256, verified when the pack is placed, and its sections are addressed
+    by their content, so a body carries no checksum of its own: at its first read it is checked
+    only for its bounds (its counts, opcodes, atoms and call sites within the body and the table),
+    and one that fails them ends its run past every catch as a refused pack, `EMBEDDED_DEFINITION`.
+  from: [Lazy, principles.Cost, runtime/pack/manifest.Verified]
+  source:
+    - name: QuickJS
+      what: the bytecode read in place from its input (`JS_READ_OBJ_ROM_DATA`)
+      url: https://github.com/bellard/quickjs
+    - name: Hermes
+      what: function bodies compiled and read lazily, at their first call
+      url: https://github.com/facebook/hermes
+
 Import:
   rule: >-
     A top level runs in Convex's import phase, never in the calling run: at the engine's open clock

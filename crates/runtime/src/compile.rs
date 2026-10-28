@@ -134,7 +134,11 @@ impl Compiler {
         Engine::open(pack, now, [0; 16])?.functions()
     }
 
-    /// Each of `sources` compiled: its name and its bytecode, in the order they were given.
+    /// Each of `sources` compiled: its name and its bytecode, the shim's modules first, each written
+    /// against one atom table, which follows them as the item [`modules::ATOMS`]. A device installs
+    /// the table before any other atom, so every atom a module names is already the runtime's own
+    /// and a function's bytecode, line table, call sites and source are used where the pack holds
+    /// them; the shim's atoms come first, so its section is the same in every pack.
     pub fn compile(sources: &[(String, String)]) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
         let mut at = HashMap::with_capacity(sources.len());
         for (index, (name, _)) in sources.iter().enumerate() {
@@ -176,35 +180,58 @@ impl Compiler {
                 return Err(ScriptError::load(unsafe { message(ctx) }));
             }
         }
-        let mut modules = Vec::with_capacity(held.compiled.len());
-        for ((name, _), definition) in held.sources.iter().zip(&held.compiled) {
-            let Some(definition) = definition else {
-                continue;
-            };
-            let shim = name
-                .strip_prefix(modules::SHIM)
-                .is_some_and(|rest| rest.starts_with('/'));
-            let flags = if shim {
-                sys::JS_WRITE_OBJ_BYTECODE | sys::JS_WRITE_OBJ_STRIP_SOURCE
-            } else {
-                sys::JS_WRITE_OBJ_BYTECODE
-            };
-            let value = JSValue::module(*definition);
-            let mut size = 0;
-            // SAFETY: `definition` is a module the context holds; the written buffer is copied and
-            // freed once.
-            let bytes = unsafe {
-                let written = sys::JS_WriteObject(ctx, &raw mut size, value, flags);
-                if written.is_null() {
-                    return Err(ScriptError::load(message(ctx)));
+        let shim = |name: &str| {
+            name.strip_prefix(modules::SHIM)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        let mut order: Vec<usize> = (0..held.sources.len()).collect();
+        order.sort_by_key(|at| !shim(&held.sources[*at].0));
+        // SAFETY: the context is live and holds every module compiled above; each buffer the
+        // writer answers is copied and freed once, and the writer is freed.
+        unsafe {
+            let writer = sys::JS_NewPackWriter(ctx);
+            if writer.is_null() {
+                return Err(ScriptError::engine("no pack writer"));
+            }
+            let mut modules = Vec::with_capacity(order.len() + 1);
+            let mut written = Ok(());
+            for at in order {
+                let (name, _) = &held.sources[at];
+                let Some(definition) = held.compiled[at] else {
+                    continue;
+                };
+                let flags = if shim(name) {
+                    sys::JS_WRITE_OBJ_STRIP_SOURCE
+                } else {
+                    0
+                };
+                let mut size = 0;
+                let value = JSValue::module(definition);
+                let bytes = sys::JS_PackWriteObject(writer, &raw mut size, value, flags);
+                if bytes.is_null() {
+                    written = Err(ScriptError::load(message(ctx)));
+                    break;
                 }
-                let bytes = std::slice::from_raw_parts(written, size).to_vec();
-                sys::js_free(ctx, written.cast());
-                bytes
-            };
-            modules.push((name.clone(), bytes));
+                modules.push((
+                    name.clone(),
+                    std::slice::from_raw_parts(bytes, size).to_vec(),
+                ));
+                sys::js_free(ctx, bytes.cast());
+            }
+            if written.is_ok() {
+                let mut size = 0;
+                let bytes = sys::JS_PackWriteAtoms(writer, &raw mut size);
+                if bytes.is_null() {
+                    written = Err(ScriptError::engine("no atom table"));
+                } else {
+                    let atoms = std::slice::from_raw_parts(bytes, size).to_vec();
+                    modules.push((modules::ATOMS.to_owned(), atoms));
+                    sys::js_free(ctx, bytes.cast());
+                }
+            }
+            sys::JS_FreePackWriter(writer);
+            written.map(|()| modules)
         }
-        Ok(modules)
     }
 
     /// The QuickJS-ng this crate vendors, as it names itself.

@@ -148,20 +148,21 @@ fn namespace(ctx: *mut JSContext, name: &str) -> Result<JSValue, Fault> {
         return Ok(*namespace);
     }
     super::module::linkable(ctx)?;
-    let shim = &mut state(ctx).natives.shim;
-    let code = modules::module(&mut *shim.pack, &format!("{}/{name}.js", modules::SHIM))
-        .ok_or_else(|| {
-            Fault::device(
-                super::module::MISSING,
-                format!("the pack holds no chunk {name}"),
-            )
-        })?;
-    // SAFETY: the context is live and `code` holds the module's bytecode, which `JS_ReadObject`
-    // copies; the module value is taken by `JS_EvalFunction` and the promise it answers is
-    // freed once. No borrow of the state is held while the chunk evaluates.
+    let item = format!("{}/{name}.js", modules::SHIM);
+    let code = crate::engine::leased(ctx, &item, |held| {
+        modules::module(&mut *held.natives.shim.pack, &item)
+    })
+    .ok_or_else(|| {
+        Fault::device(
+            super::module::MISSING,
+            format!("the pack holds no chunk {name}"),
+        )
+    })?;
+    // SAFETY: the context is live and `code` is the module's bytecode, which its functions use in
+    // place while the state keeps it; the module value is taken by `JS_EvalFunction` and the
+    // promise it answers is freed once. No borrow of the state is held while the chunk evaluates.
     let namespace = unsafe {
         let module = sys::JS_ReadObject(ctx, code.as_ptr(), code.len(), sys::JS_READ_OBJ_BYTECODE);
-        drop(code);
         if module.is_exception() {
             return Err(Fault::Pending);
         }

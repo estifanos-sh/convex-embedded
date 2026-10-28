@@ -32,8 +32,6 @@ pub(crate) const JS_CFUNC_GENERIC_MAGIC: c_int = 1;
 pub(crate) const JS_CFUNC_CONSTRUCTOR_OR_FUNC: c_int = 4;
 pub(crate) const JS_READ_OBJ_BYTECODE: c_int = 1;
 #[cfg(feature = "compile")]
-pub(crate) const JS_WRITE_OBJ_BYTECODE: c_int = 1;
-#[cfg(feature = "compile")]
 pub(crate) const JS_WRITE_OBJ_STRIP_SOURCE: c_int = 1 << 4;
 #[cfg(feature = "compile")]
 pub(crate) const JS_EVAL_TYPE_MODULE: c_int = 1;
@@ -167,6 +165,7 @@ pub(crate) type JSCFunctionData = unsafe extern "C" fn(
     c_int,
     *mut JSValue,
 ) -> JSValue;
+pub(crate) type JSPackRefusal = unsafe extern "C" fn(*mut JSContext, *const c_char);
 pub(crate) type JSInterruptHandler = unsafe extern "C" fn(*mut JSRuntime, *mut c_void) -> c_int;
 pub(crate) type JSHostPromiseRejectionTracker =
     unsafe extern "C" fn(*mut JSContext, JSValue, JSValue, bool, *mut c_void);
@@ -438,12 +437,27 @@ unsafe extern "C" {
         flags: c_int,
     ) -> JSValue;
     #[cfg(feature = "compile")]
-    pub(crate) fn JS_WriteObject(
-        ctx: *mut JSContext,
+    pub(crate) fn js_free(ctx: *mut JSContext, ptr: *mut c_void);
+    #[cfg(feature = "compile")]
+    pub(crate) fn JS_NewPackWriter(ctx: *mut JSContext) -> *mut JSPackWriter;
+    #[cfg(feature = "compile")]
+    pub(crate) fn JS_PackWriteObject(
+        w: *mut JSPackWriter,
         size: *mut usize,
         v: JSValue,
         flags: c_int,
     ) -> *mut u8;
     #[cfg(feature = "compile")]
-    pub(crate) fn js_free(ctx: *mut JSContext, ptr: *mut c_void);
+    pub(crate) fn JS_PackWriteAtoms(w: *mut JSPackWriter, size: *mut usize) -> *mut u8;
+    #[cfg(feature = "compile")]
+    pub(crate) fn JS_FreePackWriter(w: *mut JSPackWriter);
+    pub(crate) fn JS_InstallPackAtoms(rt: *mut JSRuntime, buf: *const u8, len: usize) -> c_int;
+    pub(crate) fn JS_SetPackRefusal(rt: *mut JSRuntime, refused: Option<JSPackRefusal>);
+}
+
+/// QuickJS's writer of a pack's modules against one atom table.
+#[cfg(feature = "compile")]
+#[repr(C)]
+pub(crate) struct JSPackWriter {
+    _private: [u8; 0],
 }

@@ -61,7 +61,10 @@ Only an action may draw the operating system's entropy (for key generation).
 
 - `engine.rs`: the engine, the run loop, the port's crossing.
 - `modules.rs`: the pack's sections; application modules are evaluated lazily, at the first call
-  that reaches them.
+  that reaches them. Every module is written against one atom table, which the engine installs
+  before any atom of its own, so a module's bytecode, line tables, call sites and source are used
+  where the pack holds them, and each function's body is read at its first call
+  (`docs/spec/runtime/modules.yaml`, Bodies).
 - `native/`: the functions the shim takes from `__native` and then deletes: text encoding, URLs
   and multipart bodies, randomness, the clock, async context, `crypto` (over RustCrypto), and
   `Intl` (over `crates/icu`) and `Temporal` (over `temporal_rs`).
