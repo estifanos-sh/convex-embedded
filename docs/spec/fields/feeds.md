@@ -61,6 +61,12 @@ overrides and marks. Each page is `key ‖ page` in the engine's page codec: a t
 mark view pages, another kind's directory pages and the pages of each container with rows of its
 own, the rest travelling in its directory's entries (`Kinds.snapshot`).
 
+## LetGo
+
+A field let go while its snapshot installs (no held page discloses it, no record of the device is
+pending in it) stages none of its pages: the install closes its hold and ends, the field a manifest
+the device holds nothing of, installed again only once a page discloses it.
+
 ## Many
 
 Fields owing snapshots install at once, each apart, each step of every install in one request as

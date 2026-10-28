@@ -66,6 +66,16 @@ impl Store {
             .is_some_and(|bound| bound != partition)
     }
 
+    /// Whether the store stands outside the partition the session is bound to: moved under the
+    /// session by another identity's admission, which ends the session as a move does.
+    pub(crate) fn moved(&self) -> bool {
+        let key = self.held.identity().key();
+        self.partition
+            .borrow()
+            .as_deref()
+            .is_some_and(|bound| bound != key)
+    }
+
     /// The one non-generic job body. The work runs as one [`EmbeddedStore::job`], so one that
     /// panics answers its error instead of leaving its caller waiting. An `unfenced` job is a
     /// POST's answer: it writes only the upload its claim names, in the partition that claim was

@@ -1225,6 +1225,8 @@ impl Feeds {
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let staged = match result {
+            // docs/spec/fields/feeds.md, LetGo
+            FunctionResult::Value(_) if !self.held.contains_key(&install.reference) => None,
             FunctionResult::Value(page) => {
                 let SnapshotPage { pages, next, done } = SnapshotPage::decode(page)?;
                 if !done && next == after {
@@ -1293,6 +1295,9 @@ impl Feeds {
             }
         }
         pushes.wait_for(at);
+        if !self.held.contains_key(&reference) {
+            return Ok(tick);
+        }
         let Some(installed) = staged else {
             self.refuse(&reference, capability);
             return Ok(tick);

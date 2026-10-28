@@ -584,7 +584,13 @@ impl RemoteDriver {
                 tick.merge(self.pushes.carried());
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
                 self.observe(tick);
-                self.finish(Err(RemoteExit::from(&error)));
+                // docs/spec/sync/auth/switch.md, Ends
+                let ended = if self.session.store.moved() {
+                    Ok(())
+                } else {
+                    Err(RemoteExit::from(&error))
+                };
+                self.finish(ended);
             }
         }
     }

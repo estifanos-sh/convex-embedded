@@ -23,7 +23,9 @@ held answers up, resends what a new connection passed by, and continues.
 
 An identity in another partition drops them and ends the session, with no backoff or failure; its
 unanswered writes stay queued in their partition, and a session on the new one replaces it, as one
-does for a move made any other way.
+does for a move made any other way. A session whose store moved under it (a sign-in or sign-out
+whose identity the device already holds) ends alike at its next store job, closed, never a failure
+the watches read as the deployment out of reach.
 
 ## Requests
 

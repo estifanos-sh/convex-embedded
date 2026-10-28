@@ -8,7 +8,18 @@
 //! `EMBEDDED_FIELD_PENDING` at once, as a watch offline answers it. The app opens the note again
 //! and the deployment answers the same page: the device holds the field again, and the turn that
 //! holds it names its row changed, the event a watch that read the field while it was a manifest
-//! runs again on. Each count prints one `gate` line.
+//! runs again on.
+//!
+//! `letgo`: the note's page discloses the field past seq 0, so the device owes it a snapshot,
+//! and the app closes the note while the snapshot's `open` is unanswered: the install stages
+//! nothing, closes its hold, and the driver runs on, the field a manifest
+//! (`docs/spec/fields/feeds.md`, `LetGo`).
+//!
+//! `moved`: the list holds the row, its field a manifest, and the store moves to another
+//! partition under the session, as the core moves it on a sign-in it already knows: the session's
+//! next store job finds it moved and ends, closed, with no failure for the watches to read as the
+//! deployment out of reach (`docs/spec/sync/auth/switch.md`, `Ends`). Each count prints one `gate`
+//! line.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -46,23 +57,31 @@ fn field() -> Field<'static> {
     Field::new(FieldAt::new("notes", ROW, "body"), REFERENCE, &TEXT)
 }
 
+/// How the driver ended, if it did: closed, or by the error it names.
+type Ended = Option<Result<(), String>>;
+
 /// The deployment the driver speaks to: each open answers the row, its field disclosed lazily by
-/// the list and at seq 0 under a capability by the note; every hold and close is granted.
+/// the list and at `seq` under a capability by the note; every hold and close is granted, and a
+/// snapshot's `open` is answered at once or, `withholding`, once the gate hands it over.
 struct Played {
     driver: RemoteDriver,
     socket: u32,
     version: (u32, u64),
     pages: u32,
+    seq: u64,
+    withholding: bool,
+    withheld: Vec<String>,
     /// The rows the turns since the last look named changed.
     rows: Vec<ChangedRow>,
+    ended: Ended,
 }
 
 impl Played {
-    fn page(function: &str) -> String {
+    fn page(&self, function: &str) -> String {
         let disclosed = if function == "notes:list" {
             r#""lazy":true"#.to_owned()
         } else {
-            format!(r#""seq":0,"cap":"{CAP}""#)
+            format!(r#""seq":{},"cap":"{CAP}""#, self.seq)
         };
         let reference = String::from_utf8_lossy(REFERENCE);
         format!(
@@ -92,6 +111,9 @@ impl Played {
             for effect in self.driver.effects() {
                 match effect {
                     Effect::Send { frame, .. } => frames.push(frame),
+                    Effect::Ended(ended) => {
+                        self.ended = Some(ended.map_err(|exit| exit.message));
+                    }
                     Effect::Tick(tick) => {
                         self.rows
                             .extend(tick.events.into_iter().filter_map(|event| match event {
@@ -135,7 +157,7 @@ impl Played {
                         .flatten()
                         .map(|open| {
                             (
-                                Self::page(open["functionName"].as_str().unwrap_or("")),
+                                self.page(open["functionName"].as_str().unwrap_or("")),
                                 r#"{"pages":[{"at":0}]}"#.to_owned(),
                             )
                         })
@@ -159,7 +181,21 @@ impl Played {
             Some("Mutation") => {
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
+                if self.withholding && request["kind"] == "open" {
+                    self.withheld.push(frame.to_string());
+                    return Ok(());
+                }
                 let result = match request["kind"].as_str() {
+                    Some("open") => {
+                        let zero = "A".repeat(43);
+                        let seq = self.seq;
+                        format!(
+                            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{zero}="}},"tops":{{"$bytes":""}},"count":0,"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[],"next":{{"$bytes":""}},"done":true}}}}]}}"#
+                        )
+                    }
+                    Some("close") if request.get("holds").is_some() => {
+                        r#"{"closed":[null]}"#.to_owned()
+                    }
                     Some("hold") => {
                         let held = request["registration"]["groups"]
                             .as_array()
@@ -199,6 +235,15 @@ impl Played {
         Ok(())
     }
 
+    /// Answers the snapshot opens withheld so far, and every frame that follows.
+    fn release(&mut self) -> Result<(), String> {
+        self.withholding = false;
+        for frame in std::mem::take(&mut self.withheld) {
+            self.answer(&frame)?;
+        }
+        self.drain()
+    }
+
     /// Whether a turn since the last look named the field's row changed, whole or by the field.
     fn named(&mut self) -> bool {
         std::mem::take(&mut self.rows).iter().any(|row| {
@@ -218,83 +263,106 @@ fn read(store: &EmbeddedStore) -> &'static str {
     }
 }
 
+/// The scope that holds `hold` and releases `release`.
+fn scope(hold: &[&str], release: &[&str]) -> Command {
+    Command::Scope(RemoteScope {
+        hold: hold.iter().map(|function| subscription(function)).collect(),
+        release: release
+            .iter()
+            .map(|function| subscription(function))
+            .collect(),
+    })
+}
+
+impl Played {
+    /// A driver over a fresh store under `dir/name`, connected to a deployment disclosing the
+    /// note's field at `seq`, holding `functions`; and the store.
+    fn open(
+        dir: &Path,
+        name: &str,
+        seq: u64,
+        withholding: bool,
+        functions: &[&str],
+    ) -> Result<(Self, Arc<EmbeddedStore>), String> {
+        let path = dir.join(name);
+        std::fs::remove_dir_all(&path).ok();
+        std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+        let store_path = path.join("store").to_string_lossy().into_owned();
+        let inputs =
+            crate::fixture::inputs::Inputs::open(&store_path).map_err(|error| error.to_string())?;
+        let mut entropy = value::Entropy::new(inputs.entropy);
+        let store = Arc::new(
+            EmbeddedStore::open(&store_path, "", "", entropy.read(), value::Time::ZERO)
+                .map_err(|error| error.to_string())?,
+        );
+        store
+            .migration()
+            .prepare(&schema())
+            .map_err(|error| error.to_string())?;
+        let reader = Arc::clone(&store);
+        let config = remote::RemoteConfig::new(
+            remote::DeploymentUrl::parse("http://127.0.0.1:9")
+                .map_err(|error| error.to_string())?,
+        );
+        let mut driver = RemoteDriver::open(
+            config,
+            store,
+            value::Entropy::new(entropy.read()),
+            value::Time::ZERO,
+            Operations::default(),
+        )
+        .map_err(|error| error.to_string())?;
+        driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 1,
+                command: scope(functions, &[]),
+            },
+        );
+        driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 2,
+                command: pull(),
+            },
+        );
+        let socket = driver
+            .effects()
+            .iter()
+            .rev()
+            .find_map(|effect| match effect {
+                Effect::Connect { socket, .. } => Some(*socket),
+                _ => None,
+            })
+            .ok_or("the driver asked for no socket")?;
+        driver.input(
+            value::Time::ZERO,
+            Input::Connected {
+                socket,
+                result: Ok(()),
+            },
+        );
+        let mut played = Self {
+            driver,
+            socket,
+            version: (0, 0),
+            pages: 0,
+            seq,
+            withholding,
+            withheld: Vec::new(),
+            rows: Vec::new(),
+            ended: None,
+        };
+        played.drain()?;
+        Ok((played, reader))
+    }
+}
+
 /// Opens, closes and opens the note again: what the store answers after each, and whether the
 /// reopen's turns named the row.
 fn reopen(dir: &Path) -> Result<([&'static str; 3], bool), String> {
-    let path = dir.join("reopened");
-    std::fs::remove_dir_all(&path).ok();
-    std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    let store_path = path.join("store").to_string_lossy().into_owned();
-    let inputs =
-        crate::fixture::inputs::Inputs::open(&store_path).map_err(|error| error.to_string())?;
-    let mut entropy = value::Entropy::new(inputs.entropy);
-    let store = Arc::new(
-        EmbeddedStore::open(&store_path, "", "", entropy.read(), value::Time::ZERO)
-            .map_err(|error| error.to_string())?,
-    );
-    store
-        .migration()
-        .prepare(&schema())
-        .map_err(|error| error.to_string())?;
-    let reader = Arc::clone(&store);
-    let config = remote::RemoteConfig::new(
-        remote::DeploymentUrl::parse("http://127.0.0.1:9").map_err(|error| error.to_string())?,
-    );
-    let mut driver = RemoteDriver::open(
-        config,
-        store,
-        value::Entropy::new(entropy.read()),
-        value::Time::ZERO,
-        Operations::default(),
-    )
-    .map_err(|error| error.to_string())?;
-    let scope = |hold: &[&str], release: &[&str]| {
-        Command::Scope(RemoteScope {
-            hold: hold.iter().map(|function| subscription(function)).collect(),
-            release: release
-                .iter()
-                .map(|function| subscription(function))
-                .collect(),
-        })
-    };
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: scope(&["notes:list", "notes:get"], &[]),
-        },
-    );
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 2,
-            command: pull(),
-        },
-    );
-    let socket = driver
-        .effects()
-        .iter()
-        .rev()
-        .find_map(|effect| match effect {
-            Effect::Connect { socket, .. } => Some(*socket),
-            _ => None,
-        })
-        .ok_or("the driver asked for no socket")?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Connected {
-            socket,
-            result: Ok(()),
-        },
-    );
-    let mut played = Played {
-        driver,
-        socket,
-        version: (0, 0),
-        pages: 0,
-        rows: Vec::new(),
-    };
-    played.drain()?;
+    let (mut played, reader) =
+        Played::open(dir, "reopened", 0, false, &["notes:list", "notes:get"])?;
     let opened = read(&reader);
     played.call(3, scope(&[], &["notes:get"]));
     played.call(4, pull());
@@ -306,6 +374,36 @@ fn reopen(dir: &Path) -> Result<([&'static str; 3], bool), String> {
     played.drain()?;
     let reopened = read(&reader);
     Ok(([opened, closed, reopened], played.named()))
+}
+
+/// The note closes while its field's snapshot `open` is unanswered, then the open answers: how the
+/// driver ended, if it did, whether its `open` was sent, and what the store answers the field.
+fn letgo(dir: &Path) -> Result<(Ended, bool, &'static str), String> {
+    let (mut played, reader) = Played::open(dir, "letgo", 3, true, &["notes:list", "notes:get"])?;
+    let asked = !played.withheld.is_empty();
+    played.call(3, scope(&[], &["notes:get"]));
+    played.call(4, pull());
+    played.drain()?;
+    played.release()?;
+    Ok((played.ended, asked, read(&reader)))
+}
+
+/// The store moves to another partition under the session holding the list, its field a
+/// manifest: how the driver ended once its next store job ran, and what the field read before.
+fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
+    let (mut played, reader) = Played::open(dir, "moved", 0, false, &["notes:list"])?;
+    let manifest = read(&reader);
+    let identity = value::Value::Object(Object::from_iter([(
+        "tokenIdentifier".to_owned(),
+        value::Value::String("signed".to_owned()),
+    )]));
+    reader
+        .identity()
+        .write("user|signed", Some(&identity))
+        .map_err(|error| error.to_string())?;
+    played.call(3, pull());
+    played.drain()?;
+    Ok((played.ended, manifest))
 }
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
@@ -343,5 +441,66 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             named
         )
     );
+    let (ended, asked, field) = letgo(dir)?;
+    let ran = ended.is_none();
+    for (name, unit, shown, expected, pass) in [
+        (
+            "let-go field: snapshot asked",
+            "snapshot opens sent",
+            u8::from(asked),
+            ">= 1",
+            asked,
+        ),
+        (
+            "let-go field: driver runs on",
+            "driver ends",
+            u8::from(!ran),
+            "= 0",
+            ran,
+        ),
+        (
+            "let-go field: held as a manifest",
+            "store read pending",
+            u8::from(field == "pending"),
+            "= 1",
+            field == "pending",
+        ),
+    ] {
+        if let (false, Some(Err(why))) = (pass, &ended) {
+            println!("{name}: the driver ended: {why}");
+        }
+        println!(
+            "{}",
+            super::gate("H2", name, unit, (1, 1), (shown, shown), expected, pass)
+        );
+        held &= pass;
+    }
+    let (ended, manifest) = moved(dir)?;
+    let closed = matches!(ended, Some(Ok(())));
+    for (name, unit, shown, expected, pass) in [
+        (
+            "moved store: field a manifest before",
+            "store read pending",
+            u8::from(manifest == "pending"),
+            "= 1",
+            manifest == "pending",
+        ),
+        (
+            "moved store: session ends closed",
+            "failed ends",
+            u8::from(!closed),
+            "= 0",
+            closed,
+        ),
+    ] {
+        if let (false, Some(Err(why))) = (pass, &ended) {
+            println!("{name}: the driver ended: {why}");
+        }
+        println!(
+            "{}",
+            super::gate("H3", name, unit, (1, 1), (shown, shown), expected, pass)
+        );
+        held &= pass;
+    }
     Ok(held && named)
 }
