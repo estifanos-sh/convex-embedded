@@ -101,4 +101,5 @@ the caller must hold, in the file's own style (`///` in `packages/embedded/cpp`)
 ICU4C and QuickJS are releases, not our code, and neither is held to this page's rules. Neither is
 in the tree: `tools/sources.ts` fetches each by its digest into `target/sources`, and
 `crates/icu/icu4c` and `crates/runtime/quickjs` hold its `convex-embedded.patch` and license. A change to either goes in the patch file, and only
-where no API of theirs gives the behaviour.
+where no API of theirs gives the behaviour; a port of an upstream commit is a patch file of its own
+beside it, applied after it in the order `tools/sources.ts` lists.

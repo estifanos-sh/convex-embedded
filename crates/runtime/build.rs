@@ -2,7 +2,8 @@
 //! applied, fetched by `tools/build.ts sources`: V8's error texts and callee names, UTC, code generation
 //! refused, dynamic import refused, the interrupt counter, continuation data, the await path,
 //! resolving functions' shape, the shape handles `walk.rs` builds and encodes objects through,
-//! each size class keeping its last emptied arena, and an embedder's lazy property) with `JSValue` the 16-byte struct on every
+//! each size class keeping its last emptied arena, and an embedder's lazy property; then Bellard's
+//! `set_loc_check` and `slice`/`splice` ports, `set-loc-check.patch` and `array-slice-splice.patch`) with `JSValue` the 16-byte struct on every
 //! target (`sys.rs` declares that one layout) at the profile's own optimization level, but never
 //! for size: a profile built for size (the browser module's) compiles it at 2
 //! (docs/engineering/size.yaml, Interpreter). Without the

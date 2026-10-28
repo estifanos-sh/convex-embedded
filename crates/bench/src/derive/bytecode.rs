@@ -31,7 +31,9 @@ export async function* sides(squares) {
 export const run = async ({ text = "", ...rest }, ...more) => {
   const { default: lazy } = await import("./shape.js");
   const matched = /(?<word>\p{L}+)/u.exec(text)?.groups.word;
-  return [`${matched}`, lazy, rest, more.length, 2n ** 64n, [1, 2].at(-1), { [Symbol.iterator]: null }];
+  let count = 0;
+  const counted = (count = more.length) + 1;
+  return [`${matched}`, lazy, rest, count, counted, 2n ** 64n, [1, 2].at(-1), { [Symbol.iterator]: null }];
 };
 "#;
 

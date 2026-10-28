@@ -5,13 +5,16 @@
 // signature and still breaks older deployed peers, so the encoder's output is digested in too; for
 // the same reason the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
 // signed pack manifest's bytes, are digested into the `runtime` identity, since QuickJS reads
-// bytecode unchecked and the manifest is how a device trusts it.
+// bytecode unchecked and the manifest is how a device trusts it. The QuickJS-ng patches, each
+// path with its bytes' digest in applied order, are digested in as well, since a patch can change
+// the interpreter's behaviour without changing the fixed program's bytecode.
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { SOURCES } from "../sources.ts";
 import { compare, sortByOrder } from "./digests.ts";
 
 type Crate = [name: string, documentPrivate: boolean, select: Set<string> | undefined];
@@ -112,6 +115,7 @@ export interface Surfaces {
   records: string;
   frames: string;
   bytecode: string;
+  patches: [path: string, sha256: string][];
 }
 
 export const bin = (root: string, name: string): string =>
@@ -140,7 +144,22 @@ export const surfaces = (root: string, target: string): Surfaces => {
   const records = derive("records");
   const frames = createHash("sha256").update(derive("frames")).digest("hex");
   const bytecode = createHash("sha256").update(derive("bytecode")).digest("hex");
-  return { rust: crates(cargo), typescript: declarations(root), records, frames, bytecode };
+  const patches = (SOURCES.find((each) => each.name === "quickjs-ng")?.patches ?? []).map(
+    (path): [string, string] => [
+      path,
+      createHash("sha256")
+        .update(readFileSync(join(root, path)))
+        .digest("hex"),
+    ],
+  );
+  return {
+    rust: crates(cargo),
+    typescript: declarations(root),
+    records,
+    frames,
+    bytecode,
+    patches,
+  };
 };
 
 const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {

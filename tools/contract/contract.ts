@@ -269,7 +269,10 @@ export class Contract {
     }
     const derived: Record<string, unknown> = { contract: name, declared, compiled: mask(compiled) };
     if (name === "wire") derived.frames = this.surfaces.frames;
-    if (name === "runtime") derived.bytecode = this.surfaces.bytecode;
+    if (name === "runtime") {
+      derived.bytecode = this.surfaces.bytecode;
+      derived.patches = this.surfaces.patches;
+    }
     return canonical(derived);
   }
 

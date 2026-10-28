@@ -385,6 +385,14 @@ it answer as Convex's V8 does and run the core's workloads cheaply:
 - Each allocation size class keeps its last emptied arena, and a run collects no cycle garbage:
   a keystroke's run 25.8% faster with peak memory 441 KB to 350 KB, a 500-row page's peak 2.17 MB
   to 411 KB.
+- Two of [Bellard's](https://github.com/bellard/quickjs) 2026 interpreter commits, each a patch of
+  its own after ours: `set_loc_check` (31ef02b), which drops the `dup` and `drop` around a `let`
+  local's assignment, and `slice`/`splice` on a plain array (42d08be), which moves a spliced tail
+  with `memmove` instead of a property get and set per element. Counted on the merge engine: 1.8%
+  fewer instructions replaying an editing trace, 8.1% on a three-writer race, and 12.5% on a race
+  ten times as long. His inlined equality and float comparisons measured no win on our code and
+  were left out; his global variables as closure references measured at most 1.9% even as a
+  ceiling and were not ported.
 
 Around the patch: application modules evaluate at their first call, as Convex loads only the
 called function's module graph, which took the engine's heap at 400 modules from 15.38 MB to

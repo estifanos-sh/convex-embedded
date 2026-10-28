@@ -1,0 +1,134 @@
+QuickJS-ng 0.17.0, applied after convex-embedded.patch: Bellard's 31ef02b, "slightly faster
+lexical variable assignment" (https://github.com/bellard/quickjs/commit/31ef02b).
+
+A `let` or `const` local is written with `put_loc_check` (the dead-zone check), and ng's peephole
+pass folded `dup put_x drop` and `dup put_x` only for unchecked locals, arguments and closure
+variables. This adds `set_loc_check` (`set_loc` with the check) and lets both folds take
+`put_loc_check`: a statement `x = e;` loses its `dup` and `drop`, an assignment used as a value
+becomes one opcode. The opcode is appended last, not beside `put_loc_check` as upstream: ng embeds
+precompiled bytecode (`Array.fromAsync`, `Iterator.zip`, `Iterator.zipKeyed`) that a renumbering
+would misread, so the put-to-set mapping names it instead of adding one.
+
+diff --git a/quickjs-amalgam.c b/quickjs-amalgam.c
+index 5570184..e88f2ed 100644
+--- a/quickjs-amalgam.c
++++ b/quickjs-amalgam.c
+@@ -11412,6 +11412,7 @@ DEF(   is_undefined, 1, 1, 1, none)
+ DEF(        is_null, 1, 1, 1, none)
+ DEF(typeof_is_undefined, 1, 1, 1, none)
+ DEF( typeof_is_function, 1, 1, 1, none)
++DEF(  set_loc_check, 3, 1, 1, loc) /* last: renumbers no opcode */
+ 
+ #undef DEF
+ #undef def
+@@ -11798,6 +11799,7 @@ DEF(   is_undefined, 1, 1, 1, none)
+ DEF(        is_null, 1, 1, 1, none)
+ DEF(typeof_is_undefined, 1, 1, 1, none)
+ DEF( typeof_is_function, 1, 1, 1, none)
++DEF(  set_loc_check, 3, 1, 1, loc) /* last: renumbers no opcode */
+ 
+ #undef DEF
+ #undef def
+@@ -12186,6 +12188,7 @@ DEF(   is_undefined, 1, 1, 1, none)
+ DEF(        is_null, 1, 1, 1, none)
+ DEF(typeof_is_undefined, 1, 1, 1, none)
+ DEF( typeof_is_function, 1, 1, 1, none)
++DEF(  set_loc_check, 3, 1, 1, loc) /* last: renumbers no opcode */
+ 
+ #undef DEF
+ #undef def
+@@ -31262,6 +31265,7 @@ DEF(   is_undefined, 1, 1, 1, none)
+ DEF(        is_null, 1, 1, 1, none)
+ DEF(typeof_is_undefined, 1, 1, 1, none)
+ DEF( typeof_is_function, 1, 1, 1, none)
++DEF(  set_loc_check, 3, 1, 1, loc) /* last: renumbers no opcode */
+ 
+ #undef DEF
+ #undef def
+@@ -32300,6 +32304,19 @@ DEF( typeof_is_function, 1, 1, 1, none)
+                 sp--;
+             }
+             BREAK;
++        CASE(OP_set_loc_check):
++            {
++                int idx;
++                idx = get_u16(pc);
++                pc += 2;
++                if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
++                    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
++                                                         false);
++                    goto exception;
++                }
++                set_value(ctx, &var_buf[idx], js_dup(sp[-1]));
++            }
++            BREAK;
+         CASE(OP_put_loc_check_init):
+             {
+                 int idx;
+@@ -36059,6 +36076,7 @@ DEF(   is_undefined, 1, 1, 1, none)
+ DEF(        is_null, 1, 1, 1, none)
+ DEF(typeof_is_undefined, 1, 1, 1, none)
+ DEF( typeof_is_function, 1, 1, 1, none)
++DEF(  set_loc_check, 3, 1, 1, loc) /* last: renumbers no opcode */
+ 
+ #undef DEF
+ #undef def
+@@ -50475,6 +50493,17 @@ static void put_short_code(DynBuf *bc_out, int op, int idx)
+     dbuf_put_u16(bc_out, idx);
+ }
+ 
++/* put_x -> set_x and back; set_loc_check is not put_loc_check + 1 */
++static int put_to_set(int op)
++{
++    return op == OP_put_loc_check ? OP_set_loc_check : op + 1;
++}
++
++static int set_to_put(int op)
++{
++    return op == OP_set_loc_check ? OP_put_loc_check : op - 1;
++}
++
+ /* peephole optimizations and resolve goto/labels */
+ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+ {
+@@ -51035,19 +51064,19 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+                 /* Transformation: dup put_x(n) drop -> put_x(n) */
+                 int op1, line2 = -1;
+                 /* Transformation: dup put_x(n) -> set_x(n) */
+-                if (code_match(&cc, pos_next, M3(OP_put_loc, OP_put_arg, OP_put_var_ref), -1, -1)) {
++                if (code_match(&cc, pos_next, M4(OP_put_loc, OP_put_loc_check, OP_put_arg, OP_put_var_ref), -1, -1)) {
+                     if (cc.line_num >= 0) line_num = cc.line_num;
+                     if (cc.col_num >= 0) col_num = cc.col_num;
+-                    op1 = cc.op + 1;  /* put_x -> set_x */
++                    op1 = put_to_set(cc.op);  /* put_x -> set_x */
+                     pos_next = cc.pos;
+                     if (code_match(&cc, cc.pos, OP_drop, -1)) {
+                         if (cc.line_num >= 0) line_num = cc.line_num;
+                         if (cc.col_num >= 0) col_num = cc.col_num;
+-                        op1 -= 1; /* set_x drop -> put_x */
++                        op1 = set_to_put(op1); /* set_x drop -> put_x */
+                         pos_next = cc.pos;
+                         if (code_match(&cc, cc.pos, op1 - 1, cc.idx, -1)) {
+                             line2 = cc.line_num; /* delay line number update */
+-                            op1 += 1;   /* put_x(n) get_x(n) -> set_x(n) */
++                            op1 = put_to_set(op1);   /* put_x(n) get_x(n) -> set_x(n) */
+                             pos_next = cc.pos;
+                         }
+                     }
+@@ -51161,6 +51190,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+             }
+             break;
+         case OP_put_loc:
++        case OP_put_loc_check:
+         case OP_put_arg:
+         case OP_put_var_ref:
+             {
+@@ -51171,7 +51201,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+                     if (cc.line_num >= 0) line_num = cc.line_num;
+                     if (cc.col_num >= 0) col_num = cc.col_num;
+                     add_pc2line_info(s, bc_out.size, line_num, col_num);
+-                    put_short_code(&bc_out, op + 1, idx);
++                    put_short_code(&bc_out, put_to_set(op), idx);
+                     pos_next = cc.pos;
+                     break;
+                 }

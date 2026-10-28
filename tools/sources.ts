@@ -28,8 +28,8 @@ type Source = {
   strip: number;
   /** The archive paths to extract, as the archive names them; all when absent. */
   keep?: string[];
-  /** A patch under the repository, applied with `-p1` to the extracted tree. */
-  patch?: string;
+  /** Patches under the repository, applied in order with `-p1` to the extracted tree. */
+  patches: string[];
 };
 
 export const SOURCES: Source[] = [
@@ -45,6 +45,7 @@ export const SOURCES: Source[] = [
       "x86_64-linux": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
     },
     strip: 1,
+    patches: [],
   },
   {
     name: "icu4c",
@@ -53,7 +54,7 @@ export const SOURCES: Source[] = [
     sha256: "588e431f77327c39031ffbb8843c0e3bc122c211374485fa87dc5f3faff24061",
     strip: 1,
     keep: ["icu/source/common", "icu/source/i18n", "icu/source/stubdata"],
-    patch: "crates/icu/icu4c/convex-embedded.patch",
+    patches: ["crates/icu/icu4c/convex-embedded.patch"],
   },
   {
     name: "quickjs-ng",
@@ -62,7 +63,11 @@ export const SOURCES: Source[] = [
     sha256: "a0955463c74809173a253ff87365095e6972e8b171cfb6aa8a1e781adf35cfeb",
     strip: 0,
     keep: ["quickjs-amalgam.c", "quickjs.h"],
-    patch: "crates/runtime/quickjs/convex-embedded.patch",
+    patches: [
+      "crates/runtime/quickjs/convex-embedded.patch",
+      "crates/runtime/quickjs/set-loc-check.patch",
+      "crates/runtime/quickjs/array-slice-splice.patch",
+    ],
   },
 ];
 
@@ -85,8 +90,8 @@ const fetchSource = async (source: Source): Promise<string> => {
   const platform = `${process.arch === "arm64" ? "arm64" : "x86_64"}-${process.platform === "darwin" ? "macos" : "linux"}`;
   const digest = typeof source.sha256 === "string" ? source.sha256 : source.sha256[platform];
   if (digest === undefined) throw new Failure(`no ${source.name} release for ${platform}`);
-  const patch = source.patch === undefined ? "" : sha256(readFileSync(join(ROOT, source.patch)));
-  const stamp = `${digest} ${patch}`;
+  const patches = source.patches.map((patch) => sha256(readFileSync(join(ROOT, patch))));
+  const stamp = `${digest} ${patches.join(" ")}`;
   if (existsSync(join(home, ".stamp")) && readFileSync(join(home, ".stamp"), "utf8") === stamp)
     return home;
   const url = source.url.replace("{platform}", platform);
@@ -118,8 +123,7 @@ const fetchSource = async (source: Source): Promise<string> => {
         ["-xzf", archive, "-C", tree, `--strip-components=${source.strip}`, ...(source.keep ?? [])],
         stage,
       );
-    if (source.patch !== undefined)
-      sh("patch", ["-p1", "-s", "-i", join(ROOT, source.patch)], tree);
+    for (const patch of source.patches) sh("patch", ["-p1", "-s", "-i", join(ROOT, patch)], tree);
     writeFileSync(join(tree, ".stamp"), stamp);
     rmSync(home, { recursive: true, force: true });
     renameSync(tree, home);
