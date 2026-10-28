@@ -73,11 +73,14 @@ enum Step {
     Binding { upload: PendingUpload },
 }
 
-/// What the deployment answered a reservation or a binding: its value, or its refusal of the
-/// upload, `EMBEDDED_INVALID_ARGUMENT`, which asking again would only repeat.
+/// What the deployment answered a reservation or a binding: its value; its refusal of the
+/// upload, `EMBEDDED_INVALID_ARGUMENT`, which a reservation asking again would only repeat but a
+/// binding's new reservation and POST may cure; or its rejection of the file a binding names,
+/// `EMBEDDED_REJECTED`, which no attempt cures (docs/spec/files/upload.yaml, Bind).
 enum Answer {
     Value(Value),
     Refused(RemoteError),
+    Rejected(RemoteError),
 }
 
 /// A POST the lane issued: the claim its answer settles, the replica whose reservation issued its
@@ -199,7 +202,7 @@ impl Uploads {
             Step::Reserving { upload, content } => {
                 let reserved = match Self::classify(result) {
                     Ok(Answer::Value(reserved)) => Reservation::decode(reserved).map(Some),
-                    Ok(Answer::Refused(error)) => {
+                    Ok(Answer::Refused(error) | Answer::Rejected(error)) => {
                         tick.diagnostic(error.cause());
                         Ok(None)
                     }
@@ -542,7 +545,8 @@ impl Uploads {
     }
 
     /// Completes the upload the binding answered. A refusal forgets the receipt, so the upload
-    /// posts again; any other failure keeps it, so a retry binds the same file.
+    /// reserves and posts again; a rejection drops the upload, as a refused reservation does; any
+    /// other failure keeps the receipt, so a retry binds the same file.
     fn bound(
         &mut self,
         session: &Session,
@@ -563,6 +567,10 @@ impl Uploads {
                 })?;
                 Err(error)
             }
+            Answer::Rejected(error) => {
+                tick.diagnostic(error.cause());
+                self.delete(session, upload)
+            }
         }
     }
 
@@ -582,21 +590,24 @@ impl Uploads {
     }
 
     /// A reservation's or binding's answer. The deployment refuses an upload only as
-    /// `EMBEDDED_INVALID_ARGUMENT`; any other failure may not recur.
+    /// `EMBEDDED_INVALID_ARGUMENT` and rejects a bound file only as `EMBEDDED_REJECTED`; any other
+    /// failure may not recur.
     fn classify(result: FunctionResult) -> RemoteResult<Answer> {
-        let refused = matches!(
-            &result,
-            FunctionResult::ConvexError(error) if Self::code(&error.data) == Some("EMBEDDED_INVALID_ARGUMENT")
-        );
-        let FunctionResult::Value(value) = result else {
-            let error = function_result_error(WIRE_ENDPOINT_PUSH, &result);
-            return if refused {
-                Ok(Answer::Refused(error))
-            } else {
-                Err(error)
-            };
+        let code = match &result {
+            FunctionResult::ConvexError(error) => Self::code(&error.data),
+            _ => None,
         };
-        Ok(Answer::Value(value))
+        let answer: fn(RemoteError) -> Answer = match code {
+            Some("EMBEDDED_INVALID_ARGUMENT") => Answer::Refused,
+            Some("EMBEDDED_REJECTED") => Answer::Rejected,
+            _ => {
+                let FunctionResult::Value(value) = result else {
+                    return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
+                };
+                return Ok(Answer::Value(value));
+            }
+        };
+        Ok(answer(function_result_error(WIRE_ENDPOINT_PUSH, &result)))
     }
 
     /// The claim this stay holds on `upload`, which its POST carries.

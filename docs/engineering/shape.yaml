@@ -150,4 +150,4 @@ Filter:
       url: https://github.com/get-convex/convex-js/blob/main/src/server/impl/filter_builder_impl.ts
     - name: Convex
       what: "`Expression::eval`"
-      url: https://github.com/get-convex/convex-backend/blob/35d505238218a365d24b381a12c4410cc0716943/crates/common/src/query.rs
+      url: https://github.com/get-convex/convex-backend/blob/dfed7320f1a199b6de3781027e0717c87fe625be/crates/common/src/query.rs

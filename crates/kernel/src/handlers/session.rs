@@ -207,6 +207,17 @@ fn pending_file(storage_id: &str) -> Fault {
     typed(StorageError::FieldPending(format!("file {storage_id}")))
 }
 
+/// A file whose download the deployment's own bytes refused (docs/spec/files/hosted.yaml,
+/// Refused).
+#[cold]
+#[inline(never)]
+fn refused_file(storage_id: &str) -> Fault {
+    fault(
+        "EMBEDDED_INVARIANT",
+        &format!("the deployment's bytes of file {storage_id} are not its size and sha256"),
+    )
+}
+
 #[cold]
 #[inline(never)]
 pub(crate) fn unsupported(message: &str) -> Fault {
@@ -1429,19 +1440,23 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(None);
         }
         let metadata = self.env.store.file().read(local).map_err(typed)?;
-        if metadata.is_none()
-            && self
-                .env
-                .store
-                .download()
-                .read(local)
-                .map_err(typed)?
-                .is_some()
-        {
-            self.state.tracker.waiting = true;
-            return Err(pending_file(storage_id));
+        if metadata.is_none() {
+            self.unheld(local, storage_id)?;
         }
         Ok(metadata)
+    }
+
+    /// Refuses a read of a file the device holds no metadata of while a held row names it: one
+    /// whose bytes are on their way is pending, one whose download was refused is refused.
+    pub(super) fn unheld(&mut self, local: &str, storage_id: &str) -> Result<(), Fault> {
+        match self.env.store.download().read(local).map_err(typed)? {
+            None => Ok(()),
+            Some(download) if download.refused => Err(refused_file(storage_id)),
+            Some(_) => {
+                self.state.tracker.waiting = true;
+                Err(pending_file(storage_id))
+            }
+        }
     }
 
     fn file_url(&mut self, argument: &Value) -> Result<Value, Fault> {

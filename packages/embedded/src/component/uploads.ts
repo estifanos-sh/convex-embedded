@@ -2,7 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import type { MutationCtx, QueryCtx } from "./server";
-import type { Elsewhere } from "../../../../docs/spec/files/upload.yaml";
+import type { Bind, Elsewhere } from "../../../../docs/spec/files/upload.yaml";
 
 /**
  * A file a replay carries as one its device's run stored, as the upload its replica bound it to
@@ -85,8 +85,9 @@ export class Uploads {
 
   /**
    * Bind the file an upload URL stored to its reservation, once the digest and size Convex
-   * recorded for it are the ones reserved. A reservation binds one file, and a file one
-   * reservation; a retried bind answers the file already bound.
+   * recorded for it are the ones reserved; other bytes are rejected for good, since the device
+   * posts the bytes its store addresses by the digest it reserved ({@link Bind}). A reservation
+   * binds one file, and a file one reservation; a retried bind answers the file already bound.
    */
   async bind(request: Infer<typeof bindRequestValidator>): Promise<string> {
     const held = await this.held(request);
@@ -99,7 +100,7 @@ export class Uploads {
     if (held.storageId !== undefined) return held.storageId;
     if (held.sha256 !== request.sha256 || held.size !== request.size) {
       throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
+        "EMBEDDED_REJECTED",
         `The file uploaded for ${request.localStorageId} does not match the sha256 and size it reserved.`,
       );
     }

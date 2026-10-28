@@ -1,7 +1,8 @@
 //! The core's operation state, lent to its driver: every effect a completion answers and every
 //! round trip a frame answers, each by the id its answer carries and naming what that answer
 //! continues. A completion whose context is gone, or that answers nothing issued, is dropped and
-//! counted (`stale`): one table decides it for every kind.
+//! counted (`stale`): one table decides it for every kind
+//! (docs/spec/sync/driver.yaml, Operations).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -313,17 +314,8 @@ impl Operations {
 
     /// A fresh id, for a socket or a host operation.
     fn mint(&mut self) -> RemoteResult<OpId> {
-        if u32::try_from(self.host.len()).map_or(true, |live| live == u32::MAX) {
-            return Err(exhausted());
-        }
-        let mut next = self.minted;
-        loop {
-            next = next.wrapping_add(1);
-            if !self.host.contains_key(&next) {
-                self.minted = next;
-                return Ok(next);
-            }
-        }
+        self.minted = self.minted.checked_add(1).ok_or_else(exhausted)?;
+        Ok(self.minted)
     }
 
     /// Issues a host operation whose completion continues `host`.

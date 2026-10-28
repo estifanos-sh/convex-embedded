@@ -1,6 +1,6 @@
 //! Convex's filter expression, as `.filter` serializes it (convex-js
 //! `server/impl/filter_builder_impl.ts` `serializeExpression`) and convex-backend evaluates it
-//! (`crates/common/src/query.rs` `Expression::eval`, at `35d505238218a365d24b381a12c4410cc0716943`):
+//! (`crates/common/src/query.rs` `Expression::eval`, at `dfed7320f1a199b6de3781027e0717c87fe625be`):
 //! the same operations, the same value order, the same refusals in the same words. The
 //! deployment evaluates the same serialized expression in TypeScript
 //! (`packages/embedded/src/server/expression.ts`), held equal to this one by parity.

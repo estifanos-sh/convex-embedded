@@ -31,12 +31,17 @@ One:
 
 Bind:
   rule: >-
-    `uploaded` binds the stored file once Convex's sha256 and size match, else refuses
-    `EMBEDDED_INVALID_ARGUMENT` (bound elsewhere, stored before reserving, unreserved, mismatched),
-    deleting nothing, and the device forgets its posted file and reserves again; a refused
-    reservation, which reserving again would repeat, drops the upload, its replays settling
-    `EMBEDDED_REJECTED`.
-  from: [Reserve, principles.Typed]
+    `uploaded` binds the stored file once Convex's sha256 and size match the reservation; a file
+    bound elsewhere, stored before reserving, or naming no reservation is refused
+    `EMBEDDED_INVALID_ARGUMENT`, which a new reservation and POST cure, so the device forgets its
+    posted file and reserves again on the reconnect clock; a file whose sha256 or size differs is
+    rejected `EMBEDDED_REJECTED`, which no attempt cures, since the device posts the bytes its store
+    addresses by the digest it reserved and checks each chunk as it reads it, so hashing again at
+    the claim would only read the file twice. Neither deletes anything. A rejected binding, like a
+    refused reservation, which reserving again would repeat, drops the upload, its replays settling
+    `EMBEDDED_REJECTED`, archived.
+  from: [Reserve, principles.NoLoss, principles.Typed]
+  checked: [stored]
 
 Answer:
   rule: >-
@@ -48,7 +53,8 @@ Answer:
 Receipt:
   rule: >-
     The POST's stored file is kept with its upload before binding, so a failed binding or ended
-    driver leaves it first to bind, posted once; a refused binding forgets it.
+    driver leaves it first to bind, posted once; a refused binding forgets it, a rejected one drops
+    its upload (Bind).
   from: [Answer, principles.NoLoss]
   checked: [files]
 

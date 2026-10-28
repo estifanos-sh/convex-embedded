@@ -3,9 +3,9 @@
 Pending:
   rule: >-
     A file a held row names whose bytes the device has not installed is pending: online a read of
-    it (`getUrl`, `get`, `getMetadata`) waits for the bytes, offline it is refused
-    `EMBEDDED_FIELD_PENDING`; `null` answers only a file the device holds no row naming, or one
-    deleted.
+    it (`getUrl`, `get`, `getMetadata`, `db.system.get`) waits for the bytes, a watch whose run caught
+    the refusal loading as one that threw it, offline it is refused `EMBEDDED_FIELD_PENDING`; `null`
+    answers only a file the device holds no row naming, or one deleted.
   from: [principles.Deterministic, principles.Convex, files/hosted.Install]
   checked: [stored]
 

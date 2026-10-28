@@ -44,7 +44,7 @@ const BYTE_UNITS: ReadonlyArray<readonly [number, string]> = [
 /**
  * Convex's limits on one transaction (`LIMITS`, https://docs.convex.dev/production/state/limits)
  * and the text it refuses a transaction past one with, read from convex-backend at
- * `35d505238218a365d24b381a12c4410cc0716943` (`database/src/reads.rs` `record_read_document`,
+ * `dfed7320f1a199b6de3781027e0717c87fe625be` (`database/src/reads.rs` `record_read_document`,
  * `record_indexed_directly`, `database/src/writes.rs` `update`, `model/src/scheduled_jobs/mod.rs`
  * `check_scheduling_limits`; at `868554ba04ea5fe1b4c4b88136146865eeee3432`,
  * `isolate/src/environment/udf/async_syscall.rs` `file_storage_store`, `check_file_read_limits`). The device's meter refuses with it and the deployment's recognises

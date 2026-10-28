@@ -63,3 +63,31 @@ export const fileDigest = local.action({
     );
   },
 });
+
+/**
+ * Each file of `run`'s attachments and its digest, or the code its read was refused with, caught:
+ * a device-only query that answers a pending file's refusal as a value (`bench/stored.ts`).
+ */
+export const caughtFiles = local.query({
+  args: { run: v.string() },
+  handler: async (
+    ctx,
+    { run },
+  ): Promise<{ n: number; sha256: string | null; caught?: string }[]> => {
+    const rows = await ctx.db
+      .query("attachments")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const answered: { n: number; sha256: string | null; caught?: string }[] = [];
+    for (const { n, file } of rows) {
+      if (file === undefined) continue;
+      try {
+        answered.push({ n, sha256: (await ctx.db.system.get(file))?.sha256 ?? null });
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? String(error.code) : String(error);
+        answered.push({ n, sha256: null, caught: code });
+      }
+    }
+    return answered;
+  },
+});

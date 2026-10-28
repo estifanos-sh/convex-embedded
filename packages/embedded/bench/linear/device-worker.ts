@@ -21,7 +21,7 @@ import { benchApplication } from "./application";
 import { Fault } from "./fault";
 import { Outage } from "./outage";
 import { Tamper, type Speaks } from "./tamper";
-import type { Asked, Told } from "./threaded";
+import type { Asked, Told, Withholding } from "./threaded";
 
 const require = createRequire(import.meta.url);
 
@@ -45,7 +45,7 @@ export interface DeviceWorkerData {
   readonly down?: boolean;
   /** Whether uploads ride a paced uplink, each answer held until the main thread answers it. */
   readonly posts?: boolean;
-  /** Whether every download fails unread, each told to the main thread, until it says otherwise. */
+  /** Whether every download is withheld, each told to the main thread, until it says otherwise. */
   readonly withhold?: boolean;
   /** The side built against another wire contract from the first connection (`tamper.ts`). */
   readonly speaks?: Speaks;
@@ -192,7 +192,8 @@ class DeviceHost implements ThreadHost {
         await this.opened.remote.network(asked.online);
         return this.reply(asked.id, null);
       case "withhold":
-        this.withheld.on = asked.on;
+        this.withheld.downloads = asked.downloads;
+        this.withheld.garbles = asked.garbles;
         return this.reply(asked.id, null);
       case "network":
         if (asked.cut === true) this.outage.cut();
@@ -310,24 +311,54 @@ class Posts implements Transfer {
 }
 
 /**
- * Node's transfer whose downloads, while `on`, fail unread as a server answering 503 fails them,
- * each told to the main thread by its URL: the device holds a row naming a file whose bytes it
- * lacks for as long as a check needs.
+ * Node's transfer that withholds each download as `downloads` says, told to the main thread by its
+ * URL: `unavailable` fails it unread as a server answering 503 fails it, `missing` as a deleted
+ * file's 404, and `garbled` reads it whole with its first byte flipped, so the device holds a row
+ * naming a file whose bytes it lacks for as long as a check needs. With `garbles`, each upload's
+ * first byte is flipped as it is sent, so the file the deployment stores is not the one reserved;
+ * each POST is told to the main thread.
  */
 class Withheld implements Transfer {
   private readonly inner = new NodeTransfer();
-  on = true;
+  downloads: Withholding = "unavailable";
+  garbles = false;
 
   constructor(private readonly told: (told: Told) => void) {}
 
   upload(store: TransferSurface, upload: Outgoing): Promise<{ status: number; body: string }> {
-    return this.inner.upload(store, upload);
+    this.told({ op: "sent", garbled: this.garbles });
+    if (!this.garbles) return this.inner.upload(store, upload);
+    const garbled: TransferSurface = {
+      chunk: async (op, index) => {
+        const piece = await store.chunk(op, index);
+        return index === 0 && piece !== undefined ? Withheld.#flipped(piece) : piece;
+      },
+      append: (op, piece) => store.append(op, piece),
+    };
+    return this.inner.upload(garbled, upload);
   }
 
   async download(store: TransferSurface, download: Incoming, signal: AbortSignal) {
-    if (!this.on) return await this.inner.download(store, download, signal);
+    if (this.downloads === "read") return await this.inner.download(store, download, signal);
     this.told({ op: "withheld", url: download.url });
-    return 503;
+    if (this.downloads === "unavailable") return 503;
+    if (this.downloads === "missing") return 404;
+    let first = true;
+    const garbled: TransferSurface = {
+      chunk: (op, index) => store.chunk(op, index),
+      append: (op, piece) => {
+        const appended = first ? Withheld.#flipped(piece) : piece;
+        first = false;
+        return store.append(op, appended);
+      },
+    };
+    return await this.inner.download(garbled, download, signal);
+  }
+
+  static #flipped(this: void, piece: Uint8Array): Uint8Array {
+    const flipped = piece.slice();
+    flipped[0] = (flipped[0] ?? 0) ^ 0xff;
+    return flipped;
   }
 }
 

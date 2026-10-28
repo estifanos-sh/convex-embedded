@@ -15,6 +15,15 @@ Ends:
     clock or the network coming up.
   from: [Inputs, principles.Events]
 
+Operations:
+  rule: >-
+    Every host operation and socket is named by an id from one table the core keeps for its
+    lifetime: ids only rise and never wrap, so a completion never names a later operation, and
+    running out of them is `EMBEDDED_INVARIANT`; a completion of the wrong kind for its id is
+    `EMBEDDED_INVARIANT` and consumes no wait; one naming nothing outstanding is dropped and counted
+    stale.
+  from: [Inputs, principles.Typed]
+
 Post:
   rule: >-
     An upload's POST ends only on its answer, which outlives its driver, whose close settles once

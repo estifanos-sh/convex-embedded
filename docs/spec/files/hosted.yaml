@@ -30,6 +30,23 @@ Downloads:
   from: [principles.Events, sync/driver.Backoff]
   checked: [stored]
 
+Missing:
+  rule: >-
+    A file whose URL answers 404 is the deployment's deleted file, as a page answering it `null`
+    says before or after: its download ends, its id mapped deleted for good, and a read of it answers
+    `null`, as Convex's `getUrl` answers a deleted file; it is never read again.
+  from: [Downloads, files/reads.Pending, principles.Events]
+  checked: [stored]
+
+Refused:
+  rule: >-
+    A file whose URL answers a whole body that is not its size and sha256 is the deployment's broken
+    copy, which reading again repeats, since a storage id's bytes never change: the download is
+    refused, read no more, and a read of the file answers `EMBEDDED_INVARIANT` naming it, online and
+    offline, until a page answers the file with other metadata, which waits as a new download.
+  from: [Install, principles.NoLoss, principles.Typed, principles.Events]
+  checked: [stored]
+
 Leaves:
   rule: >-
     The device keeps each held row's files, written with the row; a file leaves with its bytes, its

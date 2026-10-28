@@ -343,14 +343,17 @@ impl PullPage {
     }
 }
 
-/// A file a row a page's answer carries names: its hosted id and what the deployment holds of it,
-/// `null` once it holds no such file.
+/// A file a row a page's answer carries names: its hosted id, which the wire refuses unless it is
+/// one, and what the deployment holds of it, `null` once it holds no such file.
 struct PullFile;
 
 impl PullFile {
     fn decode(value: Value) -> RemoteResult<storage::RemoteFile> {
         let mut fields = Fields::exact(value, "page file", &["storageId", "file"])?;
         let storage_id = fields.string("storageId")?;
+        if value::Hosted::decode(&storage_id).is_none() {
+            return Err(fields.invalid("storageId", "a deployment storage id"));
+        }
         let file = match fields.required("file")? {
             Value::Null => storage::RemoteFileState::Gone,
             file => {

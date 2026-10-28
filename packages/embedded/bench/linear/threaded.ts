@@ -20,8 +20,13 @@ export type Asked =
   | { readonly op: "speaks"; readonly id: number; readonly speaks: Speaks | null }
   /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
   | { readonly op: "online"; readonly id: number; readonly online: boolean }
-  /** Fails every download unread while `on`, or reads each again. */
-  | { readonly op: "withhold"; readonly id: number; readonly on: boolean }
+  /** Withholds every download as `downloads` says, and garbles each upload while `garbles`. */
+  | {
+      readonly op: "withhold";
+      readonly id: number;
+      readonly downloads: Withholding;
+      readonly garbles: boolean;
+    }
   | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
   | {
       readonly op: "holds" | "read";
@@ -51,7 +56,14 @@ export type Told =
       readonly size: number;
       readonly post: [number, number];
     }
-  | { readonly op: "withheld"; readonly url: string };
+  | { readonly op: "withheld"; readonly url: string }
+  | { readonly op: "sent"; readonly garbled: boolean };
+
+/**
+ * How a withholding device answers its downloads: `read` reads them, `unavailable` fails them as a
+ * 503, `missing` as a deleted file's 404, `garbled` reads them whole with their first byte flipped.
+ */
+export type Withholding = "read" | "unavailable" | "missing" | "garbled";
 
 /** How a check instruments its device's socket and uploads, which run on the store's thread. */
 export interface Instruments {
@@ -72,8 +84,10 @@ export interface Instruments {
     readonly posted: (size: number, post: [number, number]) => void;
     readonly answered: (size: number) => Promise<void>;
   };
-  /** Each download failed unread, by its URL, while the device withholds them, as it does from its start. */
+  /** Each download withheld, by its URL, while the device withholds them, as it does from its start. */
   readonly withheld?: (url: string) => void;
+  /** Each upload the withholding device sent, and whether it garbled it. */
+  readonly sent?: (garbled: boolean) => void;
 }
 
 interface Build {
@@ -212,9 +226,9 @@ export class Threaded {
     await this.ask((id) => ({ id, online, op: "online" }));
   }
 
-  /** Fails every download unread from now while `on`, or reads each again; answered once taken. */
-  async withhold(on: boolean): Promise<void> {
-    await this.ask((id) => ({ id, on, op: "withhold" }));
+  /** Withholds every download from now as `downloads` says, garbling uploads while `garbles`; answered once taken. */
+  async withhold(downloads: Withholding, garbles = false): Promise<void> {
+    await this.ask((id) => ({ id, downloads, garbles, op: "withhold" }));
   }
 
   /** Stops handing the main thread the socket's frames. */
@@ -248,7 +262,7 @@ export class Threaded {
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));
-    const { taps, posts, speaks, late, poison, withheld } = this.instruments;
+    const { taps, posts, speaks, late, poison, withheld, sent } = this.instruments;
     const data: DeviceWorkerData = {
       path,
       probe: port2,
@@ -258,7 +272,7 @@ export class Threaded {
         : { taps: { sent: taps.sent !== undefined, received: taps.received !== undefined } }),
       ...(this.down ? { down: true } : {}),
       ...(posts === undefined ? {} : { posts: true }),
-      ...(withheld === undefined ? {} : { withhold: true }),
+      ...(withheld === undefined && sent === undefined ? {} : { withhold: true }),
       ...(speaks === undefined ? {} : { speaks }),
       ...(late === true ? { late } : {}),
       ...(poison === undefined ? {} : { poison }),
@@ -275,6 +289,9 @@ export class Threaded {
       case "frame":
         if (told.direction === "sent") this.instruments.taps?.sent?.(told.text);
         else this.instruments.taps?.received?.(told.text);
+        return;
+      case "sent":
+        this.instruments.sent?.(told.garbled);
         return;
       case "withheld":
         this.instruments.withheld?.(told.url);

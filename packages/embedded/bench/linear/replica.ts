@@ -9,7 +9,7 @@ import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
 import type { Breaks, Speaks } from "./tamper";
-import { Threaded, type Instruments } from "./threaded";
+import { Threaded, type Instruments, type Withholding } from "./threaded";
 
 /** What a product check's device drives: its store on a host, replicating while online. */
 export interface ReplicaPort {
@@ -240,9 +240,9 @@ export class Replica implements ReplicaPort {
     return this.opened.online(online);
   }
 
-  /** Fails every download unread from now while `on`, or reads each again. */
-  withhold(on: boolean): Promise<void> {
-    return this.opened.withhold(on);
+  /** Withholds every download from now as `downloads` says, garbling uploads while `garbles`. */
+  withhold(downloads: Withholding, garbles = false): Promise<void> {
+    return this.opened.withhold(downloads, garbles);
   }
 
   /** Arms the store thread's fault: every store turn from the next on throws. */

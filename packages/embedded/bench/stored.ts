@@ -19,6 +19,8 @@ import { Verdict } from "./verdict";
 import type { Release } from "../../../docs/spec/sync/pages.yaml";
 import type { Pending } from "../../../docs/spec/files/reads.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
+import type { Bind } from "../../../docs/spec/files/upload.yaml";
+import type { Missing, Refused } from "../../../docs/spec/files/hosted.yaml";
 
 const store = makeFunctionReference<"mutation">("attachments:store");
 const storeNested = makeFunctionReference<"mutation">("attachments:storeNested");
@@ -64,6 +66,7 @@ const WALKED = 8;
 type Asked = { table: "_storage" | "folders" | "attachments"; id: string };
 /** What `folders:normalized` answers: each id's `normalizeId`, then that of the row it inserted. */
 type Normalized = (string | null)[];
+type Caught = { n: number; sha256: string | null; caught?: string };
 type Listed = { n: number; file: string | null; sha256: string | null; size: number | null };
 type Url = { n: number; url: string | null };
 type Read = { bytes: ArrayBuffer | null; type: string | null; filesRead: number };
@@ -109,7 +112,13 @@ type Folder = {
  * its minted id and its hosted id. In step 7 a third device whose every download fails holds the
  * rows naming the five files ({@link Pending}): online its watch of `attachments:urls` answers no
  * `null`, offline the query is refused `EMBEDDED_FIELD_PENDING`, and once its downloads read and
- * its network returns the watch answers every URL. The report counts the property reads of the schema walk
+ * its network returns the watch answers every URL, and a device-only query reading each file's
+ * `_storage` document and catching its refusal never answers a stand-in online ({@link Pending}).
+ * In step 8 a device whose uploads are garbled in flight stores a file: its binding is rejected,
+ * the record settles `rejected` `EMBEDDED_REJECTED` after one POST, and neither side keeps the row
+ * ({@link Bind}). In step 9 a device whose downloads answer 404 reads every file `null` online and
+ * offline ({@link Missing}); in step 10 one whose downloads answer other bytes answers its watch
+ * online and is refused `EMBEDDED_INVARIANT` offline ({@link Refused}). The report counts the property reads of the schema walk
  * (`schema/id.ts`) over a folder of `WALKED` and of ten times `WALKED` entries, and over a row of
  * a table typing no id. Waits are
  * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
@@ -451,18 +460,27 @@ export class StoredCheck {
     });
     await third.open(true);
     const shown: Url[][] = [];
+    const caught: Caught[][] = [];
     const unwatchUrls = third.watch<Url[]>(urls, { run }, (answer) => shown.push(answer));
+    const unwatchCaught = third.watch<Caught[]>(files.caughtFiles, { run }, (answer) =>
+      caught.push(answer),
+    );
     await bounded("every file's download to be withheld", withholding);
     const shownOnline = shown.length;
     if (shown.some((answer) => answer.some(({ url }) => url === null)))
       failures.push(`pending: online the watch answered ${JSON.stringify(shown)}`);
+    const caughtOnline = caught.filter((answer) => answer.some(({ sha256 }) => sha256 === null));
+    if (caughtOnline.length > 0)
+      failures.push(
+        `pending: online the device-only query answered a stand-in ${JSON.stringify(caughtOnline[0])}`,
+      );
     third.network.cut();
     const pendingOffline = await failed(() => third.query(urls, { run }));
     if (pendingOffline !== "EMBEDDED_FIELD_PENDING")
       failures.push(
         `pending: offline getUrl of a file whose bytes are withheld answered ${pendingOffline ?? "a value"}`,
       );
-    await third.withhold(false);
+    await third.withhold("read");
     third.network.raise();
     await bounded(
       "every withheld file's URL",
@@ -475,13 +493,101 @@ export class StoredCheck {
         .then(() => {}),
     );
     unwatchUrls();
+    unwatchCaught();
     await third.destroy();
     const pendingFiles = {
       files: withFiles,
       withheld: withheld.size,
       shownOnline,
+      caughtOnline: caughtOnline.length,
       offline: pendingOffline ?? null,
     };
+
+    stage = "garbled upload";
+    const sent: boolean[] = [];
+    const garbling = new Replica(join(stores, `stored-${run}-garbling`, "store.db"), url, {
+      sent: (garbled) => sent.push(garbled),
+    });
+    await garbling.open(true);
+    await garbling.withhold("read", true);
+    const garbledRun = `${run}-garbled`;
+    const unwatchGarbled = garbling.watch<Listed[]>(list, { run: garbledRun }, () => {});
+    await bounded("the garbling device to come online", garbling.idle());
+    await garbling.mutation(store, { run: garbledRun, n: 0, bytes: of(0), type: "" });
+    await bounded("the garbled upload's record to settle", garbling.idle());
+    const garbledSettled = garbling.settled.findLast(
+      (held) => held.function === "attachments:store",
+    );
+    const garbledThere = (await hosted.query(list, { run: garbledRun })) as Listed[];
+    const garbledHere = (await garbling.query(list, { run: garbledRun })) as Listed[];
+    unwatchGarbled();
+    await garbling.destroy();
+    const garbledUpload = {
+      outcome: garbledSettled?.outcome ?? null,
+      code: garbledSettled?.code ?? null,
+      posts: sent.length,
+      rowsThere: garbledThere.length,
+      rowsHere: garbledHere.length,
+    };
+    if (
+      garbledUpload.outcome !== "rejected" ||
+      garbledUpload.code !== "EMBEDDED_REJECTED" ||
+      garbledUpload.posts !== 1 ||
+      garbledUpload.rowsThere !== 0 ||
+      garbledUpload.rowsHere !== 0
+    )
+      failures.push(`garbled upload: ${JSON.stringify(garbledUpload)}`);
+
+    const refusedDownloads: Record<string, unknown> = {};
+    for (const withholding of ["missing", "garbled"] as const) {
+      stage = `${withholding} download`;
+      const asked = new Set<string>();
+      const refusing = new Replica(join(stores, `stored-${run}-${withholding}`, "store.db"), url, {
+        withheld: (fetched) => asked.add(fetched),
+      });
+      await refusing.open(true);
+      await refusing.withhold(withholding);
+      const answers: Url[][] = [];
+      let answered: () => void = () => {};
+      const first = new Promise<void>((resolve) => {
+        answered = resolve;
+      });
+      const unwatchRefused = refusing.watch<Url[]>(urls, { run }, (answer) => {
+        answers.push(answer);
+        if (answer.length === withFiles) answered();
+      });
+      await bounded(`the watch to answer files whose downloads are ${withholding}`, first);
+      await bounded(
+        `the device to settle with files whose downloads are ${withholding}`,
+        refusing.idle(),
+      );
+      unwatchRefused();
+      refusing.network.cut();
+      await refusing.online(false);
+      await bounded(
+        `the device to read offline with files whose downloads are ${withholding}`,
+        refusing.replication((state) => state.status === "offline"),
+      );
+      const offlineAnswers: Url[][] = [];
+      const offline = await failed(async () => {
+        offlineAnswers.push((await refusing.query(urls, { run })) as Url[]);
+      });
+      const offlineAnswer = offlineAnswers.at(0) ?? null;
+      refusing.network.raise();
+      await refusing.online(true);
+      await refusing.destroy();
+      refusedDownloads[withholding] = {
+        fetched: asked.size,
+        answers: answers.length,
+        online: answers.at(-1) ?? null,
+        offline: offline ?? offlineAnswer,
+      };
+      if (withholding === "missing") {
+        if (offline !== undefined || offlineAnswer?.some(({ url }) => url !== null) !== false)
+          failures.push(`missing download: ${JSON.stringify(refusedDownloads[withholding])}`);
+      } else if (offline !== "EMBEDDED_INVARIANT")
+        failures.push(`garbled download: ${JSON.stringify(refusedDownloads[withholding])}`);
+    }
 
     const tables = schema.analysis.storeSchema.tables;
     const walkOf = (name: string) =>
@@ -547,6 +653,8 @@ export class StoredCheck {
       walks,
       nested,
       pending: pendingFiles,
+      garbledUpload,
+      refusedDownloads,
       check: { pass: failures.length === 0, failures },
     };
     console.log(JSON.stringify({ ...report, rows: undefined }));

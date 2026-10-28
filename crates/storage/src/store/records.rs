@@ -957,6 +957,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             created_time: 1,
                             url: "https://files/hosted".to_owned(),
                         },
+                        refused: full,
                     },
                 )?;
             }

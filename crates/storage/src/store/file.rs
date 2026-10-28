@@ -101,14 +101,9 @@ impl Txn<'_> {
                     continue;
                 }
                 Some(mapping) => mapping.local_id,
-                None => match self.local_for(
-                    &storage,
-                    &remote.storage_id,
-                    super::id::Alias::Record(now),
-                )? {
-                    Some(local) => local,
-                    None => continue,
-                },
+                None => self
+                    .local_for(&storage, &remote.storage_id, super::id::Alias::Record(now))?
+                    .ok_or_else(|| unmapped(&remote.storage_id))?,
             };
             let identity = self.identity_key.read();
             let held = self
@@ -130,10 +125,18 @@ impl Txn<'_> {
                     })?;
                 }
                 RemoteFileState::Hosted(file) => {
+                    let refused = self
+                        .driver
+                        .keys(&mut |keys| keys.download_read(&identity, &local))?
+                        .is_some_and(|waiting| waiting.refused && waiting.file == *file);
+                    if refused {
+                        continue;
+                    }
                     let download = PendingDownload {
                         local_storage_id: local,
                         storage_id: remote.storage_id.clone(),
                         file: file.clone(),
+                        refused: false,
                     };
                     self.driver.keys(&mut |keys| {
                         keys.download_write(&identity, &download)?;
@@ -280,6 +283,44 @@ impl Txn<'_> {
         self.id_write(&deleted)
     }
 
+    /// Marks `download` refused while it still waits as it names it; answers whether it did.
+    pub(super) fn download_refuse(&self, download: &PendingDownload) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            let waiting = keys.download_read(&identity, &download.local_storage_id)?;
+            if waiting.as_ref() != Some(download) {
+                return Ok(false);
+            }
+            keys.download_write(
+                &identity,
+                &PendingDownload {
+                    refused: true,
+                    ..download.clone()
+                },
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Ends `download` as a file the deployment deleted while it still waits as it names it: its
+    /// id mapped deleted, never to come back. Answers whether it did.
+    pub(super) fn download_gone(
+        &self,
+        download: &PendingDownload,
+        now: i64,
+    ) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        let waiting = self
+            .driver
+            .keys(&mut |keys| keys.download_read(&identity, &download.local_storage_id))?;
+        drop(identity);
+        if waiting.as_ref() != Some(download) {
+            return Ok(false);
+        }
+        self.file_gone(&download.local_storage_id, &download.storage_id, false, now)?;
+        Ok(true)
+    }
+
     /// Installs a download while it still waits as `download` names it, in one commit: the bytes
     /// the stage `stage` holds, or, with no stage, the bytes the store already holds under its
     /// digest; its metadata; its hold; and the end of the download. Answers whether it did.
@@ -328,4 +369,14 @@ impl Txn<'_> {
         self.file_meta_write(&metadata)?;
         Ok(true)
     }
+}
+
+/// A page named a file by an id that is not the deployment's (the wire refuses one), so no
+/// mapping can file it and the row would read the file `null` rather than pending.
+#[cold]
+#[inline(never)]
+fn unmapped(storage_id: &str) -> StorageError {
+    StorageError::Invariant(format!(
+        "a page names file {storage_id}, not a deployment id"
+    ))
 }

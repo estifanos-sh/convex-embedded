@@ -1422,6 +1422,9 @@ impl Session<'_, '_> {
             if let Some(document) = self.system_document(candidate, &local)? {
                 return Ok(Value::Object(document));
             }
+            if candidate == "_storage" && !self.state.effects.deletes.contains(&local) {
+                self.unheld(&local, id)?;
+            }
         }
         Ok(Value::Null)
     }

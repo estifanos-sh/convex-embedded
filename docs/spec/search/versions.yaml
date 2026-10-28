@@ -108,7 +108,8 @@ Collect:
 Rest:
   rule: >-
     At rest each live row whose text has a head holds one version equal to its rendered head and
-    filters, and the one below it while an ended `retire` awaits its adoption; a deleted row holds
-    none and nothing is owed.
+    filters, and the one below it while an ended `retire` awaits its adoption; a row never written
+    again holds that version below until its collection adopts the `retire`, nothing else removing
+    it; a deleted row holds none and nothing is owed.
   from: [Settle, Adoption, Collect]
   checked: [search, search-hosted]
