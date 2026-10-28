@@ -3,6 +3,7 @@
 //! recorded for the core to perform (`packages/embedded/src/runtime/context/port.ts`).
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use binding::Failure;
@@ -1440,10 +1441,13 @@ impl<'a, 'e> Session<'a, 'e> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         Ok(match self.file_metadata_of(storage_id)? {
             None => Value::Null,
-            Some(metadata) => Value::String(format!(
-                "http://convex-embedded.local/__convex_embedded/file/{}",
-                metadata.storage_id
-            )),
+            Some(metadata) => match self.env.urls.directory() {
+                Some(directory) => exported(self.env.store, directory, &metadata)?,
+                None => Value::String(format!(
+                    "http://convex-embedded.local/__convex_embedded/file/{}",
+                    metadata.storage_id
+                )),
+            },
         })
     }
 
@@ -1640,6 +1644,74 @@ pub(crate) fn file_bytes(
         }
     }
     Ok(blob(bytes, metadata.content_type.clone()))
+}
+
+/// The `file://` URL of the bytes of the file `metadata` describes, written once to a file named
+/// by their digest in `directory` through a sibling renamed over it when whole (docs/spec/files/
+/// reads.md, Local), or `null` when the store holds none.
+fn exported(
+    store: &EmbeddedStore,
+    directory: &str,
+    metadata: &storage::FileMetadata,
+) -> Result<Value, Fault> {
+    let path = std::path::Path::new(directory).join(&metadata.sha256);
+    if !path.exists() {
+        let Some(body) = store.file().body(&metadata.sha256).map_err(typed)? else {
+            return Ok(Value::Null);
+        };
+        std::fs::create_dir_all(directory).map_err(|error| unwritten(&error))?;
+        let partial = path.with_extension("partial");
+        let whole = write_chunks(store, &body, &partial);
+        if !matches!(whole, Ok(true)) {
+            std::fs::remove_file(&partial).ok();
+            return whole.map(|_| Value::Null);
+        }
+        std::fs::rename(&partial, &path).map_err(|error| unwritten(&error))?;
+    }
+    let mut url = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
+            url.push(char::from(byte));
+        } else {
+            write!(url, "%{byte:02X}").ok();
+        }
+    }
+    Ok(Value::String(url))
+}
+
+/// Writes the chunks of `body` to `path`: whether the store held them all.
+fn write_chunks(
+    store: &EmbeddedStore,
+    body: &storage::FileBody,
+    path: &std::path::Path,
+) -> Result<bool, Fault> {
+    let mut file = std::fs::File::create(path).map_err(|error| unwritten(&error))?;
+    let mut out = Vec::new();
+    let chunks = body
+        .size
+        .div_ceil(u64::try_from(body.chunk.max(1)).unwrap_or(1));
+    for index in 0..chunks {
+        let index = u32::try_from(index)
+            .map_err(|_| fault("EMBEDDED_INVARIANT", "a file of too many chunks"))?;
+        out.clear();
+        out.resize(storage::CHUNK_ROOM, 0);
+        if !store
+            .file()
+            .read_chunk(body.content, index, &mut out, &mut |_, _| {})
+            .map_err(typed)?
+        {
+            return Ok(false);
+        }
+        std::io::Write::write_all(&mut file, &out[storage::CHUNK_ROOM..])
+            .map_err(|error| unwritten(&error))?;
+    }
+    Ok(true)
+}
+
+#[cold]
+#[inline(never)]
+fn unwritten(error: &std::io::Error) -> Fault {
+    fault("EMBEDDED_STORAGE", &format!("file export failed: {error}"))
 }
 
 /// What the engine throws a handler for `failure`.

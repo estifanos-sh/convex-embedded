@@ -226,6 +226,9 @@ pub(crate) struct Root {
     )]
     pub(crate) icu: Option<String>,
     pub(crate) key: Option<pack::Key>,
+    /// The directory the files behind local file URLs are written in, none where the host mints
+    /// them.
+    pub(crate) cache: Option<String>,
 }
 
 impl Root {
@@ -235,12 +238,18 @@ impl Root {
         manifest: String,
         icu: Option<String>,
         key: Option<&str>,
+        cache: Option<String>,
     ) -> Result<Self, Failure> {
         let key = match key {
             Some(hex) => Some(pack::Key::decode(hex).ok_or_else(unkeyed)?),
             None => None,
         };
-        Ok(Self { manifest, icu, key })
+        Ok(Self {
+            manifest,
+            icu,
+            key,
+            cache,
+        })
     }
 }
 
@@ -320,6 +329,7 @@ pub fn mapped(root: &str) -> Result<Placed, Failure> {
         manifest: root.to_owned(),
         icu: None,
         key: None,
+        cache: None,
     };
     let mut pack = opened(&bundled).map_err(|error| refused(&error))?;
     let (graph, schema) = (pack.manifest().graph.hex(), pack.manifest().schema.hex());

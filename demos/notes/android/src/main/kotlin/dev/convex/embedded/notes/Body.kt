@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import dev.convex.android.ConvexClient
-import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -556,19 +555,6 @@ class Body(
         }
     }
 
-    /**
-     * Where this device keeps a copy of each image it picked, by token, set by the screen: the
-     * address `files:resolve` answers for a file held only on an Android device
-     * (`http://convex-embedded.local/...`) is not one the app can read.
-     */
-    var shelf: File? = null
-
-    /** The copy of [url]'s image this device picked, if it kept one. */
-    fun kept(url: String): File? {
-        val token = token(url) ?: return null
-        return shelf?.let { File(it, Uri.decode(token)) }?.takeIf { it.isFile }
-    }
-
     private fun token(url: String): String? = url.substringAfter(FILES, missingDelimiterValue = "").takeIf { url.contains(FILES) }
 
     /** The address [url] names: a file the device holds by its token, as the web resolves it, else [url] itself. */
@@ -610,7 +596,6 @@ class Body(
             scope.launch {
                 val started = SystemClock.elapsedRealtimeNanos()
                 try {
-                    shelf?.let { kept -> withContext(Dispatchers.IO) { kept.mkdirs(); File(kept, token).writeBytes(bytes) } }
                     client.action<String>(
                         "local/attachments:image",
                         mapOf(

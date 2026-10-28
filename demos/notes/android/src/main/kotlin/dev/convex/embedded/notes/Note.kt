@@ -415,8 +415,6 @@ private fun Editor(note: NoteModel, app: AppModel) {
     val link = colors.primary
     val code = colors.onSurface.copy(alpha = 0.08f)
     LaunchedEffect(dark, link, code) { body.styles = Styles(dark, link, code) }
-    val context = LocalContext.current
-    if (body.shelf == null) body.shelf = File(context.filesDir, "images")
     val list = rememberLazyListState()
     var dragged by remember { mutableFloatStateOf(0f) }
     val head = 4

@@ -28,6 +28,8 @@ pub(crate) struct Urls {
     held: HashMap<String, Minted>,
     /// The URLs by mint order, so the expired ones are the first.
     order: BTreeMap<u64, String>,
+    /// The directory the host gave for the local file URLs, none where the host mints them.
+    cache: Option<String>,
 }
 
 impl Urls {
@@ -83,8 +85,31 @@ impl Urls {
         partition == Some(minted.partition.as_str()) && now.saturating_sub(minted.at) < LIFE_MS
     }
 
-    /// The store moved to `partition`: every URL minted elsewhere is spent.
+    /// The directory the files behind local file URLs are written in (docs/spec/files/reads.md,
+    /// Local); one that is not the directory already held starts empty, for what an earlier
+    /// process left is no URL's.
+    pub(crate) fn cache(&mut self, directory: Option<&str>) {
+        if self.cache.as_deref() != directory {
+            self.cache = directory.map(str::to_owned);
+            self.sweep();
+        }
+    }
+
+    pub(crate) fn directory(&self) -> Option<&str> {
+        self.cache.as_deref()
+    }
+
+    /// Removes every file written behind a local file URL.
+    pub(crate) fn sweep(&self) {
+        if let Some(directory) = &self.cache {
+            std::fs::remove_dir_all(directory).ok();
+        }
+    }
+
+    /// The store moved to `partition`: every URL minted elsewhere is spent, and every file written
+    /// behind a local file URL goes.
     pub(crate) fn keep(&mut self, partition: Option<&str>) {
+        self.sweep();
         self.held
             .retain(|_, minted| partition == Some(minted.partition.as_str()));
         let held = &self.held;

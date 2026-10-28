@@ -491,8 +491,18 @@ export const BINDING_DECLARATION = {
         // migrating it in bounded units when that schema changed, and the install is answered
         // once the store stands on it. \`icu\`, on Node and Bun, is the package's own ICU data
         // file, mapped as the pack's \`icu\` section in place of a copy beside the manifest, so
-        // every application shares the one copy.
-        install: { call: "u32", root: "str", files: "PackFile[]", icu: "str?", key: "str?" },
+        // every application shares the one copy. \`cache\`, on iOS and Android natively, is the
+        // absolute path of the store's own cache directory, in which the core writes the file a
+        // handler's \`getUrl\` names and answers its \`file://\` URL; a host with object URLs, or
+        // one whose module mints them, names none and the core answers a URL the host swaps.
+        install: {
+          call: "u32",
+          root: "str",
+          files: "PackFile[]",
+          icu: "str?",
+          key: "str?",
+          cache: "str?",
+        },
         // What the host's fetch answered for the action effect \`op\`.
         fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
         // The token providers: one per client of the store (a page, or the host's one client).

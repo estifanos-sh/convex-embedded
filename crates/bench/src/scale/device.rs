@@ -236,6 +236,7 @@ impl Driven {
             files: Vec::new(),
             icu: None,
             key,
+            cache: None,
         }];
         install.extend(with);
         self.drive(install)?;

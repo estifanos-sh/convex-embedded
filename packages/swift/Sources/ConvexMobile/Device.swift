@@ -42,6 +42,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   private var source: TokenSource?
   /// The public key the build signed the pack with, nil for an unsigned build.
   private var key: String?
+  private var cache: String?
   /// The provider the core numbered for this client, which its calls and watches are made as.
   private(set) var provider: UInt32 = 0
   private lazy var sockets = Sockets(device: self)
@@ -61,6 +62,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     try store.prepare()
     async let placing = Self.map(store)
     let device = Device(deployment: deployment)
+    device.cache = store.cache
     if FileManager.default.fileExists(atPath: store.key) {
       device.key = try String(contentsOfFile: store.key, encoding: .utf8)
     }
@@ -101,7 +103,7 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   private func start() async throws {
     guard core != nil, let placed else { return }
-    _ = try await ask { .install(call: $0, root: placed.root, files: [], key: self.key) }
+    _ = try await ask { .install(call: $0, root: placed.root, files: [], key: self.key, cache: self.cache) }
     let hosted = deployment != nil
     guard case .provider(let provider) = try await ask({ .arrive(call: $0, hosted: hosted) }) else {
       throw Wire.Refused(

@@ -625,6 +625,7 @@ impl Core {
             return Ok(());
         }
         self.phase = Phase::Closed;
+        self.urls.sweep();
         self.store.close()
     }
 
@@ -847,13 +848,7 @@ impl Core {
             input @ CoreInput::Token { .. } => self.token(input),
             CoreInput::Call { call, request } => self.called(call, request),
             input @ CoreInput::Abandon { .. } => self.order(input),
-            CoreInput::Install {
-                call,
-                root,
-                files,
-                icu,
-                key,
-            } => self.installs(now, call, Root::new(root, icu, key.as_deref()), files),
+            input @ CoreInput::Install { .. } => self.install_input(now, input),
             #[cfg(unix)]
             CoreInput::Downloaded {
                 op,
@@ -1284,6 +1279,7 @@ impl Core {
                     return Ok(Step::Busy);
                 }
                 self.phase = Phase::Closed;
+                self.urls.sweep();
                 if self.reopening && self.asked.closes.is_empty() {
                     self.reopen(now);
                     return Ok(Step::Busy);
@@ -1320,6 +1316,25 @@ impl Core {
         Ok(())
     }
 
+    fn install_input(&mut self, now: Time, input: CoreInput) {
+        if let CoreInput::Install {
+            call,
+            root,
+            files,
+            icu,
+            key,
+            cache,
+        } = input
+        {
+            self.installs(
+                now,
+                call,
+                Root::new(root, icu, key.as_deref(), cache),
+                files,
+            );
+        }
+    }
+
     /// Installs the pack `root` names once the `files` a development server serves are placed
     /// beside it; a browser's worker places every file before it installs.
     #[cfg_attr(
@@ -1340,6 +1355,7 @@ impl Core {
             Ok(root) => root,
             Err(failure) => return self.outbox.settle(call, failed(&failure)),
         };
+        self.urls.cache(root.cache.as_deref());
         if files.is_empty() {
             return self.install(now, call, root);
         }

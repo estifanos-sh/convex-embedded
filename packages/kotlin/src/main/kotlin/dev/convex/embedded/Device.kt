@@ -86,6 +86,7 @@ internal class Device private constructor(
 
   private lateinit var app: EmbeddedApp
   private var key: String? = null
+  private var cache: String? = null
 
   val schemaHash: String get() = app.schemaHash
   val moduleGraphHash: String get() = app.moduleGraphHash
@@ -341,7 +342,7 @@ internal class Device private constructor(
   }
 
   private suspend fun start() {
-    ask { CoreInput.Install(it, app.root, emptyList(), key = key) }
+    ask { CoreInput.Install(it, app.root, emptyList(), key = key, cache = cache) }
     identity.arrive()
     withContext(host) { give(CoreInput.Jobs(local = deployment != null)) }
     scope.launch { replicate() }
@@ -361,6 +362,7 @@ internal class Device private constructor(
       // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
       val placing = async { runCatching { Native.mapped(store.root) } }
       val device = Device(deployment)
+      device.cache = store.cache
       try {
         device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, device.performer)
       } catch (error: Exception) {

@@ -391,6 +391,7 @@ impl Device {
                 files: Vec::new(),
                 icu: None,
                 key: None,
+                cache: None,
             }],
             deployment,
         )?;

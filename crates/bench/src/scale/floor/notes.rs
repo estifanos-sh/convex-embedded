@@ -89,6 +89,7 @@ fn install(device: &mut dyn Device, played: &mut Played, root: &str) -> Result<S
             files: Vec::new(),
             icu: None,
             key: None,
+            cache: None,
         }],
         &[Until::Settled(call)],
     )?;

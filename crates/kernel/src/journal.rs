@@ -19,6 +19,7 @@ struct Install {
     files: Vec<PackFile>,
     icu: Option<String>,
     key: Option<String>,
+    cache: Option<String>,
 }
 
 #[derive(Default)]
@@ -54,6 +55,7 @@ impl Journal {
                 files,
                 icu,
                 key,
+                cache,
                 ..
             } => {
                 self.install = Some(Install {
@@ -61,6 +63,7 @@ impl Journal {
                     files: files.clone(),
                     icu: icu.clone(),
                     key: key.clone(),
+                    cache: cache.clone(),
                 });
             }
             CoreInput::Jobs { local } => self.jobs = Some(*local),
@@ -114,6 +117,7 @@ impl Journal {
             files,
             icu,
             key,
+            cache,
         }) = self.install
         {
             inputs.push(CoreInput::Install {
@@ -122,6 +126,7 @@ impl Journal {
                 files,
                 icu,
                 key,
+                cache,
             });
         }
         if let Some(local) = self.jobs {

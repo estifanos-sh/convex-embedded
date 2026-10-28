@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Where this device keeps its store, and the application whose functions it runs: what
@@ -9,6 +10,8 @@ public struct EmbeddedStore {
   /// The pack's manifest in the app's bundle, the root the core installs.
   let root: String
   let key: String
+  /// The directory the core writes the files behind local file URLs in, one per store.
+  let cache: String
 
   /// The store at `path` under Application Support's `convex-embedded` directory (or `path` itself
   /// when absolute), running the application the bundle holds as `name`. Touches no file: the
@@ -18,10 +21,13 @@ public struct EmbeddedStore {
       .appendingPathComponent("convex-embedded", isDirectory: true)
     let resolved = path.hasPrefix("/") ? URL(fileURLWithPath: path) : support.appendingPathComponent(path)
     let bundled = Bundle.main.resourceURL ?? Bundle.main.bundleURL
+    let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
     return EmbeddedStore(
       path: resolved.path,
       root: bundled.appendingPathComponent("\(name).pack/manifest").path,
-      key: bundled.appendingPathComponent("\(name).key").path)
+      key: bundled.appendingPathComponent("\(name).key").path,
+      cache: caches.appendingPathComponent("convex-embedded/files", isDirectory: true)
+        .appendingPathComponent(SHA256.hash(data: Data(resolved.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()).path)
   }
 
   /// The store a client opens when its caller names none: `open()`, `embedded.store` running

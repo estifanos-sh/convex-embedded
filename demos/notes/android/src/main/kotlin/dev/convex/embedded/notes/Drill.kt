@@ -1,6 +1,14 @@
 package dev.convex.embedded.notes
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import androidx.compose.foundation.text.input.placeCursorAtEnd
+import androidx.compose.ui.graphics.asImageBitmap
+import java.io.ByteArrayOutputStream
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
 
@@ -11,7 +19,7 @@ import kotlinx.coroutines.flow.first
  * `measure` opens notes, types, searches and logs the latencies [Perf] saw; `edit` opens the
  * second newest note and types into it; `search:<words>` searches; `revisions` takes a savepoint
  * and shows the revisions; `offline` types once the link drops; `seed:<n>` writes and opens a
- * note of `n` paragraphs; `open` opens the newest note; `type` types a sentence at the end of the
+ * note of `n` paragraphs; `image` stores a gradient image in the newest note; `open` opens the newest note; `type` types a sentence at the end of the
  * open note, one keystroke at a time.
  */
 object Drill {
@@ -33,6 +41,7 @@ object Drill {
             step == "offline" -> offline(app)
             step.startsWith("seed:") -> seed(app, step.removePrefix("seed:").toInt())
             step == "type" -> type(app)
+            step == "image" -> image(app)
             step == "open" -> {
                 val first = app.list.results.firstOrNull() ?: return
                 val note = app.open(first.id)
@@ -116,6 +125,18 @@ object Drill {
         }
         val note = app.open(id)
         until { note.loaded }
+    }
+
+    private suspend fun image(app: AppModel) {
+        val first = app.list.results.firstOrNull() ?: return
+        val note = app.open(first.id)
+        until { note.loaded }
+        val picture = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
+        Canvas(picture).drawPaint(
+            Paint().apply { shader = LinearGradient(0f, 0f, 1200f, 800f, Color.CYAN, Color.BLUE, Shader.TileMode.CLAMP) },
+        )
+        val bytes = ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        note.body.image(bytes, picture.asImageBitmap(), "Drill", "image/jpeg")
     }
 
     private suspend fun type(app: AppModel) {

@@ -545,15 +545,13 @@ private fun resolved(body: Body, row: BlockRow): String? {
 private fun Picture(body: Body, row: BlockRow, modifier: Modifier) {
     val url = row.text("url").orEmpty()
     val held = body.previews[url]
-    val kept = remember(url) { if (held == null) body.kept(url) else null }
-    val address = if (held == null && kept == null) resolved(body, row) else null
+    val address = if (held == null) resolved(body, row) else null
     var image by remember(url) { mutableStateOf(held) }
     var viewing by remember { mutableStateOf(false) }
-    LaunchedEffect(kept, address) {
+    LaunchedEffect(address) {
         if (image != null) return@LaunchedEffect
         image = withContext(Dispatchers.IO) {
             when {
-                kept != null -> decode(kept.readBytes())
                 address != null -> runCatching { URL(address).openStream().use { it.readBytes() } }.getOrNull()?.let(::decode)
                 else -> null
             }
