@@ -1,6 +1,8 @@
 //! The core reached as Swift and React Native reach it: through `crates/host`'s C ABI, its serial
 //! thread and inbox, each turn's effects handed to a performer as the core encoded them. Inputs
-//! cross encoded (`cem_give`), frames through `cem_frame`, as a socket's reader hands them.
+//! cross encoded (`cem_give`), frames through `cem_frame` on a reader thread of their own, as a
+//! socket's receive thread hands them, so a frame's turn never holds back the bench's reading of
+//! the turn before it.
 //!
 //! A run's wall time is the bench thread's, from the inputs given to the event, less the played
 //! deployment's own work; its allocations are the process's, both threads'. A run ends once the
@@ -11,6 +13,7 @@ use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -21,6 +24,7 @@ use host::abi::c::{
 
 use super::kernel::{size, Seen};
 use super::played::Played;
+use super::trace::{self, Hop};
 use super::{Device, Sample, Until};
 use crate::HEAP;
 
@@ -43,12 +47,64 @@ fn taken(buffer: CemBuffer) -> Vec<u8> {
 }
 
 /// Where the performer's turns go: the bench thread's channel.
-extern "C" fn handed(context: *mut c_void, buffer: CemBuffer) {
+fn handed(context: *mut c_void, buffer: CemBuffer) {
     let bytes = taken(buffer);
     // SAFETY: `context` is the `Sender` `open` boxed for this store, freed only by `release`,
     // which the library calls last.
     let sender = unsafe { &*context.cast::<Sender<Vec<u8>>>() };
     sender.send(bytes).ok();
+}
+
+extern "C" fn performed(context: *mut c_void, buffer: CemBuffer) {
+    trace::handing(Hop::PerformIn, buffer.len);
+    qos();
+    handed(context, buffer);
+    trace::handed(Hop::PerformOut);
+}
+
+extern "C" fn applied(context: *mut c_void, buffer: CemBuffer) {
+    trace::handing(Hop::AppIn, buffer.len);
+    qos();
+    handed(context, buffer);
+    trace::handed(Hop::AppOut);
+}
+
+/// The `QoS` class each thread ran at, read once: the bench's, then the core's.
+static CLASSES: [AtomicU32; 2] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
+
+fn class() -> u32 {
+    let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+    let mut relative = 0;
+    // SAFETY: both out pointers are writable, and `pthread_self` names this live thread.
+    unsafe {
+        libc::pthread_get_qos_class_np(libc::pthread_self(), &raw mut class, &raw mut relative)
+    };
+    class as u32
+}
+
+/// On the core thread: the class it was started at, read once.
+fn qos() {
+    if CLASSES[1].load(Ordering::Relaxed) == u32::MAX {
+        CLASSES[1].store(class(), Ordering::Relaxed);
+    }
+}
+
+/// The `QoS` class of the bench's thread and of the core's, as `pthread_get_qos_class_np` reads.
+pub(super) fn threads() -> String {
+    let name = |class: u32| match class {
+        0x21 => "user-interactive",
+        0x19 => "user-initiated",
+        0x15 => "default",
+        0x11 => "utility",
+        0x09 => "background",
+        0x00 => "unspecified",
+        _ => "unread",
+    };
+    format!(
+        "\nthread QoS: bench {}, core {}\n",
+        name(CLASSES[0].load(Ordering::Relaxed)),
+        name(CLASSES[1].load(Ordering::Relaxed))
+    )
 }
 
 extern "C" fn release(context: *mut c_void) {
@@ -80,6 +136,35 @@ pub(super) struct Hosted {
     settled: HashMap<u32, CoreAnswer>,
     published: HashMap<u32, Vec<u8>>,
     open: bool,
+    /// The socket's reader: a thread of its own handing each frame through `cem_frame`, as a
+    /// platform's receive thread does, so the bench's thread reads every turn the core hands it
+    /// while a frame's turn runs. `None` once closed.
+    reader: Option<Reader>,
+}
+
+struct Reader {
+    frames: Sender<(u32, String)>,
+    reading: std::thread::JoinHandle<Result<(), String>>,
+}
+
+impl Reader {
+    fn start(handle: u64) -> Self {
+        let (frames, queued) = mpsc::channel::<(u32, String)>();
+        let reading = std::thread::spawn(move || {
+            for (socket, text) in queued {
+                frame(handle, socket, &text)?;
+            }
+            Ok(())
+        });
+        Self { frames, reading }
+    }
+
+    fn stop(self) -> Result<(), String> {
+        drop(self.frames);
+        self.reading
+            .join()
+            .unwrap_or_else(|_| Err("the socket's reader panicked".to_owned()))
+    }
 }
 
 impl Hosted {
@@ -93,8 +178,8 @@ impl Hosted {
         // copy is never dropped, or it would release the context the library still hands turns.
         let performer = ManuallyDrop::new(CemPerformer {
             context: Box::into_raw(Box::new(sender)).cast(),
-            perform: handed,
-            app: handed,
+            perform: performed,
+            app: applied,
             release,
         });
         let (answer, answered) = mpsc::channel::<Result<u64, String>>();
@@ -125,6 +210,7 @@ impl Hosted {
             settled: HashMap::new(),
             published: HashMap::new(),
             open: true,
+            reader: Some(Reader::start(handle)),
         };
         let sample = Sample {
             latency: spent,
@@ -144,6 +230,7 @@ impl Hosted {
             input.encode(&mut out);
         }
         let bytes = out.finish();
+        trace::mark(Hop::Encoded, u32::try_from(bytes.len()).unwrap_or(u32::MAX));
         let mut error = CemBuffer {
             ptr: std::ptr::null_mut(),
             len: 0,
@@ -151,6 +238,7 @@ impl Hosted {
         };
         // SAFETY: `bytes` holds `len` initialized bytes for the call, and `error` is writable.
         unsafe { cem_give(self.handle, bytes.as_ptr(), bytes.len(), &raw mut error) };
+        trace::mark(Hop::Given, 0);
         let error = taken(error);
         if error.is_empty() {
             Ok(bytes.len() as u64)
@@ -158,37 +246,41 @@ impl Hosted {
             Err(String::from_utf8_lossy(&error).into_owned())
         }
     }
+}
 
-    fn frame(&self, socket: u32, text: &str) -> Result<u64, String> {
-        let empty = || CemBuffer {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-            capacity: 0,
-        };
-        let (mut reason, mut error) = (empty(), empty());
-        // SAFETY: `text` holds `len` initialized bytes for the call; both buffers are writable.
-        let reads = unsafe {
-            cem_frame(
-                self.handle,
-                socket,
-                text.as_ptr(),
-                text.len(),
-                &raw mut reason,
-                &raw mut error,
-            )
-        };
-        let (reason, error) = (taken(reason), taken(error));
-        if reads {
-            Ok(text.len() as u64)
-        } else {
-            Err(format!(
-                "a frame was refused: {}{}",
-                String::from_utf8_lossy(&reason),
-                String::from_utf8_lossy(&error)
-            ))
-        }
+fn frame(handle: u64, socket: u32, text: &str) -> Result<(), String> {
+    let empty = || CemBuffer {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+        capacity: 0,
+    };
+    let (mut reason, mut error) = (empty(), empty());
+    trace::mark(Hop::Frame, u32::try_from(text.len()).unwrap_or(u32::MAX));
+    // SAFETY: `text` holds `len` initialized bytes for the call; both buffers are writable.
+    let reads = unsafe {
+        cem_frame(
+            handle,
+            socket,
+            text.as_ptr(),
+            text.len(),
+            &raw mut reason,
+            &raw mut error,
+        )
+    };
+    trace::mark(Hop::Framed, 0);
+    let (reason, error) = (taken(reason), taken(error));
+    if reads {
+        Ok(())
+    } else {
+        Err(format!(
+            "a frame was refused: {}{}",
+            String::from_utf8_lossy(&reason),
+            String::from_utf8_lossy(&error)
+        ))
     }
+}
 
+impl Hosted {
     /// Reads one turn's reply, keeping what it settled and published: the sockets and frames it
     /// asks the platform for.
     fn read(&mut self, reply: &[u8], seen: &mut Seen) -> Result<Vec<CoreEffect>, String> {
@@ -251,6 +343,9 @@ impl Device for Hosted {
             self.close()?;
             return Ok(Sample::default());
         }
+        if CLASSES[0].load(Ordering::Relaxed) == u32::MAX {
+            CLASSES[0].store(class(), Ordering::Relaxed);
+        }
         let mut seen = Seen::default();
         let mut sample = Sample::default();
         let (heap, written) = (HEAP.process(), size(&self.store));
@@ -265,19 +360,37 @@ impl Device for Hosted {
                 Err(RecvTimeoutError::Timeout) if latency.is_some() => break,
                 Err(error) => return Err(format!("the core thread: {error} before {until:?}")),
             };
+            trace::mark(
+                Hop::Received,
+                u32::try_from(reply.len()).unwrap_or(u32::MAX),
+            );
             sample.out += reply.len() as u64;
             sample.turns += 1;
             let wire = self.read(&reply, &mut seen)?;
+            trace::mark(Hop::Read, 0);
             if latency.is_none() && seen.holds(until) {
                 latency = Some(started.elapsed().saturating_sub(playing));
+                trace::mark(Hop::Event, 0);
             }
             let played_at = Instant::now();
             let replies = played.replies(wire)?;
             playing += played_at.elapsed();
+            trace::mark(
+                Hop::Played,
+                u32::try_from(replies.len()).unwrap_or(u32::MAX),
+            );
             for reply in replies {
-                sample.into += match &reply {
-                    CoreInput::Frame { socket, text } => self.frame(*socket, text)?,
-                    _ => self.give(std::slice::from_ref(&reply))?,
+                sample.into += match reply {
+                    CoreInput::Frame { socket, text } => {
+                        let reader = self.reader.as_ref().ok_or("the store closed")?;
+                        let len = text.len() as u64;
+                        reader
+                            .frames
+                            .send((socket, text.into_owned()))
+                            .map_err(|_| "the socket's reader ended".to_owned())?;
+                        len
+                    }
+                    reply => self.give(std::slice::from_ref(&reply))?,
                 };
             }
         }
@@ -309,6 +422,9 @@ impl Hosted {
             return Ok(());
         }
         self.open = false;
+        if let Some(reader) = self.reader.take() {
+            reader.stop()?;
+        }
         let (answer, answered) = mpsc::channel::<Vec<u8>>();
         // SAFETY: `closed` takes its context, the box leaked here, once on any thread.
         unsafe { cem_close(self.handle, Box::into_raw(Box::new(answer)).cast(), closed) };

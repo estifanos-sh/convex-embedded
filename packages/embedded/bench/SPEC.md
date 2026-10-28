@@ -363,3 +363,9 @@ node packages/embedded/dist/internal/platform.mjs pack . target/corefloor notes 
   CARGO_PROFILE_RELEASE_NATIVE_STRIP=none cargo build -p bench --profile release-native --features device &&
   lockf /tmp/heavy.lock target/release-native/bench core target/corefloor/notes.pack target/corefloor/run --n 1000 --rounds 30
 ```
+
+`--trace` runs the session at `--n` alone, unsampled, and prints each keystroke's hops as a
+timeline (`crates/bench/src/scale/floor/trace.rs`): on the kernel each `Core::run`; through the
+C ABI `cem_give`, the core thread's pass starting (its first allocation after the performer
+returned), the performer's entry and exit, the caller waking and `cem_frame`; and per turn its
+wall and thread CPU time, instructions retired and cycles.

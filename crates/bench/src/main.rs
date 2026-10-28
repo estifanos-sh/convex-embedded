@@ -27,8 +27,15 @@ mod scale;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[global_allocator]
+#[cfg_attr(
+    not(all(feature = "device", not(target_arch = "wasm32"))),
+    global_allocator
+)]
 static HEAP: heap::Heap = heap::Heap::new();
+
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+#[global_allocator]
+static TRACED: scale::floor::Traced = scale::floor::Traced(&HEAP);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

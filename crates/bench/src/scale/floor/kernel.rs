@@ -11,6 +11,7 @@ use kernel::Core;
 use value::Writer;
 
 use super::played::Played;
+use super::trace::{self, Hop};
 use super::{Device, Sample, Until};
 use crate::HEAP;
 
@@ -164,20 +165,33 @@ impl Device for Driver {
             self.step += 1;
             let step = now(self.step);
             let started = Instant::now();
+            trace::counted(Hop::RunIn, 0);
             let (usage, reply) = HEAP.measure(|| self.core.run(step, std::mem::take(&mut inputs)));
             sample.total += started.elapsed();
+            trace::counted(Hop::RunOut, u32::try_from(reply.len()).unwrap_or(u32::MAX));
+            if trace::enabled() {
+                let turn = host::Turn::read(reply.clone()).map_err(|failure| failure.message)?;
+                let (performed, app) = turn.split();
+                trace::mark(
+                    Hop::Split,
+                    u32::from(performed.is_some()) + 2 * u32::from(app.is_some()),
+                );
+            }
             sample.blocks += usage.blocks;
             sample.allocated += usage.allocated;
             sample.out += reply.len() as u64;
             sample.turns += 1;
             let busy = self.read(&reply)?;
+            trace::mark(Hop::Read, u32::from(busy));
             if latency.is_none() && self.seen.holds(until) {
                 latency = Some(sample.total);
+                trace::mark(Hop::Event, 0);
             }
             if busy {
                 continue;
             }
             inputs = played.replies(std::mem::take(&mut self.wire))?;
+            trace::mark(Hop::Played, u32::try_from(inputs.len()).unwrap_or(u32::MAX));
             if inputs.is_empty() {
                 sample.latency =
                     latency.ok_or_else(|| format!("the core idled before {until:?}"))?;

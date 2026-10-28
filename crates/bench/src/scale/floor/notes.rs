@@ -11,6 +11,7 @@ use value::{Object, Value};
 
 use super::played::{Played, SEED, WORDS};
 use super::profile::Profile;
+use super::trace;
 use super::{label, Device, Run, Sample, Until};
 use crate::HEAP;
 
@@ -306,7 +307,18 @@ fn measured(
     measure: &mut dyn FnMut() -> Result<Sample, String>,
 ) -> Result<(), String> {
     Profile::label(label(operation));
+    let traced = trace::enabled() && operation.contains("keystroke");
+    if traced {
+        trace::arm();
+    }
     let sample = measure();
+    if traced {
+        let marks = trace::disarm();
+        run.traced
+            .entry(operation.to_owned())
+            .or_default()
+            .push(marks);
+    }
     Profile::label(0);
     run.table.add(operation, sample?);
     Ok(())

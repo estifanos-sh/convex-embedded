@@ -19,7 +19,9 @@ mod kernel;
 mod notes;
 mod played;
 mod profile;
+mod trace;
 
+use std::alloc::{GlobalAlloc, Layout};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -34,6 +36,36 @@ use profile::{Profile, Samples};
 /// The identity the device's store opens in: the one the played deployment's identity answer
 /// names, so the first connection moves no partition.
 const IDENTITY: &str = "unauthenticated";
+
+/// The process's allocator: the counting one, and the core thread's first allocation after its
+/// performer returned marked for `--trace`.
+pub(crate) struct Traced(pub(crate) &'static heap::Heap);
+
+// SAFETY: every call forwards to the counting allocator unchanged; the mark never allocates.
+unsafe impl GlobalAlloc for Traced {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        trace::allocated();
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract for `layout`.
+        unsafe { self.0.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        trace::allocated();
+        // SAFETY: as for `alloc`.
+        unsafe { self.0.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` was returned by this allocator for `layout`.
+        unsafe { self.0.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        trace::allocated();
+        // SAFETY: as for `dealloc`, and the caller upholds `realloc`'s contract for `new_size`.
+        unsafe { self.0.realloc(ptr, layout, new_size) }
+    }
+}
 
 /// What one run of an operation cost.
 #[derive(Clone, Copy, Default)]
@@ -182,6 +214,8 @@ struct Run {
     n: u64,
     rounds: usize,
     table: Table,
+    /// Under `--trace`, each keystroke's marks, by operation.
+    traced: BTreeMap<String, Vec<trace::Marks>>,
 }
 
 fn ratio(small: f64, large: f64) -> String {
@@ -307,7 +341,7 @@ fn flag(args: &[String], name: &str) -> Option<usize> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--rounds <r>]");
+        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--rounds <r>] [--trace]");
         return ExitCode::FAILURE;
     };
     let dir = args
@@ -316,7 +350,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         .map_or_else(|| std::env::temp_dir().join("core-floor"), PathBuf::from);
     let n = u64::try_from(flag(args, "--n").unwrap_or(1_000)).unwrap_or(1_000);
     let rounds = flag(args, "--rounds").unwrap_or(30);
-    let measured = measure(pack, &dir, n, rounds);
+    let measured = if args.iter().any(|arg| arg == "--trace") {
+        traced(pack, &dir, n, rounds)
+    } else {
+        measure(pack, &dir, n, rounds)
+    };
     std::fs::remove_dir_all(&dir).ok();
     match measured {
         Ok(()) => ExitCode::SUCCESS,
@@ -341,6 +379,7 @@ fn measure(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> 
             n: size,
             rounds,
             table: Table::default(),
+            traced: BTreeMap::new(),
         };
         let (image, seeded) = notes::seed(&mut run, &placed.root)?;
         let profile = Profile::start();
@@ -381,6 +420,42 @@ fn measure(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> 
         );
         overhead(sizes, (small, large), (small_host, large_host));
     }
+    Ok(())
+}
+
+/// `--trace`: the session at `n` documents on the kernel and then through the C ABI, unsampled,
+/// each keystroke's hops timed (`floor/trace.rs`).
+fn traced(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> {
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let placed = super::device::place(pack, &dir.join("pack"))?;
+    trace::enable();
+    let mut run = Run {
+        dir: dir.join(format!("n{n}")),
+        n,
+        rounds,
+        table: Table::default(),
+        traced: BTreeMap::new(),
+    };
+    let (image, seeded) = notes::seed(&mut run, &placed.root)?;
+    notes::session(&mut run, &placed.root, &image, &seeded, &|store| {
+        kernel::Driver::open(store).map(|(driver, sample)| {
+            let device: Box<dyn Device> = Box::new(driver);
+            (device, sample)
+        })
+    })?;
+    let kernel = std::mem::take(&mut run.traced);
+    notes::session(&mut run, &placed.root, &image, &seeded, &|store| {
+        host::Hosted::open(store).map(|(hosted, sample)| {
+            let device: Box<dyn Device> = Box::new(hosted);
+            (device, sample)
+        })
+    })?;
+    let mut text = format!("\n## Traced keystrokes, n = {n}, {rounds} rounds\n");
+    text.push_str(&host::threads());
+    text.push_str(&trace::report("kernel", &kernel));
+    text.push_str(&trace::report("host (C ABI)", &run.traced));
+    println!("{text}");
     Ok(())
 }
 
