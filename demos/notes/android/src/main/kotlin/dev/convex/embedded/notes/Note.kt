@@ -460,7 +460,7 @@ private fun Editor(note: NoteModel, app: AppModel) {
         }
         val pending = body.uploads.groupBy { it.after }
         pending[null]?.let { uploads -> items(uploads, key = { it.token }) { UploadItem(it, 0) } }
-        items(body.entries, key = { it.id }, contentType = { body.block(it.id)?.row?.let { row -> if (row.line) "text" else row.type } ?: "text" }) { entry ->
+        items(body.entries, key = { body.key(it.id) }, contentType = { body.block(it.id)?.row?.let { row -> if (row.line) "text" else row.type } ?: "text" }) { entry ->
             val moving = body.dragging == entry.id
             BlockItem(
                 body = body,

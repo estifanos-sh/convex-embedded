@@ -89,6 +89,10 @@ final class Body {
   var keyboard: ((String) -> Void)?
   /// Puts the caret at the start of the first block.
   @ObservationIgnored var focusStart: (() -> Void)?
+  /// Told that the block filed under the first id is now filed under the second, before the
+  /// answer that shows it so: a block this device made is refiled under its hosted id once its
+  /// insert settles.
+  @ObservationIgnored var renamed: ((String, String) -> Void)?
   /// Puts the editor in a state a drill shows: `slash`, `format`, `select` or `type`.
   var tour: ((String) -> Void)?
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
@@ -102,12 +106,16 @@ final class Body {
   @ObservationIgnored private let outline: Live<[String]>
   @ObservationIgnored private let blocks: Pages<BlockRow>
   @ObservationIgnored private var files: [String: Live<String?>] = [:]
+  /// The id each block this editor made answers now, held until it answers another (or none).
+  @ObservationIgnored private var made: [String: Live<String?>] = [:]
+  /// Blocks refiled, by their old id, until both reads show them under the new one.
+  @ObservationIgnored private var refiled: [String: String] = [:]
 
   private struct Intent {
     let name: String
     var args: [String: JSON]
     /// The block a keystroke wrote, which a later keystroke into it joins.
-    let typed: String?
+    var typed: String?
     let since: ContinuousClock.Instant
     let done: ((String?) -> Void)?
   }
@@ -136,6 +144,7 @@ final class Body {
     outline.close()
     blocks.close()
     files.removeAll()
+    made.removeAll()
   }
 
   /// Whether a keystroke into `id` is still to be written: its input is ahead of its row.
@@ -227,11 +236,41 @@ final class Body {
         failure = describe(error)
       }
       running = nil
+      if let made { follow(made) }
       intent.done?(made)
     }
     drain = nil
     saving = false
     answered?([])
+  }
+
+  /// Holds the id `id` answers until it answers another: a block made here is filed under its
+  /// minted id until its insert settles, and is refiled under its hosted id then.
+  private func follow(_ id: String) {
+    guard id.contains("|"), made[id] == nil else { return }
+    let live = Live<String?>(client, "documents:block", ["id": id])
+    live.changed = { [weak self] in self?.read() }
+    made[id] = live
+  }
+
+  /// Whether the block `id` is one this editor made whose new id is still to be shown.
+  func follows(_ id: String) -> Bool {
+    made[id] != nil || refiled[id] != nil
+  }
+
+  /// Moves every intent still to be sent about `old` to `new`: a write naming `old` reaches the
+  /// block too, but the editor matches the block's input to its keystrokes by the id it shows.
+  private func rename(_ old: String, _ new: String) {
+    func moved(_ intent: inout Intent) {
+      if intent.typed == old { intent.typed = new }
+      for (key, value) in intent.args where value == .string(old) { intent.args[key] = .string(new) }
+    }
+    for index in queue.indices { moved(&queue[index]) }
+    if var current = running {
+      moved(&current)
+      running = current
+    }
+    if collapsed.remove(old) != nil { collapsed.insert(new) }
   }
 
   /// The rows as they now stand, once both reads answered and every page of blocks is held.
@@ -252,11 +291,35 @@ final class Body {
       next[row.id] = row
       if rows[row.id] != row { moved.insert(row.id) }
     }
+    for (id, live) in made {
+      guard let now = live.value, now != id else { continue }
+      live.close()
+      made[id] = nil
+      if let now { refiled[id] = now }
+    }
+    var listed = Set(order)
+    for row in next.values { listed.formUnion(row.children.blocks ?? []) }
+    // A refile moves a block from its old id to its new one in both reads, which answer apart; the
+    // rows stand as they are until the two agree and the new id is known, so the block's input and
+    // the caret in it carry over instead of leaving with the old id.
+    let agree = { (id: String) in (next[id] != nil) == listed.contains(id) }
+    let waiting =
+      made.keys.contains { !agree($0) || (rows[$0] != nil && next[$0] == nil) }
+      || refiled.contains { !agree($0.key) || !agree($0.value) }
+    guard !waiting else {
+      changed?()
+      return
+    }
     let reordered = order != top
     for id in rows.keys where next[id] == nil { moved.insert(id) }
     guard !moved.isEmpty || reordered || !loaded else {
       changed?()
       return
+    }
+    for (old, new) in refiled where next[old] == nil && !listed.contains(old) {
+      refiled[old] = nil
+      rename(old, new)
+      renamed?(old, new)
     }
     rows = next
     top = order

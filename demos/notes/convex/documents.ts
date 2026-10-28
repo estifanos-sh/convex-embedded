@@ -318,6 +318,17 @@ export const blocks = replicated.query({
       .paginate(args.paginationOpts),
 });
 
+/**
+ * The id a block is filed under now, null once it is gone: a block this device inserted answers
+ * its minted id until the insert settles, then its hosted id (`docs/spec/storage/ids.md, Settled`),
+ * so an editor follows the block it made across the refile.
+ */
+export const block = replicated.query({
+  args: { id: v.id("blocks") },
+  returns: v.union(v.id("blocks"), v.null()),
+  handler: async (ctx, args) => (await ctx.db.get(args.id))?._id ?? null,
+});
+
 type Content = BlockWrite["content"];
 
 /** The text `next` adds to `base`: all of `next` when there is no base. */

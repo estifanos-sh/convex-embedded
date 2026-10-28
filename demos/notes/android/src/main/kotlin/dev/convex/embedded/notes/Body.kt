@@ -85,6 +85,19 @@ class Body(
     var changed: (() -> Unit)? = null
 
     private val blocks = HashMap<String, Block>()
+
+    /** The id each block made here answers now, held until it answers another (or none). */
+    private val made = HashMap<String, Live<String?>>()
+
+    /** Blocks refiled, by their old id, until both reads show them under the new one. */
+    private val refiled = HashMap<String, String>()
+
+    /** Each refiled block's first id, which the list keeps as its key so the block's item stays. */
+    private val keys = HashMap<String, String>()
+
+    /** The list's key for the block [id]: the id it was first shown under. */
+    fun key(id: String): String = keys[id] ?: id
+
     private var copied: List<BlockRow> = emptyList()
 
     /** Every intent, run one after another in the order they were made, each block's edits among them. */
@@ -110,6 +123,8 @@ class Body(
     fun close() {
         outline.close()
         pages.close()
+        for (live in made.values) live.close()
+        made.clear()
     }
 
     suspend fun settle() {
@@ -124,7 +139,9 @@ class Body(
 
     /** One block: its row as last read, and the field that shows and edits its text. */
     @Stable
-    inner class Block(val id: String) {
+    inner class Block(id: String) {
+        /** The id the block is filed under: a block made here moves to its hosted id once its insert settles. */
+        var id = id
         var row by mutableStateOf<BlockRow?>(null)
             private set
         val field = TextFieldState()
@@ -238,6 +255,35 @@ class Body(
         }
     }
 
+    /**
+     * Holds the id [id] answers until it answers another: a block made here is filed under its
+     * minted id until its insert settles, and is refiled under its hosted id then.
+     */
+    private fun follow(id: String) {
+        if ('|' !in id || id in made) return
+        val live = client.live<String?>(scope, "documents:block", mapOf("id" to id))
+        live.changed = { read() }
+        made[id] = live
+    }
+
+    /** The block [old] is now [new]: its field, the cursor in it and all the editor holds of it go with it. */
+    private fun rename(old: String, new: String) {
+        val block = blocks.remove(old) ?: return
+        keys[new] = keys.remove(old) ?: old
+        block.id = new
+        blocks[new] = block
+        if (focused == old) {
+            focused = new
+            if (focus == null) focus = Focus(new, block.field.selection)
+        }
+        focus?.let { if (it.id == old) focus = it.copy(id = new) }
+        if (held == old) held = new
+        if (selected.remove(old)) selected.add(new)
+        if (collapsed.remove(old)) collapsed.add(new)
+        slash?.let { if (it.id == old) slash = it.copy(id = new) }
+        if (dragging == old) dragging = new
+    }
+
     /** The rows as the editor shows them, taken once both reads answered. */
     private fun read() {
         val order = outline.value ?: return
@@ -246,6 +292,27 @@ class Body(
         if (pages.status != Pages.Status.Exhausted) return
         val rows = HashMap<String, BlockRow>(pages.results.size)
         for (row in pages.results) rows[row.id] = row
+        for ((id, live) in made.entries.toList()) {
+            val now = (live.state as? Live.State.Ready)?.value
+            if (live.state !is Live.State.Ready || now == id) continue
+            live.close()
+            made.remove(id)
+            if (now != null) refiled[id] = now
+        }
+        val listed = HashSet(order)
+        for (row in rows.values) listed.addAll(row.children.blocks.orEmpty())
+        // A refile moves a block from its old id to its new one in both reads, which answer apart;
+        // the rows stand as they are until the two agree and the new id is known, so the block's
+        // field and the cursor in it carry over instead of leaving with the old id.
+        fun agree(id: String) = (id in rows) == (id in listed)
+        val waiting = made.keys.any { !agree(it) || (it in blocks && it !in rows) } ||
+            refiled.any { (old, new) -> !agree(old) || !agree(new) }
+        if (waiting) return
+        for ((old, new) in refiled.entries.toList()) {
+            if (old in rows || old in listed) continue
+            refiled.remove(old)
+            rename(old, new)
+        }
         for (row in pages.results) blocks.getOrPut(row.id) { Block(row.id) }.read(row)
         blocks.keys.retainAll(rows.keys)
         val next = ArrayList<Entry>(rows.size)
@@ -642,7 +709,10 @@ class Body(
         running++
         val started = SystemClock.elapsedRealtimeNanos()
         return try {
-            serial.withLock { call<T>(name, args) }.also { committed?.invoke(started) }
+            serial.withLock { call<T>(name, args) }.also {
+                committed?.invoke(started)
+                if (it is String) follow(it)
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

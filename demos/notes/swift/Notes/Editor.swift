@@ -33,6 +33,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var source: UICollectionViewDiffableDataSource<Int, String>!
   private var lines: [Line] = []
   private var places: [String: Int] = [:]
+  private var items: [String: String] = [:]
   private weak var active: BlockTextView?
   /// Where the caret goes once the block a structural intent made or kept is laid out.
   private var target: (id: String, at: Int, x: CGFloat?, below: Bool)?
@@ -101,19 +102,19 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     below.delegate = self
     collection.addGestureRecognizer(below)
 
-    let texts = UICollectionView.CellRegistration<TextCell, String> { [unowned self] cell, _, id in
-      guard let row = content.rows[id], let line = line(id) else { return }
-      cell.fill(row, line, open: !content.collapsed.contains(id), editor: self)
+    let texts = UICollectionView.CellRegistration<TextCell, String> { [unowned self] cell, path, _ in
+      guard let line = line(at: path), let row = row(line.id) else { return }
+      cell.fill(row, line, open: !content.collapsed.contains(line.id), editor: self)
     }
-    let rules = UICollectionView.CellRegistration<RuleCell, String> { [unowned self] cell, _, id in
-      if let line = line(id) { cell.fill(line) }
+    let rules = UICollectionView.CellRegistration<RuleCell, String> { [unowned self] cell, path, _ in
+      if let line = line(at: path) { cell.fill(line) }
     }
-    let media = UICollectionView.CellRegistration<MediaCell, String> { [unowned self] cell, _, id in
-      guard let row = content.rows[id], let line = line(id) else { return }
+    let media = UICollectionView.CellRegistration<MediaCell, String> { [unowned self] cell, path, _ in
+      guard let line = line(at: path), let row = row(line.id) else { return }
       cell.fill(row, line, file: content.file) { [weak self] in self?.collection.collectionViewLayout.invalidateLayout() }
     }
     source = UICollectionViewDiffableDataSource(collectionView: collection) { [unowned self] view, path, id in
-      switch Self.shape(content.rows[id]) {
+      switch Self.shape(line(at: path).flatMap { row($0.id) }) {
       case .text: view.dequeueConfiguredReusableCell(using: texts, for: path, item: id)
       case .rule: view.dequeueConfiguredReusableCell(using: rules, for: path, item: id)
       case .media: view.dequeueConfiguredReusableCell(using: media, for: path, item: id)
@@ -123,6 +124,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     slash.choose = { [weak self] kind in self?.choose(kind) }
     picking.act = { [weak self] act in self?.pick(act) }
     content.answered = { [weak self] changed in self?.answer(changed) }
+    content.renamed = { [weak self] old, new in self?.rename(old, new) }
     content.keyboard = { [weak self] text in self?.keyboard(text) }
     content.focusStart = { [weak self] in
       guard let self, let first = self.lines.first(where: { Self.shape(self.content.rows[$0.id]) == .text }) else { return }
@@ -153,6 +155,14 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     places[id].map { lines[$0] }
   }
 
+  private func line(at path: IndexPath) -> Line? {
+    lines.indices.contains(path.item) ? lines[path.item] : nil
+  }
+
+  /// The list's item for a block: the id it was first laid under, so a block refiled under a new
+  /// id keeps its cell, and the caret in it.
+  private func item(_ id: String) -> String { items[id] ?? id }
+
   private func row(_ id: String) -> BlockRow? { content.rows[id] }
 
   // MARK: Rows
@@ -176,7 +186,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         return has != nil && has != want
       }
       if !reshaped.isEmpty {
-        snapshot.reloadItems(Array(reshaped))
+        snapshot.reloadItems(reshaped.map(item))
         source.apply(snapshot, animatingDifferences: false)
       }
       for id in stale where !reshaped.contains(id) { refill(id) }
@@ -186,14 +196,14 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       places = Dictionary(uniqueKeysWithValues: lines.enumerated().map { ($1.id, $0) })
       var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
       snapshot.appendSections([0])
-      snapshot.appendItems(lines.map(\.id))
+      snapshot.appendItems(lines.map { item($0.id) })
       let kept = old.intersection(places.keys)
       let reshaped = kept.filter { id in
-        guard let path = source.indexPath(for: id), let cell = collection.cellForItem(at: path) else { return false }
+        guard let path = places[id].map({ IndexPath(item: $0, section: 0) }), let cell = collection.cellForItem(at: path) else { return false }
         let has: Shape = cell is TextCell ? .text : cell is RuleCell ? .rule : .media
         return has != Self.shape(row(id))
       }
-      snapshot.reloadItems(Array(reshaped))
+      snapshot.reloadItems(reshaped.map(item))
       source.apply(snapshot, animatingDifferences: false)
       for id in kept where !reshaped.contains(id) { refill(id) }
     }
@@ -203,8 +213,27 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     if let caret, target == nil, active?.id != caret.0 || active?.isFirstResponder != true {
       target = (caret.0, caret.1, nil, false)
     }
+    if let target, places[target.id] == nil, !content.follows(target.id) {
+      self.target = nil
+      release()
+    }
     land()
     if let active { update(active) }
+  }
+
+  /// The block `old` is now `new`: the caret in it, and where the caret is to land, go with it.
+  private func rename(_ old: String, _ new: String) {
+    items[new] = items.removeValue(forKey: old) ?? old
+    lines = lines.map { line in
+      guard line.id == old || line.parent == old else { return line }
+      return Line(
+        id: line.id == old ? new : line.id, parent: line.parent == old ? new : line.parent, depth: line.depth,
+        number: line.number, children: line.children)
+    }
+    if let index = places.removeValue(forKey: old) { places[new] = index }
+    if let active, active.id == old { active.id = new }
+    if target?.id == old { target?.id = new }
+    if placing?.0 == old { placing?.0 = new }
   }
 
   /// Shows a block's row again in its cell, if it is on screen.
@@ -267,12 +296,16 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       let landing = await work()
       moving -= 1
       if let landing { focus(landing.id, at: landing.at) }
-      if moving == 0, target == nil, !held.isEmpty, let active {
-        let typing = held
-        held = ""
-        active.insertText(typing)
-      }
+      if target == nil { release() }
     }
+  }
+
+  /// Types what was held into the block being edited, once no structural intent is still to land.
+  private func release() {
+    guard moving == 0, !held.isEmpty, let active else { return }
+    let typing = held
+    held = ""
+    active.insertText(typing)
   }
 
   private func previous(_ id: String, text: Bool = true) -> Line? {
@@ -392,7 +425,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
     guard let input = textView as? BlockTextView, let row = row(input.id) else { return true }
-    if moving > 0 {
+    if moving > 0 || target != nil {
       held += text
       return false
     }
@@ -1004,12 +1037,12 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   }
 
   func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
-    if !selecting, let id = source.itemIdentifier(for: indexPath) { select([id]) }
+    if !selecting, let id = line(at: indexPath)?.id { select([id]) }
   }
 
   /// The selected blocks in order, without those beneath another selected one.
   private var picked: [String] {
-    let ids = Set((collection.indexPathsForSelectedItems ?? []).compactMap { source.itemIdentifier(for: $0) })
+    let ids = Set((collection.indexPathsForSelectedItems ?? []).compactMap { line(at: $0)?.id })
     return lines.filter { line in
       guard ids.contains(line.id) else { return false }
       var parent = line.parent
@@ -1111,7 +1144,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   // MARK: Drag
 
   func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
-    guard let id = source.itemIdentifier(for: indexPath), let cell = collectionView.cellForItem(at: indexPath) else { return [] }
+    guard let id = line(at: indexPath)?.id, let cell = collectionView.cellForItem(at: indexPath) else { return [] }
     if !selecting, let cell = cell as? TextCell {
       let point = session.location(in: cell.contentView)
       guard point.x < cell.input.frame.minX else { return [] }

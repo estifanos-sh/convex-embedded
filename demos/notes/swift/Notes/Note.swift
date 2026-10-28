@@ -34,10 +34,6 @@ struct NoteScreen: View {
     .toolbar {
       ToolbarItem(placement: .principal) { NoteStatus(note: note, link: app.connection) }
       ToolbarItemGroup(placement: .topBarTrailing) { NoteActions(note: note, app: app) }
-      ToolbarItemGroup(placement: .keyboard) {
-        Spacer()
-        Button("Done") { focus = nil }
-      }
     }
     .sheet(isPresented: $note.revisionsShown, onDismiss: note.closeRevisions) {
       RevisionsSheet(note: note)
