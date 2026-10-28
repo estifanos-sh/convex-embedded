@@ -1,0 +1,46 @@
+# Handles: how the component reaches a searched text's versions through function handles a deploy
+# may move.
+
+Kept:
+  rule: >-
+    A handle may name a function the next deploy moves, so the component keeps none: heads and
+    settlements keep `table`, `id` and `field`.
+  from: []
+
+Passed:
+  rule: >-
+    Each app call that may reach a version hands its module's handles to every job scheduled for it,
+    so only a job scheduled before a deploy holds a moved one.
+  from: [Kept]
+
+Moved:
+  rule: >-
+    Only `FunctionHandleNotFound`, Convex's catchable refusal of a moved handle, is
+    `EMBEDDED_DEFINITION`; any other failure of `version` or `retire` (a document past Convex's
+    size) fails its call as it is, a batch's being its field's alone (fields/sequencer.yaml, Halve).
+  from: [Passed, principles.Typed, fields/sequencer.Halve]
+  checked: [handles]
+
+Refused:
+  rule: >-
+    A job refused a moved handle writes nothing and never reruns itself: `retire` and `reap` record
+    what they owed (`owed`), and a sequencer term stops.
+  from: [Moved, principles.Events, principles.NoLoss]
+  checked: [handles]
+
+Revive:
+  rule: >-
+    A call handing handles but queueing nothing (`begin`, a snapshot's `open` and `close`, `unpin`,
+    `remove`, `contracts.reset`) checks on a conflict-free stale view whether a term is due with
+    records queued, and in its transaction whether anything is `owed`, then schedules `revive`,
+    which wakes a due term and reruns each owed settlement and pass within Convex's limits; only a
+    refused job and `revive` write `owed`, never a push.
+  from: [Refused, principles.Events]
+  checked: [handles]
+
+None:
+  rule: >-
+    A schema searching no collaborative text hands no handles and needs no `version` or `retire`:
+    placements write no version, and settlements and collections delete marks only, leaving the
+    versions they named to the application.
+  from: [principles.Cost]

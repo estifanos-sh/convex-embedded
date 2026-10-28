@@ -1,0 +1,25 @@
+# Consistency: how a device search answers one store state, in a query and in a mutation.
+
+Staged:
+  rule: >-
+    A mutation's search reads its staged writes as a later query would; a write after a stream's
+    first read reaches only a later stream.
+  from: [principles.Convex, principles.Deterministic]
+
+Queue:
+  rule: >-
+    A mutation holds the store's gate from start to finish and every other table write queues behind
+    it, so only its own staged writes change a table under its search; a tableless commit (a receipt,
+    a cached result, a leader fence) moves the store's version and leaves every row standing.
+  from: [runtime/handlers.Staged]
+
+Rerank:
+  rule: >-
+    A chunk the store moved under ranks again up to it and continues only if the rows it took stand;
+    else a query that handed none out starts over and one that did runs again, answering nothing; in
+    a mutation a taken row that does not stand is `EMBEDDED_INVARIANT`.
+  from: [Queue, principles.Deterministic]
+
+Watch:
+  rule: A watch of a search runs again on every write to its table.
+  from: []

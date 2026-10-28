@@ -1,0 +1,66 @@
+# Lexicon: the naming contract of public APIs, component functions, storage interfaces and
+# bindings. A deliberate vocabulary change updates it in the same change; Convex APIs, generated
+# code, external protocols and tool configuration keep their native spelling.
+
+Entities:
+  rule: >-
+    Entity verbs are `get`, `list`, `create`, `update`, `upsert` and `remove`; an application names
+    its functions with them (`review.get`, `review.update`, `documents.list`, `files.remove`).
+  from: []
+
+Storage:
+  rule: >-
+    The binding's receivers use `read`, `write`, `delete`, `clear`, `list`, `pull`, `commit`,
+    `close`, `wake` and `step`, and name a read by the subset it answers: `ahead`, `pending`,
+    `since` (`Read::Ahead`, `id.pending`, `result.since`).
+  from: []
+
+Port:
+  rule: >-
+    The handler port's verbs are `read`, `write`, `sync` and `effect`
+    (`src/runtime/context/port.ts`).
+  from: [principles.Convex]
+
+Ensure:
+  rule: >-
+    `ensure` makes sure a state holds before a call proceeds, bringing it about where it can
+    (`remote.ensure` starts the remote) and refusing otherwise (`stamp.ensure`), and answers
+    nothing.
+  from: []
+
+Getters:
+  rule: >-
+    Derivable state is a getter on the object that owns it (`change.empty`); there are no `is*`
+    functions.
+  from: []
+
+Outbox:
+  rule: >-
+    "Outbox" is the store's frozen file of unsent writes alone (`store.outbox`,
+    docs/spec/storage/outbox.md): `carry` reconciles the queue with it and answers the calls the
+    store does not hold, `replay` queues one again; the core's queue of answers and effects is its
+    release queue in prose.
+  from: []
+
+Identities:
+  rule: >-
+    `runnerId`, `replicaId`, writers, `mutationId` and `convexClientHeader` are internal:
+    applications never create, persist or authorize with them.
+  from: [principles.Authorization]
+
+Client:
+  rule: >-
+    The client is a drop-in for Convex's `ConvexReactClient`, so its members are Convex's
+    (`watchQuery`, `prewarmQuery`, `setAuth`, `clearAuth`, `connectionState`,
+    `subscribeToConnectionState`, `url`, `logger`); the device adds only `open`, `flush`, `reset`
+    and `trace`, and what only the package's adapters reach is behind the client's internal
+    `handle`.
+  from: [principles.Convex]
+
+Pack:
+  rule: >-
+    A device's pack is its installed immutable bytes by name: `pack.read(name)` answers a `Lease`,
+    whose drop releases the bytes; a `Manifest` names each entry's digest (`Manifest::decode`,
+    `manifest.digest`), which the developer's key signs and a key verifies (`manifest.sign`,
+    `manifest.verify`).
+  from: []

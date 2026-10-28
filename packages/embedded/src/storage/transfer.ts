@@ -1,7 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import { owned } from "./file";
 import type { TransferSurface } from "./types";
-import type { Answer } from "../../../../docs/spec/files/upload.md";
+import type { Answer } from "../../../../docs/spec/files/upload.yaml";
 
 /** What a download reads: its operation, the URL, and the store's chunk unit. */
 export interface Incoming {

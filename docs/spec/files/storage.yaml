@@ -1,0 +1,80 @@
+# Storage: Convex's file storage on a device, offline included.
+
+Parity:
+  rule: >-
+    `generateUploadUrl` and its upload, `ctx.storage.store`, `get`, `getUrl`, `delete`,
+    `getMetadata` and `ctx.db.system.get("_storage", id)` (`{ _id, _creationTime, sha256, size,
+    contentType }`) work as on the deployment, `store` and `get` in a mutation as in convex 1.48.
+  from: [principles.Convex]
+  checked: [files, stored]
+
+Digest:
+  rule: >-
+    A digest is encoded as the deployment encodes it: base64 in a `_storage` document, lowercase hex
+    from `getMetadata`, base64 in `store(blob, { sha256 })` as a `Digest: sha-256=` header.
+  from: [Parity]
+
+Publish:
+  rule: >-
+    A crash keeps a stored file whole or absent: its bytes publish with its metadata in one commit,
+    and an unpublished stage, a deduplicated content or a torn append leaves no entry.
+  from: [principles.NoLoss]
+
+Stored:
+  rule: >-
+    A mutation's `store` publishes with its commit, so a throwing mutation stores nothing; within
+    the run `get`, `getMetadata` and `system.get` answer it and `system.query("_storage")` lists it
+    in order.
+  from: [Parity, Publish]
+  checked: [stored]
+
+Counted:
+  rule: >-
+    Each `get` of a file not stored by the run counts once per file toward `filesRead` and
+    `fileReadBytes`, each `store` toward `filesWritten` and `fileWriteBytes`, at Convex's bounds and
+    words (docs/spec/runtime/limits/transactions.md, Device); a `sha256` the bytes lack is refused
+    with Convex's text.
+  from: [Parity, runtime/limits/transactions.Device]
+  checked: [stored]
+
+Replayed:
+  rule: >-
+    A record carries its run's stored files in order and waits for their uploads (files/upload.yaml,
+    Order); a replay answers its k-th `store`, across nested calls, with the k-th carried file if the
+    replica's upload bound it with equal sha256 and size, else (or past them) Convex's `store` runs;
+    a carried file no upload bound throws `EMBEDDED_INVALID_ARGUMENT` in the replay, settling the
+    record `EMBEDDED_REJECTED` (files/upload.yaml, Named).
+  from: [Stored, files/upload.Order, files/upload.Named]
+  checked: [stored]
+
+Minted:
+  rule: >-
+    A file keeps its minted id (`_storage|…`, checked) until its upload completes; that transaction
+    refiles it under the hosted id, keeps the minted one as lineage, and rewrites rows naming it at
+    any depth (docs/spec/storage/ids.md, Files); reads answer either id, and the deployment sees
+    only its own.
+  from: [storage/ids.Files]
+  checked: [stored]
+
+Delete:
+  rule: >-
+    `delete` applies at commit, reads answer `null` at once, and a row delete leaves the file; a file
+    deleted with its upload held still uploads, so earlier replays reach it and the delete's own
+    replay removes it on the deployment, its bytes leaving once mapped.
+  from: [principles.Convex, principles.NoLoss]
+
+Url:
+  rule: >-
+    `generateUploadUrl` answers a same-origin URL whose token the core mints in the store's
+    partition, good whether or not its mutation committed; spending it, the stage's first step,
+    refuses `EMBEDDED_INVALID_ARGUMENT` once spent, after an hour (host time, never waited for), or
+    once the store moved partition, which spends every URL of the old one.
+  from: [principles.Convex, principles.Events]
+
+Transfer:
+  rule: >-
+    A host moves a file's bytes through a transfer the core lends it, which ends by publishing its
+    stage or by its release, dropping an unwritten stage; a stage is also dropped when its lending
+    call ends or the store moves partition, so a dead host leaks none and no stage publishes into
+    another partition, and a transfer outlives the replication client that lent it.
+  from: [Publish, principles.Events]

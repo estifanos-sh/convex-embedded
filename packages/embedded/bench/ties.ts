@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Ties } from "../../../docs/spec/search/parity.md";
+import type { Order } from "../../../docs/spec/search/ranking.yaml";
 
 const insert = makeFunctionReference<"mutation">("ties:insert");
 const touch = makeFunctionReference<"mutation">("ties:touch");
@@ -52,7 +52,7 @@ const ASKED: Asked[] = [
 ];
 
 /**
- * The `ties` product check: {@link Ties}. Three devices hold one run's rows of a plain
+ * The `ties` product check: {@link Order}. Three devices hold one run's rows of a plain
  * searched text, each received in another order: one replicating while the deployment writes them
  * in a shuffled order and offline for a stretch of them, so it takes those as one page; one that
  * writes every fourth row itself, so its rows carry the creation time the deployment gave them

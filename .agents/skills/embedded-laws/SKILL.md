@@ -1,6 +1,6 @@
 ---
 name: embedded-laws
-description: Which of Convex Embedded's spec files (docs/spec/**) and engineering rules (docs/engineering/*.md) govern which code, so the right rule is read before behaviour changes -- collaborative fields and the write law, conflicts and merge, ids and lifecycle, admission, the component's tables, search, disclosure, errors, settlement and durability, tabs, pages, files, retention and reclaim, contracts, shape, size and names -- mapped to packages/embedded/src (component/sequenced, server, runtime, browser, storage, sequence, schema, bundler, contract) and crates/ (sequence, storage, remote, lsm, value, binding, node, host). Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.yaml, Head; docs/engineering/size.md, Blocks), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
+description: Which of Convex Embedded's spec files (docs/spec/**) and engineering rules (docs/engineering/*.yaml) govern which code, so the right rule is read before behaviour changes -- collaborative fields and the write law, conflicts and merge, ids and lifecycle, admission, the component's tables, search, disclosure, errors, settlement and durability, tabs, pages, files, retention and reclaim, contracts, shape, size and names -- mapped to packages/embedded/src (component/sequenced, server, runtime, browser, storage, sequence, schema, bundler, contract) and crates/ (sequence, storage, remote, lsm, value, binding, node, host). Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.yaml, Head; docs/engineering/size.yaml, Blocks), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
 ---
 
 # Embedded laws
@@ -8,8 +8,8 @@ description: Which of Convex Embedded's spec files (docs/spec/**) and engineerin
 The spec in `docs/spec` is what the device (Rust, `crates/`) and the deployment (TypeScript,
 `packages/embedded/src`) both hold, by the Convex concept an app author knows (`queries/`,
 `mutations/`, `fields/`, `search/`, `files/`, `sync/`, `storage/`, `runtime/`, `errors/`;
-`docs/spec/index.md` maps them); `docs/engineering` holds the code's own rules (`shape.md`,
-`size.md`, `lexicon.md`). Read the file the code you touch answers to, not all of them. Each file is
+`docs/spec/index.md` maps them); `docs/engineering` holds the code's own rules (`shape.yaml`,
+`size.yaml`, `lexicon.yaml`). Read the file the code you touch answers to, not all of them. Each file is
 a title and its rules, each named by an id: in YAML (`sync/`, `fields/`, `principles.yaml`) a key holding its
 `rule`, what it follows `from` (`principles.NoLoss`, `pages.Held`, `fields/base.Batched`; `[]` for
 an axiom) and the product checks that exercise it (`checked`); in Markdown a `##` heading. A citation names a rule so a check holds it, and
@@ -40,7 +40,7 @@ Rules:
 | `place.ts`, `batch.ts`, `driver.ts`, `log.ts`                                                                   | `docs/spec/fields/merge.yaml` (Merged, Unplaceable), `docs/spec/fields/sequencer.yaml` |
 | `standing.ts`, `tracks.ts`                                                                                      | `docs/spec/fields/conflicts.yaml` (Branches, Expiry), `docs/spec/fields/drops.yaml` |
 | `drops.ts`, `sweeps.ts`, `detached.ts`, `floors.ts`, `pins.ts`, `release.ts`, `snapshots.ts`, `held.ts`, `folds.ts`, `retention.ts`, `named.ts`, `ancestry.ts` | `docs/spec/fields/floor.yaml`, `drops.yaml`, `pins.yaml`, `detached.yaml`, `docs/spec/sync/reclaim.yaml` (`ancestry.ts`); `docs/spec/mutations/delete.yaml` for `detached.ts`; `docs/spec/fields/feeds.yaml` (Snapshot) for `snapshots.ts`, `held.ts` |
-| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `reach.ts`, `rendered.ts`, `rope.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `docs/spec/storage/component/`; `docs/spec/search/versions.md` for `search.ts`; `docs/spec/fields/lineage.yaml` for `lineage.ts` |
+| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `reach.ts`, `rendered.ts`, `rope.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `docs/spec/storage/component/`; `docs/spec/search/versions.yaml` for `search.ts`; `docs/spec/fields/lineage.yaml` for `lineage.ts` |
 | `replicas.ts`, `claim.ts`, `answers.ts`, `owns.ts`                                                              | `docs/spec/mutations/admission.yaml`                                  |
 | `capabilities.ts`, `secret.ts`                                                                                  | `docs/spec/fields/disclosure.yaml`, `docs/spec/fields/feeds.yaml` |
 
@@ -59,15 +59,15 @@ Rules:
 - `server/lineage.ts`, `identities.ts`, `allocation.ts`, `numbers.ts`, `component/replicas.ts`:
   `docs/spec/fields/lineage.yaml`, `docs/spec/storage/ids.md`, `docs/spec/fields/ids.yaml` (owners),
   `docs/spec/runtime/limits/documents.md` (table numbers).
-- `server/search.ts`: `docs/spec/search/versions.md`, `docs/spec/search/handles.md`, `docs/spec/search/hosted.md`, `docs/spec/storage/component/searched.md`.
-- `server/expression.ts`: `docs/engineering/shape.md` (Filter).
-- `component/uploads.ts`: `docs/spec/files/upload.md`; `component/meter.ts`, `bounds.ts`:
+- `server/search.ts`: `docs/spec/search/versions.yaml`, `docs/spec/search/handles.yaml`, `docs/spec/search/hosted.yaml`, `docs/spec/storage/component/searched.md`.
+- `server/expression.ts`: `docs/engineering/shape.yaml` (Filter).
+- `component/uploads.ts`: `docs/spec/files/upload.yaml`; `component/meter.ts`, `bounds.ts`:
   `docs/spec/runtime/limits/`, `docs/spec/errors/codes.md`.
-- `server/device/`, `server/replicated.ts`: `docs/engineering/size.md` (Device), `docs/engineering/lexicon.md`.
+- `server/device/`, `server/replicated.ts`: `docs/engineering/size.yaml` (Device), `docs/engineering/lexicon.yaml`.
 
 ### Client: `packages/embedded/src/client/`, `schema/`, `lib/`
 
-- `scan.ts`, `schema/disclosure.ts`: `docs/spec/fields/disclosure.yaml`, `docs/spec/storage/fields/cost.md`, `docs/spec/search/consistency.md` (a search's
+- `scan.ts`, `schema/disclosure.ts`: `docs/spec/fields/disclosure.yaml`, `docs/spec/storage/fields/cost.md`, `docs/spec/search/consistency.yaml` (a search's
   chunks).
 - `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `docs/spec/runtime/limits/`.
 - `core-runner.ts`, `described.ts`, `answers.ts`: `docs/spec/runtime/handlers.md`, the host's shell over the
@@ -77,10 +77,10 @@ Rules:
 - `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
   `docs/spec/queries/watches.yaml`, `docs/spec/queries/pagination.yaml`.
 - `tick.ts`, `change.ts`: `docs/spec/mutations/settlement.yaml`, `docs/spec/fields/kinds.yaml`.
-- `file.ts`, `upload.ts`, `upload-token.ts`: `docs/spec/files/storage.md`. `crates/kernel/src/schedule.rs`:
+- `file.ts`, `upload.ts`, `upload-token.ts`: `docs/spec/files/storage.yaml`. `crates/kernel/src/schedule.rs`:
   `docs/spec/sync/auth/partitions.yaml` (Fenced).
 - `lib/error.ts`, `lib/refusal.ts`: `docs/spec/errors/`. `lib/digest.ts`, `lib/domain.ts`: `docs/spec/sync/contracts.yaml`.
-- `schema/define.ts`, `schema/field.ts`: `docs/spec/fields/kinds.yaml`, `docs/engineering/lexicon.md`.
+- `schema/define.ts`, `schema/field.ts`: `docs/spec/fields/kinds.yaml`, `docs/engineering/lexicon.yaml`.
 
 ### Hosts: `packages/embedded/src/browser/`, `worker/`, `node/`, `storage/`, `native/`, `bundler/`
 
@@ -92,13 +92,12 @@ Rules:
   `docs/spec/storage/maintenance.md`, `docs/spec/storage/end.md`, `docs/spec/storage/opfs.md`,
   `docs/spec/sync/frames.yaml`.
 - `browser/shell.ts`, `bundler/shell.ts`: `docs/spec/runtime/shell.md`.
-- `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.md`, `docs/spec/files/transfer.md`.
-- `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.yaml` (storage contract),
-  `docs/engineering/shape.md` (Binding).
+- `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.yaml`, `docs/spec/files/storage.yaml`.
+- `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.yaml` (storage contract).
 - `bundler/generated.ts`: `docs/spec/sync/pages.yaml` (Transport) and `docs/spec/mutations/replay.yaml` (Transport, Manifest: the generated `_embedded/` and
-  `_embedded/transport/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.md`,
+  `_embedded/transport/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.yaml`,
   `docs/spec/storage/component/searched.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
-  `unplugin.ts`, `metro.ts`: `docs/engineering/size.md`, `docs/spec/runtime/shell.md`.
+  `unplugin.ts`, `metro.ts`: `docs/engineering/size.yaml`, `docs/spec/runtime/shell.md`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`
 
@@ -120,19 +119,19 @@ Rules:
   (Root). `revision.rs`:
   `docs/spec/mutations/revisions.yaml`. `remote.rs`, `result.rs`: `docs/spec/sync/pages.yaml`, `docs/spec/queries/pagination.yaml`, `docs/spec/sync/push.yaml`. `dirty.rs`, `id.rs`:
   `docs/spec/storage/ids.md`, `docs/spec/fields/lineage.yaml`. `file.rs`, `upload.rs`, `content.rs`,
-  `crates/storage/src/arena.rs`, `chunks.rs`: `docs/spec/files/storage.md`. `records.rs`, `keyspace/`:
+  `crates/storage/src/arena.rs`, `chunks.rs`: `docs/spec/files/storage.yaml`. `records.rs`, `keyspace/`:
   `docs/spec/storage/layout.md`. `crates/storage/src/outbox.rs`: `docs/spec/storage/outbox.md`. `core.rs` (`job`): `docs/spec/storage/end.md` (Panic).
-- `crates/storage/src/query/`: `docs/engineering/shape.md` (Filter), `docs/spec/search/ranking.md`.
+- `crates/storage/src/query/`: `docs/engineering/shape.yaml` (Filter), `docs/spec/search/ranking.yaml`.
 - `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `docs/spec/sync/push.yaml`,
   `docs/spec/mutations/admission.yaml`, `docs/spec/sync/reclaim.yaml`. `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:
   `docs/spec/sync/pages.yaml`. `feeds.rs`, `crates/remote/src/feed.rs`, `snapshot.rs`: `docs/spec/fields/feeds.yaml`,
   `docs/spec/fields/disclosure.yaml` (capabilities). `uploads.rs`, `downloads.rs`, `crates/remote/src/upload.rs`:
-  `docs/spec/files/upload.md`, `docs/spec/files/hosted.md`. `session.rs`, `crates/remote/src/store.rs`: `docs/spec/sync/auth/` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
+  `docs/spec/files/upload.yaml`, `docs/spec/files/hosted.yaml`. `session.rs`, `crates/remote/src/store.rs`: `docs/spec/sync/auth/` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
   `docs/spec/sync/frames.yaml`.
 - `crates/lsm/`: `docs/spec/storage/maintenance.md`, `segments.md`, `arenas.md`, `durability.md`.
 - `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `docs/spec/runtime/handlers.md`. In
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
-  `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml`, `docs/spec/search/ranking.md`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`:
+  `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml`, `docs/spec/search/ranking.yaml`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`:
   `docs/spec/runtime/limits/`, `docs/spec/runtime/meta.md`; `ids.rs`: `docs/spec/storage/ids.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
   `watches.rs`: `docs/spec/sync/auth/partitions.yaml` (the partition fence), `docs/spec/mutations/online.yaml`, `docs/spec/mutations/scheduler.yaml`. `watches/` (`hosted.rs`,
   `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read
@@ -145,9 +144,9 @@ Rules:
 - `crates/value/` (codec, `Value`, `digest.rs`, `limits.rs`, `domain.rs`), `crates/binding/`,
   `packages/embedded/src/contract/`, `tools/contract/`, `tools/generate.ts`: `docs/spec/sync/contracts.yaml`;
   `docs/spec/runtime/limits/` (for `limits`).
-- `crates/node/`, `crates/host/`: `docs/spec/storage/end.md` (store jobs and panics), `docs/spec/files/reads.md` (Android
+- `crates/node/`, `crates/host/`: `docs/spec/storage/end.md` (store jobs and panics), `docs/spec/files/reads.yaml` (Android
   heap), `docs/spec/sync/contracts.yaml` (`host`).
-- `Cargo.toml` profiles, `tools/build.ts`: `docs/engineering/size.md`.
+- `Cargo.toml` profiles, `tools/build.ts`: `docs/engineering/size.yaml`.
 - `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/runtime/`,
   `src/bundler/device.ts`, `src/bundler/packer.ts`, `packages/embedded/bench/compat/`, `tools/icu.ts`: `docs/spec/runtime/`.
 - `packages/embedded/bench/`: `bench/SPEC.md` names the rule each product check holds; the
@@ -162,10 +161,10 @@ Rules:
 | What does a concurrent edit render as?                            | `docs/spec/fields/conflicts.yaml`          |
 | Which error code or refusal do I return?                          | `docs/spec/errors/`, `docs/spec/runtime/limits/` |
 | Why is a watch `undefined`, or a field `EMBEDDED_FIELD_PENDING`?  | `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml` |
-| When does a row, field or file leave the device?                  | `docs/spec/sync/pages.yaml` (Held), `docs/spec/files/hosted.md`, `docs/spec/fields/floor.yaml` |
+| When does a row, field or file leave the device?                  | `docs/spec/sync/pages.yaml` (Held), `docs/spec/files/hosted.yaml`, `docs/spec/fields/floor.yaml` |
 | What happens to a refused write?                                  | `docs/spec/mutations/revisions.yaml`       |
 | What survives a crash, a closed tab, a power cut?                 | `docs/spec/storage/durability.md`, `docs/spec/storage/end.md`, `docs/spec/runtime/tabs.md` |
 | What may the deployment collect, and when?                        | `docs/spec/fields/floor.yaml`, `docs/spec/fields/pins.yaml` |
 | Does this change rotate a contract?                               | `docs/spec/sync/contracts.yaml`, `docs/spec/sync/reset.md` |
-| What may a device bundle, and how are artifacts built?            | `docs/engineering/size.md`              |
-| How should this be named?                                         | `docs/engineering/lexicon.md`           |
+| What may a device bundle, and how are artifacts built?            | `docs/engineering/size.yaml`              |
+| How should this be named?                                         | `docs/engineering/lexicon.yaml`           |

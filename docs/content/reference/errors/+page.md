@@ -39,7 +39,7 @@ function OlderStoreNotice(): ReactElement {
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `EMBEDDED_INVALID_ARGUMENT`     | the call passed input the API does not accept; the message keeps Convex's text where Convex documents one. A refused capability's `refusal` names why                   |
 | `EMBEDDED_INADMISSIBLE`         | a write crossed a bound; `refusal` (`limitExceeded`) names it, on the device and the deployment alike                                                                   |
-| `EMBEDDED_FIELD_PENDING`        | a collaborative field not yet on the device, read offline or written; it works once a query has loaded it                                                               |
+| `EMBEDDED_FIELD_PENDING`        | a collaborative field not yet on the device, read offline or written, or a held file whose bytes have not arrived, read offline; it works once they land                |
 | `EMBEDDED_REJECTED`             | the deployment's run of a replicated mutation threw; `data` is the `ConvexError` data it threw, and the device kept a `rejected` revision                               |
 | `EMBEDDED_REPLAY_RECLAIMED`     | the deployment already settled the write under a copy of this store; it was archived, not applied                                                                       |
 | `EMBEDDED_UNSUPPORTED`          | something of Convex's surface the device cannot honour: a refused option, a browser without OPFS, a replicated function reaching a table not replicated                 |

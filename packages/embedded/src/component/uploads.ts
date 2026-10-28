@@ -2,7 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import type { MutationCtx, QueryCtx } from "./server";
-import type { Elsewhere } from "../../../../docs/spec/files/upload.md";
+import type { Elsewhere } from "../../../../docs/spec/files/upload.yaml";
 
 /**
  * A file a replay carries as one its device's run stored, as the upload its replica bound it to

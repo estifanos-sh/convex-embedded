@@ -12,7 +12,7 @@
     "crates/**/*.rs",
     "docs/spec/**/*.md",
     "docs/spec/**/*.yaml",
-    "docs/engineering/*.md"
+    "docs/engineering/*.yaml"
   ],
   "exclude": [
     "packages/embedded/bench/native",

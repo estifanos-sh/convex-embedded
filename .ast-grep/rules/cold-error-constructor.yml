@@ -3,7 +3,7 @@ language: rust
 severity: error
 message: A function that builds an error is `#[cold]` and `#[inline(never)]`.
 note: |
-  docs/engineering/size.md, Errors: error construction is `#[cold]` and `#[inline(never)]`, so a
+  docs/engineering/size.yaml, Errors: error construction is `#[cold]` and `#[inline(never)]`, so a
   failure path stays out of the fast path and its call site passes arguments rather than inlining
   the allocation and the copy. A function returning an error type, or `Self` in an error's own impl,
   builds one. An async function builds a future, not an error, and a trait's method keeps the

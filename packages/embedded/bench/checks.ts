@@ -60,7 +60,7 @@ import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.yaml
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
 import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
-import type { Stored as StoredRule } from "../../../docs/spec/files/storage.md";
+import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
 import type {
   Failover as FailoverRule,
   Handoff as HandoffRule,

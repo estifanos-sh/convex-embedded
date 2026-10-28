@@ -7,7 +7,7 @@ import {
 import { v } from "convex/values";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
-import type { Rest } from "../../../../../docs/spec/search/versions.md";
+import type { Rest } from "../../../../../docs/spec/search/versions.yaml";
 
 // The component's sequencer as the product checks read it: a field's counts and floor, the tables
 // still holding its documents, what a page discloses of it, and a replica's pins released. The functions use the generic builders, as the

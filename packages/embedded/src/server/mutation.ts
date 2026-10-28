@@ -34,7 +34,7 @@ import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Transport } from "./transport";
 import { Writes, type Written } from "./writes";
-import type { Replace } from "../../../../docs/spec/search/versions.md";
+import type { Replace } from "../../../../docs/spec/search/versions.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 
 /**

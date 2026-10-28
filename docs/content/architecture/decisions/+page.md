@@ -101,7 +101,7 @@ keyspaces about 8,900. Open is 6–7 ms where IndexedDB opens in under 2. Block 
 space (19.9 to 7.4 MiB) but cost load time (1,028 to 1,358 ms), and was removed again in favour of
 raw blocks and fewer syncs. [LZ4](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) blocks came back once device storage was the larger cost: a
 narrow row keeps 44% of its bytes and a wide one 77%, for 0 to 15% more ingest time
-(`docs/engineering/size.md`, Blocks). Some designs were tried and reversed on measurement: keeping large
+(`docs/engineering/size.yaml`, Blocks). Some designs were tried and reversed on measurement: keeping large
 values only as their place in the log ([WiscKey's](https://www.usenix.org/conference/fast16/technical-sessions/presentation/lu) separation) made every read of a recent value read
 a file on OPFS, and the values went back into the memtable.
 

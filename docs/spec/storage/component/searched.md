@@ -6,7 +6,7 @@ Convex's index reads only an application's documents.
 ## Copy
 
 A text a `searchIndex` names keeps its versions (rendered text and the row's filter fields) in the
-application's `embeddedSearch_<table>` (search/versions.md), their marks and owed settlements in the
+application's `embeddedSearch_<table>` (search/versions.yaml), their marks and owed settlements in the
 component (`searchMarks`, `searchDuties`).
 
 ## Built
@@ -28,12 +28,12 @@ The push or hosted write starting the field hands its row and field to the head 
 ## Placed
 
 Every placement moving the text calls `version` with it in its transaction, through the handles its
-caller was handed (search/handles.md, Passed); the component keeps no handle.
+caller was handed (search/handles.yaml, Passed); the component keeps no handle.
 
 ## Declared
 
 The app row holds no text of the field: the hosted schema declares it as any collaborative field, and
-its `searchIndex` is declared on `embeddedSearch_<table>` alone (search/hosted.md, Versioned).
+its `searchIndex` is declared on `embeddedSearch_<table>` alone (search/hosted.yaml, Versioned).
 
 ## Sequenced
 

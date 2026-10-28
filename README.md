@@ -57,4 +57,4 @@ own hooks read and write through it.
 
 How it is built is in the [architecture](docs/content/architecture/overview/+page.md); the
 normative specification, for contributors, is in [`docs/spec`](docs/spec/index.md), and the code's
-own rules in [`docs/engineering`](docs/engineering/shape.md).
+own rules in [`docs/engineering`](docs/engineering/shape.yaml).

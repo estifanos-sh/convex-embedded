@@ -56,7 +56,7 @@ a bug, never a condition to handle.
 
 `EMBEDDED_DEFINITION` is a definition the runtime cannot use, an application the bundler cannot
 build, or a component job whose search handle names a function the deployment no longer has
-(search/handles.md, Moved).
+(search/handles.yaml, Moved).
 
 ## Pending
 
@@ -72,7 +72,7 @@ A disclosed field whose state has not landed is refused only offline; online its
 
 `EMBEDDED_SNAPSHOT_STALE` names a stale view (`useStaleSnapshot`) answering a snapshot below its
 transaction's (`getSnapshotTs()`), which a mutation's search over hosted versions refuses
-(search/versions.md, Stale); a `retire` job meeting one raises nothing (it settles nothing, wakes a deleted row's pass waiting on it, and its settlement is adopted), and no device path reaches it.
+(search/versions.yaml, Stale); a `retire` job meeting one raises nothing (it settles nothing, wakes a deleted row's pass waiting on it, and its settlement is adopted), and no device path reaches it.
 
 ## Incompatible
 

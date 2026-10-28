@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Versions } from "./versions";
-import type { Versions as VersionsRule } from "../../../docs/spec/search/versions.md";
+import type { Versions as VersionsRule } from "../../../docs/spec/search/versions.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const ids = makeFunctionReference<"query">("titles:ids");

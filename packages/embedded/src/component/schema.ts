@@ -18,8 +18,8 @@ import {
   revisionOriginValidator,
   revisionStatusValidator,
 } from "../contract/revision";
-import type { Refused } from "../../../../docs/spec/search/handles.md";
-import type { Mark } from "../../../../docs/spec/search/versions.md";
+import type { Refused } from "../../../../docs/spec/search/handles.yaml";
+import type { Mark } from "../../../../docs/spec/search/versions.yaml";
 import type { Branches, Expiry } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Admission, Resend } from "../../../../docs/spec/mutations/admission.yaml";

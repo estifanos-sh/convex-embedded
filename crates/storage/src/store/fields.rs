@@ -411,7 +411,7 @@ impl Txn<'_> {
     }
 
     /// Indexes, in the transaction that moved it, what the field at `place` did to its rendered
-    /// text, for the search indexes over it (docs/spec/search/text.md, Rendered).
+    /// text, for the search indexes over it (docs/spec/search/text.yaml, Rendered).
     fn index(
         &self,
         (keys, prefix): (&mut Keys<'_>, &Prefix),

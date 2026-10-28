@@ -55,7 +55,7 @@ revisions, the deployment's secret, the row-sync epoch and the driver's row.
 ## Searched
 
 Of the app's tables it empties only searched texts' copies, through the `retire` handle the device's
-`reset` call made and each slice passes on (search/handles.md, Passed), never one the cleared state
+`reset` call made and each slice passes on (search/handles.yaml, Passed), never one the cleared state
 names, so a release moving or removing the app's search functions still resets.
 
 ## Moved

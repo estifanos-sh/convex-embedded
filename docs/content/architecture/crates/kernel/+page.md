@@ -26,7 +26,7 @@ The second idea is ownership by one thread. Rather than locks around shared stat
 not `Sync`, and its clippy configuration bans mutexes, channels, threads and sleeping: the host
 hands it a turn's inputs and takes the effects back, the [sans-I/O](https://sans-io.readthedocs.io/) shape `crates/remote` also has.
 That makes every host drive the same code the same way, and it makes a turn's outcome a function
-of its inputs, its time and its entropy alone (`docs/engineering/shape.md`, Waits).
+of its inputs, its time and its entropy alone (`docs/engineering/shape.yaml`, Waits).
 
 Index ranges a watch read sit in an interval tree built as a [treap](https://doi.org/10.1007/BF01940876) ordered by lower end, each
 node keeping the highest upper end beneath it (`watches/intervals.rs`), so a written key finds the
@@ -116,7 +116,7 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.md`, Departure).
   `docs/spec/sync/auth/partitions.yaml`, Answered, Exclusive).
 - **A store instance that ends is reopened on its path**, and the journal asks it again
   (End, `docs/spec/storage/end.md`, Reopen).
-- **A close waits for every upload POST's receipt** (`docs/spec/files/upload.md`, Close).
+- **A close waits for every upload POST's receipt** (`docs/spec/files/upload.yaml`, Answer, Receipt).
 - **One term leads a scope**, its fence above every term its workers heard, and a carried
   request's fate is decided once, by the leader's core (Tabs).
 - **Time comes from the host**: the core's only clocks are the three the Principles name; it

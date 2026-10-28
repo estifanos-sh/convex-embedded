@@ -5,7 +5,7 @@ description: Convex Embedded's TypeScript conventions shown by canonical example
 
 # Code patterns
 
-The normative text is `docs/engineering/shape.md` (and `docs/engineering/lexicon.md` for names);
+The normative text is `docs/engineering/shape.yaml` (and `docs/engineering/lexicon.yaml` for names);
 this skill shows it in our code. When new code has no obvious shape, open the file named beside the closest example
 and copy its shape. What a check holds is marked **enforced**: `vp check` and `vp run shape` fail
 on it, and the per-edit hook (`tools/hooks/conventions.ts`) reports it when you save. The rest

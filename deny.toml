@@ -1,4 +1,4 @@
-# The crate half of `no-core-async` (docs/engineering/shape.md, Waits): no executor or channel
+# The crate half of `no-core-async` (docs/engineering/shape.yaml, Waits): no executor or channel
 # crate reaches the replication driver or the store. `futures` enters only under napi, the Node
 # addon's binding, which awaits nothing of ours, and under `crates/runtime`, the runtime, which runs
 # Convex's runtime's promises; every other runtime and channel crate is refused outright. Run as
@@ -29,27 +29,27 @@ wildcards = "allow"
 deny = [
   { crate = "futures", wrappers = [
     "napi",
-  ], reason = "the core holds no future (docs/engineering/shape.md, Waits)" },
+  ], reason = "the core holds no future (docs/engineering/shape.yaml, Waits)" },
   { crate = "futures-executor", wrappers = [
     "futures",
-  ], reason = "the core runs no executor (docs/engineering/shape.md, Waits)" },
+  ], reason = "the core runs no executor (docs/engineering/shape.yaml, Waits)" },
   { crate = "futures-util", wrappers = [
     "futures",
     "futures-executor",
     "multer",
     "runtime",
-  ], reason = "the core holds no future (docs/engineering/shape.md, Waits)" },
+  ], reason = "the core holds no future (docs/engineering/shape.yaml, Waits)" },
   { crate = "futures-channel", wrappers = [
     "futures",
     "futures-util",
-  ], reason = "the core holds no channel (docs/engineering/shape.md, Waits)" },
-  { crate = "tokio", reason = "the core runs no executor (docs/engineering/shape.md, Waits)" },
-  { crate = "async-std", reason = "the core runs no executor (docs/engineering/shape.md, Waits)" },
-  { crate = "smol", reason = "the core runs no executor (docs/engineering/shape.md, Waits)" },
-  { crate = "pollster", reason = "the core runs no executor (docs/engineering/shape.md, Waits)" },
-  { crate = "async-executor", reason = "the core runs no executor (docs/engineering/shape.md, Waits)" },
-  { crate = "crossbeam-channel", reason = "the core holds no channel (docs/engineering/shape.md, Waits)" },
-  { crate = "flume", reason = "the core holds no channel (docs/engineering/shape.md, Waits)" },
-  { crate = "async-channel", reason = "the core holds no channel (docs/engineering/shape.md, Waits)" },
-  { crate = "parking_lot", reason = "the core takes no lock (docs/engineering/shape.md, Waits)" },
+  ], reason = "the core holds no channel (docs/engineering/shape.yaml, Waits)" },
+  { crate = "tokio", reason = "the core runs no executor (docs/engineering/shape.yaml, Waits)" },
+  { crate = "async-std", reason = "the core runs no executor (docs/engineering/shape.yaml, Waits)" },
+  { crate = "smol", reason = "the core runs no executor (docs/engineering/shape.yaml, Waits)" },
+  { crate = "pollster", reason = "the core runs no executor (docs/engineering/shape.yaml, Waits)" },
+  { crate = "async-executor", reason = "the core runs no executor (docs/engineering/shape.yaml, Waits)" },
+  { crate = "crossbeam-channel", reason = "the core holds no channel (docs/engineering/shape.yaml, Waits)" },
+  { crate = "flume", reason = "the core holds no channel (docs/engineering/shape.yaml, Waits)" },
+  { crate = "async-channel", reason = "the core holds no channel (docs/engineering/shape.yaml, Waits)" },
+  { crate = "parking_lot", reason = "the core takes no lock (docs/engineering/shape.yaml, Waits)" },
 ]

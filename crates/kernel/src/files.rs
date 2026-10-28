@@ -85,7 +85,7 @@ impl Urls {
         partition == Some(minted.partition.as_str()) && now.saturating_sub(minted.at) < LIFE_MS
     }
 
-    /// The directory the files behind local file URLs are written in (docs/spec/files/reads.md,
+    /// The directory the files behind local file URLs are written in (docs/spec/files/reads.yaml,
     /// Local); one that is not the directory already held starts empty, for what an earlier
     /// process left is no URL's.
     pub(crate) fn cache(&mut self, directory: Option<&str>) {

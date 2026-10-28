@@ -1,6 +1,6 @@
 import { Terms } from "../src/server/terms";
-import type { Ties } from "../../../docs/spec/search/hosted.md";
-import type { Bm25, Query as QueryRule } from "../../../docs/spec/search/ranking.md";
+import type { Ties } from "../../../docs/spec/search/hosted.yaml";
+import type { Bm25, Query as QueryRule } from "../../../docs/spec/search/ranking.yaml";
 
 /** The most terms Convex scores for one query (`TokenMatchAggregator`). */
 const TERMS = 64;

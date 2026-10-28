@@ -42,7 +42,7 @@ import {
   type EmbeddedTableValidator,
 } from "./table";
 import type { StoreSchema, TableDef } from "../storage/types";
-import type { Table as TableRule } from "../../../../docs/spec/search/versions.md";
+import type { Table as TableRule } from "../../../../docs/spec/search/versions.yaml";
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;

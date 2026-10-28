@@ -1,0 +1,24 @@
+# Reads: how a device answers `getUrl`, `get` and `getMetadata` from the bytes it holds.
+
+Pending:
+  rule: >-
+    A file a held row names whose bytes the device has not installed is pending: online a read of
+    it (`getUrl`, `get`, `getMetadata`) waits for the bytes, offline it is refused
+    `EMBEDDED_FIELD_PENDING`; `null` answers only a file the device holds no row naming, or one
+    deleted.
+  from: [principles.Deterministic, principles.Convex, files/hosted.Install]
+  checked: [stored]
+
+Local:
+  rule: >-
+    While bytes are held `getUrl` answers a device-local URL: `blob:` where object URLs exist, else
+    (iOS, Android) a `file://` in the store's cache directory, removed when given up, at the store's
+    close, or by the next process.
+  from: []
+
+Heap:
+  rule: >-
+    On Android a Blob is one Java-heap array, so `get` copies the file once, and a file the heap's
+    growth limit cannot hold is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, naming the limit
+    and size, writing nothing.
+  from: [principles.OnePath, principles.Typed]

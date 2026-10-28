@@ -1,0 +1,34 @@
+# Parity: the same rows and queries answer the same rows in the same order on device and
+# deployment, once the device holds what the deployment does, but where these rules part them.
+
+Subset:
+  rule: >-
+    A device holding part of a table (its sync scope) ranks by that part's `N`, `avg` and `df`; the
+    match set is the same.
+  from: [principles.Deterministic, search/ranking.Bm25]
+
+Dead:
+  rule: >-
+    Convex's memory index counts a term held only by rows deleted or rewritten since its last
+    flush, so past `64 − spelled − filters` prefixed terms a dead one can take one of the 64 places;
+    the device counts live terms only.
+  from: [principles.Deterministic]
+  source:
+    - name: Convex search
+      what: the memory index's term table, counted until a flush
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/search/src/memory_index/term_table.rs
+
+Additions:
+  rule: >-
+    A score of one or two terms is exact; a sum of three or more is added in an order Convex's
+    history decides (the memory index's reused term slots since its last flush; on a disk segment the
+    first term, then the rest last to first as `swap_remove` refills), so a flush can change a
+    score's bits, where the device sums in byte order; each term's `f32` part is the same.
+  from: [principles.Deterministic]
+  source:
+    - name: Convex search
+      what: the memory index's term list, whose reused slots order a sum
+      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/search/src/memory_index/term_list.rs
+    - name: Convex's Tantivy
+      what: the union of a disk segment's postings, whose `swap_remove` orders a sum
+      url: https://github.com/get-convex/tantivy/tree/2bb95afa29cc2ac94e303ea68ca4e16222d8e777/src/query

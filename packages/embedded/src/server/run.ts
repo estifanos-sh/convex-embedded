@@ -25,7 +25,7 @@ import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
-import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.md";
+import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 
 /** Every counter a join holds, which a run hands it again once any moved. */

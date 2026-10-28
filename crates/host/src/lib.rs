@@ -1,5 +1,5 @@
 //! The one host loop every native platform drives its core with
-//! (`docs/engineering/shape.md`, Loop).
+//! (`docs/spec/principles.yaml`, Events).
 //!
 //! A host crate, not a core one: it owns the serial thread the core runs on and the one inbox
 //! (`mpsc`) every event reaches that thread through. Each pass takes the events queued, answers

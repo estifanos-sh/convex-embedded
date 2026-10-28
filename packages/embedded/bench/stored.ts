@@ -17,7 +17,8 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Release } from "../../../docs/spec/sync/pages.yaml";
-import type { Stored as StoredRule } from "../../../docs/spec/files/storage.md";
+import type { Pending } from "../../../docs/spec/files/reads.yaml";
+import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
 
 const store = makeFunctionReference<"mutation">("attachments:store");
 const storeNested = makeFunctionReference<"mutation">("attachments:storeNested");
@@ -26,6 +27,7 @@ const storeWalked = makeFunctionReference<"mutation">("attachments:storeWalked")
 const read = makeFunctionReference<"mutation">("attachments:read");
 const sign = makeFunctionReference<"mutation">("attachments:sign");
 const list = makeFunctionReference<"query">("attachments:list");
+const urls = makeFunctionReference<"query">("attachments:urls");
 const copies = makeFunctionReference<"query">("storage:copies");
 const nest = makeFunctionReference<"mutation">("folders:nest");
 const nestLoose = makeFunctionReference<"mutation">("folders:nestLoose");
@@ -63,6 +65,7 @@ type Asked = { table: "_storage" | "folders" | "attachments"; id: string };
 /** What `folders:normalized` answers: each id's `normalizeId`, then that of the row it inserted. */
 type Normalized = (string | null)[];
 type Listed = { n: number; file: string | null; sha256: string | null; size: number | null };
+type Url = { n: number; url: string | null };
 type Read = { bytes: ArrayBuffer | null; type: string | null; filesRead: number };
 type Walked = { stored: boolean; scheduled: boolean };
 type Folder = {
@@ -103,7 +106,10 @@ type Folder = {
  * step 6 the deployment's rows name each file by its hosted id, of the bytes stored, once each,
  * and keep both strings as written, the device's rows are the deployment's, the second device
  * holds every file's bytes, and the first, offline, still reads each file its held rows name, by
- * its minted id and its hosted id. The report counts the property reads of the schema walk
+ * its minted id and its hosted id. In step 7 a third device whose every download fails holds the
+ * rows naming the five files ({@link Pending}): online its watch of `attachments:urls` answers no
+ * `null`, offline the query is refused `EMBEDDED_FIELD_PENDING`, and once its downloads read and
+ * its network returns the watch answers every URL. The report counts the property reads of the schema walk
  * (`schema/id.ts`) over a folder of `WALKED` and of ten times `WALKED` entries, and over a row of
  * a table typing no id. Waits are
  * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
@@ -430,6 +436,53 @@ export class StoredCheck {
       failures.push(`nested: the device reads its unnamed file as ${unnamedHeld[0]}`);
     unwatchFolders();
 
+    stage = "pending";
+    const withFiles = there.filter(({ file }) => file !== null).length;
+    const withheld = new Set<string>();
+    let everyWithheld: () => void = () => {};
+    const withholding = new Promise<void>((resolve) => {
+      everyWithheld = resolve;
+    });
+    const third = new Replica(join(stores, `stored-${run}-pending`, "store.db"), url, {
+      withheld: (asked) => {
+        withheld.add(asked);
+        if (withheld.size >= withFiles) everyWithheld();
+      },
+    });
+    await third.open(true);
+    const shown: Url[][] = [];
+    const unwatchUrls = third.watch<Url[]>(urls, { run }, (answer) => shown.push(answer));
+    await bounded("every file's download to be withheld", withholding);
+    const shownOnline = shown.length;
+    if (shown.some((answer) => answer.some(({ url }) => url === null)))
+      failures.push(`pending: online the watch answered ${JSON.stringify(shown)}`);
+    third.network.cut();
+    const pendingOffline = await failed(() => third.query(urls, { run }));
+    if (pendingOffline !== "EMBEDDED_FIELD_PENDING")
+      failures.push(
+        `pending: offline getUrl of a file whose bytes are withheld answered ${pendingOffline ?? "a value"}`,
+      );
+    await third.withhold(false);
+    third.network.raise();
+    await bounded(
+      "every withheld file's URL",
+      third
+        .until<Url[]>(
+          urls,
+          { run },
+          (answer) => answer.length === withFiles && answer.every(({ url }) => url !== null),
+        )
+        .then(() => {}),
+    );
+    unwatchUrls();
+    await third.destroy();
+    const pendingFiles = {
+      files: withFiles,
+      withheld: withheld.size,
+      shownOnline,
+      offline: pendingOffline ?? null,
+    };
+
     const tables = schema.analysis.storeSchema.tables;
     const walkOf = (name: string) =>
       Walk.compile(tables.find((table) => table.name === name)?.document);
@@ -493,6 +546,7 @@ export class StoredCheck {
       deploymentSign: signed,
       walks,
       nested,
+      pending: pendingFiles,
       check: { pass: failures.length === 0, failures },
     };
     console.log(JSON.stringify({ ...report, rows: undefined }));

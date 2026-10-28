@@ -10,7 +10,7 @@ import { v } from "convex/values";
 
 import type { Installation } from "./installation";
 import { SearchCopy } from "./search";
-import type { Exported } from "../../../../docs/spec/search/versions.md";
+import type { Exported } from "../../../../docs/spec/search/versions.yaml";
 
 const versionArgs = {
   table: v.string(),

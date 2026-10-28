@@ -2,7 +2,7 @@ import type {
   Bm25,
   Query as QueryRule,
   Terms as TermsRule,
-} from "../../../../docs/spec/search/ranking.md";
+} from "../../../../docs/spec/search/ranking.yaml";
 /**
  * A search query's terms as Convex scores them, and the facts of a text a score reads
  * ({@link TermsRule}, {@link QueryRule}, {@link Bm25}; the device's `crates/storage/src/keyspace/search.rs`).

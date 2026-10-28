@@ -30,8 +30,8 @@ import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
-import type { Versioned as VersionedRule } from "../../../../docs/spec/search/hosted.md";
-import type { Filter } from "../../../../docs/spec/search/versions.md";
+import type { Versioned as VersionedRule } from "../../../../docs/spec/search/hosted.yaml";
+import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;

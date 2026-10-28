@@ -13,8 +13,8 @@ import { Device } from "./device";
 import { Verdict } from "./verdict";
 import { Scores } from "./scores";
 import { Versions } from "./versions";
-import type { Counts, Ties } from "../../../docs/spec/search/hosted.md";
-import type { One as OneRule } from "../../../docs/spec/search/versions.md";
+import type { Counts, Ties } from "../../../docs/spec/search/hosted.yaml";
+import type { One as OneRule } from "../../../docs/spec/search/versions.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const list = makeFunctionReference<"query">("titles:list");

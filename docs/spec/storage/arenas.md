@@ -1,6 +1,6 @@
 # Arenas
 
-Cleaning the file arenas, where a file's bytes lie outside the engine (files/storage.md, Publish).
+Cleaning the file arenas, where a file's bytes lie outside the engine (files/storage.yaml, Publish).
 
 ## Seal
 

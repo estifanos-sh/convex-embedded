@@ -477,7 +477,7 @@ impl Core {
                 self.run_watches(now);
             }
             // The store closes only once every POST the client left has kept its receipt: the
-            // answer is the event that ends the wait (docs/spec/files/upload.md, Close).
+            // answer is the event that ends the wait (docs/spec/files/upload.yaml, Answer).
             if self.phase == Phase::Stopping
                 && self.calls.quiet()
                 && self.hosted.quiet()

@@ -237,6 +237,11 @@ export class Replica implements ReplicaPort {
     return this.opened.online(online);
   }
 
+  /** Fails every download unread from now while `on`, or reads each again. */
+  withhold(on: boolean): Promise<void> {
+    return this.opened.withhold(on);
+  }
+
   /** Arms the store thread's fault: every store turn from the next on throws. */
   fail(): Promise<void> {
     return this.opened.fault();

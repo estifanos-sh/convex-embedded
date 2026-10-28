@@ -175,4 +175,4 @@ by mutation id.
 
 Not carried: local tables, device-only mutations, device-only revisions, collaborative values, read
 state, unuploaded files (an argument naming one is refused at replay), and files a run stored (the
-replay stores its own, so an uploaded file is kept twice: files/storage.md, Stored).
+replay stores its own, so an uploaded file is kept twice: files/storage.yaml, Replayed).

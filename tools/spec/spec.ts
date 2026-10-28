@@ -2,8 +2,9 @@
 // of it in code comments. A spec file is a title and its rules, each named by an identifier: in
 // Markdown each `##` heading is a rule's id and the text under it what the rule holds; in YAML each
 // top-level key is a rule's id, holding its `rule`, the rules and principles it follows `from`
-// (none: an axiom) and the product checks that exercise it (`checked`), under a leading comment
-// that is the file's title.
+// (none: an axiom), the product checks that exercise it (`checked`) and the outside techniques it is
+// built on (`source`: each `{ name, what, url }`, the url https), under a leading comment that is the
+// file's title.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, relative, resolve } from "node:path";
 import { isMap, isNode, isScalar, isSeq, parseDocument } from "yaml";
@@ -30,6 +31,13 @@ export interface Source {
   readonly start: number;
 }
 
+/** An outside technique a YAML rule is built on: the system, what was taken, and its page. */
+export interface Credit {
+  readonly name: string;
+  readonly what: string;
+  readonly url: string;
+}
+
 export interface Rule {
   readonly id: string;
   readonly start: number;
@@ -37,6 +45,7 @@ export interface Rule {
   /** What a YAML rule follows from; `undefined` for a Markdown rule, which names none. */
   readonly from: readonly Source[] | undefined;
   readonly checked: readonly string[];
+  readonly source: readonly Credit[];
 }
 
 // A citation names a spec file by its path, rooted (`docs/spec/sync/pages.yaml`) or, on a page of
@@ -50,7 +59,8 @@ const CITED = /[A-Z][A-Za-z0-9]*/g;
 const HEADING = /^(#{1,2})[ \t]+(.+?)[ \t]*$/;
 const IDENTIFIER = /^[A-Z][A-Za-z0-9]*$/;
 const SOURCE = /^(?:([a-z]+(?:\/[a-z]+)*)\.)?([A-Z][A-Za-z0-9]*)$/;
-const FIELDS = new Set(["rule", "from", "checked"]);
+const FIELDS = new Set(["rule", "from", "checked", "source"]);
+const CREDIT = new Set(["name", "what", "url"]);
 const FENCE = /^```/;
 
 /** A spec file's rules and the problems met reading them: Markdown (`.md`) or YAML (`.yaml`). */
@@ -77,7 +87,10 @@ export abstract class Spec {
       const from = rule.from?.length
         ? `\n\nFrom: ${rule.from.map(({ name }) => name).join(", ")}.`
         : "";
-      text += `/**\n${(rule.doc + from).replaceAll("*/", "*\\/")}\n */\nexport declare const `;
+      const source = rule.source
+        .map(({ name, what, url }) => `\n\nSource: [${name}](${url}), ${what}.`)
+        .join("");
+      text += `/**\n${(rule.doc + from + source).replaceAll("*/", "*\\/")}\n */\nexport declare const `;
       mappings.push(
         rule === this.title
           ? [text.length, rule.id.length, rule.start, 0, 1]
@@ -123,6 +136,7 @@ class Markdown extends Spec {
           doc: open.lines.join("\n").trim(),
           from: undefined,
           checked: [],
+          source: [],
         });
       }
     };
@@ -182,6 +196,7 @@ class Yaml extends Spec {
       doc: comment.replaceAll(/^ ?/gm, ""),
       from: undefined,
       checked: [],
+      source: [],
     };
     const root = document.contents;
     if (!isMap(root)) {
@@ -213,11 +228,29 @@ class Yaml extends Spec {
       let doc: string | undefined;
       let from: Source[] | undefined;
       const checked: string[] = [];
+      const source: Credit[] = [];
       for (const field of value.items) {
         const name = isScalar(field.key) ? field.key.value : undefined;
         const [at, end] = Yaml.range(field.key);
         if (typeof name !== "string" || !FIELDS.has(name)) {
-          this.problem(`A rule holds only 'rule', 'from' and 'checked'.`, at, end - at, 7);
+          this.problem(
+            `A rule holds only 'rule', 'from', 'checked' and 'source'.`,
+            at,
+            end - at,
+            7,
+          );
+        } else if (name === "source") {
+          const credits = Yaml.credits(field.value);
+          if (credits === undefined) {
+            this.problem(
+              "'source' is a list of { name, what, url }, each text and the url https.",
+              at,
+              end - at,
+              12,
+            );
+          } else {
+            source.push(...credits);
+          }
         } else if (name === "rule") {
           if (isScalar(field.value) && typeof field.value.value === "string") {
             doc = field.value.value.trim();
@@ -254,13 +287,37 @@ class Yaml extends Spec {
           11,
         );
       }
-      this.rules.push({ id, start, doc: doc ?? "", from: from ?? [], checked });
+      this.rules.push({ id, start, doc: doc ?? "", from: from ?? [], checked, source });
     }
   }
 
   private static range(node: unknown): [number, number] {
     const range = isNode(node) ? node.range : undefined;
     return range === undefined || range === null ? [0, 0] : [range[0], range[1]];
+  }
+
+  private static credits(node: unknown): Credit[] | undefined {
+    if (!isSeq(node)) return undefined;
+    const found: Credit[] = [];
+    for (const item of node.items) {
+      if (!isMap(item)) return undefined;
+      const fields = new Map<string, string>();
+      for (const pair of item.items) {
+        const key = isScalar(pair.key) ? pair.key.value : undefined;
+        const value = isScalar(pair.value) ? pair.value.value : undefined;
+        if (typeof key !== "string" || !CREDIT.has(key) || typeof value !== "string") {
+          return undefined;
+        }
+        fields.set(key, value.trim());
+      }
+      const name = fields.get("name");
+      const what = fields.get("what");
+      const url = fields.get("url");
+      if (!name || !what || url === undefined || !URL.canParse(url)) return undefined;
+      if (new URL(url).protocol !== "https:") return undefined;
+      found.push({ name, what, url });
+    }
+    return found;
   }
 
   private static strings(node: unknown): Source[] | undefined {

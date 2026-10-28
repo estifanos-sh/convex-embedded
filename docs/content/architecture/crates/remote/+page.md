@@ -22,7 +22,7 @@ is a pure state machine that consumes events (bytes received, a connection opene
 completion) and emits actions (send these bytes, open a socket, wake me at this instant), and the
 host does the I/O. `crates/remote` became this in the lane that made the driver synchronous
 (`RemoteDriver::input` replacing its async loop); the host loop and the core follow the same rule
-(`docs/engineering/shape.md`, Waits). What we added to the pattern is Principle 3: every wait in the
+(`docs/engineering/shape.yaml`, Waits). What we added to the pattern is Principle 3: every wait in the
 state machine is a state that one named input ends, and only three clocks exist, each one of
 Convex's own.
 

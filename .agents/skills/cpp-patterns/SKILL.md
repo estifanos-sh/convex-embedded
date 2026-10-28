@@ -23,7 +23,7 @@ Load `cpp-coding-standards` for idiom. Where it disagrees with this page, this p
 | E.17: do not catch every exception in every function                 | A boundary function catches everything it can raise, or is `noexcept` so a failure ends the process rather than unwinding into Rust, Java, Swift or the JavaScript engine                    |
 | Concurrency (CP.\*): `std::thread`, `std::async`, `std::condition_variable` | None. The library owns its serial thread; the platform answers from whichever thread finished its work; a wait ends on its event (Principle 3). A `std::mutex` guards state two threads reach |
 | Example comments, Doxygen blocks on every function                   | CLAUDE.md: no narration; a comment says what the code cannot. The upstream examples' comments are not a style to copy                                                                       |
-| `std::format`, `std::span`, concepts, ranges (C++20/23)              | The module is C++20. Use what the file's standard has, and add nothing that grows a shipped artifact (`docs/engineering/size.md`)                                                              |
+| `std::format`, `std::span`, concepts, ranges (C++20/23)              | The module is C++20. Use what the file's standard has, and add nothing that grows a shipped artifact (`docs/engineering/size.yaml`)                                                              |
 | Naming per the guidelines' examples                                  | The names already in the file and its neighbours (below)                                                                                                                                    |
 
 ## 1. No exception crosses a boundary

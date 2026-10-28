@@ -1,6 +1,6 @@
 import type { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import type { Rest as RestRule } from "../../../docs/spec/search/versions.md";
+import type { Rest as RestRule } from "../../../docs/spec/search/versions.yaml";
 
 const versions = makeFunctionReference<"query">("sequencer:versions");
 

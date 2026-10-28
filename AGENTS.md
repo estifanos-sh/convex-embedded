@@ -69,10 +69,10 @@ it; never work around the check.
   `backend.ts`, `citations.ts`, `contract/`, `hooks/`).
 - `docs/content`: the published documentation (`docs.json` is its sidebar); `docs/spec`: the
   specification, tracked and unpublished, by the Convex concept an app author knows (one word per
-  folder and file), its rules typed by `tools/spec` for TypeScript 7.1 (`sync/` and
-  `principles.yaml` are YAML, each rule a key with its `rule` and what it follows `from`; the rest
-  still `##` Markdown); `docs/engineering`:
-  the code's rules in the same form (`shape.md`, `size.md`, `lexicon.md`).
+  folder and file), its rules typed by `tools/spec` for TypeScript 7.1 (`principles.yaml`,
+  `sync/`, `fields/`, `search/` and `files/` are YAML, each rule a key with its `rule`, what it follows
+  `from` and the outside techniques it is built on, `source`; the rest still `##` Markdown);
+  `docs/engineering`: the code's rules in the same YAML form (`shape.yaml`, `size.yaml`, `lexicon.yaml`).
 - Generated, never hand-edited; `node tools/generate.ts` writes them all: every `_generated/`
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
   `lib/domain.ts`, `lib/icu.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
@@ -167,7 +167,7 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
   and `vp run clippy`, `engines` and `checks` run it first; a bare `cargo` needs it run once, and
   fails saying so, for a build script never downloads.
 - Shipped artifacts build only through `tools/build.ts`, which verifies the profiles from
-  cargo's log; never change `[profile.release]` (`docs/engineering/size.md`, Profiles). macOS is arm64 only.
+  cargo's log; never change `[profile.release]` (`docs/engineering/size.yaml`, Profiles). macOS is arm64 only.
 - sccache (`~/.cargo/sccache-rift`) strips the checkout path from cache keys; keep
   `CARGO_TARGET_DIR` unset or inside the checkout.
 - Setup: `cp .env.example .env.local` and set `VITE_CONVEX_URL`; `vp exec playwright install
@@ -237,7 +237,7 @@ The skills show each in real code. In brief:
   exercises).
 - **Comments**: see the top; the hook reports narration it can recognise and new comments in a
   file that had none.
-- **Lexicon**: verbs and receivers in `docs/engineering/lexicon.md`; a deliberate vocabulary change
+- **Lexicon**: verbs and receivers in `docs/engineering/lexicon.yaml`; a deliberate vocabulary change
   updates it in the same change.
 
 <!-- convex-ai-start -->

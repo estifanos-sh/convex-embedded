@@ -1,0 +1,153 @@
+# Shape: one design system holds in TypeScript and Rust.
+
+Records:
+  rule: >-
+    Data is a record: a value-only shape is an `interface` (Rust: a `struct` with derives), a frozen
+    plain object; behaviour is a class (Rust: `impl`), and no function returns a bag of methods.
+  from: []
+
+Construction:
+  rule: >-
+    Construction is `new`; the one factory is `static open(...)`, for construction doing I/O (Rust:
+    `Type::new`, `Type::open`); no `createX`, `buildX`, `bindX` or `makeX`, and `create` is for
+    persisted entities (`revisions.create`, `store.fields().create`).
+  from: [Records]
+
+Composition:
+  rule: >-
+    Nouns are fields composed as `noun.noun.verb` (`client.trace.subscribe`,
+    `store.remote.pending.read`); Rust composes borrowing views (`store.remote().pending().read()`).
+  from: []
+
+Txn:
+  rule: >-
+    A view reaches the store only through its lock, a `Txn`, whose keyspace a closure is handed
+    (`driver.keys(&mut |keys| ..)`), so what needs the lock cannot run without it; no `_unlocked`.
+  from: [Composition]
+
+Ports:
+  rule: >-
+    Ports are interfaces; adapters are classes that `implements` them (Rust: `trait`, `impl for`).
+  from: [Records]
+
+Builders:
+  rule: >-
+    Builders are the one higher-order function: a receiver's method taking a definition and
+    returning a registered thing to export (`replicated.query(def)`, `replicated.mutation(def)`),
+    stateless and never a free `buildX`.
+  from: [Construction]
+
+Machines:
+  rule: >-
+    A long-lived process is a class with a `state` union and transition methods (Rust: an `enum`),
+    never a closure holding locals.
+  from: [Records]
+
+Decoders:
+  rule: >-
+    A check of untrusted input is a decoder answering the typed value or `undefined`, a wire decoder
+    throwing a typed refusal instead: `X.decode(input)` when `X` is a class (`ReplicaId.decode`,
+    Rust `Id::decode`), `decodeX` when `X` is a record or union; no `is*`, `normalize*`, `to*` or
+    `from*`.
+  from: [principles.Typed]
+
+Signal:
+  rule: One observable, `Signal<T>` (`get`, `subscribe`, `write`), serves every observed value.
+  from: [principles.OnePath]
+
+Lifecycle:
+  rule: >-
+    Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.asyncDispose`
+    (Rust: `Drop`).
+  from: []
+
+State:
+  rule: >-
+    No module-level state or side table: what belongs to a value is its field; every component
+    function module exports `experimental_reuseContext`, so a warm call evaluates no module, sound
+    only because none keeps state.
+  from: []
+
+Root:
+  rule: >-
+    One composition root, `new ConvexEmbeddedClient(url, options)`, builds the tree; collaborators
+    arrive through constructors.
+  from: [State]
+
+Files:
+  rule: >-
+    A file holds one receiver (Rust: one `impl` block per receiver); a package entrypoint (a
+    `src/*.ts` the build names; `src/public.ts` is what they re-export) is an exit no source file
+    imports.
+  from: []
+
+Types:
+  rule: >-
+    TypeScript has no `any`, non-null `!` or value `as`; Rust borrows rather than `.clone()`s,
+    returns errors rather than `unwrap` or `expect`, and waives no clippy lint without a `reason`.
+  from: [principles.Typed]
+
+Run:
+  rule: >-
+    A mutation's writes cross one port, the store's run (`start`, `read`, `write`, `finish`, and
+    `mark`, `rewind` for a nested call), held in process by the core: the handler's side hands it
+    each written value once, and the run reads the row it stands on, checks the row it leaves
+    against the validator and Convex's document bounds, measures and stages it, and authors the
+    commit, push and receipt, so the handler's side never copies, validates or encodes a written
+    row again.
+  from: [principles.Cost, principles.OnePath]
+
+Shim:
+  rule: >-
+    The device pack's shim (`src/runtime`, run by QuickJS-ng) is Convex's runtime, not our design:
+    `ctx` is built as `convex/server` builds it, each member one call of the engine's port (Convex's
+    syscalls), the globals are Convex's, computed in Rust where they compute, objects keep Convex's
+    shapes (a spreadable `ctx.db` of own functions) and errors Convex's classes and texts.
+  from: [principles.Convex]
+
+Time:
+  rule: >-
+    Every core call takes one validated `value::Time` reading, which the store's creation-time and
+    commit clocks and the driver's timestamps read, never an OS clock, and a reading wakes nothing;
+    durations within one synchronous turn are the host's measurement, never phase timestamps of one
+    unchanged reading.
+  from: [principles.Events, principles.Deterministic]
+
+Entropy:
+  rule: >-
+    Opening hands the core 32 bytes of host entropy; its store and session streams derive draws by
+    the registered keyed hash and a unique counter, so replica, lease, session and page identities
+    make no OS-random call.
+  from: [principles.Deterministic]
+
+Waits:
+  rule: >-
+    The replication driver and the crates under it hold no `async`, executor, channel, lock or
+    thread: a wait is a named state of an explicit `enum` its input ends, and the driver's store jobs
+    are direct calls on its thread; `no-core-async`, the kernel's and remote's `clippy.toml` and
+    `deny.toml` enforce it.
+  from: [principles.Events]
+
+Engines:
+  rule: >-
+    The engine has two ports, `crates/sequence` (device) and `src/sequence` (deployment), held to
+    one output by `bench/run.ts --race merge`; a "reference" or "oracle" copy beside them is dead
+    code, and deleted.
+  from: [principles.OnePath]
+
+Filter:
+  rule: >-
+    `.filter` is the expression convex-js serializes evaluated as convex-backend's
+    `Expression::eval`, operations, index value order and refusals word for word, in two hosts: the
+    device's store in Rust (`crates/storage/src/query/expression.rs`), for its index reads and the
+    rows of a search or virtual system table, and the deployment in TypeScript
+    (`src/server/expression.ts`), for the rows it rebuilds a page from; each is held to
+    `Expression::eval` by reading, and no other code evaluates a filter.
+  from: [principles.Convex, principles.OnePath]
+  source:
+    - name: convex-js
+      what: the filter expression's serialization
+      url: https://github.com/get-convex/convex-js/blob/main/src/server/impl/filter_builder_impl.ts
+    - name: Convex
+      what: "`Expression::eval`"
+      url: https://github.com/get-convex/convex-backend/blob/35d505238218a365d24b381a12c4410cc0716943/crates/common/src/query.rs

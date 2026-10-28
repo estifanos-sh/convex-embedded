@@ -96,7 +96,9 @@ for (const file of tracked) {
 }
 // A rule's key in the graph of `from`: its file under `docs/` and its id, `spec/sync/pages.yaml#Held`.
 const graph = new Map<string, string[]>();
-for (const file of tracked.filter((path) => path.startsWith(SPEC) && path.endsWith(".yaml"))) {
+for (const file of tracked.filter(
+  (path) => (path.startsWith(SPEC) || path.startsWith(ENGINEERING)) && path.endsWith(".yaml"),
+)) {
   const spec = library.spec(file.slice("docs/".length));
   for (const rule of spec?.rules ?? []) {
     const edges: string[] = [];

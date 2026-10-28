@@ -30,7 +30,7 @@ use crate::{
 /// bytes are posted once. The lane moves one file at a time, so a replica holds at most one
 /// unbound reservation.
 ///
-/// A POST outlives its lane (docs/spec/files/upload.md, Orphan): its operation carries the claim it was
+/// A POST outlives its lane (docs/spec/files/upload.yaml, Orphan): its operation carries the claim it was
 /// issued under ([`Posted`]), and its answer is kept as its upload's receipt in the partition the
 /// upload was claimed in, whichever driver takes it, if any, and wherever the store stands then.
 /// Until it comes, no walk claims that upload again.

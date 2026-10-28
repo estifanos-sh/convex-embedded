@@ -14,8 +14,8 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
-import type { Rows } from "../../../docs/spec/files/hosted.md";
-import type { Parity } from "../../../docs/spec/files/storage.md";
+import type { Rows } from "../../../docs/spec/files/hosted.yaml";
+import type { Parity } from "../../../docs/spec/files/storage.yaml";
 
 const attach = makeFunctionReference<"mutation">("attachments:attach");
 const list = makeFunctionReference<"query">("attachments:list");

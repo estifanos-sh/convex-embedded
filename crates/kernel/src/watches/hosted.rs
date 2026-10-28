@@ -1030,7 +1030,8 @@ impl Watches {
     /// What a run that threw answers by (docs/spec/queries/watches.yaml, Throws): online, the
     /// deployment's copy of what `watch` reads, read back once it landed; else whether its error
     /// answers, or the deployment's refusal. A watch of the device alone, one whose subscription
-    /// is not formed, and one whose run read the device's own write have no copy to wait for.
+    /// is not formed, one whose run read the device's own write, and one whose run read a file
+    /// whose bytes are pending have no copy to wait for.
     fn landed(
         &mut self,
         watch: Watch,
@@ -1056,7 +1057,7 @@ impl Watches {
         if !retained(&self.store, &mut entry.view, &key)? {
             return Ok(Ok(Landed::Run(false)));
         }
-        if !self.online() || ahead(&self.store, reads)? {
+        if !self.online() || reads.waiting || ahead(&self.store, reads)? {
             return Ok(Ok(Landed::Run(true)));
         }
         let Some(mut kept) = self
@@ -1090,7 +1091,8 @@ impl Watches {
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
-        // A hosted file the run read has not landed: online the watch waits for it, as for a page.
+        // A hosted file the run read has not landed (docs/spec/files/reads.yaml, Pending): online
+        // the watch waits for its bytes, as for a page.
         if reads.waiting {
             return Ok(Served::run(false));
         }

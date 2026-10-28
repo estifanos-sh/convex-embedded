@@ -1,0 +1,114 @@
+# Versions: the deployment keeps a searched collaborative text as versions; its text changes only
+# by placements and its filters only by application writes, so one document per row would make each
+# source conflict with the other.
+
+Table:
+  rule: >-
+    For each table a `searchIndex` names a collaborative text of, the bundler adds
+    `embeddedSearch_<table>` of versions `{ row, ts, <text field>, <filter fields> }`, written whole,
+    never patched, each such index declared again on it; `ts` is the commit timestamp.
+  from: [principles.Convex]
+
+Mark:
+  rule: >-
+    Each version has a mark holding its writer's snapshot timestamp; rules read marks, never another
+    version's text.
+  from: []
+
+Exported:
+  rule: >-
+    `convex/embedded.ts` exports from `defineEmbedded` `embedded:version`, which writes one, and
+    `embedded:retire`, which deletes, reached by handle (search/handles.yaml).
+  from: [Table, search/handles.Kept]
+
+Author:
+  rule: >-
+    A placement moving the text (a batch, a hosted write's, a push's starting the field) writes a
+    version of the text and the filters its transaction reads, only while the row exists: one finding
+    the row gone writes none and settles nothing.
+  from: [Table]
+  checked: [search]
+
+Filter:
+  rule: >-
+    A replicated run, hosted or a record, changing a filter of a row whose text has a head writes a
+    version of the head and filters, unless a placement in the transaction did, and owes a
+    settlement, its `retire` job.
+  from: [Table]
+  checked: [search]
+
+One:
+  rule: >-
+    At most one version, mark and settlement per field a transaction, a push's records sharing one.
+  from: [Author, Filter]
+
+Replace:
+  rule: >-
+    A later write in the transaction rewrites that version, mark and settlement standing; a row
+    delete deletes all three and owes `gone`, unless an author wrote the version.
+  from: [One]
+
+Settle:
+  rule: >-
+    A version settles once, an author's in its transaction, a filter write's by `retire`, deleting
+    the version nearest below; `gone` deletes the one nearest below the delete unless the
+    transaction's placement settled it.
+  from: []
+
+Successor:
+  rule: >-
+    A version's one deleter is its successor, taking its mark too, so settlements delete disjoint
+    documents, read marks below their snapshot and conflict with nothing; no mark's presence decides
+    another's standing, and no floor or sweep keeps marks.
+  from: [Settle]
+
+Below:
+  rule: >-
+    A walk below a point passes no deleted mark but its own settlement's; a `retire` finding its mark
+    gone settles the version below its own; a deleted row's marks go with its fields.
+  from: [Successor]
+
+Gaps:
+  rule: >-
+    No gap `(snap, ts)` holds a mark, so versions form a chain whose held sets only grow.
+  from: [One, Successor]
+  checked: [search-hosted]
+
+Conflicts:
+  rule: >-
+    Every writer reads the head and the row: of two writers inside each other's window the later
+    conflicts and reruns over the earlier's mark, a placement inside a filter write's on the head,
+    the reverse on the row, two placements on the head, two filter writes on the row; no other
+    conflict is added, and no writer writes the app row.
+  from: [Author, Filter, principles.Convex, fields/hosted.Concurrency]
+  checked: [search-hosted]
+
+Stale:
+  rule: >-
+    A stale view may read an older snapshot, so `retire` on one ends unsettled, to be adopted, and a
+    writer's optional work there (a hosted mark's deletion, adoption) is skipped.
+  from: [principles.Convex]
+
+Adoption:
+  rule: >-
+    A `retire` ended unsettled never reruns itself: one refused for a moved handle is `owed` and
+    `revive` reruns it (search/handles.yaml, Revive); any other (failed, cancelled, stale) is adopted by the
+    row's next filter write or its collection.
+  from: [Stale, search/handles.Revive]
+
+Collect:
+  rule: >-
+    A deleted row's pass begins once its `retire` ended, waits for any settlement job still able to
+    run, woken by that job's end, adopts the ended ones, then deletes every version and mark the
+    field's marks name before its first slice deletes the head; adopters serialize on the head or
+    the pass's marker.
+  from: [Adoption, principles.Events]
+  checked: [search]
+
+Rest:
+  rule: >-
+    At rest each live row whose text has a head holds one version equal to its rendered head and
+    filters, and the one below it while an ended `retire` awaits its adoption; a deleted row holds
+    none and nothing is owed.
+  from: [Settle, Adoption, Collect]
+  checked: [search, search-hosted]

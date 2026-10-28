@@ -101,7 +101,7 @@ is a refusal, never a deletion.
 ## Invariants
 
 - **One transaction, one engine frame**; a mutation's reply and its record settle in one store
-  transaction (Push, `docs/spec/sync/push.yaml`, Settles; `docs/engineering/shape.md`, Run).
+  transaction (Push, `docs/spec/sync/push.yaml`, Settles; `docs/engineering/shape.yaml`, Run).
 - **The outbox.** A call's frame is written ahead of its commit into zeros held past the last
   frame, every fence orders the outbox before the log's one sync, an open zeroes any tail past the
   frames it read, compaction rewrites the live frames when dead bytes reach live bytes and a
@@ -111,11 +111,11 @@ is a refusal, never a deletion.
 - **A field is decoded per operation**: no decoded field is cached, so a read costs what it
   returns, not the field's pending records (`docs/spec/storage/fields/cost.md`, Resident).
 - **Files**: the arenas hold at most about twice the live bytes, and a chunk is written before
-  the commit that names it (`docs/spec/files/storage.md`, Publish).
+  the commit that names it (`docs/spec/files/storage.yaml`, Publish).
 - **Queues read from a stored front**, so popped entries are never rescanned (Retention and
   recovery, "Scheduled jobs").
-- **A mutation's run holds the gate**, so search and indexes see one consistent table (`docs/spec/search/consistency.md`,
-  Gate).
+- **A mutation's run holds the gate**, so search and indexes see one consistent table (`docs/spec/search/consistency.yaml`,
+  Queue).
 
 ## Where the cost lives
 

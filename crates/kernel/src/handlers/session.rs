@@ -9,8 +9,8 @@ use std::sync::Arc;
 use binding::Failure;
 use runtime::{Answer, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
-    EmbeddedStore, Filing, IdMappingContent, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
-    ScheduledJob, StorageError, TableDef, TablePlacement,
+    EmbeddedStore, Filing, JobCompletion, Page, RunWrite, ScheduledFunctionKind, ScheduledJob,
+    StorageError, TableDef, TablePlacement,
 };
 use value::{Entropy, Limits, Object, Reader, Tag, Time, Value, Writer};
 
@@ -197,6 +197,14 @@ pub(crate) fn system(table: &str) -> bool {
 #[inline(never)]
 pub(crate) fn invalid(message: &str) -> Fault {
     typed(StorageError::Convex(message.to_owned()))
+}
+
+/// A file a held row names whose bytes the device has not installed (docs/spec/files/reads.yaml,
+/// Pending): online the run's watch loads until they land, never answering the deployment's copy.
+#[cold]
+#[inline(never)]
+fn pending_file(storage_id: &str) -> Fault {
+    typed(StorageError::FieldPending(format!("file {storage_id}")))
 }
 
 #[cold]
@@ -1421,18 +1429,17 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(None);
         }
         let metadata = self.env.store.file().read(local).map_err(typed)?;
-        if let (None, Some(row)) = (&metadata, row) {
-            let mapping = self
+        if metadata.is_none()
+            && self
                 .env
                 .store
-                .id()
-                .mapping("_storage", row)
-                .map_err(typed)?;
-            if mapping
-                .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Mapped { .. }))
-            {
-                self.state.tracker.waiting = true;
-            }
+                .download()
+                .read(local)
+                .map_err(typed)?
+                .is_some()
+        {
+            self.state.tracker.waiting = true;
+            return Err(pending_file(storage_id));
         }
         Ok(metadata)
     }
@@ -1499,7 +1506,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// `ctx.storage.store` in a mutation: the file, under an id the device mints, joins what the
-    /// run's commit stores, so a mutation that throws stores nothing (docs/spec/files/storage.md, Stored).
+    /// run's commit stores, so a mutation that throws stores nothing (docs/spec/files/storage.yaml, Stored).
     fn file_store(&mut self, argument: &Value) -> Result<Value, Fault> {
         let Some(Value::Bytes(bytes)) = argument.get("bytes") else {
             return Err(fault(

@@ -45,6 +45,8 @@ export interface DeviceWorkerData {
   readonly down?: boolean;
   /** Whether uploads ride a paced uplink, each answer held until the main thread answers it. */
   readonly posts?: boolean;
+  /** Whether every download fails unread, each told to the main thread, until it says otherwise. */
+  readonly withhold?: boolean;
   /** The side built against another wire contract from the first connection (`tamper.ts`). */
   readonly speaks?: Speaks;
   /** Whether each refusal of a reset reaches the device late (`Tamper.late`). */
@@ -107,6 +109,7 @@ class DeviceHost implements ThreadHost {
   private tapped: boolean;
   private readonly allocations = new Allocations();
   private readonly outage: Outage;
+  private readonly withheld = new Withheld((told) => this.probe.postMessage(told));
 
   constructor(
     private readonly data: DeviceWorkerData,
@@ -127,7 +130,12 @@ class DeviceHost implements ThreadHost {
     this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
     this.performers = {
       dialer: this.outage,
-      transfer: data.posts === true ? new Posts(this) : new NodeTransfer(),
+      transfer:
+        data.posts === true
+          ? new Posts(this)
+          : data.withhold === true
+            ? this.withheld
+            : new NodeTransfer(),
     };
     probe.on("message", (asked: Asked) => void this.answer(asked));
     // The probe answers while the thread runs and never keeps it running past its close.
@@ -182,6 +190,9 @@ class DeviceHost implements ThreadHost {
         return this.reply(asked.id, this.tamper.tampered);
       case "online":
         await this.opened.remote.network(asked.online);
+        return this.reply(asked.id, null);
+      case "withhold":
+        this.withheld.on = asked.on;
         return this.reply(asked.id, null);
       case "network":
         if (asked.cut === true) this.outage.cut();
@@ -298,6 +309,28 @@ class Posts implements Transfer {
   }
 }
 
+/**
+ * Node's transfer whose downloads, while `on`, fail unread as a server answering 503 fails them,
+ * each told to the main thread by its URL: the device holds a row naming a file whose bytes it
+ * lacks for as long as a check needs.
+ */
+class Withheld implements Transfer {
+  private readonly inner = new NodeTransfer();
+  on = true;
+
+  constructor(private readonly told: (told: Told) => void) {}
+
+  upload(store: TransferSurface, upload: Outgoing): Promise<{ status: number; body: string }> {
+    return this.inner.upload(store, upload);
+  }
+
+  async download(store: TransferSurface, download: Incoming, signal: AbortSignal) {
+    if (!this.on) return await this.inner.download(store, download, signal);
+    this.told({ op: "withheld", url: download.url });
+    return 503;
+  }
+}
+
 /** What the bench's main thread handed this thread, or `undefined` for anything else. */
 function decodeData(input: unknown): DeviceWorkerData | undefined {
   const fields = record(input);
@@ -317,6 +350,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
       : { taps: { sent: taps.sent === true, received: taps.received === true } }),
     ...(fields?.down === true ? { down: true } : {}),
     ...(fields?.posts === true ? { posts: true } : {}),
+    ...(fields?.withhold === true ? { withhold: true } : {}),
     ...(fields?.late === true ? { late: true } : {}),
     ...(poison === undefined ? {} : { poison }),
     ...(fields?.speaks === "device" || fields?.speaks === "deployment" || fields?.speaks === "older"

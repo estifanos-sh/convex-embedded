@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import { Meter } from "./meter";
 import { type Handles, Search } from "./sequenced/search";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import type { Passed } from "../../../../docs/spec/search/handles.md";
+import type { Passed } from "../../../../docs/spec/search/handles.yaml";
 import type { Slices } from "../../../../docs/spec/sync/reset.md";
 
 /**

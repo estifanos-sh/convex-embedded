@@ -10,9 +10,9 @@ import type { StoreTables } from "../schema/define";
 import { root } from "../schema/disclosure";
 import type { Installation } from "./installation";
 import type { Written } from "./writes";
-import type { Kept } from "../../../../docs/spec/search/handles.md";
-import type { Versioned } from "../../../../docs/spec/search/hosted.md";
-import type { Versions as VersionsRule } from "../../../../docs/spec/search/versions.md";
+import type { Kept } from "../../../../docs/spec/search/handles.yaml";
+import type { Versioned } from "../../../../docs/spec/search/hosted.yaml";
+import type { Versions as VersionsRule } from "../../../../docs/spec/search/versions.yaml";
 
 /**
  * Where a searched collaborative text's versions go ({@link VersionsRule}): the

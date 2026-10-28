@@ -52,7 +52,7 @@ collection_is_never_read = "deny"
 rc_buffer = "deny"
 mem_forget = "deny"
 large_include_file = "deny"
-# Errors are returned, never panicked (docs/engineering/shape.md, Types): a panic in a store job
+# Errors are returned, never panicked (docs/engineering/shape.yaml, Types): a panic in a store job
 # ends its store. The bench crate (`crates/bench`) waives the ones it uses at its crate and module
 # roots.
 unwrap_used = "deny"
@@ -65,14 +65,14 @@ unwrap_in_result = "deny"
 panic_in_result_fn = "deny"
 exit = "deny"
 # A library writes no output of its own, and Debug formatting is for failures, never a success path
-# (docs/engineering/size.md, Errors). A harness's output is its report, so it waives the print
+# (docs/engineering/size.yaml, Errors). A harness's output is its report, so it waives the print
 # lints.
 dbg_macro = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 use_debug = "deny"
 format_push_string = "deny"
-# Borrow rather than clone (docs/engineering/shape.md, Types): a shared pointer's clone names its
+# Borrow rather than clone (docs/engineering/shape.yaml, Types): a shared pointer's clone names its
 # type, so it never reads as a deep copy and a deep copy never hides behind one.
 clone_on_ref_ptr = "deny"
 # Waste the nursery catches with few false positives: work done eagerly that a branch drops, a lock
@@ -225,7 +225,7 @@ lto = "fat"
 
 # The browser module is built for size, but the crates every read and write runs through are built
 # for speed: fat LTO keeps each function's own optimization level, so they stay fast while std,
-# sequence, remote and the root stay small. docs/engineering/size.md, Profiles, has the measurement.
+# sequence, remote and the root stay small. docs/engineering/size.yaml, Profiles, has the measurement.
 [profile.release-wasm]
 inherits = "release"
 lto = "fat"

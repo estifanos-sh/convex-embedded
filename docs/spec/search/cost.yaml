@@ -1,0 +1,19 @@
+# Cost: what a device search and a searched write read and write.
+
+Search:
+  rule: >-
+    A search reads its scored terms' statistics and postings and the rows it returns, never the
+    table; a mutation's also re-tokenizes the rows it staged over.
+  from: [principles.Cost, search/ranking.Chosen]
+
+Write:
+  rule: >-
+    A row's write costs its own terms: one leaving the searched field, filters and creation time
+    unchanged touches no index key, and a rewrite moves only the terms whose frequency changed.
+  from: [principles.Cost]
+
+Retokenize:
+  rule: >-
+    A rewrite or delete tokenizes the replaced row's stored bytes with the one function that indexed
+    them, so it removes exactly the terms the index holds.
+  from: [principles.OnePath]

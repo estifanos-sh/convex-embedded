@@ -386,8 +386,8 @@ export class EmbeddedClient implements QuerySource {
    * landed. A plain Convex query waits for the deployment's answer.
    * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` for a plain Convex query on a client with no
    * `url`; `EMBEDDED_FIELD_PENDING` when, offline, it reads a collaborative field the device holds
-   * only as a manifest; `EMBEDDED_CLOSED` after `close()`. The handler's own errors are rethrown as
-   * Convex's client rethrows them.
+   * only as a manifest, or a file a held row names whose bytes have not arrived; `EMBEDDED_CLOSED`
+   * after `close()`. The handler's own errors are rethrown as Convex's client rethrows them.
    */
   query<Query extends Ref<"query">>(
     query: Query,

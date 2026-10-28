@@ -1,0 +1,11 @@
+# Text: how a device indexes a searched collaborative text (`e.text()` as a search field; filters
+# stay plain).
+
+Rendered:
+  rule: >-
+    The index holds exactly the terms of the overlay's rendered text, moved in the transaction that
+    moves it: a record placed, an answer page applied, a refused record leaving, a snapshot
+    installed, a row deleted or its field released; a plain-field write moves the creation time and
+    filter values and keeps the terms.
+  from: [principles.Deterministic, principles.Cost]
+  checked: [search]

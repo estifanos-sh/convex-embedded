@@ -109,7 +109,7 @@ Single:
 Split:
   rule: >-
     A watch whose run is not the whole page answers `split` with its base, and the device re-runs the
-    rest on that answer, never on a clock: past a search's one `paginate` (search/hosted.md, Page), or
+    rest on that answer, never on a clock: past a search's one `paginate` (search/hosted.yaml, Page), or
     past a run once the remaining limits cannot hold its largest.
   from: [Grown, principles.Events]
 

@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { type Json, load, record, records, text } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
-import type { Gaps } from "../../../../docs/spec/search/versions.md";
+import type { Gaps } from "../../../../docs/spec/search/versions.yaml";
 
 // The packages whose versions decide what a race measures, read from the bench's install.
 const PACKAGES = ["@tursodatabase/database-wasm", "playwright", "vite-plus", "vitest", "convex"];

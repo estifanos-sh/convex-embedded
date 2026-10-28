@@ -1,0 +1,85 @@
+# Size: every shipped artifact is as small as it can be, and speed is bought with size only by
+# measurement (brotli bytes beside the bench). One Rust source builds the browser WASM, the Node
+# addon and the iOS and Android libraries; the WASM, which users download, sets the bar.
+
+Profiles:
+  rule: >-
+    `[profile.release-wasm]` is fat LTO at `opt-level = "z"`, except that package overrides build
+    `lsm`, `storage`, `value`, `binding` and `sha2`, which every read and write runs through, at
+    `opt-level = 3`: fat LTO keeps each function's level in the merged module, so those crates run
+    as a whole-module `opt-level = 3` build does (Chromium, 100,000 rows, warm medians 15 to 22%
+    faster) for about half its size cost (+19% brotli against +34%), while `std`, `sequence`,
+    `remote` and the root stay small. `[profile.release-native]` is `release` with fat LTO, for the
+    Node addon and the mobile libraries; `tools/build.ts` verifies every rustc invocation against
+    them.
+  from: [principles.Cost]
+
+Browser:
+  rule: >-
+    The browser module is the `node` crate for `wasm32-wasip1` without threads: one unshared
+    `WebAssembly.Memory`, the core on its instantiating worker's one thread, so the page needs no
+    cross-origin isolation.
+  from: []
+
+Generics:
+  rule: >-
+    A generic function is a thin shell over one non-generic body, which closures reach as `&mut dyn
+    FnMut` or `&dyn Fn` (`driver.keys(&mut |keys| ..)`), since a generic function compiles once per
+    type argument and a closure is its own type: `dyn` off a hot path, generic on one only where the
+    bench shows it pays.
+  from: []
+
+Async:
+  rule: >-
+    An `async fn` is one state machine holding every local live across an `.await`, inlined into an
+    awaiting caller's, so it only awaits: its logic lives in synchronous helpers, and a nested future
+    at a lane boundary is boxed.
+  from: []
+
+Serialization:
+  rule: >-
+    Shipped paths encode with the generated binary codec, not serde; JSON exists only at the Convex
+    sync edge, by a decoder sized to its messages.
+  from: [principles.Cost]
+
+Errors:
+  rule: >-
+    One concrete error type per crate and no `anyhow` in shipped code; error construction is
+    `#[cold]` and `#[inline(never)]`, keeping failure paths off the fast path, and formatting
+    (`format!`, `Debug`) never runs on a success path.
+  from: [principles.Typed]
+
+Blocks:
+  rule: >-
+    Each LSM segment block is one LZ4 block: its keys share prefixes and LZ4 takes the repeated
+    names, ids and text left, and the cache holds blocks unpacked, so only a miss decodes; Zstd kept
+    rows smaller but took 2.6 times as long for a cold point read and 55 to 75 KB more brotli in the
+    browser module.
+  from: [principles.Cost]
+  source:
+    - name: LZ4
+      what: the block format each segment block is compressed in
+      url: https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
+
+Dependencies:
+  rule: >-
+    A crate earns its bytes: no runtime, TLS stack or HTTP client ships where the host provides
+    sockets, HTTP, TLS, timers and randomness.
+  from: []
+
+Device:
+  rule: >-
+    A device's JavaScript is held to the same bar, its store worker parsing every byte it bundles
+    before the store opens: a device's build reads the package's `server` entry as `internal/device`
+    (the replicated builders and revision helpers, registered as the application defined them),
+    never the deployment's run of a record or a page, nor its `pull`, `push` and `page` endpoints,
+    which no device calls.
+  from: [principles.Cost]
+
+Pack:
+  rule: >-
+    The device pack bundles an application as Convex's CLI bundles it for its runtime, beside the
+    shim, and keeps every function's source text, which `Function.prototype.toString` answers as V8
+    does; ICU's data is not in the engine but the device's installed entries, each read at its first
+    use (docs/spec/runtime/intl.md, Untouched).
+  from: [principles.Convex]

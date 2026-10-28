@@ -25,7 +25,7 @@ Again:
   rule: >-
     On the deployment a first read of an unbuilt field ends the run, which reruns with it built,
     reading up to there as the run before did, its one `paginate` included; on the device a run
-    reruns only where the store moved under a search's handed-out rows (search/consistency.md,
+    reruns only where the store moved under a search's handed-out rows (search/consistency.yaml,
     Rerank).
   from: [Accessors, Lazy]
 

@@ -75,7 +75,7 @@ import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/s
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Filter } from "../../../../docs/spec/search/versions.md";
+import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 
 // The sequencer's functions: the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one

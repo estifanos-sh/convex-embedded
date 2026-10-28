@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 
 import { searchValidator } from "./search";
-import type { Author } from "../../../../../docs/spec/search/versions.md";
+import type { Author } from "../../../../../docs/spec/search/versions.yaml";
 
 /** A field's head row (`heads`), as `schema.ts` defines its table; `search` is {@link Author}'s. */
 export const headFields = {

@@ -22,7 +22,7 @@ import type { Installation } from "./installation";
 import { SearchCopy } from "./search";
 import { Terms } from "./terms";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
-import type { Counts } from "../../../../docs/spec/search/hosted.md";
+import type { Counts } from "../../../../docs/spec/search/hosted.yaml";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">;
 /** A `withSearchIndex` filter as the application writes it. */

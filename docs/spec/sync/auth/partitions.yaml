@@ -50,5 +50,5 @@ Session:
 Post:
   rule: >-
     A POST's answer is the one store write crossing a move: it settles only its own upload, in that
-    upload's partition and claim (files/upload.md, Orphan).
+    upload's partition and claim (files/upload.yaml, Orphan).
   from: [Fenced, principles.NoLoss]

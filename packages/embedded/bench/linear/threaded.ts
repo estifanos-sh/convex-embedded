@@ -20,6 +20,8 @@ export type Asked =
   | { readonly op: "speaks"; readonly id: number; readonly speaks: Speaks | null }
   /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
   | { readonly op: "online"; readonly id: number; readonly online: boolean }
+  /** Fails every download unread while `on`, or reads each again. */
+  | { readonly op: "withhold"; readonly id: number; readonly on: boolean }
   | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
   | {
       readonly op: "holds" | "read";
@@ -48,7 +50,8 @@ export type Told =
       readonly id: number;
       readonly size: number;
       readonly post: [number, number];
-    };
+    }
+  | { readonly op: "withheld"; readonly url: string };
 
 /** How a check instruments its device's socket and uploads, which run on the store's thread. */
 export interface Instruments {
@@ -69,6 +72,8 @@ export interface Instruments {
     readonly posted: (size: number, post: [number, number]) => void;
     readonly answered: (size: number) => Promise<void>;
   };
+  /** Each download failed unread, by its URL, while the device withholds them, as it does from its start. */
+  readonly withheld?: (url: string) => void;
 }
 
 interface Build {
@@ -207,6 +212,11 @@ export class Threaded {
     await this.ask((id) => ({ id, online, op: "online" }));
   }
 
+  /** Fails every download unread from now while `on`, or reads each again; answered once taken. */
+  async withhold(on: boolean): Promise<void> {
+    await this.ask((id) => ({ id, on, op: "withhold" }));
+  }
+
   /** Stops handing the main thread the socket's frames. */
   untap(): void {
     this.probe?.postMessage({ op: "untap" } satisfies Asked);
@@ -238,7 +248,7 @@ export class Threaded {
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));
-    const { taps, posts, speaks, late, poison } = this.instruments;
+    const { taps, posts, speaks, late, poison, withheld } = this.instruments;
     const data: DeviceWorkerData = {
       path,
       probe: port2,
@@ -248,6 +258,7 @@ export class Threaded {
         : { taps: { sent: taps.sent !== undefined, received: taps.received !== undefined } }),
       ...(this.down ? { down: true } : {}),
       ...(posts === undefined ? {} : { posts: true }),
+      ...(withheld === undefined ? {} : { withhold: true }),
       ...(speaks === undefined ? {} : { speaks }),
       ...(late === true ? { late } : {}),
       ...(poison === undefined ? {} : { poison }),
@@ -264,6 +275,9 @@ export class Threaded {
       case "frame":
         if (told.direction === "sent") this.instruments.taps?.sent?.(told.text);
         else this.instruments.taps?.received?.(told.text);
+        return;
+      case "withheld":
+        this.instruments.withheld?.(told.url);
         return;
       case "posted": {
         const { posts } = this.instruments;

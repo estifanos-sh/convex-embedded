@@ -1,0 +1,39 @@
+# Hosted: how a file created on the deployment or another device reaches a device, and when it
+# leaves.
+
+Rows:
+  rule: >-
+    A file reaches a device only through the rows naming it: a held page discloses every file its
+    rows type `v.id("_storage")` at any validator depth (`v.object`, `v.record`, `v.array`,
+    `v.union`, `v.optional`), and the deployment answers its metadata and a URL, which authorizes
+    nothing more.
+  from: [principles.Authorization, sync/pages.Hash]
+  checked: [files, stored]
+
+Union:
+  rule: >-
+    Where a union types both `v.string()` and `v.id("_storage")`, a string is a file only if it is a
+    deployment storage id (`normalizeId`).
+  from: [Rows, principles.Convex]
+
+Install:
+  rule: >-
+    The device checks the bytes' size and sha256 and installs blob and metadata in one commit under
+    the row reference's mapped id; until then the file is pending (files/reads.yaml, Pending).
+  from: [Rows, principles.NoLoss]
+  checked: [files, stored]
+
+Downloads:
+  rule: >-
+    A download appends only while its issuing driver awaits it, and a failing one never holds back
+    those after it: it is read again on the reconnect clock or once the network returns.
+  from: [principles.Events, sync/driver.Backoff]
+  checked: [stored]
+
+Leaves:
+  rule: >-
+    The device keeps each held row's files, written with the row; a file leaves with its bytes, its
+    id still mapped, only once no held page's row names it, and a file this device stored that no
+    held row names stays until its delete, uploaded or not.
+  from: [Rows, sync/pages.Release]
+  checked: [stored]

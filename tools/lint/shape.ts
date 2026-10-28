@@ -53,7 +53,7 @@ const untyped = defineRule({
   },
 });
 
-// Data is a record; behaviour is a class (docs/engineering/shape.md, Records). A PascalCase binding
+// Data is a record; behaviour is a class (docs/engineering/shape.yaml, Records). A PascalCase binding
 // poses as a type; a camelCase map of functions (a module map, a handler table) is data keyed by
 // name.
 const namespace = defineRule({

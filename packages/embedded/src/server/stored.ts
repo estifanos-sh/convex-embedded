@@ -6,7 +6,7 @@ import { base64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
-import type { Replayed } from "../../../../docs/spec/files/storage.md";
+import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
