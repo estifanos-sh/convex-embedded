@@ -1516,7 +1516,6 @@ fn boundary(row: Value) -> Value {
     Value::Object(end)
 }
 
-/// Whether two cursors stand at one place, ignoring the field `ignored`.
 /// Where the deployment's cursor `ended` says the page `read` ends, as the device positions it:
 /// the cursor's key holds the read's fields past its equality prefix (`server/position.ts`). The
 /// cursor, not the page's last item, names the end, so a page whose rows were all deleted still
@@ -1538,6 +1537,7 @@ fn ended_at(ended: &str, read: &Paged) -> Option<cursor::Position> {
     Some(read.fields.iter().cloned().zip(values).collect())
 }
 
+/// Whether two cursors stand at one place, ignoring the field `ignored`.
 fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
     if left.scope != right.scope {
         return false;

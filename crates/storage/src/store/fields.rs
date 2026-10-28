@@ -38,7 +38,54 @@ pub(crate) type Resident = (Arc<str>, String, String, String);
 pub(crate) struct Residents {
     held: FxHashMap<Resident, Held>,
     /// docs/spec/storage/fields/cost.md, Rendered
-    rendered: FxHashMap<Resident, Rendering>,
+    rendered: Renderings,
+}
+
+type Fields = FxHashMap<String, Rendering>;
+type Rows = FxHashMap<String, Fields>;
+
+/// The renderings by identity, table, row and field, so a lookup borrows its key and a row's
+/// fields leave together without a walk of the others.
+#[derive(Default)]
+struct Renderings(FxHashMap<Arc<str>, FxHashMap<String, Rows>>);
+
+impl Renderings {
+    fn get(&self, identity: &str, place: (&str, &str, &str)) -> Option<&Rendering> {
+        self.0
+            .get(identity)?
+            .get(place.0)?
+            .get(place.1)?
+            .get(place.2)
+    }
+
+    fn insert(&mut self, identity: &Arc<str>, place: (&str, &str, &str), rendering: Rendering) {
+        self.0
+            .entry(Arc::clone(identity))
+            .or_default()
+            .entry(place.0.to_owned())
+            .or_default()
+            .entry(place.1.to_owned())
+            .or_default()
+            .insert(place.2.to_owned(), rendering);
+    }
+
+    fn remove(&mut self, identity: &str, place: (&str, &str, &str)) {
+        let Some(rows) = self.0.get_mut(identity).and_then(|at| at.get_mut(place.0)) else {
+            return;
+        };
+        if let Some(fields) = rows.get_mut(place.1) {
+            fields.remove(place.2);
+            if fields.is_empty() {
+                rows.remove(place.1);
+            }
+        }
+    }
+
+    fn forget(&mut self, identity: &str, table: &str, row: &str) {
+        if let Some(rows) = self.0.get_mut(identity).and_then(|at| at.get_mut(table)) {
+            rows.remove(row);
+        }
+    }
 }
 
 /// A field's value as a read rendered it, stamped with the meta the store held it under.
@@ -49,22 +96,49 @@ struct Rendering {
 
 impl Residents {
     /// The value a read rendered the field at `key` as while the store held it under `meta`.
-    pub(super) fn rendering(&self, key: &Resident, meta: &[u8]) -> Option<Value> {
+    pub(super) fn rendering(
+        &self,
+        identity: &str,
+        place: (&str, &str, &str),
+        meta: &[u8],
+    ) -> Option<Value> {
         self.rendered
-            .get(key)
+            .get(identity, place)
             .filter(|rendering| *rendering.meta == *meta)
             .map(|rendering| rendering.value.clone())
     }
 
-    /// Keeps `value`, the field at `key` rendered under `meta`, in place of any it kept before.
-    pub(super) fn render(&mut self, key: Resident, meta: Box<[u8]>, value: &Value) {
+    /// Keeps `value`, the field at `place` rendered under `meta` as the store holds it, in place
+    /// of any it kept before.
+    pub(super) fn render(
+        &mut self,
+        identity: &Arc<str>,
+        place: (&str, &str, &str),
+        meta: Box<[u8]>,
+        value: &Value,
+    ) {
         self.rendered.insert(
-            key,
+            identity,
+            place,
             Rendering {
                 meta,
                 value: value.clone(),
             },
         );
+    }
+
+    /// Keeps `value` as [`Self::render`] does when the field has no rendering: a read pinned at an
+    /// older version leaves the store's newer one.
+    pub(super) fn render_pinned(
+        &mut self,
+        identity: &Arc<str>,
+        place: (&str, &str, &str),
+        meta: Box<[u8]>,
+        value: &Value,
+    ) {
+        if self.rendered.get(identity, place).is_none() {
+            self.render(identity, place, meta, value);
+        }
     }
 
     pub(crate) fn holds(&self, key: &Resident) -> bool {
@@ -80,7 +154,7 @@ impl Residents {
     /// the residents, and none keeps a rendering from before it.
     fn settle(&mut self, touched: Touched) {
         for (key, field) in touched.0 {
-            self.rendered.remove(&key);
+            self.rendered.remove(&key.0, (&key.1, &key.2, &key.3));
             if field.installing() {
                 self.held.insert(key, field);
             }
@@ -90,20 +164,20 @@ impl Residents {
     /// Drops the field at `key`.
     fn remove(&mut self, key: &Resident) {
         self.held.remove(key);
-        self.rendered.remove(key);
+        self.rendered.remove(&key.0, (&key.1, &key.2, &key.3));
     }
 
     /// Drops every field.
     pub(crate) fn clear(&mut self) {
         self.held.clear();
-        self.rendered.clear();
+        self.rendered = Renderings::default();
     }
 
     /// Drops every field of `table`'s row `row` in `identity`'s partition.
     pub(crate) fn forget(&mut self, identity: &str, table: &str, row: &str) {
-        let of = |(held, at, id, _): &Resident| &**held == identity && at == table && id == row;
-        self.held.retain(|key, _| !of(key));
-        self.rendered.retain(|key, _| !of(key));
+        self.held
+            .retain(|(held, at, id, _), _| !(&**held == identity && at == table && id == row));
+        self.rendered.forget(identity, table, row);
     }
 }
 
@@ -572,7 +646,6 @@ impl Txn<'_> {
     pub(crate) fn fields_read(&self, field: &Field<'_>) -> Result<Value, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
-        let key = Self::resident(&identity, place);
         let mut kept = None;
         self.driver.keys(&mut |keys| {
             let meta = keys.place(
@@ -585,7 +658,7 @@ impl Txn<'_> {
                 },
             )?;
             keys.read_with(meta.as_bytes(), &mut |meta| {
-                kept = self.store().fields.lock().rendering(&key, meta);
+                kept = self.store().fields.lock().rendering(&identity, place, meta);
             })
         })?;
         if let Some(value) = kept {
@@ -610,7 +683,7 @@ impl Txn<'_> {
         self.store()
             .fields
             .lock()
-            .render(key, meta.into_boxed_slice(), &value);
+            .render(&identity, place, meta.into_boxed_slice(), &value);
         Ok(value)
     }
 

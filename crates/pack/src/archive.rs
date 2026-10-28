@@ -24,6 +24,7 @@ const STORED: u16 = 0;
 /// directory with the range of the archive its bytes occupy.
 pub(crate) struct Archive {
     pub(crate) path: String,
+    size: u64,
     entries: Vec<(String, u64, u64)>,
 }
 
@@ -38,24 +39,29 @@ impl Archive {
             .map_err(|_| Error::Missing(path.to_owned()))?
             .len();
         let tail_at = size.saturating_sub((END_SIZE + COMMENT) as u64);
-        let tail = read(&file, tail_at, size - tail_at, path)?;
+        let tail = read(&file, size, tail_at, size - tail_at, path)?;
         let end = (0..=tail.len().saturating_sub(END_SIZE))
             .rev()
             .find(|&at| u32_at(&tail, at) == Some(END))
             .ok_or_else(|| malformed(path))?;
+        let comment = u16_at(&tail, end + 20).ok_or_else(|| malformed(path))?;
+        if usize::from(comment) != tail.len() - end - END_SIZE {
+            return Err(malformed(path));
+        }
         let count = u16_at(&tail, end + 10).ok_or_else(|| malformed(path))?;
         let length = u32_at(&tail, end + 12).ok_or_else(|| malformed(path))?;
         let at = u32_at(&tail, end + 16).ok_or_else(|| malformed(path))?;
         if count == u16::MAX || length == u32::MAX || at == u32::MAX {
             return Err(malformed(path));
         }
-        let central = read(&file, u64::from(at), u64::from(length), path)?;
+        let central = read(&file, size, u64::from(at), u64::from(length), path)?;
         let prefix = format!("{dir}/");
         let mut entries = Vec::new();
-        let mut at = 0;
+        let mut at: usize = 0;
         for _ in 0..count {
-            let header = central
-                .get(at..at + CENTRAL_SIZE)
+            let header = at
+                .checked_add(CENTRAL_SIZE)
+                .and_then(|end| central.get(at..end))
                 .filter(|header| u32_at(header, 0) == Some(CENTRAL))
                 .ok_or_else(|| malformed(path))?;
             let field = |offset| u16_at(header, offset).map(usize::from);
@@ -78,7 +84,8 @@ impl Archive {
                 return Err(malformed(path));
             };
             let name = central
-                .get(at + CENTRAL_SIZE..at + CENTRAL_SIZE + named)
+                .get(at + CENTRAL_SIZE..)
+                .and_then(|rest| rest.get(..named))
                 .ok_or_else(|| malformed(path))?;
             at += CENTRAL_SIZE + named + extra + comment;
             let Some(file_name) = name.strip_prefix(prefix.as_bytes()) else {
@@ -88,7 +95,10 @@ impl Archive {
             if method != STORED {
                 return Err(compressed(dir, file_name));
             }
-            let local = read(&file, u64::from(local_at), LOCAL_SIZE as u64, path)?;
+            if stored == u32::MAX || local_at == u32::MAX || u32_at(header, 24) != Some(stored) {
+                return Err(malformed(path));
+            }
+            let local = read(&file, size, u64::from(local_at), LOCAL_SIZE as u64, path)?;
             let (Some(LOCAL), Some(named), Some(extra)) =
                 (u32_at(&local, 0), u16_at(&local, 26), u16_at(&local, 28))
             else {
@@ -96,11 +106,15 @@ impl Archive {
             };
             let data =
                 u64::from(local_at) + LOCAL_SIZE as u64 + u64::from(named) + u64::from(extra);
+            if data + u64::from(stored) > size {
+                return Err(malformed(path));
+            }
             entries.push((file_name.to_owned(), data, u64::from(stored)));
         }
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Ok(Self {
             path: path.to_owned(),
+            size,
             entries,
         })
     }
@@ -119,11 +133,14 @@ impl Archive {
     pub(crate) fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
         let (at, length) = self.find(file)?;
         let opened = File::open(&self.path).map_err(|_| Error::Missing(file.to_owned()))?;
-        read(&opened, at, length, &self.path)
+        read(&opened, self.size, at, length, &self.path)
     }
 }
 
-fn read(file: &File, at: u64, length: u64, path: &str) -> Result<Vec<u8>, Error> {
+fn read(file: &File, size: u64, at: u64, length: u64, path: &str) -> Result<Vec<u8>, Error> {
+    if at.checked_add(length).is_none_or(|end| end > size) {
+        return Err(malformed(path));
+    }
     let mut bytes = vec![0; usize::try_from(length).map_err(|_| malformed(path))?];
     file.read_exact_at(&mut bytes, at)
         .map_err(|_| malformed(path))?;

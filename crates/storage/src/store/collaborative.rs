@@ -191,8 +191,8 @@ impl Txn<'_> {
     /// discloses it, or the device has not reached what its page disclosed. A pinned read takes
     /// the rendering the residents keep only when it was rendered under the meta the pinned
     /// version holds, since a store job may be moving the field as it reads; otherwise it opens
-    /// the field from the version it reads, and keeps what it renders in place of the residents'
-    /// rendering.
+    /// the field from the version it reads, and keeps what it renders only where the residents
+    /// keep none.
     pub(super) fn fields_render(
         &self,
         table: &str,
@@ -204,9 +204,9 @@ impl Txn<'_> {
             return self.fields_read(&Field::new(FieldAt::new(table, row, field), &[], &kind));
         }
         let identity = self.identity_key.read();
-        let key = Self::resident(&identity, (table, row, field));
+        let place = (table, row, field);
         let (value, rendered) = self.driver.keys(&mut |keys| {
-            let place = Place {
+            let at = Place {
                 identity: &identity,
                 table,
                 row,
@@ -214,11 +214,15 @@ impl Txn<'_> {
             };
             let bytes = keys
                 .read(
-                    keys.place(crate::keyspace::table::Table::FieldMeta, place)?
+                    keys.place(crate::keyspace::table::Table::FieldMeta, at)?
                         .as_bytes(),
                 )?
                 .ok_or_else(|| pending(table, row, field))?;
-            let kept = self.store().fields.lock().rendering(&key, &bytes);
+            let kept = self
+                .store()
+                .fields
+                .lock()
+                .rendering(&identity, place, &bytes);
             if let Some(value) = kept {
                 return Ok((value, None));
             }
@@ -232,17 +236,19 @@ impl Txn<'_> {
                 .filter(|meta| meta.ready)
                 .ok_or_else(|| self.loading(pending(table, row, field)))?;
             let writer = keys.field_replica_read(&identity)?.writer;
-            let prefix = keys.field_prefix(place)?;
+            let prefix = keys.field_prefix(at)?;
             #[cfg(feature = "bench")]
             self.fields_rendered();
             let value = Held::open(keys, &prefix, meta, writer)?.overlay((keys, &prefix))?;
             Ok((value, Some(bytes)))
         })?;
         if let Some(meta) = rendered {
-            self.store()
-                .fields
-                .lock()
-                .render(key, meta.into_boxed_slice(), &value);
+            self.store().fields.lock().render_pinned(
+                &identity,
+                place,
+                meta.into_boxed_slice(),
+                &value,
+            );
         }
         Ok(value)
     }
