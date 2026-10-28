@@ -536,7 +536,7 @@ fn table() -> TableDef {
             },
         ],
         merge_fields: Vec::new(),
-        document: Some(value::Encoded::from(&document())),
+        document: Some(crate::json::text(&document())),
         indexes: vec![
             IndexDef {
                 name: "by_status".to_owned(),

@@ -401,7 +401,7 @@ export const saveBody = replicated.mutation({
           block.base?.children,
           await write(block.children),
         );
-        await ctx.db.patch(existing._id, {
+        const patch = {
           ...(block.base?.content === false
             ? {}
             : {
@@ -411,29 +411,38 @@ export const saveBody = replicated.mutation({
                 content: rebasedContent(existing.content, block.base?.text, block.content),
               }),
           ...(order === undefined ? {} : { children: { blocks: order } }),
-        });
+        };
+        if (Object.keys(patch).length > 0) await ctx.db.patch(existing._id, patch);
         written.ids.push(existing._id);
       }
       return written;
     };
     /**
-     * The order the editor changed, laid over the row's; a kept block another writer removed
-     * stays removed. `undefined` when the editor changed nothing.
+     * The order the editor changed, laid over the row's. A kept block another writer removed or
+     * moved to another list stays out of this one, and so does one of another document.
+     * `undefined` when the editor changed nothing.
      */
     const reorder = async (
       current: () => readonly GenericId<"blocks">[],
       base: readonly string[] | undefined,
       next: Written,
     ): Promise<GenericId<"blocks">[] | undefined> => {
-      // An order the editor left alone is never read: a read of a collaborative field witnesses
-      // it, and a replay whose witness moved under a concurrent writer is rebased.
+      // A handler discloses what it reads and the push reads ahead the base of every field a record
+      // reads, so an order the editor left alone is not read (docs/spec/mutations/replay.md, Ahead).
       if (same(base ?? [], next.ids)) return undefined;
+      const held = current();
+      const now = new Set<string>(held);
+      const read = new Set<string>(base ?? []);
       const present: GenericId<"blocks">[] = [];
       for (const id of next.ids) {
-        if (next.kept.has(id) && (await ctx.db.get(id))?.documentId !== args.id) continue;
+        if (
+          next.kept.has(id) &&
+          ((read.has(id) && !now.has(id)) || (await ctx.db.get(id))?.documentId !== args.id)
+        )
+          continue;
         present.push(id);
       }
-      return rebased(current, base, present);
+      return rebased(() => held, base, present);
     };
     const order = await reorder(
       () => document.body.blocks ?? [],

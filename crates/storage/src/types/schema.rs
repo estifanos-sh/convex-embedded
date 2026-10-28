@@ -1,5 +1,6 @@
 //! The schema a generation was laid out for, as its meta keeps it: the store's record codec, with
-//! each declared validator kept as the value of the `ValidatorJSON` the application gave.
+//! each declared validator kept as the `ValidatorJSON` the application gave: a merge field's as a
+//! value, a table's document as its text, which nests as deep as JSON admits.
 
 use std::sync::Arc;
 
@@ -99,7 +100,7 @@ fn table(mut record: Record, table: &TableDef) -> Record {
         record = validator(record, field.member.as_ref());
         record = validator(record, field.shape.as_ref());
     }
-    record = validator(record, table.document.as_ref());
+    record = record.opt_text(table.document.as_deref());
     indexes(indexes(record, &table.indexes), &table.search_indexes)
 }
 
@@ -141,7 +142,7 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
         placement,
         columns,
         merge_fields,
-        document: read_validator(values)?,
+        document: values.opt_text()?,
         indexes: read_indexes(values)?,
         search_indexes: read_indexes(values)?,
     })

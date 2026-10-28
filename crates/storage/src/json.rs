@@ -209,6 +209,14 @@ pub fn node_size(value: &Value) -> usize {
     }
 }
 
+/// The Convex JSON of `value`.
+#[must_use]
+pub fn text(value: &Value) -> String {
+    let mut out = String::new();
+    write(value, &mut out);
+    out
+}
+
 /// Appends the Convex JSON of `value` to `out`.
 pub fn write(value: &Value, out: &mut String) {
     match value {

@@ -2512,7 +2512,6 @@ dependencies = [
  "rsa",
  "rustc-hash",
  "sec1",
- "serde_json",
  "sha1",
  "sha2",
  "spki",
@@ -3253,6 +3252,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 name = "value"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
  "sha2",
 ]
 

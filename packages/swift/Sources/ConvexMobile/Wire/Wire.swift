@@ -217,11 +217,11 @@ extension Wire {
     var placement: Placement
     var columns: [ColumnDef]
     var mergeFields: [MergeFieldDef]?
-    var document: Value?
+    var document: String?
     var indexes: [IndexDef]
     var searchIndexes: [String]?
 
-    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, document: Value? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil) {
+    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil) {
       self.name = name
       self.placement = placement
       self.columns = columns
@@ -1318,7 +1318,7 @@ extension Wire {
     try Wire.writePlacement(out, value.placement)
     try out.list(value.columns) { v0 in try Wire.writeColumnDef(out, v0) }
     try out.option(value.mergeFields) { o0 in try out.list(o0) { v1 in try Wire.writeMergeFieldDef(out, v1) } }
-    try out.option(value.document) { o0 in try out.value(o0) }
+    try out.option(value.document) { o0 in out.str(o0) }
     try out.list(value.indexes) { v0 in try Wire.writeIndexDef(out, v0) }
     try out.option(value.searchIndexes) { o0 in try out.list(o0) { v1 in out.str(v1) } }
   }
@@ -1328,7 +1328,7 @@ extension Wire {
     let f_placement = try Wire.readPlacement(input)
     let f_columns = try input.list { try Wire.readColumnDef(input) }
     let f_mergeFields = try input.option { try input.list { try Wire.readMergeFieldDef(input) } }
-    let f_document = try input.option { try input.value() }
+    let f_document = try input.option { try input.str() }
     let f_indexes = try input.list { try Wire.readIndexDef(input) }
     let f_searchIndexes = try input.option { try input.list { try input.str() } }
     return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes)

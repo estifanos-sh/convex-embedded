@@ -15,6 +15,7 @@ mod encoded;
 mod entries;
 mod entropy;
 mod hosted;
+mod json;
 mod lax;
 mod limits;
 mod message;

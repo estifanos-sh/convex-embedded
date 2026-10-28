@@ -51,7 +51,7 @@ impl TableRuntime {
                 .transpose()
                 .map_err(|refusal| StorageError::Invariant(format!("a held validator: {refusal}")))
         };
-        let document = built(def.document.as_ref())?;
+        let document = def.validator()?;
         let layout = Layout::new(&def, document.as_ref());
         let walk = document.as_ref().and_then(Walk::compile);
         let mut merged: Vec<Arc<str>> = def

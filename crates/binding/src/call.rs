@@ -862,7 +862,7 @@ pub struct TableDef {
     pub placement: Placement,
     pub columns: Vec<ColumnDef>,
     pub merge_fields: Option<Vec<MergeFieldDef>>,
-    pub document: Option<Encoded>,
+    pub document: Option<String>,
     pub indexes: Vec<IndexDef>,
     pub search_indexes: Option<Vec<String>>,
 }
@@ -875,7 +875,7 @@ impl TableDef {
             columns: input.list(&mut |input| ColumnDef::decode(input))?,
             merge_fields: input
                 .option(&mut |input| input.list(&mut |input| MergeFieldDef::decode(input)))?,
-            document: input.option(&mut |input| Encoded::read(input))?,
+            document: input.option(&mut |input| input.str())?,
             indexes: input.list(&mut |input| IndexDef::decode(input))?,
             search_indexes: input.option(&mut |input| input.list(&mut |input| input.str()))?,
         })

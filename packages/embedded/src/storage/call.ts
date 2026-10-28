@@ -130,7 +130,7 @@ export interface TableDef {
   placement: Placement;
   columns: ColumnDef[];
   mergeFields?: MergeFieldDef[];
-  document?: ConvexValue;
+  document?: string;
   indexes: IndexDef[];
   searchIndexes?: string[];
 }
@@ -916,10 +916,10 @@ function writeTableDef(out: Writer, value: TableDef): void {
       writeMergeFieldDef(out, v0);
     }
   }
-  if (value.document === undefined) out.byte(0);
+  if (value.document === undefined || value.document === null) out.byte(0);
   else {
     out.byte(1);
-    out.value(value.document);
+    out.str(value.document);
   }
   out.count(value.indexes.length);
   for (const v0 of value.indexes) {

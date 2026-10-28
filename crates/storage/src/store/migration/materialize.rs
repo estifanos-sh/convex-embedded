@@ -255,17 +255,7 @@ impl Txn<'_> {
             };
             let def = schema.tables.iter().find(|def| def.name == table);
             let data = match def {
-                Some(def) => crate::data::Data::of(
-                    def,
-                    def.document
-                        .as_ref()
-                        .map(value::Encoded::value)
-                        .transpose()
-                        .map_err(|refusal| {
-                            StorageError::Invariant(format!("a held validator: {refusal}"))
-                        })?
-                        .as_ref(),
-                ),
+                Some(def) => crate::data::Data::of(def, def.validator()?.as_ref()),
                 None => crate::data::Data::default(),
             };
             let page = self

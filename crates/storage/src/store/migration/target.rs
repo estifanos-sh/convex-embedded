@@ -39,12 +39,7 @@ impl Target {
         StoreSchema::decode(&schema)?;
         let mut tables = FxHashMap::default();
         for def in &schema.tables {
-            let document = def
-                .document
-                .as_ref()
-                .map(value::Encoded::value)
-                .transpose()
-                .map_err(|refusal| held(&refusal.to_string()))?;
+            let document = def.validator()?;
             let absent: Vec<&str> = def
                 .merge_fields
                 .iter()

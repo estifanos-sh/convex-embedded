@@ -1255,7 +1255,7 @@ fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
     definition.insert("type", Value::String("object".to_owned()));
     definition.insert("value", Value::Object(document));
     let mut table = (*schema.tables[0]).clone();
-    table.document = Some(value::Encoded::from(&Value::Object(definition)));
+    table.document = Some(storage::json::text(&Value::Object(definition)));
     schema.tables = vec![std::sync::Arc::new(table)];
     store.migration().prepare(&schema)?;
     let shaped = "i".repeat(32);

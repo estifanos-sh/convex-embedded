@@ -179,7 +179,7 @@ export const BINDING_DECLARATION = {
         placement: "Placement",
         columns: "ColumnDef[]",
         mergeFields: "MergeFieldDef[]?",
-        document: "encoded?",
+        document: "str?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",
       },

@@ -175,6 +175,12 @@ export class Body {
       for (const [made, row] of Object.entries(created)) this.#rows.set(made, row);
       // The base is what this write saved: typing that landed while it ran is the next write's.
       this.#remember(this.#writes(document));
+      // An inserted row holds only its text: the marks and children the editor shows are owed.
+      for (const row of Object.values(created)) {
+        const base = this.#base.get(row);
+        if (base === undefined) continue;
+        this.#base.set(row, { ...base, content: { ...base.content, marks: [] }, children: [] });
+      }
       this.#shown = new Set([...showing, ...Object.values(created)]);
       this.#readFailed = false;
       this.#set({ queued: this.#pending, draft: true, error: null });

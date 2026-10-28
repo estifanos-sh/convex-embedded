@@ -117,7 +117,7 @@ sealed interface MergeFieldDef {
   data class Set(val field: String, val member: dev.convex.embedded.wire.Value, val optional: Boolean = false) : MergeFieldDef
 }
 
-data class TableDef(val name: String, val placement: dev.convex.embedded.wire.Placement, val columns: List<dev.convex.embedded.wire.ColumnDef>, val indexes: List<dev.convex.embedded.wire.IndexDef>, val mergeFields: List<dev.convex.embedded.wire.MergeFieldDef>? = null, val document: dev.convex.embedded.wire.Value? = null, val searchIndexes: List<String>? = null)
+data class TableDef(val name: String, val placement: dev.convex.embedded.wire.Placement, val columns: List<dev.convex.embedded.wire.ColumnDef>, val indexes: List<dev.convex.embedded.wire.IndexDef>, val mergeFields: List<dev.convex.embedded.wire.MergeFieldDef>? = null, val document: String? = null, val searchIndexes: List<String>? = null)
 
 data class Schema(val hash: String, val tables: List<dev.convex.embedded.wire.TableDef>)
 
@@ -900,7 +900,7 @@ internal fun writeTableDef(out: Writer, value: TableDef) {
   writePlacement(out, value.placement)
   out.list(value.columns) { v0 -> writeColumnDef(out, v0) }
   out.option(value.mergeFields) { o0 -> out.list(o0) { v1 -> writeMergeFieldDef(out, v1) } }
-  out.option(value.document) { o0 -> out.value(o0) }
+  out.option(value.document) { o0 -> out.str(o0) }
   out.list(value.indexes) { v0 -> writeIndexDef(out, v0) }
   out.option(value.searchIndexes) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
 }
@@ -910,7 +910,7 @@ internal fun readTableDef(input: Reader): TableDef {
   val f_placement = readPlacement(input)
   val f_columns = input.list { readColumnDef(input) }
   val f_mergeFields = input.option { input.list { readMergeFieldDef(input) } }
-  val f_document = input.option { input.value() }
+  val f_document = input.option { input.str() }
   val f_indexes = input.list { readIndexDef(input) }
   val f_searchIndexes = input.option { input.list { input.str() } }
   return TableDef(name = f_name, placement = f_placement, columns = f_columns, mergeFields = f_mergeFields, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes)

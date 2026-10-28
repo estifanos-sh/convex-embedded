@@ -79,7 +79,7 @@ pub(super) fn schema() -> StoreSchema {
                     field: None,
                 }],
                 merge_fields: Vec::new(),
-                document: Some(value::Encoded::from(&document)),
+                document: Some(storage::json::text(&document)),
                 indexes: vec![IndexDef {
                     name: "by_parent".to_owned(),
                     fields: vec!["parent".to_owned()],
@@ -99,7 +99,7 @@ pub(super) fn schema() -> StoreSchema {
                     shape: None,
                     member: None,
                 }],
-                document: Some(value::Encoded::from(&Value::Object(Object::from([
+                document: Some(storage::json::text(&Value::Object(Object::from([
                     ("type".to_owned(), Value::String("object".to_owned())),
                     (
                         "value".to_owned(),
@@ -117,7 +117,7 @@ pub(super) fn schema() -> StoreSchema {
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
                 merge_fields: Vec::new(),
-                document: Some(value::Encoded::from(&Value::Object(Object::from([
+                document: Some(storage::json::text(&Value::Object(Object::from([
                     ("type".to_owned(), Value::String("object".to_owned())),
                     (
                         "value".to_owned(),

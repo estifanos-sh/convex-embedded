@@ -358,11 +358,12 @@ pub struct TableDef {
     pub placement: TablePlacement,
     pub columns: Vec<ColumnDef>,
     pub merge_fields: Vec<MergeFieldDef>,
-    /// The table's document validator, as the `ValidatorJSON` the application declared: a write's
+    /// The table's document validator, as the `ValidatorJSON` text the application declared, which
+    /// a deployment carries as text and reads at `serde_json`'s nesting bound ([`Value::parse`]): a write's
     /// row is checked against it (`Doc::check`), it is part of the schema the candidate reports
     /// back, and a table the target no longer declares has no other copy of its validator to fall
     /// back on.
-    pub document: Option<value::Encoded>,
+    pub document: Option<String>,
     pub indexes: Vec<IndexDef>,
     /// Full-text indexes, each an [`IndexDef`] whose first field is the string field it tokenizes
     /// and whose other fields an equality filter may name.
@@ -818,6 +819,18 @@ impl StoreSchema {
 const RESERVED: [&str; 4] = ["id", "identity_key", "creation_time_ms", "data"];
 
 impl TableDef {
+    /// The validator the table's document is checked against, read from its text.
+    ///
+    /// # Errors
+    /// [`StorageError::Invariant`] for text a held schema cannot hold: `setup` read it already.
+    pub fn validator(&self) -> Result<Option<Value>, StorageError> {
+        self.document
+            .as_deref()
+            .map(Value::parse)
+            .transpose()
+            .map_err(|error| StorageError::Invariant(format!("a held validator: {error}")))
+    }
+
     fn decode_layout(&self) -> Result<(), StorageError> {
         let mut columns = FxHashSet::default();
         for column in &self.columns {
