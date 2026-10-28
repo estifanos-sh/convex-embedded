@@ -12,14 +12,11 @@ struct NotesScreen: View {
         Theme.background.ignoresSafeArea()
         ListArea(app: app)
       }
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbarBackground(Theme.background, for: .navigationBar)
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          StatusPill(link: app.connection.link, saving: false, failure: nil)
-        }
-      }
-      .modifier(BottomBar(create: CreateButton(creating: app.creating) { Task { await app.create() } }))
+      .toolbar(.hidden, for: .navigationBar)
+      .modifier(BottomBar(
+        sync: SyncIcon(link: app.connection.link, saving: false, failure: nil),
+        create: CreateButton(creating: app.creating) { Task { await app.create() } }
+      ))
       .searchable(text: $app.search, prompt: "Search documents")
       .navigationDestination(for: String.self) { id in
         NoteScreen(note: app.note(id), app: app)
@@ -194,6 +191,7 @@ private struct DocumentRow: View {
 /// The search field and the create button in the bottom toolbar, as iOS 26's Notes places them;
 /// earlier systems keep search under the title and the button at the toolbar's end.
 private struct BottomBar: ViewModifier {
+  let sync: SyncIcon
   let create: CreateButton
 
   func body(content: Content) -> some View {
@@ -201,10 +199,13 @@ private struct BottomBar: ViewModifier {
       content.toolbar {
         DefaultToolbarItem(kind: .search, placement: .bottomBar)
         ToolbarSpacer(.fixed, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) { sync }
+        ToolbarSpacer(.fixed, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) { create }
       }
     } else {
       content.toolbar {
+        ToolbarItem(placement: .bottomBar) { sync }
         ToolbarItem(placement: .bottomBar) { Spacer() }
         ToolbarItem(placement: .bottomBar) { create }
       }
@@ -230,50 +231,47 @@ private struct CreateButton: View {
   }
 }
 
-/// Where the document's writes and the device's link to the deployment stand, as the Expo demo
-/// tells it (`demos/notes/native/src/status.ts`).
-struct StatusPill: View {
-  let link: Connection.Link
-  let saving: Bool
-  let failure: String?
-  var retry: (() -> Void)?
-  @State private var shown: Phase?
-  @State private var frames = Frames()
+enum Phase: CaseIterable {
+  case connecting, synced, offline, saving, retry
 
-  enum Phase: CaseIterable {
-    case connecting, synced, offline, saving, retry
-
-    var label: String {
-      switch self {
-      case .connecting: "Connecting"
-      case .synced: "Synced"
-      case .offline: "Saved offline"
-      case .saving: "Saving"
-      case .retry: "Retry"
-      }
-    }
-
-    var symbol: String {
-      switch self {
-      case .connecting: "icloud"
-      case .synced: "checkmark.icloud"
-      case .offline: "icloud.slash"
-      case .saving: "icloud.and.arrow.up"
-      case .retry: "exclamationmark.icloud"
-      }
-    }
-
-    var tone: Color {
-      switch self {
-      case .connecting, .saving: Theme.progress
-      case .synced: Theme.success
-      case .offline: Theme.warning
-      case .retry: Theme.errorText
-      }
+  var label: String {
+    switch self {
+    case .connecting: "Connecting"
+    case .synced: "Synced"
+    case .offline: "Saved offline"
+    case .saving: "Saving"
+    case .retry: "Retry"
     }
   }
 
-  private var target: Phase {
+  var symbol: String {
+    switch self {
+    case .connecting: "icloud"
+    case .synced: "checkmark.icloud"
+    case .offline: "icloud.slash"
+    case .saving: "icloud.and.arrow.up"
+    case .retry: "exclamationmark.icloud"
+    }
+  }
+
+  var tone: Color {
+    switch self {
+    case .connecting, .saving: Theme.progress
+    case .synced: Theme.success
+    case .offline: Theme.warning
+    case .retry: Theme.errorText
+    }
+  }
+}
+
+/// The phase on screen: one that holds for less than two frames never reaches it.
+@MainActor
+@Observable
+final class Status {
+  var shown: Phase?
+  @ObservationIgnored private let frames = Frames()
+
+  static func phase(link: Connection.Link, saving: Bool, failure: String?) -> Phase {
     if failure != nil { return .retry }
     if saving { return .saving }
     switch link {
@@ -283,8 +281,51 @@ struct StatusPill: View {
     }
   }
 
+  func show(_ next: Phase) {
+    frames.after(2) { [self] in
+      withAnimation(.smooth(duration: 0.35)) { shown = next }
+    }
+  }
+}
+
+/// The same status as one icon beside the search field; a tap retries only on a failure.
+struct SyncIcon: View {
+  let link: Connection.Link
+  let saving: Bool
+  let failure: String?
+  var retry: (() -> Void)?
+  @State private var status = Status()
+
   var body: some View {
-    let phase = shown ?? target
+    let target = Status.phase(link: link, saving: saving, failure: failure)
+    let phase = status.shown ?? target
+    Button {
+      retry?()
+    } label: {
+      Image(systemName: phase.symbol)
+        .foregroundStyle(phase == .synced ? Theme.secondary : phase.tone)
+        .id(phase)
+        .transition(.blurReplace)
+        .symbolEffect(.pulse, options: .repeating, isActive: phase == .connecting)
+    }
+    .buttonStyle(.plain)
+    .disabled(failure == nil)
+    .accessibilityLabel(failure.map { "\(phase.label): \($0)" } ?? phase.label)
+    .onChange(of: target) { _, next in status.show(next) }
+  }
+}
+
+/// Where the document's writes and the device's link to the deployment stand, as the Expo demo
+/// tells it (`demos/notes/native/src/status.ts`).
+struct StatusPill: View {
+  let link: Connection.Link
+  let saving: Bool
+  let failure: String?
+  var retry: (() -> Void)?
+  @State private var status = Status()
+
+  var body: some View {
+    let phase = status.shown ?? Status.phase(link: link, saving: saving, failure: failure)
     Button {
       retry?()
     } label: {
@@ -305,11 +346,7 @@ struct StatusPill: View {
     .buttonStyle(.plain)
     .disabled(failure == nil)
     .accessibilityLabel(failure.map { "\(phase.label): \($0)" } ?? phase.label)
-    .onChange(of: target) { _, next in
-      frames.after(2) {
-        withAnimation(.smooth(duration: 0.35)) { shown = next }
-      }
-    }
+    .onChange(of: Status.phase(link: link, saving: saving, failure: failure)) { _, next in status.show(next) }
   }
 
   private static func content(_ phase: Phase) -> some View {

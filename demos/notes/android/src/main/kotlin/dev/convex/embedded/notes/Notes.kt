@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -45,7 +47,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +59,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.layout.AnimatedPane
@@ -87,10 +87,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -196,25 +196,12 @@ private const val BACK_RATIO = 0.1f
 @Composable
 private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val list = rememberLazyListState()
     // Segmented list items are surface-colored and stand out on a container, as Material 3
     // Expressive lays them out.
     val container = MaterialTheme.colorScheme.surfaceContainer
     Scaffold(
-        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         containerColor = container,
-        topBar = {
-            TopAppBar(
-                title = {},
-                actions = {
-                    StatusPill(app.connection.link, saving = false, failure = null)
-                    Spacer(Modifier.size(12.dp))
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = container, scrolledContainerColor = container),
-                scrollBehavior = scroll,
-            )
-        },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { scope.launch { app.create() } },
@@ -229,7 +216,7 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
         },
     ) { padding ->
         // Edge to edge: the list scrolls under the navigation bar, padded clear of it at its end.
-        Column(Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
+        Column(Modifier.padding(top = padding.calculateTopPadding()).statusBarsPadding().fillMaxSize()) {
             Search(app)
             val pages = app.found ?: app.list
             val shown = when {
@@ -296,10 +283,13 @@ private fun Search(app: AppModel) {
             placeholder = { Text("Search documents") },
             leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
             trailingIcon = {
-                if (words.text.isNotEmpty()) {
-                    IconButton(onClick = { words.clearText() }) {
-                        Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (words.text.isNotEmpty()) {
+                        IconButton(onClick = { words.clearText() }) {
+                            Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search")
+                        }
                     }
+                    SyncIcon(app.connection.link, saving = false, failure = null)
                 }
             },
         )
@@ -449,20 +439,7 @@ private val UPDATED = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
  */
 @Composable
 fun StatusPill(link: Connection.Link, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
-    val target = when {
-        failure != null -> Phase.Retry
-        saving -> Phase.Saving
-        link == Connection.Link.Online -> Phase.Synced
-        link == Connection.Link.Offline -> Phase.Offline
-        else -> Phase.Connecting
-    }
-    var shown by remember { mutableStateOf(target) }
-    // A phase that holds for less than two frames never reaches the screen.
-    LaunchedEffect(target) {
-        withFrameNanos {}
-        withFrameNanos {}
-        shown = target
-    }
+    val shown = rememberPhase(link, saving, failure)
     Surface(
         onClick = { retry?.invoke() },
         enabled = failure != null,
@@ -478,6 +455,49 @@ fun StatusPill(link: Connection.Link, saving: Boolean, failure: String?, retry: 
             AnimatedContent(shown, transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(350)) }, label = "phase") {
                 PhaseContent(it)
             }
+        }
+    }
+}
+
+/** The phase the status shows: one that holds for less than two frames never reaches the screen. */
+@Composable
+private fun rememberPhase(link: Connection.Link, saving: Boolean, failure: String?): Phase {
+    val target = when {
+        failure != null -> Phase.Retry
+        saving -> Phase.Saving
+        link == Connection.Link.Online -> Phase.Synced
+        link == Connection.Link.Offline -> Phase.Offline
+        else -> Phase.Connecting
+    }
+    var shown by remember { mutableStateOf(target) }
+    LaunchedEffect(target) {
+        withFrameNanos {}
+        withFrameNanos {}
+        shown = target
+    }
+    return shown
+}
+
+/** The same status as one icon, for the search field's trailing end; a tap retries only on a failure. */
+@Composable
+fun SyncIcon(link: Connection.Link, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
+    val shown = rememberPhase(link, saving, failure)
+    val pulse = if (shown == Phase.Connecting) {
+        rememberInfiniteTransition(label = "pulse")
+            .animateFloat(1f, 0.35f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "pulse").value
+    } else {
+        1f
+    }
+    Box(
+        Modifier.size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = failure != null, role = Role.Button) { retry?.invoke() }
+            .semantics { contentDescription = failure?.let { "${shown.label}: $it" } ?: shown.label },
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(shown, transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(350)) }, label = "phase") {
+            val tint = if (it == Phase.Synced) MaterialTheme.colorScheme.onSurfaceVariant else it.tone()
+            Icon(painterResource(it.icon), contentDescription = null, tint = tint, modifier = Modifier.size(24.dp).alpha(if (it == Phase.Connecting) pulse else 1f))
         }
     }
 }
