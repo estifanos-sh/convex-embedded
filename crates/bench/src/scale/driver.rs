@@ -1056,7 +1056,9 @@ pub(super) struct Deployment {
     identity: Option<u64>,
     pub(super) acks: usize,
     /// The re-runs the driver asked for.
-    reruns: usize,
+    pub(super) reruns: usize,
+    /// Whether a re-run is answered with its page whole, as an open's is.
+    pub(super) rerunning: bool,
     /// The bytes of the last acknowledgement's frame.
     acked: usize,
     pub(super) blocks: u64,
@@ -1077,6 +1079,7 @@ impl Deployment {
             identity: None,
             acks: 0,
             reruns: 0,
+            rerunning: false,
             acked: 0,
             blocks: 0,
             allocated: 0,
@@ -1169,6 +1172,20 @@ impl Deployment {
         }
     }
 
+    /// A re-run counted, and its page whole when re-runs are answered.
+    fn rerun(&mut self, request: &serde_json::Value) -> Option<String> {
+        self.reruns += 1;
+        if !self.rerunning {
+            return None;
+        }
+        let id = request["pageId"].as_str().unwrap_or("");
+        let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
+        Some(format!(
+            r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}}}}"#,
+            Self::page(None, at, "h", "x")
+        ))
+    }
+
     fn answer(&mut self, frame: &str) -> Result<(), String> {
         let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
         match frame["type"].as_str() {
@@ -1210,7 +1227,11 @@ impl Deployment {
                             self.watching.push((query, id));
                         }
                         Some("identity") => self.identity = Some(query),
-                        Some("rerun") => self.reruns += 1,
+                        Some("rerun") => {
+                            if let Some(answer) = self.rerun(request) {
+                                updates.push((query, answer));
+                            }
+                        }
                         _ => {}
                     }
                 }

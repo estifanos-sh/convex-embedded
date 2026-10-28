@@ -559,6 +559,9 @@ pub(crate) struct RowsLane {
     fresh: BTreeSet<String>,
     /// Entries whose page the store refused, read whole again since and not yet landed.
     rereading: BTreeSet<String>,
+    /// Held pages whose result is filed under another key than their entry now names (a pack
+    /// whose hashes moved), re-run until one carries the result whole under the entry's key.
+    rekeying: BTreeSet<String>,
     /// Entries whose open the deployment did not grant, opened again since and not yet landed.
     regranting: BTreeSet<String>,
     /// The page request on the wire, and the pass it belongs to; a reconcile asked for while one
@@ -724,6 +727,7 @@ impl RowsLane {
             self.answered_order.remove(&(at, page_id.to_owned()));
         }
         self.current.remove(page_id);
+        self.rekeying.remove(page_id);
         let Some(held) = self.pages.remove(page_id) else {
             return false;
         };
@@ -845,6 +849,19 @@ impl RowsLane {
             self.subscribed.insert(key.clone());
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
+            }
+            let rekeyed: Vec<String> = self
+                .entry_pages(key)
+                .filter(|(_, page_id)| {
+                    self.pages
+                        .get(*page_id)
+                        .is_some_and(|page| page.result_key != subscription.result_cache_key)
+                })
+                .map(|(_, page_id)| page_id.clone())
+                .collect();
+            for page_id in rekeyed {
+                self.rekeying.insert(page_id.clone());
+                self.backlog.push_back(page_id);
             }
             if self.standings.contains_key(key) {
                 continue;
@@ -1353,6 +1370,9 @@ impl RowsLane {
     pub(crate) fn reconnected(&mut self) {
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
             self.backlog.push_back(page_id);
+        }
+        for page_id in &self.rekeying {
+            self.backlog.push_back(page_id.clone());
         }
         // Both marks refuse and wait on nothing, so the counts stand.
         for (key, standing) in &mut self.standings {
@@ -2356,6 +2376,21 @@ impl RowsLane {
         while let Some(answer) = answers.next() {
             if answer.page_id() == page_id {
                 held = self.pages.get(answer.page_id()).map(HeldPage::asked);
+                self.rekeying.remove(page_id);
+                if let Some(page) = &mut held {
+                    let named = pulls
+                        .scope
+                        .get(&page.scope)
+                        .map(|entry| entry.result_cache_key.clone());
+                    if let Some(named) = named.filter(|named| *named != page.result_key) {
+                        let before = std::mem::replace(&mut page.result_key, named);
+                        if !before.is_empty() && !pulls.scope.reads(&before) {
+                            session
+                                .store
+                                .write(move |store| Ok(store.result().delete(&before)?))?;
+                        }
+                    }
+                }
                 parent = held
                     .as_ref()
                     .map_or_else(String::new, |page| page.position.clone());
