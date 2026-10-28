@@ -130,6 +130,10 @@ export class Body implements Holder {
   /** The blocks whose minted rows left with no hosted row yet taking their place. */
   readonly #orphans = new Set<Block>();
   #rows: readonly BlockRow[] | undefined;
+  /** The pages the rows were last read from, each the same array while none of its rows moved. */
+  #pages: readonly (readonly BlockRow[])[] | undefined;
+  /** The page each row is read from: the first that holds it, as a row can stand in two a moment. */
+  readonly #home = new Map<BlockId, number>();
   #index = new Map<BlockId, number>();
   /** Every intent, run one after another in the order they were made. */
   #intents: Promise<unknown> = Promise.resolve();
@@ -181,18 +185,16 @@ export class Body implements Holder {
       (paginationOpts) =>
         this.client.watchQuery(api.documents.blocks, { id: this.documentId, paginationOpts }),
       PAGE,
-      (row) => row._id,
     );
     const readPages = (): void => {
-      const { results, status, error } = pages.snapshot;
+      const { pages: read, status, error } = pages.snapshot;
       if (error !== undefined) return this.failed(error);
       if (status === "CanLoadMore") {
         pages.loadMore();
         return;
       }
       if (status !== "Exhausted") return;
-      this.#rows = results;
-      this.#read();
+      this.#paged(read);
     };
     this.#stops.push(pages.subscribe(readPages));
     readPages();
@@ -394,6 +396,61 @@ export class Body implements Holder {
   #settled(): void {
     this.#landing = undefined;
     if (this.#focus === undefined) this.#replay();
+  }
+
+  /**
+   * The pages as they answered: a keystroke edits one row of one page, which keeps every other row
+   * and page, so only the pages that moved are read, and the list is laid out again only when a
+   * row's place in it changed. A row that joined, left or moved between rows reads every page.
+   */
+  #paged(pages: readonly (readonly BlockRow[])[]): void {
+    const before = this.#pages;
+    this.#pages = pages;
+    if (before === undefined || this.#order === undefined || pages.length !== before.length)
+      return this.#whole(pages);
+    let placed = false;
+    for (const [at, page] of pages.entries()) {
+      const was = before[at];
+      if (page === was) continue;
+      if (was === undefined || page.length !== was.length) return this.#whole(pages);
+      for (const [index, row] of page.entries())
+        if (row._id !== was[index]?._id) return this.#whole(pages);
+      for (const row of page) {
+        const block = this.#blocks.get(row._id);
+        if (block === undefined) return this.#whole(pages);
+        if (this.#home.get(row._id) !== at || block.row === row) continue;
+        if (!Body.#same(block.row, row)) placed = true;
+        block.read(row);
+      }
+    }
+    if (placed) this.#layout();
+    if (this.#landing?.() === true) this.#settled();
+  }
+
+  /** Whether two reads of a row stand in the list alike: its type, its number's start, its children. */
+  static #same(left: BlockRow, right: BlockRow): boolean {
+    const was = left.children.blocks ?? [];
+    const now = right.children.blocks ?? [];
+    return (
+      left.type === right.type &&
+      left.props.start === right.props.start &&
+      was.length === now.length &&
+      was.every((id, at) => id === now[at])
+    );
+  }
+
+  /** Every row of `pages`, each once, read whole. */
+  #whole(pages: readonly (readonly BlockRow[])[]): void {
+    const rows: BlockRow[] = [];
+    this.#home.clear();
+    for (const [at, page] of pages.entries())
+      for (const row of page) {
+        if (this.#home.has(row._id)) continue;
+        this.#home.set(row._id, at);
+        rows.push(row);
+      }
+    this.#rows = rows;
+    this.#read();
   }
 
   /** The rows as the editor shows them, taken once both reads answered. */

@@ -590,12 +590,22 @@ function RemoteStatus(props: { body: Signal<EditorStatus | null> }): ReactElemen
     : connection.hasEverConnected || connection.connectionRetries > 0
       ? "offline"
       : "starting";
-  const failure = body?.error?.message;
+  // A write the deployment has not settled is still syncing, whether or not the body has seen its
+  // rows come back.
+  const syncing = body?.saving === true || connection.inflightMutations > 0;
+  return <SyncBadge link={link} syncing={syncing} failure={body?.error?.message} />;
+}
+
+/** The sync state as shown: renders only when what it shows changes, not on every connection frame. */
+const SyncBadge = memo(function SyncBadge(props: {
+  link: Link;
+  syncing: boolean;
+  failure: string | undefined;
+}): ReactElement {
+  const { link, syncing, failure } = props;
   const label = failure
     ? "Save failed"
-    : // A write the deployment has not settled is still syncing, whether or not the body has
-      // seen its rows come back.
-      body?.saving || connection.inflightMutations > 0
+    : syncing
       ? link === "offline"
         ? "Saved locally · queued"
         : "Saved locally · syncing"
@@ -606,7 +616,7 @@ function RemoteStatus(props: { body: Signal<EditorStatus | null> }): ReactElemen
           : "Connecting";
   const icon = failure ? (
     <TriangleAlert size={15} />
-  ) : body?.saving || connection.inflightMutations > 0 ? (
+  ) : syncing ? (
     <CloudUpload size={15} strokeWidth={2} />
   ) : link === "online" ? (
     <Cloud size={15} strokeWidth={2} />
@@ -628,7 +638,7 @@ function RemoteStatus(props: { body: Signal<EditorStatus | null> }): ReactElemen
       <span className="syncStatusLabel">{label}</span>
     </span>
   );
-}
+});
 
 /** The list's search, the create button, and the device's pins: renders only as they change. */
 const SearchToolbar = memo(function SearchToolbar(props: {

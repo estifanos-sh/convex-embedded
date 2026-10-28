@@ -10,7 +10,11 @@ interface PageWatch<Item> {
 type PagesStatus = "LoadingFirstPage" | "CanLoadMore" | "LoadingMore" | "Exhausted";
 
 interface PagesSnapshot<Item> {
-  readonly results: readonly Item[];
+  /**
+   * The loaded pages in order, up to the first still loading: an unchanged page is the same array
+   * from one snapshot to the next, so a reader touches only the pages that moved.
+   */
+  readonly pages: readonly (readonly Item[])[];
   readonly status: PagesStatus;
   readonly error: unknown;
 }
@@ -51,12 +55,11 @@ class Page<Item> {
 export class Pages<Item> {
   #pages: Page<Item>[] = [];
   #listeners = new Set<() => void>();
-  #snapshot: PagesSnapshot<Item> = { results: [], status: "LoadingFirstPage", error: undefined };
+  #snapshot: PagesSnapshot<Item> = { pages: [], status: "LoadingFirstPage", error: undefined };
 
   constructor(
     private readonly open: (paginationOpts: PaginationOptions) => PageWatch<Item>,
     private readonly numItems: number,
-    private readonly key: (item: Item) => string,
   ) {}
 
   get snapshot(): PagesSnapshot<Item> {
@@ -94,8 +97,7 @@ export class Pages<Item> {
   }
 
   #changed(): void {
-    const seen = new Set<string>();
-    const results: Item[] = [];
+    const pages: (readonly Item[])[] = [];
     let error: unknown;
     // As Convex's `usePaginatedQuery`: the pages in order up to the first still loading.
     let loading = false;
@@ -105,12 +107,7 @@ export class Pages<Item> {
         loading = true;
         break;
       }
-      for (const item of page.result.page) {
-        const key = this.key(item);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        results.push(item);
-      }
+      pages.push(page.result.page);
     }
     const first = this.#pages[0]?.result;
     const last = this.#pages.at(-1)?.result;
@@ -122,7 +119,7 @@ export class Pages<Item> {
           : last.isDone
             ? "Exhausted"
             : "CanLoadMore";
-    this.#snapshot = { results, status, error };
+    this.#snapshot = { pages, status, error };
     for (const listener of this.#listeners) listener();
   }
 }

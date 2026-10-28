@@ -283,14 +283,17 @@ counts in `inflightMutations` until the deployment settles it:
 <!-- sample: demos/notes/web/src/app.tsx -->
 
 ```tsx
-function RemoteStatus(props: { body: EditorStatus | null }): ReactElement {
-  const { body } = props;
+function RemoteStatus(props: { body: Signal<EditorStatus | null> }): ReactElement {
+  const body = useSignal(props.body);
   const connection = useConvexConnectionState();
   const link: Link = connection.isWebSocketConnected
     ? "online"
     : connection.hasEverConnected || connection.connectionRetries > 0
       ? "offline"
       : "starting";
+  // A write the deployment has not settled is still syncing, whether or not the body has seen its
+  // rows come back.
+  const syncing = body?.saving === true || connection.inflightMutations > 0;
 ```
 
 A device-only function is a Convex function reference too, imported from its module instead of

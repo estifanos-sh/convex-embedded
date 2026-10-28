@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent,
   type ReactElement,
 } from "react";
@@ -146,7 +147,8 @@ const EditorPane = memo(
     const loaded = useSignal(body.loaded);
     const entries = useSignal(body.entries);
     const uploads = useSignal(body.uploads);
-    const failure = useSignal(body.status).error;
+    // The error alone: every keystroke flips `saving`, and a render of the pane walks every block.
+    const failure = useSyncExternalStore(body.status.subscribe, () => body.status.get().error);
 
     useLayoutEffect(() => body.rendered(), [body, entries]);
 
