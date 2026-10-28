@@ -54,6 +54,8 @@ export class Queries {
   private readonly updates: Array<{ id: number; run: (store: OptimisticLocalStore) => void }> = [];
   /** The results the updates set, by key: what each watch reads instead of its own. */
   private overlay = new Map<string, Result>();
+  /** The queries each transition still landing reached, told together at its end. */
+  private readonly landing = new Map<Transition, Set<string>>();
   private nextUpdate = 0;
 
   constructor(private readonly source: QuerySource) {}
@@ -68,7 +70,9 @@ export class Queries {
     const key = Queries.key(query, args);
     let entry = this.entries.get(key);
     if (entry === undefined) {
-      entry = new QueryWatch(this.source, query, args, () => this.landed(key));
+      entry = new QueryWatch(this.source, query, args, (transition) =>
+        this.landed(key, transition),
+      );
       this.entries.set(key, entry);
       let named = this.names.get(entry.name);
       if (named === undefined) {
@@ -114,16 +118,35 @@ export class Queries {
     };
   }
 
-  private landed(key: string): void {
-    if (this.updates.length > 0) this.lay(key);
-    else this.entries.get(key)?.notify();
+  /**
+   * Tells the listeners of the query `key` names that its result landed: at once without a
+   * transition, else at its end with every other query it reached, the updates run once for all.
+   */
+  private landed(key: string, transition: Transition | undefined): void {
+    if (transition === undefined) return this.tell([key]);
+    const reached = this.landing.get(transition);
+    if (reached !== undefined) {
+      reached.add(key);
+      return;
+    }
+    const keys = new Set([key]);
+    this.landing.set(transition, keys);
+    transition.defer(() => {
+      this.landing.delete(transition);
+      this.tell(keys);
+    });
+  }
+
+  private tell(keys: Iterable<string>): void {
+    if (this.updates.length > 0) this.lay(keys);
+    else for (const key of keys) this.entries.get(key)?.notify();
   }
 
   /**
    * Runs every update in order over the results as they landed and notifies each query whose
-   * overlaid result moved, and `landed`, whose own result did.
+   * overlaid result moved, and those `landed` names, whose own results did.
    */
-  private lay(landed?: string): void {
+  private lay(landed: Iterable<string> = []): void {
     const set = new Map<string, Result>();
     const store = new LocalStore(this.entries, this.names, set);
     for (const { run } of this.updates) {
@@ -135,7 +158,7 @@ export class Queries {
     }
     const before = this.overlay;
     this.overlay = set;
-    const moved = new Set<string>(landed === undefined ? [] : [landed]);
+    const moved = new Set<string>(landed);
     for (const [key, result] of set) {
       if (before.get(key)?.value !== result.value) moved.add(key);
     }
@@ -244,7 +267,7 @@ export class QueryWatch {
     private readonly source: QuerySource,
     private readonly query: FunctionReference,
     readonly args: Args,
-    private readonly landed: () => void,
+    private readonly landed: (transition: Transition | undefined) => void,
   ) {
     this.name = Queries.name(query);
   }
@@ -335,15 +358,24 @@ export class QueryWatch {
   }
 
   /**
-   * Lands the result in the query set; its listeners hear it at its transition's end, once every
-   * query the transition reached holds its own ({@link TransitionLaw}).
+   * Lands the result in the query set at its transition's end, where every query the transition
+   * reached takes its own before any listener hears ({@link TransitionLaw}): until then a read
+   * answers the result before it, though a later transition's answer arrived meanwhile.
    */
   private publish(value: unknown, error: unknown, transition: Transition | undefined): void {
     if (this.subscription === undefined) return;
-    this.value = value;
-    this.error = error;
-    if (transition === undefined) this.landed();
-    else transition.defer(this.landed);
+    if (transition === undefined) {
+      this.value = value;
+      this.error = error;
+      return this.landed(undefined);
+    }
+    const { generation } = this;
+    transition.stage(() => {
+      if (generation !== this.generation) return;
+      this.value = value;
+      this.error = error;
+    });
+    this.landed(transition);
   }
 
   notify(): void {

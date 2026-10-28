@@ -159,6 +159,7 @@ export class Thread {
       observed: false,
       post,
       remoteConfigured: init.remote !== undefined,
+      landing: new Map(),
       watches: new Map(),
     };
     this.state = { kind: "opening", init };

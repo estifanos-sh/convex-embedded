@@ -40,8 +40,8 @@ final class Device: CorePerformer, @unchecked Sendable {
   private(set) var state = State.open
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
   private var watches: [UInt32: Watching] = [:]
-  /// The turns whose answers the main thread is still to hand their subscribers.
-  private var landings = 0
+  /// Whether `close` began, which a turn's block on the main thread reads before it hands anything.
+  private let shut = Shut()
   /// What the application's token provider reads from, nil before it set one or once it cleared it.
   private var source: TokenSource?
   /// The public key the build signed the pack with, nil for an unsigned build.
@@ -280,6 +280,7 @@ final class Device: CorePerformer, @unchecked Sendable {
       queue.async {
         guard case .open = self.state else { return continuation.resume(returning: nil) }
         self.state = .closed(nil)
+        self.shut.close()
         self.reachability.cancel()
         self.transfers.abort()
         self.sockets.closeAll()
@@ -307,8 +308,10 @@ final class Device: CorePerformer, @unchecked Sendable {
     run {
       do {
         var landing: [() -> Void] = []
-        for effect in try Self.effects(reply) { self.perform(effect, &landing) }
+        var settled: [() -> Void] = []
+        for effect in try Self.effects(reply) { self.perform(effect, &landing, &settled) }
         self.land(landing)
+        for settle in settled { settle() }
       } catch {
         self.fail(error)
       }
@@ -317,13 +320,13 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   /// Hands a turn's answers to their subscribers in one block on the main thread, so every watch
   /// holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-  /// Transition); the settlements behind them follow in the same block.
+  /// Transition). A block still queued once `close` began hands nothing.
   private func land(_ landing: [() -> Void]) {
     guard !landing.isEmpty else { return }
-    landings += 1
+    let shut = self.shut
     DispatchQueue.main.async {
+      guard !shut.closed else { return }
       for hand in landing { hand() }
-      self.queue.async { self.landings -= 1 }
     }
   }
 
@@ -339,9 +342,13 @@ final class Device: CorePerformer, @unchecked Sendable {
     }
   }
 
-  /// Performs one effect of a turn whose answers `landing` gathers: a settlement waits behind
-  /// every answer the main thread is still to hand, as the core released it behind them.
-  private func perform(_ effect: Wire.CoreEffect, _ landing: inout [() -> Void]) {
+  /// Performs one effect of a turn whose answers `landing` gathers and whose settlements `settled`
+  /// gathers, told once the turn's block is queued on the main thread and never waiting for it to
+  /// run: main-thread work a settlement resumes is queued behind every answer of the turn, and a
+  /// main thread blocked on a call is not needed to settle it.
+  private func perform(
+    _ effect: Wire.CoreEffect, _ landing: inout [() -> Void], _ settled: inout [() -> Void]
+  ) {
     switch effect {
     case .settle(let call, let answer):
       guard let answered = answers.removeValue(forKey: call) else { return }
@@ -352,7 +359,7 @@ final class Device: CorePerformer, @unchecked Sendable {
           answered(.success(answer))
         }
       }
-      if landing.isEmpty && landings == 0 { settle() } else { landing.append(settle) }
+      settled.append(settle)
     case .status(let status):
       self.status = status
       onStatus?(status)
@@ -397,6 +404,24 @@ final class Device: CorePerformer, @unchecked Sendable {
       }
       self.run { self.give(input) }
     }
+  }
+}
+
+/// Whether a device's `close` began: set on its queue, read on the main thread.
+private final class Shut: @unchecked Sendable {
+  private let lock = NSLock()
+  private var began = false
+
+  var closed: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return began
+  }
+
+  func close() {
+    lock.lock()
+    began = true
+    lock.unlock()
   }
 }
 

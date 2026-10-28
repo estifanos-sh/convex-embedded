@@ -90,6 +90,14 @@ export interface Instruments {
   readonly sent?: (garbled: boolean) => void;
 }
 
+/** What crossed between the threads while counting (`Threaded.count`). */
+export interface Crossed {
+  readonly messages: number;
+  readonly bytes: number;
+  readonly watches: number;
+  readonly answers: number;
+}
+
 interface Build {
   readonly entry: URL;
   readonly addon: string;
@@ -191,16 +199,21 @@ export class Threaded {
 
   /**
    * The messages that crossed between the threads, and their serialized bytes, since the last
-   * call; counting goes on from now while `on`.
+   * call, with the `watches` messages among them and the answers those carry; counting goes on
+   * from now while `on`.
    */
-  count(on: boolean): Promise<{ messages: number; bytes: number }> {
+  count(on: boolean): Promise<Crossed> {
     return this.ask((id) => ({ id, on, op: "count" })).then((counted) => {
       const fields = typeof counted === "object" && counted !== null ? counted : {};
-      const messages = "messages" in fields ? fields.messages : 0;
-      const bytes = "bytes" in fields ? fields.bytes : 0;
+      const total = (name: string): number => {
+        const value: unknown = Reflect.get(fields, name);
+        return typeof value === "number" ? value : 0;
+      };
       return {
-        messages: typeof messages === "number" ? messages : 0,
-        bytes: typeof bytes === "number" ? bytes : 0,
+        messages: total("messages"),
+        bytes: total("bytes"),
+        watches: total("watches"),
+        answers: total("answers"),
       };
     });
   }

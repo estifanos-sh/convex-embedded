@@ -43,8 +43,8 @@ export interface RunnerState {
   remoteConfigured: boolean;
   /** The page's watches by the page's number, each one subscriber of the core's. */
   watches: Map<number, RunnerWatch>;
-  /** The answers of the transition still landing, posted together at its end. */
-  landing?: { transition: Transition; answers: WatchAnswer[] };
+  /** The answers of each transition still landing, posted together at its end. */
+  landing: Map<Transition, WatchAnswer[]>;
 }
 
 /** One watch a page opened, which the leader subscribes to the core as that page's. */
@@ -182,6 +182,7 @@ export class Leader {
       peer,
       post: (response) => peer.send({ op: "response", response, term: this.term }),
       remoteConfigured: remote !== undefined,
+      landing: new Map(),
       watches: new Map(),
     };
   }
@@ -439,15 +440,16 @@ export class Leader {
   /** Posts `answer` with the rest of its transition's answers to the page, at the transition's end. */
   private land(runner: RunnerState, answer: WatchAnswer, transition: Transition | undefined): void {
     if (transition === undefined) return runner.post({ answers: [answer], op: "watches" });
-    if (runner.landing?.transition === transition) {
-      runner.landing.answers.push(answer);
+    const landing = runner.landing.get(transition);
+    if (landing !== undefined) {
+      landing.push(answer);
       return;
     }
-    const landing = { transition, answers: [answer] };
-    runner.landing = landing;
+    const answers = [answer];
+    runner.landing.set(transition, answers);
     transition.defer(() => {
-      if (runner.landing === landing) runner.landing = undefined;
-      runner.post({ answers: landing.answers, op: "watches" });
+      runner.landing.delete(transition);
+      runner.post({ answers, op: "watches" });
     });
   }
 

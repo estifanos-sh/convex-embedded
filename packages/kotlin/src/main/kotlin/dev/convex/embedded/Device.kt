@@ -21,15 +21,15 @@ import dev.convex.embedded.wire.Transport
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import dev.convex.android.EmbeddedStore
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -103,9 +103,8 @@ internal class Device private constructor(
 
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val watches = HashMap<Long, Watching>()
-  private val main = Handler(Looper.getMainLooper())
-  /** The turns whose answers the main thread is still to hand their subscribers. */
-  private var landings = 0
+  /** Whether [close] began, which a turn's block on the main thread reads before it hands anything. */
+  @Volatile private var shut = false
 
   /** The state of the host. */
   var state: State = State.Open
@@ -187,8 +186,10 @@ internal class Device private constructor(
     scope.launch {
       try {
         val landing = ArrayList<() -> Unit>()
-        for (effect in effects(reply)) perform(effect, landing)
+        val settled = ArrayList<() -> Unit>()
+        for (effect in effects(reply)) perform(effect, landing, settled)
         land(landing)
+        for (settle in settled) settle()
       } catch (error: Exception) {
         fail(error)
       }
@@ -235,7 +236,7 @@ internal class Device private constructor(
       watches[watch] = handler
     } else {
       val failure = (closed.error as? StoreFailure)?.failure ?: ENDED
-      handler.publish(CoreAnswer.Failed(failure))?.invoke()
+      handler.publish(CoreAnswer.Failed(failure))?.let { hand -> main { hand() } }
     }
     return watch
   }
@@ -263,22 +264,29 @@ internal class Device private constructor(
   /**
    * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
    * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-   * Transition); the settlements behind them follow in the same block.
+   * Transition). A block still queued once [close] began hands nothing.
    */
   private fun land(landing: List<() -> Unit>) {
     if (landing.isEmpty()) return
-    landings += 1
-    main.post {
-      for (hand in landing) hand()
-      scope.launch { landings -= 1 }
-    }
+    main { if (!shut) for (hand in landing) hand() }
   }
 
   /**
-   * Performs one effect of a turn whose answers [landing] gathers: a settlement waits behind every
-   * answer the main thread is still to hand, as the core released it behind them.
+   * Queues [block] where a coroutine resumed on `Dispatchers.Main` is queued: the main looper
+   * passes those asynchronous messages ahead of a plain post while a frame's barrier stands, so a
+   * plain post could run after the main-thread work a later settlement resumes.
    */
-  private fun perform(effect: CoreEffect, landing: MutableList<() -> Unit>) {
+  private fun main(block: () -> Unit) {
+    Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { block() })
+  }
+
+  /**
+   * Performs one effect of a turn whose answers [landing] gathers and whose settlements [settled]
+   * gathers, told once the turn's block is queued on the main thread and never waiting for it to
+   * run: main-thread work a settlement resumes is queued behind every answer of the turn, and a
+   * main thread blocked on a call is not needed to settle it.
+   */
+  private fun perform(effect: CoreEffect, landing: MutableList<() -> Unit>, settled: MutableList<() -> Unit>) {
     when (effect) {
       is CoreEffect.Settle -> {
         val answered = answers.remove(effect.call) ?: return
@@ -290,7 +298,7 @@ internal class Device private constructor(
             answered.complete(answer)
           }
         }
-        if (landing.isEmpty() && landings == 0) settle() else landing.add { settle() }
+        settled.add { settle() }
       }
       is CoreEffect.Connect -> sockets.connect(effect.socket, effect.url, effect.convexClientHeader)
       is CoreEffect.Send -> sockets.send(effect.socket, effect.message)
@@ -342,6 +350,7 @@ internal class Device private constructor(
     val closing = withContext(host) {
       if (state !is State.Open) return@withContext false
       state = State.Closing
+      shut = true
       true
     }
     if (!closing) return

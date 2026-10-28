@@ -63,6 +63,9 @@ class Crossings implements ThreadPort {
   counting = false;
   messages = 0;
   bytes = 0;
+  /** The `watches` messages posted to the page, each one transition, and the answers they carry. */
+  watches = 0;
+  answers = 0;
 
   constructor(private readonly port: ThreadPort) {}
 
@@ -75,6 +78,10 @@ class Crossings implements ThreadPort {
 
   postMessage(response: WorkerResponse): void {
     this.count(response);
+    if (this.counting && response.op === "watches") {
+      this.watches += 1;
+      this.answers += response.answers.length;
+    }
     this.port.postMessage(response);
   }
 
@@ -221,10 +228,13 @@ class DeviceHost implements ThreadHost {
         return this.reply(asked.id, this.data.addon ?? process.env.CONVEX_EMBEDDED_NATIVE);
       case "count": {
         const { crossings } = this;
-        this.reply(asked.id, { bytes: crossings.bytes, messages: crossings.messages });
+        const { bytes, messages, watches, answers } = crossings;
+        this.reply(asked.id, { bytes, messages, watches, answers });
         crossings.counting = asked.on;
         crossings.messages = 0;
         crossings.bytes = 0;
+        crossings.watches = 0;
+        crossings.answers = 0;
         return;
       }
     }

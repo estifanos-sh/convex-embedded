@@ -64,6 +64,7 @@ export class CloneCost {
     const posted = Promise.withResolvers<void>();
     const runner: RunnerState = {
       gone: new AbortController(),
+      landing: new Map(),
       id: "t",
       observed: false,
       post: (response) => {

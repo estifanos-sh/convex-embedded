@@ -9,7 +9,7 @@ import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
 import type { Breaks, Speaks } from "./tamper";
-import { Threaded, type Instruments, type Withholding } from "./threaded";
+import { Threaded, type Crossed, type Instruments, type Withholding } from "./threaded";
 
 /** What a product check's device drives: its store on a host, replicating while online. */
 export interface ReplicaPort {
@@ -246,6 +246,11 @@ export class Replica implements ReplicaPort {
   /** Whether any of `places` holds a record of this device the deployment has not placed back. */
   ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean> {
     return this.opened.ahead(places);
+  }
+
+  /** What crossed between the device's threads since the last call, counting on while `on`. */
+  crossings(on: boolean): Promise<Crossed> {
+    return this.opened.count(on);
   }
 
   /** Stops handing this thread the socket's frames. */

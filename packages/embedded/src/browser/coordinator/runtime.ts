@@ -174,6 +174,7 @@ export class Coordinator {
       observed: false,
       post: (response) => this.answer(response),
       remoteConfigured: init.remote !== undefined,
+      landing: new Map(),
       watches: new Map(),
     };
     this.ready.promise.catch(() => undefined);

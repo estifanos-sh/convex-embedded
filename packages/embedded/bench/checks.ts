@@ -18,6 +18,7 @@ import { HeldCheck } from "./held";
 import { PagedCheck } from "./paged";
 import { RefusedCheck } from "./refused";
 import { RefileCheck } from "./refile";
+import { SwappedCheck } from "./swapped";
 import { RereadCheck } from "./reread";
 import { SpanCheck } from "./span";
 import { WithheldCheck } from "./withheld";
@@ -197,6 +198,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   online, offline and in a store reopened (`reread.ts`).
  * - `refile`: {@link Transition}: a device's outline and page of blocks never list different
  *   blocks in one update across the refile of the blocks it adds (`refile.ts`).
+ * - `swapped`: {@link Transition}: a device's rows and their file URLs never number different
+ *   rows in one update while a turn's URLs mint under the next turn, and each turn's answers
+ *   cross from the store's thread in one message (`swapped.ts`).
  * - `offline` (browsers): `drain` with the returning device's network going down and up
  *   (`context.setOffline`) while its store stays open, which its page hears as `offline` and
  *   `online`: it must report offline, and every keystroke it typed meanwhile lands once it is back.
@@ -325,7 +329,7 @@ const SPECS: Record<string, Spec> = {
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
   // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`,
   // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `spread.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
-  // `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `refile.ts`, `unions.ts`): the rest of this file never
+  // `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `refile.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
   // reads them.
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
@@ -370,6 +374,7 @@ const SPECS: Record<string, Spec> = {
   collect: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
   refile: { devices: 1, notes: 0, into: one },
+  swapped: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
   plain: { devices: 2, notes: 0, into: one },
@@ -679,6 +684,8 @@ if (workload === "search") {
   await new RereadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refile") {
   await new RefileCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "swapped") {
+  await new SwappedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (spanned) {
   await new SpanCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "collect") {

@@ -138,14 +138,18 @@ Publish:
 Transition:
   rule: >-
     The answers one turn of the core publishes reach their subscribers as one transition, as
-    Convex's client lands a server transition: on a JavaScript host every query holds its new
-    result before any listener hears, and a worker posts the turn's answers to its page in one
-    message; on iOS and Android the turn's values are sent in one block on the main thread, the
-    settlements behind them after, so main-thread work queued after a value sees every one. Two
+    Convex's client lands a server transition: on a JavaScript host a query's result changes only
+    when its transition lands, every query the transition reached holding its new result before
+    any listener hears, the optimistic updates run once for the transition, and a worker posts each
+    transition's answers to its page in one message, a turn still landing behind another's file
+    URLs included; on iOS and Android the turn's values are sent in one block on the main thread
+    and its settlements released once that block is queued, never waiting for the main thread to
+    run it, so main-thread work a settlement resumes sees every value and a main thread blocked on
+    a call does not hold it; a block still queued once the store's close began hands nothing. Two
     watches over the same rows (a refile's minted and hosted id among them) never show two states
     at once.
   from: [Publish, principles.Convex, principles.Deterministic]
-  checked: [refile]
+  checked: [refile, swapped]
 
 Urls:
   rule: >-

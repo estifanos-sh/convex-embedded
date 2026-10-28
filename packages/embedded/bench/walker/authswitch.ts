@@ -120,6 +120,7 @@ export class AuthSwitchCost {
     let page: Looped | undefined;
     const state: RunnerState = {
       gone: new AbortController(),
+      landing: new Map(),
       id: "page",
       observed: false,
       post: (response: WorkerResponse) => page?.answer(response),
