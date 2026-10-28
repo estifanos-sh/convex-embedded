@@ -136,6 +136,9 @@ pub struct Core {
     journal: Journal,
     /// The store instance ended under the core, which closes it and reopens the same path.
     reopening: bool,
+    /// The reopen empties the path first, leaving its outbox: the deployment's state was reset
+    /// under the store (docs/spec/sync/reset.md, Epoch).
+    emptying: bool,
     /// The host asked the store to close: what it refuses from then on is `EMBEDDED_CLOSED`, where
     /// a store that ended under it refuses `EMBEDDED_STORE_ENDED`.
     closed: bool,
@@ -279,6 +282,7 @@ impl Core {
             },
             journal: Journal::default(),
             reopening: false,
+            emptying: false,
             closed: false,
             unrouted: Vec::new(),
         })
@@ -1489,6 +1493,17 @@ impl Core {
         }
     }
 
+    /// The deployment's state was reset under the store: the instance ends as one whose store
+    /// ended does, and the reopen empties the path first, its outbox carrying every write it had not
+    /// sent, as a release's store opens (docs/spec/sync/reset.md, Epoch).
+    fn reset_under(&mut self) {
+        if self.phase != Phase::Open {
+            return;
+        }
+        self.emptying = true;
+        self.end_instance();
+    }
+
     /// Opens the path the ended instance held and asks it what the host asked that one: the
     /// reopened store resolves what the ended one could not report against what it made durable.
     /// The replication client's operations and its Convex session carry over, so no id the host
@@ -1498,13 +1513,20 @@ impl Core {
     fn reopen(&mut self, now: Time) {
         self.reopening = false;
         let entropy = self.entropy.read();
-        let opened = Self::open(
-            &self.opened.path,
-            &self.opened.selector_key,
-            &self.opened.default_identity_key,
-            entropy,
-            now,
-        );
+        let emptied = if std::mem::take(&mut self.emptying) {
+            EmbeddedStore::empty(&self.opened.path)
+        } else {
+            Ok(())
+        };
+        let opened = emptied.and_then(|()| {
+            Self::open(
+                &self.opened.path,
+                &self.opened.selector_key,
+                &self.opened.default_identity_key,
+                entropy,
+                now,
+            )
+        });
         let mut fresh = match opened {
             Ok(fresh) => fresh,
             Err(error) => {

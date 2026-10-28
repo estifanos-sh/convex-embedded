@@ -115,6 +115,7 @@ const CHECKS = [
   "signin",
   "refs",
   "spread",
+  "blocks",
   "settled",
   "handshake",
   "reads",

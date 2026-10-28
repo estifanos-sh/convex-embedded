@@ -25,6 +25,10 @@ pub enum RemoteError {
     Offline(String),
     #[error("Convex protocol error: {0}")]
     Protocol(String),
+    /// The deployment's state is of another epoch than the store replicated: a reset ran under it
+    /// (docs/spec/sync/reset.md, Epoch). The core empties the store and opens it afresh.
+    #[error("the deployment's embedded state was reset under this store")]
+    Epoch,
     #[error("storage error: {0}")]
     Storage(#[from] storage::StorageError),
     #[error("transport error: {0}")]
@@ -115,6 +119,9 @@ impl RemoteError {
 pub struct RemoteExit {
     pub code: &'static str,
     pub message: String,
+    /// Whether the driver ended because the deployment's state was reset under the store
+    /// ([`RemoteError::Epoch`]).
+    pub epoch: bool,
 }
 
 impl RemoteExit {
@@ -126,6 +133,7 @@ impl RemoteExit {
         Self {
             code: "EMBEDDED_REPLICATION",
             message: format!("remote driver panicked: {reason}{location}"),
+            epoch: false,
         }
     }
 }
@@ -138,6 +146,8 @@ impl From<&RemoteError> for RemoteExit {
                 RemoteError::Exited(exit) => exit.message.clone(),
                 other => other.to_string(),
             },
+            epoch: matches!(error, RemoteError::Epoch)
+                || matches!(error, RemoteError::Exited(exit) if exit.epoch),
         }
     }
 }

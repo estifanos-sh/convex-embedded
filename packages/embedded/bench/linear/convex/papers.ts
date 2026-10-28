@@ -1,0 +1,94 @@
+import { paginationOptsValidator } from "convex/server";
+import { ConvexError, v } from "convex/values";
+
+import { replicated } from "./_embedded/papers";
+import { clipped, mapped, rewritten, scalarAt, typed } from "../../../../../demos/notes/lib/rich";
+
+// The `blocks` product check (`bench/blocks.ts`): the notes demo's block editing
+// (`demos/notes/convex/blocks.ts`) on a paper of a run, each block a row, the paper's body and each
+// block's children the order beneath them, a new block's id answered to the device that made it.
+
+/** A paper of `run` with an empty body. */
+export const create = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => await ctx.db.insert("papers", { run, body: {} }),
+});
+
+/** A new block of `text` in the paper's body, after `after` (first when null). */
+export const insert = replicated.mutation({
+  args: { paper: v.id("papers"), after: v.union(v.id("paragraphs"), v.null()), text: v.string() },
+  handler: async (ctx, { paper, after, text }) => {
+    const found = await ctx.db.get(paper);
+    if (found === null) throw new ConvexError({ code: "NOT_FOUND", id: paper });
+    const id = await ctx.db.insert("paragraphs", {
+      paper,
+      content: { text, marks: [] },
+      children: {},
+    });
+    const ids = [...(found.body.blocks ?? [])];
+    ids.splice(after === null ? 0 : ids.indexOf(after) + 1, 0, id);
+    await ctx.db.patch(paper, { body: { blocks: ids } });
+    return id;
+  },
+});
+
+/** A keystroke: the block's input changed from `base` to `text`. */
+export const type = replicated.mutation({
+  args: { id: v.id("paragraphs"), text: v.string(), base: v.optional(v.string()) },
+  handler: async (ctx, { id, text, base }) => {
+    const block = await ctx.db.get(id);
+    if (block === null) throw new ConvexError({ code: "NOT_FOUND", id });
+    await ctx.db.patch(id, rewritten(block.children, typed(block.content, base, text)));
+    return null;
+  },
+});
+
+/** Enter at `at` of `base`: the block keeps the text before it, a new block after it the rest. */
+export const split = replicated.mutation({
+  args: { id: v.id("paragraphs"), at: v.number(), base: v.optional(v.string()) },
+  handler: async (ctx, { id, at, base }) => {
+    const block = await ctx.db.get(id);
+    if (block === null) throw new ConvexError({ code: "NOT_FOUND", id });
+    if (block.stamp !== block.children.stamp) throw new ConvexError({ code: "MOVED", id });
+    const paper = await ctx.db.get(block.paper);
+    if (paper === null) throw new ConvexError({ code: "NOT_FOUND", id: block.paper });
+    const ids = [...(paper.body.blocks ?? [])];
+    if (!ids.includes(id)) throw new ConvexError({ code: "MOVED", id });
+    const { text, marks } = block.content;
+    const cut = scalarAt(text, mapped(text, base, at));
+    const all = Array.from(text);
+    await ctx.db.patch(
+      id,
+      rewritten(block.children, {
+        text: all.slice(0, cut).join(""),
+        marks: clipped(marks, 0, cut),
+      }),
+    );
+    const created = await ctx.db.insert("paragraphs", {
+      paper: block.paper,
+      content: { text: all.slice(cut).join(""), marks: [] },
+      children: {},
+    });
+    ids.splice(ids.indexOf(id) + 1, 0, created);
+    await ctx.db.patch(block.paper, { body: { blocks: ids } });
+    return created;
+  },
+});
+
+/** The paper's body order, as the notes demo's `documents:outline`. */
+export const outline = replicated.query({
+  args: { paper: v.id("papers") },
+  handler: async (ctx, { paper }) => (await ctx.db.get(paper))?.body.blocks ?? [],
+});
+
+/** The paper's blocks a page at a time, as the notes demo's `documents:blocks`. */
+export const page = replicated.query({
+  args: { paper: v.id("papers"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paper, paginationOpts }) =>
+    await ctx.db
+      .query("paragraphs")
+      .withIndex("by_paper", (q) => q.eq("paper", paper))
+      .paginate(paginationOpts),
+});
+
+export const experimental_reuseContext = true;

@@ -997,6 +997,11 @@ impl RemoteDriver {
                 self.session.reset()?;
                 continue;
             }
+            if matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp)
+                && self.session.epoch_moved(results.get(&subscriber))?
+            {
+                return Err(RemoteError::Epoch);
+            }
             let Some(result) = self.session.base.take(subscriber) else {
                 continue;
             };

@@ -76,6 +76,17 @@ impl EmbeddedStore {
         Driver::delete(path)
     }
 
+    /// Empties the store at `path` and leaves its outbox, as an open emptying a store it cannot
+    /// read does: the next open starts empty and the core replays every write it had not sent
+    /// (docs/spec/sync/reset.md, Epoch). Refused while any store holds the path open.
+    pub fn empty(path: &str) -> Result<(), StorageError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _lease = owner_lease(path, &lock_key(path))?;
+        let operation_lock = path_lock(path);
+        let _guard = operation_lock.lock();
+        Driver::wipe(path)
+    }
+
     /// Opens the store on `identity_key`'s partition, then moves to the identity cached under
     /// `selector_key` when the store holds one.
     ///

@@ -24,6 +24,13 @@ export const read = query({
   },
 });
 
+/** The state's epoch (`Stamp.epoch`), which an identity read answers beside the standing. */
+export const epoch = query({
+  args: {},
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx) => await new Stamp(ctx.db).epoch(),
+});
+
 /**
  * Begins the reset of state another wire contract wrote, or schedules its slice again when the one
  * scheduled ended without scheduling the next; nothing once the state is current. A device whose

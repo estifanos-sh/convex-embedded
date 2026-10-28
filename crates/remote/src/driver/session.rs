@@ -720,6 +720,28 @@ impl Session {
         matches!(result, Some(FunctionResult::Value(value)) if value.get("resetting").is_some_and(|resetting| *resetting != Value::Null))
     }
 
+    /// Whether an identity read that says no reset runs names another epoch than the store
+    /// replicated: a reset ran under it (docs/spec/sync/reset.md, Epoch). A store that never read
+    /// one takes the one named, the empty one before any reset.
+    pub(crate) fn epoch_moved(&self, result: Option<&FunctionResult>) -> RemoteResult<bool> {
+        let Some(FunctionResult::Value(value)) = result else {
+            return Ok(false);
+        };
+        let named = value
+            .get("epoch")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        self.store.write(move |store| {
+            let deployment = store.deployment();
+            if let Some(held) = deployment.epoch()? {
+                return Ok(held != named);
+            }
+            deployment.epoch_write(&named)?;
+            Ok(false)
+        })
+    }
+
     /// Begins the reset an identity read answered `resetting`: a deployment whose reset runs, or
     /// whose state is current, does nothing.
     pub(crate) fn reset(&mut self) -> RemoteResult<()> {

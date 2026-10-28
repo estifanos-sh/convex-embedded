@@ -96,6 +96,16 @@ Such a refusal while no identity read is outstanding, the last having said no re
 stamp moved: the device reads its identity once more for it and any refusals arriving before the
 answer.
 
+## Epoch
+
+Each reset begun is the state's next epoch, kept apart from what a reset clears, and an identity
+read that says no reset runs names it (the empty one before any reset). A store holding what one
+epoch replicated meets another (the reset ran while it stood open, closed or offline) as a
+release's store meets a rotated contract: the core ends the instance, empties it, and opens it
+afresh, its outbox carrying every write it had not sent (storage/outbox.md, Frozen), so no record,
+page, pin or field seq of the earlier epoch reaches the new one. A store that never read an epoch
+takes the one named.
+
 ## Late
 
 This catches a reset begun after the identity read answered, and a refusal sent after the reset's

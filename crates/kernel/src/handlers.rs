@@ -141,6 +141,25 @@ pub(crate) struct Ran {
     /// device has not reached yet: it committed and recorded nothing, and while the deployment is
     /// reachable it runs again once the field lands (docs/spec/fields/disclosure.yaml, Landing).
     pub(crate) loading: bool,
+    /// A mutation whose arguments name a hosted row the store does not hold: it ran nothing, and
+    /// online the deployment decides it (docs/spec/mutations/online.yaml, Unheld).
+    pub(crate) unheld: bool,
+}
+
+/// A call's arguments refused before its handler ran.
+struct Refused {
+    fault: Fault,
+    /// [`Ran::unheld`].
+    unheld: bool,
+}
+
+impl From<Fault> for Refused {
+    fn from(fault: Fault) -> Self {
+        Self {
+            fault,
+            unheld: false,
+        }
+    }
 }
 
 /// What a mutation's commit changed.
@@ -157,6 +176,7 @@ impl Ran {
             commit: None,
             value: None,
             loading: false,
+            unheld: false,
         }
     }
 
@@ -644,7 +664,7 @@ impl Handlers {
         store: &EmbeddedStore,
         function: &Function,
         call: &Call<'_>,
-    ) -> Result<(Value, Vec<u8>), Fault> {
+    ) -> Result<(Value, Vec<u8>), Refused> {
         let mut args = Value::decode(call.args).map_err(|_| {
             fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -655,7 +675,8 @@ impl Handlers {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 "The arguments to a Convex function must be an object.",
-            ));
+            )
+            .into());
         }
         ids::filed(store, &mut args).map_err(typed)?;
         if let Some(walk) = &function.walk {
@@ -680,16 +701,19 @@ impl Handlers {
             };
             walk.rewrite(&mut args, &mut bind).map_err(typed)?;
             if let Some(tables) = unmapped {
-                return Err(unsupported(&format!(
-                    "mutation argument references a hosted {tables} id that is not disclosed locally"
-                )));
+                return Err(Refused {
+                    fault: unsupported(&format!(
+                        "mutation argument references a hosted {tables} id that is not disclosed locally"
+                    )),
+                    unheld: true,
+                });
             }
         }
         if let Some(validator) = &function.args {
             if let Some(refusal) = validator.refusal(&args, "args", &|table| {
                 store.id().hosted().number(table).ok().flatten()
             }) {
-                return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
+                return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal).into());
             }
         }
         let bytes = args.encode();
@@ -725,7 +749,12 @@ impl Handlers {
         let id_paths = function.walk.as_ref();
         let (args, bytes) = match Self::arguments(cx.store, function, call) {
             Ok(args) => args,
-            Err(message) => return Ran::failed(message),
+            Err(refused) => {
+                return Ran {
+                    unheld: refused.unheld,
+                    ..Ran::failed(refused.fault)
+                }
+            }
         };
         let mut paths = Vec::new();
         if let Some(walk) = id_paths {
@@ -935,6 +964,7 @@ impl Handlers {
             commit: None,
             value,
             loading: false,
+            unheld: false,
         }
     }
 
@@ -1033,6 +1063,7 @@ impl Handlers {
                 failure(cx, None);
                 return Ran {
                     loading: true,
+                    unheld: false,
                     ..Ran::done(Done::Threw(failed))
                 };
             }
@@ -1109,6 +1140,7 @@ impl Handlers {
             commit: Some(Commit { change, scheduled }),
             value: (!resolved).then_some(value),
             loading: false,
+            unheld: false,
         }
     }
 }
@@ -1215,7 +1247,9 @@ impl Handlers {
                         ))
                     }
                 })
-                .and_then(|()| Self::arguments(cx.store, function, call))
+                .and_then(|()| {
+                    Self::arguments(cx.store, function, call).map_err(|refused| refused.fault)
+                })
                 .map(|args| (args, function.placement)),
         };
         let ((_, bytes), placement) = match prepared {

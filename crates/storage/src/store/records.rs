@@ -21,7 +21,7 @@ use crate::keyspace::bootstrap::{
     CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
     CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
     CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, COMMIT_TS_FLOOR_KEY,
-    DELETED_GENERATIONS_KEY, DEPLOYMENT_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY,
+    DELETED_GENERATIONS_KEY, DEPLOYMENT_KEY, EPOCH_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY,
 };
 use crate::keyspace::counts::Count;
 use crate::keyspace::documents::Layout;
@@ -406,6 +406,10 @@ fn migration() -> Vec<(String, Vec<u8>)> {
             ("region".to_owned(), value::Value::Null),
         ]))
         .encode(),
+    ));
+    records.push((
+        EPOCH_KEY.to_owned(),
+        b"kd7c4w9v1m2q8e3r5t6y7u8i9o0p1a2s".to_vec(),
     ));
     records.push((
         DELETED_GENERATIONS_KEY.to_owned(),

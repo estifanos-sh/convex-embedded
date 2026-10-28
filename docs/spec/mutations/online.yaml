@@ -27,3 +27,11 @@ Own:
   rule: >-
     The device's own refusals (a bound, what a device does not run) stay the device's.
   from: [principles.OnePath, principles.Typed]
+
+Unheld:
+  rule: >-
+    A mutation whose arguments name a hosted row the store does not hold (an id the deployment
+    answered before any page delivered its row) runs nothing on the device: online the deployment
+    decides it as it does a throwing run, and offline it is refused `EMBEDDED_UNSUPPORTED`.
+  from: [Deployment, Offline, principles.Convex]
+  checked: [blocks]

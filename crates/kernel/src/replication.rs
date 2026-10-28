@@ -385,6 +385,9 @@ impl Core {
             self.hosted.ended();
         }
         if let Some(Err(exit)) = exit {
+            if exit.epoch {
+                return self.reset_under();
+            }
             let failure = exited(&exit);
             if self.terminal(&failure) {
                 self.end(failure);

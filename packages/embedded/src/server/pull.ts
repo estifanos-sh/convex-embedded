@@ -33,7 +33,7 @@ import {
 import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
-import type { Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
+import type { Epoch, Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * What `embedded:pull` reads: the identity, a field's feed ({@link Feed}) or snapshot
@@ -76,7 +76,10 @@ const pullRequestValidator = v.union(
   rerunValidator,
 );
 
-/** What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}). */
+/**
+ * What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}) and
+ * the state's epoch ({@link Epoch}).
+ */
 const pullReturnsValidator = v.union(
   v.object({
     identity: v.any(),
@@ -87,6 +90,8 @@ const pullReturnsValidator = v.union(
      * reset's slice ended without scheduling the next.
      */
     resetting: v.optional(v.union(v.literal(true), v.literal("stalled"))),
+    /** The component state's epoch, absent before any reset. */
+    epoch: v.optional(v.string()),
     deployment: v.object({
       name: v.string(),
       region: v.union(v.string(), v.null()),
@@ -157,11 +162,16 @@ export class Pull {
       // A device answers `ctx.meta.getDeploymentMetadata()` with what its deployment answers here.
       const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
       const standing = await ctx.runQuery(component.contracts.read, {});
+      // Named only once no reset runs: a reset's begin would otherwise move the answer a device
+      // waits on and send it to begin the reset again.
+      const epoch =
+        standing === "current" ? await ctx.runQuery(component.contracts.epoch, {}) : null;
       return {
         identity,
         ...(identity ? { identityKey: Identities.key(identity.tokenIdentifier) } : {}),
         contractId,
         ...(standing === "current" ? {} : { resetting: standing === "stalled" ? "stalled" : true }),
+        ...(epoch === null ? {} : { epoch }),
         deployment: { name, region, class: deploymentClass },
       };
     }

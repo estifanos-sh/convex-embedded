@@ -145,7 +145,7 @@ impl Core {
             if ran.is_some_and(|ran| ran.loading) {
                 advanced.settled.retain(|settled| settled.call != call);
                 self.calls.load(call, request);
-            } else if ran.is_some_and(|ran| self.decides(&request, &ran.done)) {
+            } else if ran.is_some_and(|ran| self.decides(&request, ran)) {
                 advanced.settled.retain(|settled| settled.call != call);
                 self.defer(call, request);
             }
@@ -154,23 +154,25 @@ impl Core {
     }
 
     /// Whether the deployment answers the application's call of a replicated mutation whose
-    /// device run ended `done` while the deployment is reachable: online its outcome is the
+    /// device run `ran` ended while the deployment is reachable: online its outcome is the
     /// deployment's run, and a run that threw leaves nothing to replay
     /// (docs/spec/mutations/online.yaml, Deployment). The handler's throw is an application's error,
     /// a `ConvexError` or Convex's refusal of an argument or write; any other code is the device's
     /// own refusal. A field the device holds only as a manifest, met by the handler or by the
     /// commit of a blind write, is the deployment's too: its run reads the field's value
-    /// (docs/spec/fields/disclosure.yaml, Forwarded).
-    fn decides(&self, request: &CallRequest, done: &Done) -> bool {
+    /// (docs/spec/fields/disclosure.yaml, Forwarded), as is a call naming a hosted row the store does
+    /// not hold (docs/spec/mutations/online.yaml, Unheld).
+    fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const PENDING: Option<&str> = Some("EMBEDDED_FIELD_PENDING");
-        let deployment = match done {
-            Done::Threw(failure) => matches!(
-                failure.code.as_deref(),
-                None | Some("EMBEDDED_INVALID_ARGUMENT") | PENDING
-            ),
-            Done::Failed(failure) => failure.code.as_deref() == PENDING,
-            Done::Returned(_) | Done::Rejected { .. } => false,
-        };
+        let deployment = ran.unheld
+            || match &ran.done {
+                Done::Threw(failure) => matches!(
+                    failure.code.as_deref(),
+                    None | Some("EMBEDDED_INVALID_ARGUMENT") | PENDING
+                ),
+                Done::Failed(failure) => failure.code.as_deref() == PENDING,
+                Done::Returned(_) | Done::Rejected { .. } => false,
+            };
         deployment
             && !request.internal
             && request.job.is_none()

@@ -4,7 +4,7 @@ import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contrac
 import { Reset } from "./reset";
 import type { Handles } from "./sequenced/search";
 import type { MutationCtx, QueryCtx } from "./server";
-import type { Stamp as StampLaw } from "../../../../docs/spec/sync/reset.md";
+import type { Epoch, Stamp as StampLaw } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * Where the component's state stands against the wire contract this build speaks
@@ -45,14 +45,25 @@ export class Stamp {
   }
 
   /**
+   * The state's epoch: the latest reset begun, so a device holding what an earlier epoch
+   * replicated knows its store outlived that state ({@link Epoch}). `null` before any reset.
+   */
+  async epoch(): Promise<string | null> {
+    return (await this.db.query("resets").order("desc").first())?._id ?? null;
+  }
+
+  /**
    * Begins the reset of state of another contract, unless it runs or the state is current: a
-   * component holding no such state is stamped at once, with nothing to clear.
+   * component holding no such state is stamped at once, with nothing to clear. A reset begins a
+   * new epoch.
    */
   static async begin(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
     const standing = await new Stamp(ctx.db).read();
     if (standing === "resetting") return;
     await Stamp.#stamp(ctx, standing === "stale");
-    if (standing === "stale") await Reset.start(ctx, handles);
+    if (standing !== "stale") return;
+    await ctx.db.insert("resets", {});
+    await Reset.start(ctx, handles);
   }
 
   /** Writes the stamp naming this contract, unless it does with the same `resetting`. */

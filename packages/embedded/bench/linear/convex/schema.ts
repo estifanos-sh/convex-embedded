@@ -246,4 +246,21 @@ export default defineEmbeddedSchema({
     sheet: v.id("sheets"),
     content: e.text(),
   }).index("by_sheet", ["sheet"]),
+  /**
+   * The `blocks` check's papers and their blocks (`linear/convex/papers.ts`), shaped as the notes
+   * demo's documents and blocks: a body ordering the blocks by id, and each block a rich text
+   * beside its children's order and the stamp of its text.
+   */
+  papers: replicatedTable({
+    run: v.string(),
+    body: e.doc(v.object({ blocks: v.optional(e.list(v.id("paragraphs"))) })),
+  }),
+  paragraphs: replicatedTable({
+    paper: v.id("papers"),
+    content: e.text({ marks: true }),
+    children: e.doc(
+      v.object({ blocks: v.optional(e.list(v.id("paragraphs"))), stamp: v.optional(v.number()) }),
+    ),
+    stamp: v.optional(v.number()),
+  }).index("by_paper", ["paper"]),
 });

@@ -555,6 +555,13 @@ export default defineSchema({
   epochs: defineTable({ epoch: v.number() }),
 
   /**
+   * One document for each reset begun (`Stamp.begin`), the latest of which names the state's
+   * epoch: a reset clears every table but this one, so a device holding an earlier epoch's state
+   * finds it moved.
+   */
+  resets: defineTable({}),
+
+  /**
    * The wire contract the component's state was written under, one document (`Stamp`): while
    * `resetting`, the reset (`Reset`) is clearing the state another contract wrote, its next slice
    * `job`.

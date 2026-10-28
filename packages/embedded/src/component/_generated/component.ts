@@ -24,6 +24,7 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     contracts: {
+      epoch: FunctionReference<"query", "internal", {}, string | null, Name>;
       read: FunctionReference<
         "query",
         "internal",
