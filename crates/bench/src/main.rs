@@ -35,6 +35,8 @@ fn main() -> ExitCode {
     match args.split_first() {
         Some((measure, rest)) if measure == "scale" => scale::run(rest),
         Some((measure, rest)) if measure == "merge" => merge::run(rest),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some((measure, rest)) if measure == "core" => scale::floor::run(rest),
         #[cfg(not(target_arch = "wasm32"))]
         Some((measure, rest)) if measure == "memory" => memory::run(&rest.first().map_or_else(
             || std::env::temp_dir().join("device-harness"),
@@ -47,7 +49,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu>");
+            eprintln!("usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu> | core <pack> [dir]");
             ExitCode::FAILURE
         }
     }

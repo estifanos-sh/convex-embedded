@@ -167,6 +167,7 @@ dependencies = [
  "host",
  "jumprope",
  "kernel",
+ "libc",
  "loro",
  "lsm",
  "pack",

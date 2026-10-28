@@ -28,6 +28,9 @@
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
+//! - `core <pack> [dir]`: what each operation of the notes demo costs the core, on the kernel and
+//!   through the host crate's C ABI, a deployment played in process (`floor.rs`, the `device`
+//!   feature); a table, not a gate.
 
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
@@ -42,6 +45,8 @@ mod driver;
 mod engine;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod failover;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+pub(crate) mod floor;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod fresh;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

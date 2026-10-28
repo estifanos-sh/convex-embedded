@@ -340,3 +340,26 @@ field reads, so a browser device owes a write while its replication is not onlin
 verdict still reads its values from the store offline. The bench lives in
 `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the
 workspace for it alone.
+
+### The core floor
+
+What each operation of the notes demo costs the core alone, with no platform around it, is
+`bench core` (`crates/bench/src/scale/floor.rs`): the demo's device pack, a deployment played in
+process holding `--n` documents and then ten times as many, and each operation (a cold open of a
+held and of a fresh store, split into store open, pack load and install, the first run to the
+list, and the host's decode of the page; opening a note; a title keystroke; a body keystroke
+through `saveBody`; a search; a list page; a remote change applied) run `--rounds` times, first
+on the kernel driven in the bench's thread as a host drives it, then through `crates/host`'s C
+ABI as Swift reaches it. Each row reports wall time to the event the app waits for (median and
+p95) and to idle, allocations and bytes, store lookups and scans (the kernel's), the bytes the
+store's files grew by, the bytes crossing to and from the host, and from `SIGPROF` samples the
+share by leaf (QuickJS, a Rust crate, file IO, the allocator, thread handoffs) and by what the
+core was doing; the overhead table is the C ABI's median less the kernel's. One command, from
+the root, after `vp run build:ts` in `packages/embedded`, built as the shipped native libraries
+are (`release-native`, fat LTO) with symbols kept for the samples:
+
+```sh
+node packages/embedded/dist/internal/platform.mjs pack . target/corefloor notes &&
+  CARGO_PROFILE_RELEASE_NATIVE_STRIP=none cargo build -p bench --profile release-native --features device &&
+  lockf /tmp/heavy.lock target/release-native/bench core target/corefloor/notes.pack target/corefloor/run --n 1000 --rounds 30
+```

@@ -1,0 +1,479 @@
+//! The notes demo's operations as its apps run them (`demos/notes/swift/Notes`): the list of
+//! documents a page of 32 at a time and the pins beside it, a note opened as its five watches,
+//! its title written by `documents:editTitle` and its body by `documents:saveBody` a keystroke at
+//! a time, a search, the list's next page, and another device's edit arriving.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use binding::{CallKind, CoreAnswer, CoreInput, RemoteOptions};
+use value::{Object, Value};
+
+use super::played::{Played, SEED, WORDS};
+use super::profile::Profile;
+use super::{label, Device, Run, Sample, Until};
+use crate::HEAP;
+
+use super::super::device::request;
+
+/// Opens a core over a store directory: the device, and what its open cost.
+type Open<'a> = dyn Fn(&Path) -> Result<(Box<dyn Device>, Sample), String> + 'a;
+
+const LIST: u32 = 1;
+const PINS: u32 = 2;
+const READ: u32 = 10;
+const BLOCKS: u32 = 12;
+
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    let mut object = Object::new();
+    for (name, value) in fields {
+        object.insert(name, value);
+    }
+    Value::Object(object)
+}
+
+fn text(text: &str) -> Value {
+    Value::String(text.to_owned())
+}
+
+fn paging(items: f64, cursor: Value) -> Value {
+    object(vec![
+        ("numItems", Value::Float64(items)),
+        ("cursor", cursor),
+    ])
+}
+
+fn watch(watch: u32, name: &str, args: &Value) -> CoreInput<'static> {
+    CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(CallKind::Query, name, args),
+        hosted: true,
+    }
+}
+
+fn call(call: u32, name: &str, args: &Value) -> CoreInput<'static> {
+    CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, name, args),
+    }
+}
+
+/// What replication starts with: the played deployment, jobs run here, the device online.
+fn start(device: &mut dyn Device) -> Vec<CoreInput<'static>> {
+    let call = device.next();
+    vec![
+        CoreInput::Jobs { local: true },
+        CoreInput::Start {
+            call,
+            options: RemoteOptions {
+                url: "http://127.0.0.1:9".to_owned(),
+                convex_client_header: None,
+                schema_hash: String::new(),
+                module_graph_hash: String::new(),
+                contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
+            },
+        },
+        CoreInput::Network { online: true },
+    ]
+}
+
+fn install(device: &mut dyn Device, played: &mut Played, root: &str) -> Result<Sample, String> {
+    let call = device.next();
+    let sample = device.run(
+        played,
+        vec![CoreInput::Install {
+            call,
+            root: root.to_owned(),
+            files: Vec::new(),
+            icu: None,
+            key: None,
+        }],
+        &[Until::Settled(call)],
+    )?;
+    match device.settled(call) {
+        Some(CoreAnswer::Done) | None => Ok(sample),
+        Some(other) => Err(format!("install answered {other:?}")),
+    }
+}
+
+/// The value a call returned, once it settled.
+fn returned(device: &mut dyn Device, call: u32) -> Result<Value, String> {
+    match device.settled(call) {
+        Some(CoreAnswer::Returned { value }) => {
+            Value::decode(&value).map_err(|_| "a call returned bytes that are no value".to_owned())
+        }
+        other => Err(format!("call {call} answered {other:?}")),
+    }
+}
+
+/// A store holding the deployment's `n` documents, as a device that scrolled through them all
+/// holds them: each run of 64 disclosed by a query of its own, held by a store closed with its
+/// pages, so a reopen holds every row and watches none of them.
+pub(super) fn seed(run: &mut Run, root: &str) -> Result<(PathBuf, Played), String> {
+    let image = run.dir.join("image");
+    std::fs::remove_dir_all(&image).ok();
+    let (driver, _) = super::kernel::Driver::open(&image.join("store"))?;
+    let mut device: Box<dyn Device> = Box::new(driver);
+    let device = device.as_mut();
+    let mut played = Played::holding(run.n);
+    install(device, &mut played, root)?;
+    let inputs = start(device);
+    device.run(&mut played, inputs, &[])?;
+    let chunks = usize::try_from(run.n).unwrap_or(0).div_ceil(SEED);
+    for first in (0..chunks).step_by(32) {
+        let watches: Vec<u32> = (first..chunks.min(first + 32))
+            .map(|at| 1_000 + u32::try_from(at).unwrap_or(0))
+            .collect();
+        let inputs = watches
+            .iter()
+            .map(|at| {
+                watch(
+                    *at,
+                    "documents:read",
+                    &object(vec![("prefix", text(&format!("seed-{}", at - 1_000)))]),
+                )
+            })
+            .collect();
+        let until: Vec<Until> = watches.iter().map(|at| Until::Landed(*at)).collect();
+        device.run(&mut played, inputs, &until)?;
+    }
+    let call = device.next();
+    device.run(
+        &mut played,
+        vec![CoreInput::Close { call }],
+        &[Until::Settled(call)],
+    )?;
+    Ok((image, played))
+}
+
+fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::remove_dir_all(to).ok();
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .arg(from)
+        .arg(to)
+        .status()
+        .map_err(|error| error.to_string())?;
+    if copied.success() {
+        Ok(())
+    } else {
+        Err(format!("cp {} {} failed", from.display(), to.display()))
+    }
+}
+
+/// The value bytes `bytes` hold, decoded as a host decodes a published answer, timed.
+fn decoded(bytes: &[u8]) -> Result<(Sample, Value), String> {
+    let started = Instant::now();
+    let (usage, value) = HEAP.measure(|| Value::decode(bytes));
+    let spent = started.elapsed();
+    let value = value.map_err(|_| "a published answer is no value".to_owned())?;
+    Ok((
+        Sample {
+            latency: spent,
+            total: spent,
+            blocks: usage.blocks,
+            allocated: usage.allocated,
+            out: bytes.len() as u64,
+            turns: 1,
+            ..Sample::default()
+        },
+        value,
+    ))
+}
+
+/// One cold open of a device over `store`: the store, the pack, the list's first run and its
+/// publish, each a row under `named`.
+fn cold(
+    run: &mut Run,
+    open: &Open<'_>,
+    store: &Path,
+    root: &str,
+    named: &str,
+    mut played: Played,
+) -> Result<(Box<dyn Device>, Played), String> {
+    Profile::label(label(&format!("{named}: store open")));
+    let (mut device, opened) = open(store)?;
+    run.table.add(&format!("{named}: store open"), opened);
+    Profile::label(label(&format!("{named}: pack load and install")));
+    let installed = install(device.as_mut(), &mut played, root)?;
+    run.table
+        .add(&format!("{named}: pack load and install"), installed);
+    Profile::label(label(&format!("{named}: first run (list landed)")));
+    let mut inputs = start(device.as_mut());
+    inputs.push(watch(
+        LIST,
+        "documents:list",
+        &object(vec![("paginationOpts", paging(32.0, Value::Null))]),
+    ));
+    inputs.push(watch(PINS, "local/pins:pinned", &object(Vec::new())));
+    let first = device.run(&mut played, inputs, &[Until::Landed(LIST)])?;
+    run.table
+        .add(&format!("{named}: first run (list landed)"), first);
+    Profile::label(label(&format!("{named}: publish (host decodes the page)")));
+    let page = device
+        .published(LIST)
+        .ok_or("the list landed no answer")?
+        .to_vec();
+    let (decode, _) = decoded(&page)?;
+    run.table
+        .add(&format!("{named}: publish (host decodes the page)"), decode);
+    Profile::label(0);
+    Ok((device, played))
+}
+
+/// Every operation, measured over devices `open` makes: cold opens of the seeded `image` and of
+/// a fresh store, then a session on the last held one.
+pub(super) fn session(
+    run: &mut Run,
+    root: &str,
+    image: &Path,
+    seeded: &Played,
+    open: &Open<'_>,
+) -> Result<(), String> {
+    let colds = run.rounds.clamp(1, 5);
+    let mut kept = None;
+    for round in 0..colds {
+        let dir = run.dir.join(format!("held-{round}"));
+        copy(image, &dir)?;
+        let opened = cold(
+            run,
+            open,
+            &dir.join("store"),
+            root,
+            "cold open, store held",
+            seeded.clone(),
+        )?;
+        kept = Some(opened);
+    }
+    for round in 0..colds {
+        let dir = run.dir.join(format!("fresh-{round}"));
+        std::fs::remove_dir_all(&dir).ok();
+        cold(
+            run,
+            open,
+            &dir.join("store"),
+            root,
+            "cold open, store fresh",
+            Played::holding(run.n),
+        )?;
+    }
+    let (mut device, mut played) = kept.ok_or("no cold open ran")?;
+    operations(run, device.as_mut(), &mut played)?;
+    let call = device.next();
+    device.run(
+        &mut played,
+        vec![CoreInput::Close { call }],
+        &[Until::Settled(call)],
+    )?;
+    Ok(())
+}
+
+/// The five watches the app opens a note with.
+fn note(id: &str, first: u32) -> Vec<CoreInput<'static>> {
+    let named = || object(vec![("id", text(id))]);
+    vec![
+        watch(first, "documents:read", &named()),
+        watch(first + 1, "documents:outline", &named()),
+        watch(
+            first + 2,
+            "documents:blocks",
+            &object(vec![
+                ("id", text(id)),
+                ("paginationOpts", paging(64.0, Value::Null)),
+            ]),
+        ),
+        watch(first + 3, "meta:get", &named()),
+        watch(first + 4, "review:get", &named()),
+    ]
+}
+
+fn landed(first: u32) -> Vec<Until> {
+    (first..first + 5).map(Until::Landed).collect()
+}
+
+fn unwatch(device: &mut dyn Device, played: &mut Played, watches: &[u32]) -> Result<(), String> {
+    let inputs = watches
+        .iter()
+        .map(|watch| CoreInput::Unwatch { watch: *watch })
+        .collect();
+    device.run(played, inputs, &[]).map(|_| ())
+}
+
+fn measured(
+    run: &mut Run,
+    operation: &str,
+    measure: &mut dyn FnMut() -> Result<Sample, String>,
+) -> Result<(), String> {
+    Profile::label(label(operation));
+    let sample = measure();
+    Profile::label(0);
+    run.table.add(operation, sample?);
+    Ok(())
+}
+
+/// The continue cursor of the page a watch last answered.
+fn cursor(device: &dyn Device, watch: u32) -> Result<Value, String> {
+    let page = Value::decode(device.published(watch).ok_or("a page answered nothing")?)
+        .map_err(|_| "a page is no value".to_owned())?;
+    page.get("continueCursor")
+        .cloned()
+        .ok_or_else(|| "a page has no continueCursor".to_owned())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the session's operations, in the order the app runs them"
+)]
+fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Result<(), String> {
+    let rounds = run.rounds;
+    let listed: Vec<String> = played
+        .docs
+        .iter()
+        .take(32)
+        .map(|doc| doc.id.clone())
+        .collect();
+    for round in 0..rounds {
+        let id = &listed[1 + round % (listed.len() - 1)];
+        let first = 100 + u32::try_from(round).unwrap_or(0) * 5;
+        measured(run, "open a note (5 watches landed)", &mut || {
+            device.run(played, note(id, first), &landed(first))
+        })?;
+        unwatch(device, played, &(first..first + 5).collect::<Vec<_>>())?;
+    }
+    let id = listed[0].clone();
+    device.run(played, note(&id, READ), &landed(READ))?;
+    let mut shown = String::new();
+    for round in 0..rounds {
+        let next = format!(
+            "{shown}{}",
+            char::from(b'a' + u8::try_from(round % 26).unwrap_or(0))
+        );
+        let called = device.next();
+        let args = object(vec![
+            ("id", text(&id)),
+            ("base", text(&shown)),
+            ("next", text(&next)),
+        ]);
+        measured(run, "title keystroke (documents:editTitle)", &mut || {
+            device.run(
+                played,
+                vec![call(called, "documents:editTitle", &args)],
+                &[Until::Settled(called), Until::Landed(READ)],
+            )
+        })?;
+        device.settled(called);
+        shown = next;
+    }
+    let paragraph = |id: Option<&str>, base: Option<&str>, text_now: &str| {
+        let mut fields = vec![
+            ("key", text("k0")),
+            ("type", text("paragraph")),
+            ("props", object(Vec::new())),
+            (
+                "content",
+                object(vec![
+                    ("text", text(text_now)),
+                    ("marks", Value::Array(Vec::new())),
+                ]),
+            ),
+            ("children", Value::Array(Vec::new())),
+        ];
+        if let Some(id) = id {
+            fields.push(("id", text(id)));
+        }
+        if let Some(base) = base {
+            fields.push((
+                "base",
+                object(vec![
+                    ("content", Value::Boolean(true)),
+                    ("text", text(base)),
+                    ("children", Value::Array(Vec::new())),
+                ]),
+            ));
+        }
+        object(fields)
+    };
+    let created = device.next();
+    let save = |blocks: Value, base: Vec<Value>| {
+        object(vec![
+            ("id", text(&id)),
+            ("blocks", Value::Array(vec![blocks])),
+            ("base", Value::Array(base)),
+            ("removed", Value::Array(Vec::new())),
+        ])
+    };
+    device.run(
+        played,
+        vec![call(
+            created,
+            "documents:saveBody",
+            &save(paragraph(None, None, ""), Vec::new()),
+        )],
+        &[Until::Settled(created)],
+    )?;
+    let block = returned(device, created)?
+        .get("k0")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or("saveBody created no block")?;
+    let mut body = String::new();
+    for round in 0..rounds {
+        let next = format!(
+            "{body}{}",
+            char::from(b'a' + u8::try_from(round % 26).unwrap_or(0))
+        );
+        let called = device.next();
+        let args = save(
+            paragraph(Some(&block), Some(&body), &next),
+            vec![text(&block)],
+        );
+        measured(run, "body keystroke (documents:saveBody)", &mut || {
+            device.run(
+                played,
+                vec![call(called, "documents:saveBody", &args)],
+                &[Until::Settled(called), Until::Landed(BLOCKS)],
+            )
+        })?;
+        device.settled(called);
+        body = next;
+    }
+    for round in 0..rounds {
+        let watched = 1_000 + u32::try_from(round).unwrap_or(0);
+        let args = object(vec![
+            ("query", text(WORDS[round % WORDS.len()])),
+            ("paginationOpts", paging(32.0, Value::Null)),
+        ]);
+        measured(run, "search (documents:search landed)", &mut || {
+            device.run(
+                played,
+                vec![watch(watched, "documents:search", &args)],
+                &[Until::Landed(watched)],
+            )
+        })?;
+        unwatch(device, played, &[watched])?;
+    }
+    let mut after = cursor(device, LIST)?;
+    let pages = rounds.min(usize::try_from(run.n / 32).unwrap_or(0).saturating_sub(1));
+    for round in 0..pages {
+        let watched = 2_000 + u32::try_from(round).unwrap_or(0);
+        let args = object(vec![("paginationOpts", paging(32.0, after.clone()))]);
+        measured(run, "a list page (next page landed)", &mut || {
+            device.run(
+                played,
+                vec![watch(watched, "documents:list", &args)],
+                &[Until::Landed(watched)],
+            )
+        })?;
+        after = cursor(device, watched)?;
+    }
+    for round in 0..rounds {
+        let frame = played
+            .edit(5 + round % 20)
+            .ok_or("no held page lists the edited document")?;
+        measured(run, "remote change applied (list answered)", &mut || {
+            device.run(played, vec![frame.clone()], &[Until::Landed(LIST)])
+        })?;
+    }
+    Ok(())
+}

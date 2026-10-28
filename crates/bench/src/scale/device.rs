@@ -59,7 +59,7 @@ const ICU: &str = concat!(
     "/../../packages/embedded/dist/icu/icu.dat"
 );
 
-pub(super) fn place(pack: &str, to: &Path) -> Result<kernel::Placed, String> {
+pub(crate) fn place(pack: &str, to: &Path) -> Result<kernel::Placed, String> {
     placing(pack, None, to)
 }
 
@@ -351,12 +351,12 @@ impl Driven {
     }
 }
 
-pub(super) fn now(step: u32) -> Time {
+pub(crate) fn now(step: u32) -> Time {
     Time::decode(f64::from(step), WALL_MS + f64::from(step)).unwrap_or(Time::ZERO)
 }
 
 /// A call of `name`: the core pushes a replicated mutation under an id it mints.
-pub(super) fn request(kind: CallKind, name: &str, args: &Value) -> CallRequest {
+pub(crate) fn request(kind: CallKind, name: &str, args: &Value) -> CallRequest {
     CallRequest {
         kind,
         name: name.to_owned(),
