@@ -494,7 +494,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           replicaId: string;
         },
-        number,
+        { acknowledged: number; epoch: number },
         Name
       >;
       close: FunctionReference<
@@ -506,11 +506,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           pageIds: Array<string>;
           replicaId: string;
         },
-        Array<string>,
+        { closed: Array<string>; epoch: number },
         Name
       >;
-      epoch: FunctionReference<"query", "internal", {}, number, Name>;
-      keyed: FunctionReference<"query", "internal", {}, boolean, Name>;
+      opening: FunctionReference<
+        "query",
+        "internal",
+        {},
+        { epoch: number; keyed: boolean },
+        Name
+      >;
       read: FunctionReference<
         "query",
         "internal",
@@ -568,7 +573,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           identity?: string;
           replicaId: string;
         },
-        Array<boolean>,
+        { epoch: number; granted: Array<boolean> },
         Name
       >;
       remove: FunctionReference<
@@ -600,40 +605,44 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           epoch: number;
-          grant?: string;
-          identity?: string;
-          pages: Array<{
-            args: any;
-            base: number;
-            boundary?: {
-              rowId: string;
-              values: Array<
-                { field: string; value: any } | { field: string; missing: true }
-              >;
-            };
-            built?: Array<string>;
-            cursor: string | null;
-            dirty: boolean;
-            edge?: ArrayBuffer | null;
-            endCursor: string | null;
-            hi?: ArrayBuffer;
-            lo?: ArrayBuffer;
-            members: Array<{ hash: string; id: string; table: string }>;
-            order?: "asc" | "desc";
-            pin?: {
-              rowId: string;
-              values: Array<
-                { field: string; value: any } | { field: string; missing: true }
-              >;
-            };
-            query: string;
-            result?: string;
-            rows?: number;
+          groups: Array<{
+            grant?: string;
+            pages: Array<{
+              args: any;
+              base: number;
+              boundary?: {
+                rowId: string;
+                values: Array<
+                  | { field: string; value: any }
+                  | { field: string; missing: true }
+                >;
+              };
+              built?: Array<string>;
+              cursor: string | null;
+              dirty: boolean;
+              edge?: ArrayBuffer | null;
+              endCursor: string | null;
+              hi?: ArrayBuffer;
+              lo?: ArrayBuffer;
+              members: Array<{ hash: string; id: string; table: string }>;
+              order?: "asc" | "desc";
+              pin?: {
+                rowId: string;
+                values: Array<
+                  | { field: string; value: any }
+                  | { field: string; missing: true }
+                >;
+              };
+              query: string;
+              result?: string;
+              rows?: number;
+            }>;
+            replaces?: string;
           }>;
-          replaces?: string;
+          identity?: string;
           replicaId: string;
         },
-        Array<string>,
+        Array<Array<string>>,
         Name
       >;
     };

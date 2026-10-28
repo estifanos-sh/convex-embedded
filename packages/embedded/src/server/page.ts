@@ -418,20 +418,24 @@ export class Page {
       });
       return { pages: [] };
     }
-    const epoch = await ctx.runQuery(rows.epoch, {});
-    if (epoch !== request.epoch) return { kind: "epoch", epoch };
     if (request.kind === "close") {
-      const closed = await ctx.runMutation(rows.close, { ...scope, pageIds: request.pageIds });
+      const { epoch, closed } = await ctx.runMutation(rows.close, {
+        ...scope,
+        pageIds: request.pageIds,
+      });
+      if (epoch !== request.epoch) return { kind: "epoch", epoch };
       return { pages: closed.map((pageId) => ({ pageId, closed: true as const })) };
     }
     if (request.kind === "ack") {
-      const acknowledged = await ctx.runMutation(rows.acknowledge, {
+      const { epoch, acknowledged } = await ctx.runMutation(rows.acknowledge, {
         ...scope,
         pages: request.pages,
       });
+      if (epoch !== request.epoch) return { kind: "epoch", epoch };
       return { acknowledged };
     }
-    return { held: await this.hold(ctx, scope, request.registration) };
+    const held = await this.hold(ctx, scope, request.registration);
+    return "epoch" in held ? { kind: "epoch", epoch: held.epoch } : { held };
   }
 
   /**
@@ -550,7 +554,8 @@ export class Page {
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
-    if (!(await ctx.runQuery(rows.keyed, {}))) {
+    const { keyed, epoch } = await ctx.runQuery(rows.opening, {});
+    if (!keyed) {
       // No registration is granted before the deployment has a key, which the hold this answer
       // asks for makes: the read runs no page and answers each closed, and the replica opens it
       // again once the hold is answered.
@@ -562,9 +567,8 @@ export class Page {
     }
     const groups: Unsigned[] = [];
     const pages: PageResult[] = [];
+    if (epoch !== request.epoch) return { kind: "epoch", epoch };
     if (request.kind === "open") {
-      const epoch = await ctx.runQuery(rows.epoch, {});
-      if (epoch !== request.epoch) return { kind: "epoch", epoch };
       // The opens a read leaves past its transaction's limits, or past the one Convex `paginate`
       // a search spent, are answered by no group: the replica asks for them in its next read,
       // where the first open has the whole budget. Only the first can be refused `limitExceeded`,
@@ -602,10 +606,8 @@ export class Page {
       }
     } else {
       const {
-        epoch,
         pages: [page],
       } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
-      if (epoch !== request.epoch) return { kind: "epoch", epoch };
       if (page === null || page === undefined) {
         groups.push({ closed: request.pageId });
         pages.push({ pageId: request.pageId, closed: true });
@@ -681,9 +683,14 @@ export class Page {
 
   /**
    * Writes the page records a read tiled, holder-less: it reads only the pages it replaces, never
-   * a row the read did, so it never races a writer. Answers each piece's page, or that it closed.
+   * a row the read did, so it never races a writer. Answers each piece's page, or that it closed;
+   * or, under a scope of another epoch than the deployment's, that epoch.
    */
-  private async hold(ctx: Ctx, scope: Scope, registration: Registration): Promise<Held[]> {
+  private async hold(
+    ctx: Ctx,
+    scope: Scope,
+    registration: Registration,
+  ): Promise<Held[] | { epoch: number }> {
     const read = registration.scope;
     if (
       read.replicaId !== scope.replicaId ||
@@ -703,7 +710,13 @@ export class Page {
       return { digest: Page.digest(read, index, unsigned), grant };
     });
     // A hold that finds no key makes it, so the reads after it are granted.
-    const granted = await ctx.runMutation(rows.redeem, { ...scope, digests });
+    const { epoch, granted } = await ctx.runMutation(rows.redeem, { ...scope, digests });
+    if (epoch !== scope.epoch) return { epoch };
+    /** The granted groups, written in one call, each with where its pages' answers go. */
+    const writes: {
+      at: number;
+      group: { replaces?: string; pages: PageInput[]; grant: string };
+    }[] = [];
     for (const [index, group] of registration.groups.entries()) {
       if ("closed" in group) {
         held.push({ pageId: group.closed, closed: true });
@@ -754,16 +767,24 @@ export class Page {
           replaced.members.map((member) => [memberKey(member.table, member.id), member]),
         );
       }
-      const ids = await ctx.runMutation(this.installation.component.rows.write, {
-        ...scope,
-        ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
-        pages: group.pages.map((page) => Page.hashed(page, prior)),
-        grant: digest,
+      writes.push({
+        at: held.length,
+        group: {
+          ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
+          pages: group.pages.map((page) => Page.hashed(page, prior)),
+          grant: digest,
+        },
       });
-      for (const [index] of group.pages.entries()) {
-        held.push({ pageId: ids[index] ?? "" });
-      }
+      for (const _ of group.pages) held.push({ pageId: "" });
     }
+    if (writes.length === 0) return held;
+    const written = await ctx.runMutation(rows.write, {
+      ...scope,
+      groups: writes.map(({ group }) => group),
+    });
+    for (const [index, { at }] of writes.entries())
+      for (const [offset, pageId] of (written[index] ?? []).entries())
+        held[at + offset] = { pageId };
     return held;
   }
 
