@@ -139,6 +139,9 @@ pub struct Core {
     /// The reopen empties the path first, leaving its outbox: the deployment's state was reset
     /// under the store (docs/spec/sync/reset.md, Epoch).
     emptying: bool,
+    /// The application's calls such a reopen carries to the reopened instance, in order: those not
+    /// yet run when the instance began to end, and those made since.
+    carried: Vec<CoreInput<'static>>,
     /// The host asked the store to close: what it refuses from then on is `EMBEDDED_CLOSED`, where
     /// a store that ended under it refuses `EMBEDDED_STORE_ENDED`.
     closed: bool,
@@ -232,11 +235,34 @@ impl Core {
         entropy: [u8; 32],
         now: Time,
     ) -> Result<Self, StorageError> {
+        Self::opened(
+            path,
+            selector_key,
+            default_identity_key,
+            entropy,
+            now,
+            false,
+        )
+    }
+
+    fn opened(
+        path: &str,
+        selector_key: &str,
+        default_identity_key: &str,
+        entropy: [u8; 32],
+        now: Time,
+        emptied: bool,
+    ) -> Result<Self, StorageError> {
         if entropy == [0; 32] {
             return Err(unseeded());
         }
         let mut entropy = Entropy::new(entropy);
-        let store = Arc::new(EmbeddedStore::open(
+        let open = if emptied {
+            EmbeddedStore::open_emptied
+        } else {
+            EmbeddedStore::open
+        };
+        let store = Arc::new(open(
             path,
             selector_key,
             default_identity_key,
@@ -283,6 +309,7 @@ impl Core {
             journal: Journal::default(),
             reopening: false,
             emptying: false,
+            carried: Vec::new(),
             closed: false,
             unrouted: Vec::new(),
         })
@@ -484,7 +511,7 @@ impl Core {
             // answer is the event that ends the wait (docs/spec/files/upload.yaml, Answer).
             if self.phase == Phase::Stopping
                 && self.calls.quiet()
-                && self.hosted.quiet()
+                && (self.hosted.quiet() || self.carrying())
                 && !self.handlers.as_ref().is_some_and(Handlers::running)
                 && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
             {
@@ -921,9 +948,24 @@ impl Core {
         }
     }
 
-    /// Refuses every query call a watch of the core's own still answers: the store stops.
+    /// Refuses every query call a watch of the core's own still answers: the store stops. One the
+    /// reopen carries is asked again of the reopened instance.
     fn end_firsts(&mut self) {
-        for watch in self.outbox.end_firsts(&failed(&self.refused().into())) {
+        if !self.carrying() {
+            for watch in self.outbox.end_firsts(&failed(&self.refused().into())) {
+                self.watch(CoreInput::Unwatch { watch });
+            }
+            return;
+        }
+        for (watch, call) in self.outbox.carry_firsts() {
+            match self
+                .watches
+                .request(watch)
+                .or_else(|| self.hosted.request(watch))
+            {
+                Some(request) => self.carried.push(CoreInput::Call { call, request }),
+                None => self.outbox.settle(call, failed(&self.refused().into())),
+            }
             self.watch(CoreInput::Unwatch { watch });
         }
     }
@@ -1146,10 +1188,20 @@ impl Core {
                 self.watch(CoreInput::Unwatch { watch });
             }
         }
+        if self.phase != Phase::Open && self.carrying() {
+            return self.carried.push(input.owned());
+        }
         let before = self.calls.moves();
         let refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
         self.calls.take(input, refused.as_ref(), &mut self.outbox);
         self.entered(before);
+    }
+
+    /// Whether the instance ends for a reset of the deployment's state under the store, which the
+    /// reopened instance replicates on: the calls in flight carry over to it rather than end with
+    /// this one (docs/spec/sync/reset.md, Epoch). A host's close ends them as any close does.
+    pub(crate) const fn carrying(&self) -> bool {
+        self.emptying && !self.closed
     }
 
     /// A move to another partition spends the upload URLs minted in the one left, and the stages
@@ -1285,7 +1337,13 @@ impl Core {
             Phase::Open | Phase::Stopping if self.setup.is_some() => self.migrate(now),
             Phase::Open | Phase::Stopping => self.maintain(),
             Phase::Closing => {
-                let closed = self.store.close_step();
+                // A reopen that carries the calls closes in one unit, so no call of the host's
+                // between units meets the closing instance (docs/spec/sync/reset.md, Epoch).
+                let closed = if self.reopening && self.carrying() {
+                    self.store.close().map(|()| true)
+                } else {
+                    self.store.close_step()
+                };
                 if closed.as_ref().is_ok_and(|closed| !closed) {
                     return Ok(Step::Busy);
                 }
@@ -1295,6 +1353,7 @@ impl Core {
                     self.reopen(now);
                     return Ok(Step::Busy);
                 }
+                self.refuse_carried();
                 let answer = closed.map(|_| ()).map_err(Failure::from);
                 for call in std::mem::take(&mut self.asked.closes) {
                     self.outbox.settle(call, done(answer.clone()));
@@ -1495,13 +1554,34 @@ impl Core {
 
     /// The deployment's state was reset under the store: the instance ends as one whose store
     /// ended does, and the reopen empties the path first, its outbox carrying every write it had not
-    /// sent, as a release's store opens (docs/spec/sync/reset.md, Epoch).
+    /// sent, as a release's store opens (docs/spec/sync/reset.md, Epoch). An instance already
+    /// ending empties the path its reopen opens; one its host closes leaves the store as it is, and
+    /// the next open's identity read, which names the moved epoch again, is what empties it.
     fn reset_under(&mut self) {
-        if self.phase != Phase::Open {
-            return;
-        }
         self.emptying = true;
-        self.end_instance();
+        if self.phase == Phase::Open {
+            self.end_instance();
+        } else {
+            self.carry_calls();
+        }
+    }
+
+    /// Takes the calls not yet run out of the ending instance, for the reopened one to run.
+    pub(crate) fn carry_calls(&mut self) {
+        if self.carrying() {
+            self.carried.append(&mut self.calls.carry());
+        }
+    }
+
+    /// The host closed the store while a reopen was to carry its calls: each ends as the close
+    /// ends every other.
+    fn refuse_carried(&mut self) {
+        let refused = failed(&self.refused().into());
+        for input in std::mem::take(&mut self.carried) {
+            if let CoreInput::Call { call, .. } = input {
+                self.outbox.settle(call, refused.clone());
+            }
+        }
     }
 
     /// Opens the path the ended instance held and asks it what the host asked that one: the
@@ -1513,23 +1593,18 @@ impl Core {
     fn reopen(&mut self, now: Time) {
         self.reopening = false;
         let entropy = self.entropy.read();
-        let emptied = if std::mem::take(&mut self.emptying) {
-            EmbeddedStore::empty(&self.opened.path)
-        } else {
-            Ok(())
-        };
-        let opened = emptied.and_then(|()| {
-            Self::open(
-                &self.opened.path,
-                &self.opened.selector_key,
-                &self.opened.default_identity_key,
-                entropy,
-                now,
-            )
-        });
+        let opened = Self::opened(
+            &self.opened.path,
+            &self.opened.selector_key,
+            &self.opened.default_identity_key,
+            entropy,
+            now,
+            self.emptying,
+        );
         let mut fresh = match opened {
             Ok(fresh) => fresh,
             Err(error) => {
+                self.refuse_carried();
                 self.outbox.effect(&binding::CoreEffect::Ended {
                     failure: error.into(),
                 });
@@ -1550,6 +1625,8 @@ impl Core {
         fresh.next_first = self.next_first;
         fresh.identity.follow(&self.identity);
         fresh.scope = std::mem::take(&mut self.scope);
+        fresh.hosted.carry(&mut self.hosted);
+        let carried = std::mem::take(&mut self.carried);
         let journal = std::mem::take(&mut self.journal);
         *self = fresh;
         let (providers, sets, inputs) = journal.replay();
@@ -1574,6 +1651,9 @@ impl Core {
         // The watches the host's subscribers share keep their ids and the answers they hold.
         for input in self.outbox.fan.reopened() {
             self.open_watch(input);
+        }
+        for input in carried {
+            self.order(input);
         }
     }
 

@@ -13,6 +13,7 @@ import { changeValidator } from "../component/model";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Pushed } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -87,6 +88,11 @@ export type Pushed = Infer<typeof pushedValidator>;
 export const batchValidator = v.object({
   kind: v.literal("batch"),
   deployment: v.string(),
+  /**
+   * The epoch of the deployment's state the device's store replicated ({@link Pushed}): `null`
+   * before any reset, absent from a store that never read one.
+   */
+  epoch: v.optional(v.union(v.string(), v.null())),
   replicaId: v.string(),
   replicaRoot: v.string(),
   runtime: runtimeRequestValidator,

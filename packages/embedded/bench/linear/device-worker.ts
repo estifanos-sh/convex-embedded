@@ -275,6 +275,7 @@ class DeviceHost implements ThreadHost {
         return {
           send: (message) => {
             const text = this.tamper.sent(message);
+            if (text === undefined) return;
             told("sent", text);
             line.send(text);
           },
@@ -394,7 +395,10 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
     ...(fields?.withhold === true ? { withhold: true } : {}),
     ...(fields?.late === true ? { late: true } : {}),
     ...(poison === undefined ? {} : { poison }),
-    ...(fields?.speaks === "device" || fields?.speaks === "deployment" || fields?.speaks === "older"
+    ...(fields?.speaks === "device" ||
+    fields?.speaks === "deployment" ||
+    fields?.speaks === "older" ||
+    fields?.speaks === "rotated"
       ? { speaks: fields.speaks }
       : {}),
   };

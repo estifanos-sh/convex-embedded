@@ -11,8 +11,10 @@ import { record } from "../../src/lib/record";
  *   hold of what it read, so the registration matches no grant the deployment signed.
  * - `{ members }`: `members`, only in the page answers that carry the text `members` names, so one
  *   open of a read that names several is refused and the others are not.
+ * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
+ *   with does: the device's session sends it again on its next connection (the `epochs` check).
  */
-export type Breaks = "rows" | "members" | { members: string };
+export type Breaks = "rows" | "members" | "pushes" | { members: string };
 
 /**
  * Which side the `mismatch` check builds against another wire contract, `FOREIGN`:
@@ -23,8 +25,11 @@ export type Breaks = "rows" | "members" | { members: string };
  *   contract, never its own, which a device takes as a reset of the deployment's state.
  * - `deployment`: each identity answer the device receives is the refusal a deployment built
  *   against it answers this device's contract with.
+ * - `rotated`: each identity answer the device receives names `FOREIGN` and an epoch of its state
+ *   the device never read, as a deployment that accepts no contract of this device's would if it
+ *   answered: one rolled forward or back to another build (the `epochs` check).
  */
-export type Speaks = "device" | "deployment" | "older";
+export type Speaks = "device" | "deployment" | "older" | "rotated";
 
 /** A wire contract no build of this tree speaks. */
 export const FOREIGN = "0".repeat(64);
@@ -57,9 +62,13 @@ export class Tamper {
   /** The frames altered or held back. */
   tampered = 0;
 
-  /** `text` as the deployment receives it. */
-  sent(text: string): string {
+  /** `text` as the deployment receives it, or nothing when it never leaves the device. */
+  sent(text: string): string | undefined {
     if (this.poison !== null) return this.poisoned(text, this.poison);
+    if (this.breaks === "pushes" && pushes(text)) {
+      this.tampered += 1;
+      return undefined;
+    }
     if (this.speaks !== "device" || !text.includes("contractId")) return text;
     const frame: unknown = JSON.parse(text);
     if (!foreign(frame)) return text;
@@ -71,7 +80,8 @@ export class Tamper {
   frame(text: string): string {
     if (this.speaks === "deployment" || this.speaks === "older") return this.refuse(text);
     if (this.speaks === "device") return this.swap(text);
-    if (this.breaks === null) return text;
+    if (this.speaks === "rotated") return this.rotate(text);
+    if (this.breaks === null || this.breaks === "pushes") return text;
     const frame: unknown = JSON.parse(text);
     if (!this.alter(frame, this.breaks)) return text;
     this.tampered += 1;
@@ -117,6 +127,23 @@ export class Tamper {
     this.tampered += 1;
     return text.replace(new RegExp(`${CURRENT_WIRE_CONTRACT_ID}|${FOREIGN}`, "g"), (id) =>
       id === FOREIGN ? CURRENT_WIRE_CONTRACT_ID : FOREIGN,
+    );
+  }
+
+  /**
+   * `text` with each identity answer it carries naming `FOREIGN` and an epoch never read. A
+   * store's first transition carries its held pages beside the answer, which Convex sends in
+   * chunks of the transition's text, so the answer is rewritten in the text, quoted or escaped.
+   */
+  private rotate(text: string): string {
+    const named = new RegExp(`contractId(\\\\?"):\\1${CURRENT_WIRE_CONTRACT_ID}\\1`, "g");
+    if (!named.test(text)) return text;
+    this.tampered += 1;
+    return text.replace(named, (_, quote: string) =>
+      [
+        `contractId${quote}:${quote}${FOREIGN}${quote}`,
+        `${quote}epoch${quote}:${quote}rotated${quote}`,
+      ].join(","),
     );
   }
 
@@ -200,6 +227,12 @@ function ended(frame: Record<string, unknown> | undefined): boolean {
       !("resetting" in value)
     );
   });
+}
+
+/** Whether `text` is a call of `embedded:push`. */
+function pushes(text: string): boolean {
+  const frame = record(JSON.parse(text));
+  return frame?.type === "Mutation" && frame.udfPath === "embedded:push";
 }
 
 /** Names `FOREIGN` for every contract id `value` holds; whether it held one. */

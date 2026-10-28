@@ -184,6 +184,11 @@ impl Outbox {
         Some(watch)
     }
 
+    /// Lets go of every watch of the core's own, with the call each still owes an answer.
+    pub(crate) fn carry_firsts(&mut self) -> BTreeMap<u32, u32> {
+        std::mem::take(&mut self.firsts)
+    }
+
     /// Answers every call a watch of the core's own still owes with `answer`: the store closes.
     /// Answers those watches, which the core lets go of.
     pub(crate) fn end_firsts(&mut self, answer: &CoreAnswer) -> Vec<u32> {

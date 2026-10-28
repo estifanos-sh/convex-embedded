@@ -35,22 +35,56 @@ impl Deployment<'_> {
 
     /// The epoch of the deployment's state this store replicated (docs/spec/sync/reset.md,
     /// Epoch), or `None` before an identity read named one.
-    pub fn epoch(&self) -> Result<Option<String>, StorageError> {
+    pub fn epoch(&self) -> Result<Option<Epoch>, StorageError> {
         self.store.snapshot(|txn| {
-            Ok(txn
-                .bootstrap_read(EPOCH_KEY)?
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+            txn.bootstrap_read(EPOCH_KEY)?
+                .map(|bytes| Epoch::decode(&bytes))
+                .transpose()
         })
     }
 
-    pub fn epoch_write(&self, epoch: &str) -> Result<(), StorageError> {
+    pub fn epoch_write(&self, epoch: &Epoch) -> Result<(), StorageError> {
+        let bytes = epoch.encode();
         self.store.read(|txn| {
             txn.atomic(|| {
-                if txn.bootstrap_read(EPOCH_KEY)?.as_deref() != Some(epoch.as_bytes()) {
-                    txn.write_bootstrap(EPOCH_KEY, epoch.as_bytes())?;
+                if txn.bootstrap_read(EPOCH_KEY)?.as_deref() != Some(bytes.as_slice()) {
+                    txn.write_bootstrap(EPOCH_KEY, &bytes)?;
                 }
                 Ok(())
             })
         })
     }
+}
+
+/// The epoch of the deployment's state an identity read named (docs/spec/sync/reset.md, Epoch):
+/// the one before any reset, or the reset that began it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Epoch {
+    Before,
+    Named(String),
+}
+
+impl Epoch {
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Before => value::Value::Null,
+            Self::Named(id) => value::Value::String(id.clone()),
+        }
+        .encode()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        match value::Value::decode(bytes) {
+            Ok(value::Value::Null) => Ok(Self::Before),
+            Ok(value::Value::String(id)) => Ok(Self::Named(id)),
+            _ => Err(corrupt_epoch()),
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn corrupt_epoch() -> StorageError {
+    StorageError::IncompatibleStore("the deployment's epoch is corrupt".to_owned())
 }

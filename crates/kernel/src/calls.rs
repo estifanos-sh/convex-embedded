@@ -189,6 +189,24 @@ impl Calls {
         std::mem::take(&mut self.ready)
     }
 
+    /// Lets go of every call not yet run, in the order each waits in, for the instance a reset of
+    /// the deployment's state reopens to take (docs/spec/sync/reset.md, Epoch).
+    pub(crate) fn carry(&mut self) -> Vec<CoreInput<'static>> {
+        self.loading
+            .drain(..)
+            .chain(self.deferred.drain(..))
+            .chain(self.blocked.drain())
+            .chain(self.ready.drain(..).map(|ready| Waiting {
+                call: ready.call,
+                request: ready.request,
+            }))
+            .map(|waiting| CoreInput::Call {
+                call: waiting.call,
+                request: waiting.request,
+            })
+            .collect()
+    }
+
     /// Whether no call waits to run: the store may close.
     pub(crate) fn quiet(&self) -> bool {
         self.blocked.is_empty()

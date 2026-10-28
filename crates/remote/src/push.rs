@@ -4,7 +4,7 @@
 
 use sequence::Record;
 use storage::push::Image;
-use storage::QueuedPush;
+use storage::{Epoch, QueuedPush};
 
 use crate::{
     codec::{Number, Object},
@@ -384,9 +384,12 @@ impl Pinned {
 /// counter order, `acked`, the newest counter whose answer the device holds, through which the
 /// deployment retires its receipts, `pending`, the replica's merged records still pending
 /// before the batch, which each field's `B` folds on with the batch's records before each one,
-/// and `pins`, the replica's pins the deployment holds otherwise.
+/// `pins`, the replica's pins the deployment holds otherwise, and `epoch`, the epoch of the
+/// deployment's state the store replicated, none before it read one
+/// (docs/spec/sync/reset.md, Pushed).
 pub(crate) struct Batch<'a> {
     pub deployment: &'a str,
+    pub epoch: Option<&'a Epoch>,
     pub replica: &'a ReplicaId,
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
@@ -399,31 +402,36 @@ pub(crate) struct Batch<'a> {
 impl<'a> Batch<'a> {
     fn request(self) -> Json<'a> {
         let acked = self.acked.map_or_else(|| Value::Float64(-1.0), count);
-        Json::Object(vec![(
-            "request",
-            Json::Object(vec![
-                ("acked", Json::Owned(acked)),
-                ("deployment", Json::Text(self.deployment)),
-                ("kind", Json::Text("batch")),
-                (
-                    "pending",
-                    Json::List(
-                        self.pending
-                            .iter()
-                            .map(|counter| Json::Owned(count(*counter)))
-                            .collect(),
-                    ),
+        let mut request = vec![
+            ("acked", Json::Owned(acked)),
+            ("deployment", Json::Text(self.deployment)),
+        ];
+        match self.epoch {
+            Some(Epoch::Before) => request.push(("epoch", Json::Owned(Value::Null))),
+            Some(Epoch::Named(epoch)) => request.push(("epoch", Json::Text(epoch))),
+            None => {}
+        }
+        request.extend([
+            ("kind", Json::Text("batch")),
+            (
+                "pending",
+                Json::List(
+                    self.pending
+                        .iter()
+                        .map(|counter| Json::Owned(count(*counter)))
+                        .collect(),
                 ),
-                (
-                    "pins",
-                    Json::List(self.pins.iter().map(Pin::json).collect()),
-                ),
-                ("records", Json::List(self.records)),
-                ("replicaId", Json::Text(self.replica.as_str())),
-                ("replicaRoot", Json::Text(self.root.as_str())),
-                ("runtime", Json::Owned(self.runtime.value())),
-            ]),
-        )])
+            ),
+            (
+                "pins",
+                Json::List(self.pins.iter().map(Pin::json).collect()),
+            ),
+            ("records", Json::List(self.records)),
+            ("replicaId", Json::Text(self.replica.as_str())),
+            ("replicaRoot", Json::Text(self.root.as_str())),
+            ("runtime", Json::Owned(self.runtime.value())),
+        ]);
+        Json::Object(vec![("request", Json::Object(request))])
     }
 
     /// The call's arguments as Convex measures them against its bound: the arguments array and

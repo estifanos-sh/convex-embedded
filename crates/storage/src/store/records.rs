@@ -409,7 +409,10 @@ fn migration() -> Vec<(String, Vec<u8>)> {
     ));
     records.push((
         EPOCH_KEY.to_owned(),
-        b"kd7c4w9v1m2q8e3r5t6y7u8i9o0p1a2s".to_vec(),
+        crate::store::views::deployment::Epoch::Named(
+            "kd7c4w9v1m2q8e3r5t6y7u8i9o0p1a2s".to_owned(),
+        )
+        .encode(),
     ));
     records.push((
         DELETED_GENERATIONS_KEY.to_owned(),

@@ -297,6 +297,20 @@ impl Hosted {
         self.stirred = true;
     }
 
+    /// The query call a watch of the deployment's query answers, as the application made it.
+    pub(crate) fn request(&self, watch: u32) -> Option<CallRequest> {
+        let query = self.queries.get(&watch)?;
+        Some(CallRequest {
+            kind: binding::CallKind::Query,
+            name: query.path.clone(),
+            args: query.args.encode(),
+            stand: query.stand.clone(),
+            internal: false,
+            replay: None,
+            job: None,
+        })
+    }
+
     /// Lets go of `watch`: whether it was a watch of the deployment's query.
     pub(crate) fn unwatch(&mut self, watch: u32) -> bool {
         self.unsent.remove(&watch);
@@ -332,6 +346,25 @@ impl Hosted {
             });
             !parked.is_empty()
         });
+    }
+
+    /// Takes up the actions and mutations `ended` had not answered, for a store a reset of the
+    /// deployment's state reopened: each goes as it would have, a mutation under the request id it
+    /// was numbered with. A deferred mutation is not one of them: its call runs on the device again
+    /// (docs/spec/sync/reset.md, Epoch).
+    pub(crate) fn carry(&mut self, ended: &mut Self) {
+        let parked = std::mem::take(&mut ended.awaiting).into_values().flatten();
+        for parked in parked {
+            match parked {
+                Parked::Action(asked) => self.waiting.push(asked),
+                Parked::Mutation(asked) => self.mutations.push(asked),
+                Parked::Watch(_) => {}
+            }
+        }
+        self.waiting.append(&mut ended.waiting);
+        self.waiting.append(&mut ended.sessions);
+        self.mutations.append(&mut ended.mutations);
+        self.stirred = true;
     }
 
     /// The deployment's mutations waiting for a session to carry them.
@@ -370,6 +403,9 @@ impl Core {
             return;
         }
         let open = self.is_open();
+        if !open && self.carrying() {
+            return;
+        }
         let deployed = self.deployed(now);
         if stirred {
             self.send_actions(open, deployed);

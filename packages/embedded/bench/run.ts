@@ -116,6 +116,7 @@ const CHECKS = [
   "refs",
   "spread",
   "blocks",
+  "epochs",
   "settled",
   "handshake",
   "reads",

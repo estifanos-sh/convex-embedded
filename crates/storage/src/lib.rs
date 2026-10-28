@@ -48,6 +48,7 @@ pub use outbox::{grown, torn};
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "bench")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
+pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;
 pub use store::views::file::{FileBody, CHUNK_ROOM};
 pub use store::views::outbox::Replayed;

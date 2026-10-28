@@ -556,8 +556,8 @@ export default defineSchema({
 
   /**
    * One document for each reset begun (`Stamp.begin`), the latest of which names the state's
-   * epoch: a reset clears every table but this one, so a device holding an earlier epoch's state
-   * finds it moved.
+   * epoch: no reset clears it, as none clears lineage or revisions, so a device holding an
+   * earlier epoch's state finds it moved.
    */
   resets: defineTable({}),
 

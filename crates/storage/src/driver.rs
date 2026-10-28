@@ -155,11 +155,16 @@ impl Driver {
     }
 
     /// Empties the store's pool at `path`, whatever wrote it, and leaves the outbox beside it:
-    /// what a version that cannot read the store does before it opens one empty.
+    /// what a version that cannot read the store does before it opens one empty. The manifest goes
+    /// first, as a delete's does, so a wipe cut short leaves a pool that opens empty, never one that
+    /// opens on some of what it held.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
         if path.starts_with(":memory:") {
             return Ok(());
+        }
+        if let Ok(io) = Self::pool(path) {
+            lsm::Engine::delete(io.as_ref(), "store").map_err(engine)?;
         }
         Self::remove(Self::slots(path))
     }
@@ -168,6 +173,9 @@ impl Driver {
     pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
         if path.starts_with(":memory:") {
             return Ok(());
+        }
+        if let Ok(io) = crate::opfs::pool(path) {
+            lsm::Engine::delete(io.as_ref(), "store").map_err(engine)?;
         }
         crate::opfs::wipe(path)
     }

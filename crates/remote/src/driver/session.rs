@@ -1,7 +1,7 @@
 //! The Convex sync session: its link to the deployment, its token, the frames it reads, and its
 //! round trips.
 
-use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
+use storage::{Epoch, CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use uuid::Uuid;
 
 use super::{
@@ -721,17 +721,25 @@ impl Session {
     }
 
     /// Whether an identity read that says no reset runs names another epoch than the store
-    /// replicated: a reset ran under it (docs/spec/sync/reset.md, Epoch). A store that never read
-    /// one takes the one named, the empty one before any reset.
+    /// replicated: a reset ran under it (docs/spec/sync/reset.md, Epoch). Only an answer of a
+    /// contract this build speaks names an epoch of its state: one of another contract leaves the
+    /// store whole for its mismatch to be reported. A store that never read one takes the one named.
     pub(crate) fn epoch_moved(&self, result: Option<&FunctionResult>) -> RemoteResult<bool> {
         let Some(FunctionResult::Value(value)) = result else {
             return Ok(false);
         };
-        let named = value
-            .get("epoch")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        if value.get("contractId").and_then(Value::as_str) != Some(CURRENT_WIRE_CONTRACT_ID) {
+            return Ok(false);
+        }
+        let named = match value.get("epoch") {
+            None => Epoch::Before,
+            Some(Value::String(id)) => Epoch::Named(id.clone()),
+            Some(_) => {
+                return Err(RemoteError::protocol(
+                    "embedded:pull identity epoch is not text",
+                ))
+            }
+        };
         self.store.write(move |store| {
             let deployment = store.deployment();
             if let Some(held) = deployment.epoch()? {
@@ -740,6 +748,12 @@ impl Session {
             deployment.epoch_write(&named)?;
             Ok(false)
         })
+    }
+
+    /// The epoch of the deployment's state the store replicated, which each push names; none
+    /// before the store read one (docs/spec/sync/reset.md, Pushed).
+    pub(crate) fn epoch(&self) -> RemoteResult<Option<Epoch>> {
+        self.store.read(|store| Ok(store.deployment().epoch()?))
     }
 
     /// Begins the reset an identity read answered `resetting`: a deployment whose reset runs, or

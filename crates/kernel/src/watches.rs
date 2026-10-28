@@ -104,6 +104,13 @@ impl Watches {
         self.again(watch);
     }
 
+    /// The request `watch` runs.
+    pub(crate) fn request(&self, watch: Watch) -> Option<CallRequest> {
+        self.watched
+            .get(&watch)
+            .map(|watched| watched.request.clone())
+    }
+
     fn unwatch(&mut self, watch: Watch, outbox: &mut Outbox) {
         self.retire(watch);
         let Some(gone) = self.watched.remove(&watch) else {

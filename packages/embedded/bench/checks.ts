@@ -50,6 +50,7 @@ import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
 import { SpreadCheck } from "./spread";
 import { BlocksCheck } from "./blocks";
+import { EpochsCheck } from "./epochs";
 import { SettledCheck } from "./settled";
 import { HandshakeCheck } from "./handshake";
 import { ReadsCheck } from "./reads";
@@ -190,6 +191,10 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   in counted slices, a hosted watch answers no mix of old and reset state, every collaborative
  *   field reads empty and every plain column stands, the search finds no title, and a held reset
  *   refuses hosted calls `EMBEDDED_PROTOCOL_MISMATCH` until a device begins it again (`reset.ts`).
+ * - `epochs`: a store meeting an identity answer of another contract keeps every row and each watch
+ *   answers the mismatch; the calls a device makes while its reset reopens its store all answer and
+ *   land; a push sent again from an earlier epoch is refused and its write lands once
+ *   (`epochs.ts`).
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
@@ -347,6 +352,7 @@ const SPECS: Record<string, Spec> = {
   refs: { devices: 1, notes: 0, into: one },
   spread: { devices: 2, notes: 0, into: one },
   blocks: { devices: 2, notes: 0, into: one },
+  epochs: { devices: 3, notes: 0, into: one },
   settled: { devices: 1, notes: 0, into: one },
   handshake: { devices: 1, notes: 0, into: one },
   reads: { devices: 1, notes: 0, into: one },
@@ -598,6 +604,8 @@ if (workload === "search") {
   await new SpreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "blocks") {
   await new BlocksCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "epochs") {
+  await new EpochsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "settled") {
   await new SettledCheck(
     { url, scale, operations, out, stores, settleMs, guardMs },

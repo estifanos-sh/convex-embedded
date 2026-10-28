@@ -14,7 +14,11 @@ import { Fieldwise } from "../component/sequenced/fieldwise";
 import { runValidator } from "../component/sequenced/held";
 import type { PinAnswer } from "../component/sequenced/pins";
 import { WIRE_REASON_CHARS } from "../contract/generated";
-import { currentRuntime } from "../contract/wire";
+import {
+  CURRENT_WIRE_CONTRACT_ID,
+  EMBEDDED_PROTOCOL_MISMATCH,
+  currentRuntime,
+} from "../contract/wire";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import { hostedError, redacted } from "../lib/error";
@@ -39,7 +43,7 @@ import { assertReplicated } from "./query";
 import { Transport } from "./transport";
 import type { Install } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Begin } from "../../../../docs/spec/sync/reset.md";
+import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -216,6 +220,11 @@ export class Push {
     )
       throw Push.#replicaIdRefused();
     const runtime = currentRuntime(request.runtime);
+    if (
+      request.epoch !== undefined &&
+      request.epoch !== (await ctx.runQuery(component.contracts.epoch, {}))
+    )
+      throw Push.#epochRefused();
     const { deployment, replicaId, replicaRoot, acked } = request;
     const writer = Writer.replica(replicaId).bytes.slice().buffer;
     const records = request.records.map((pushed) => decodeRecord(new Uint8Array(pushed.record)));
@@ -712,6 +721,18 @@ export class Push {
       ...(await this.installation.search.handed()),
     });
     return { closed };
+  }
+
+  /**
+   * A push of a store that replicated another epoch of the deployment's state ({@link Pushed}),
+   * refused as a reset's call is, so its device holds it and reads its identity again.
+   */
+  static #epochRefused(this: void) {
+    return new ConvexError({
+      code: EMBEDDED_PROTOCOL_MISMATCH,
+      expected: [CURRENT_WIRE_CONTRACT_ID],
+      message: "The push names another epoch of the deployment's embedded state than it holds.",
+    });
   }
 
   static #replicaIdRefused(this: void) {
