@@ -81,6 +81,8 @@ catalog:
   "@blocknote/react": ^0.56.0
   lucide-react: ^1.58.0
   "@vitejs/plugin-react": ^6.1.2
+  # The browser demo's React runtime: the Vite plugin aliases react and react-dom to it.
+  "@tanstack/redact": ^0.2.1
   # The device shim's Web Streams and AbortController: the packages and ranges Convex's runtime
   # bundles (`npm-packages/udf-runtime/package.json`), so the classes behave alike.
   web-streams-polyfill: ~3.3.0

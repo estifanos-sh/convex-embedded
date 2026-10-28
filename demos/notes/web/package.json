@@ -20,6 +20,7 @@
     "tailwindcss": "catalog:"
   },
   "devDependencies": {
+    "@tanstack/redact": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
