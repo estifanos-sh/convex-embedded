@@ -43,6 +43,7 @@ export class RowsCost {
         },
       },
       meta: { getTransactionMetrics: async () => spent.metrics(0) },
+      auth: { getUserIdentity: async () => null },
       runQuery: async (reference: unknown, args: { rows: { rowId: string }[] }) => {
         if (reference === render) calls += 1;
         spent.databaseQueries += 1;
@@ -55,7 +56,7 @@ export class RowsCost {
         };
       },
     };
-    const heads = new Heads(ctx as never, installation, undefined);
+    const heads = new Heads(ctx as never, installation);
     const capture = new Capture(ctx as never, installation, undefined, heads);
     await Promise.all(ids.map((id) => capture.get("notes", id as never)));
     return calls - Math.ceil(rows / LIMITS.arrayItems);

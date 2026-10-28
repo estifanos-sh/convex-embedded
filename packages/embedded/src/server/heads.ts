@@ -9,9 +9,11 @@ import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { emptyMergeValue } from "../schema/field";
 import type { Kind } from "../sequence/schema";
+import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import type { Capability, Started } from "../../../../docs/spec/fields/disclosure.md";
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
+import type { Span } from "../../../../docs/spec/sync/pages.md";
 
 /** One collaborative field of a row as a read answers it. */
 export interface Held {
@@ -80,11 +82,15 @@ export class Heads implements Source {
   #flying = false;
   readonly #meter: Meter;
   #spent: Partial<Usage> = {};
+  /**
+   * The caller's identity, read at the first render: a run that renders no field observes none,
+   * so Convex caches it for every caller ({@link Span}).
+   */
+  #identity: Promise<string | undefined> | undefined;
 
   constructor(
-    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery" | "meta">,
+    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery" | "meta" | "auth">,
     private readonly installation: Installation,
-    private readonly identity: string | undefined,
   ) {
     this.#meter = new Meter(ctx);
   }
@@ -140,13 +146,15 @@ export class Heads implements Source {
     const out = new Map<string, Row>();
     const builds = new Set(built);
     let rows = Heads.rows(this.installation, table, rowIds);
+    this.#identity ??= Identities.of(this.ctx);
+    const identity = await this.#identity;
     while (rows.length > 0) {
       const asked = rows.slice(0, LIMITS.arrayItems);
       const before = await this.#meter.used();
       const answered = await this.ctx.runQuery(this.installation.component.sequencer.render, {
         rows: asked,
         built: [...built],
-        ...(this.identity === undefined ? {} : { identity: this.identity }),
+        ...(identity === undefined ? {} : { identity }),
       });
       const after = await this.#meter.used();
       const spent: Partial<Record<Metric, number>> = {};

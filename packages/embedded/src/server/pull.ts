@@ -23,6 +23,10 @@ import {
   readValidator,
   epochValidator,
   rerunValidator,
+  rowsAnsweredValidator,
+  rowsRequestValidator,
+  spanRequestValidator,
+  spannedValidator,
   watchRequestValidator,
   watchedValidator,
 } from "./page";
@@ -33,7 +37,8 @@ import type { Identity as ResetIdentity } from "../../../../docs/spec/sync/reset
 
 /**
  * What `embedded:pull` reads: the identity, a field's feed ({@link Feed}) or snapshot
- * ({@link Snapshot}), or a page's watch, open or re-run ({@link Watch}, {@link Tiling}).
+ * ({@link Snapshot}), or a page's watch, span, rows, open or re-run ({@link Watch},
+ * {@link Tiling}).
  */
 const pullRequestValidator = v.union(
   v.object({
@@ -65,6 +70,8 @@ const pullRequestValidator = v.union(
     ),
   }),
   watchRequestValidator,
+  spanRequestValidator,
+  rowsRequestValidator,
   openValidator,
   rerunValidator,
 );
@@ -103,6 +110,8 @@ const pullReturnsValidator = v.union(
     ),
   }),
   watchedValidator,
+  spannedValidator,
+  rowsAnsweredValidator,
   readValidator,
 );
 
@@ -157,6 +166,8 @@ export class Pull {
       };
     }
     if (args.kind === "watch") return await this.#page.watch(ctx, args);
+    if (args.kind === "span") return await this.#page.span(ctx, args);
+    if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);
     const identity = await Identities.of(ctx);

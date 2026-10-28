@@ -55,7 +55,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
   --browsers B,...          chromium, webkit, firefox (default chromium,webkit; merge: chromium)
   --workloads W,...         after load: hydrate, list, filter, point, detail, write, text, items,
                             page, files; with --venue backend the replication workloads and
-                            product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
+                            product checks (converge, kinds, drain-text, ..., typists-N[-fields-F],
+                            span[-fields][-iI][-pP][-staggered]),
                             in the browsers converge, offline, failover, reload, unlanded,
                             restart, settled, handshake, session
   --traces T,...            the merge race's traces (default the four sequential ones)
@@ -146,6 +147,7 @@ const CHECKS = [
   "typists-10-fields-5",
 ];
 const TYPISTS = /^typists-[1-9]\d*(-fields-[1-9]\d*)?$/;
+const SPANS = /^span(-fields)?(-i[1-9]\d*)?(-p[1-9]\d*)?(-staggered)?$/;
 // The product checks on browser devices, in the order they run: `restart` last, so a function log
 // stream its restart breaks loses no other check's functions.
 const BROWSER_CHECKS = [
@@ -758,7 +760,9 @@ const backendRace = async (
   const known = browsers === undefined ? REPLICATION : BROWSER_CHECKS;
   const names = list(values.workloads) ?? known;
   const unknown = names.filter(
-    (name) => !known.includes(name) && (browsers !== undefined || !TYPISTS.test(name)),
+    (name) =>
+      !known.includes(name) &&
+      (browsers !== undefined || (!TYPISTS.test(name) && !SPANS.test(name))),
   );
   if (unknown.length > 0) {
     throw new Error(`unknown workloads ${unknown.join(", ")}; one of ${known.join(", ")}`);
@@ -832,7 +836,11 @@ const backendRace = async (
             const started = Date.now() / 1000;
             /** Whether the devices are this race's runtime's processes, not browser pages. */
             const native = browsers === undefined;
-            const check = CHECKS.includes(workload) || TYPISTS.test(workload) || !native;
+            const check =
+              CHECKS.includes(workload) ||
+              TYPISTS.test(workload) ||
+              SPANS.test(workload) ||
+              !native;
             const out = native ? prefix : `${prefix}.${host}`;
             const report = at(out, `backend.${scale}.${workload}.json`);
             rmSync(report, { force: true });

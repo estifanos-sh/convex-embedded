@@ -1,4 +1,4 @@
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/nests";
@@ -96,4 +96,27 @@ export const get = replicated.query({
       .query("nests")
       .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
       .unique(),
+});
+
+/** The run's rows in `n` order, a page at a time: the `span-fields` workloads' page. */
+export const paged = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
+});
+
+/** Rewrites row `n`'s plain `spent`, leaving its text alone. */
+export const mark = replicated.mutation({
+  args: { run: v.string(), n: v.number(), spent: v.string() },
+  handler: async (ctx, { run, n, spent }) => {
+    const row = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.patch(row._id, { spent });
+    return null;
+  },
 });

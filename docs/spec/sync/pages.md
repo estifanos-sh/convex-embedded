@@ -26,6 +26,23 @@ caller's; one already on the stack is refused
 Each held page's watch (`embedded:pull` `watch`) answers whole the rows whose member hash differs
 and the rows it no longer returns, or `split`.
 
+## Span
+
+A page's span (`embedded:pull` `span`) is keyed by its query, arguments, cursor, boundary, pinned
+end, order, bounds and built fields (and, before its end is pinned, the rows it counts and the row
+it counts to), the runtime and the epoch, never by a replica, and answers the
+page's members as packed 8-byte fingerprints in the page's order (each the `member` digest of the
+row's table, id and member hash), its result part's digest, its continue cursor, the read it paged
+and the fields it built; or `split`, or its refusal. It reads the caller's identity only where the
+handler does or a field it renders mints a capability, so one run answers every caller Convex
+would answer alike.
+
+## Rows
+
+A page's rows (`embedded:pull` `rows`) runs its span again and answers what the span answers and,
+whole, each row the run returns whose fingerprint was asked, with its manifests and files, and the
+result part when its digest is not the one named, so it discloses only rows the page returns.
+
 ## Whole
 
 An open or a re-run reads the page whole, its part included, and names every member.

@@ -48,6 +48,8 @@ export class Domain {
   static readonly SUBSCRIPTION_KEY = new Domain("convex-embedded/remote/subscription-key");
   /** A device-minted page id. */
   static readonly PAGE_ID = new Domain("convex-embedded/remote/page-id");
+  /** A page member's fingerprint: its table, id and member hash. */
+  static readonly MEMBER = new Domain("convex-embedded/remote/member");
   /** A queued mutation's logical fingerprint. */
   static readonly FINGERPRINT = new Domain("convex-embedded/remote/fingerprint");
   /** A Convex value's encoding, as a replay or page names it. */
@@ -107,6 +109,7 @@ export class Domain {
     ["SKELETON_JOIN", Domain.SKELETON_JOIN],
     ["SUBSCRIPTION_KEY", Domain.SUBSCRIPTION_KEY],
     ["PAGE_ID", Domain.PAGE_ID],
+    ["MEMBER", Domain.MEMBER],
     ["FINGERPRINT", Domain.FINGERPRINT],
     ["VALUE", Domain.VALUE],
     ["PLAIN", Domain.PLAIN],

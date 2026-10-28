@@ -509,6 +509,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { closed: Array<string>; epoch: number },
         Name
       >;
+      epoch: FunctionReference<"query", "internal", {}, number, Name>;
       opening: FunctionReference<
         "query",
         "internal",

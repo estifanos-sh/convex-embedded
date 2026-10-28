@@ -37,7 +37,6 @@ import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
 import { Capture } from "./capture";
 import { Heads } from "./heads";
-import { Identities } from "./identities";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
@@ -358,7 +357,7 @@ class QueryRun {
     let capture: Capture | undefined;
     const pages: Capture["pages"] = new Map();
     const paged: Capture["paged"] = { documentsRead: 0, bytesRead: 0 };
-    const heads = new Heads(ctx, installation, await Identities.of(ctx));
+    const heads = new Heads(ctx, installation);
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
     const pass = async (disclosure: Disclosure): Promise<unknown> => {

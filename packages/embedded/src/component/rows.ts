@@ -77,6 +77,16 @@ export const sign = query({
 });
 
 /**
+ * The deployment's epoch alone: a span reads nothing a replica or a writer of a page writes, so
+ * no device's call runs it again.
+ */
+export const epoch = query({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => await new Pages(ctx).epoch(),
+});
+
+/**
  * Whether the deployment has a key, before which no read's registration is granted, and the epoch
  * every page belongs to: what an open reads before it runs a page, in one call.
  */
