@@ -319,7 +319,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
     ...(fields?.posts === true ? { posts: true } : {}),
     ...(fields?.late === true ? { late: true } : {}),
     ...(poison === undefined ? {} : { poison }),
-    ...(fields?.speaks === "device" || fields?.speaks === "deployment"
+    ...(fields?.speaks === "device" || fields?.speaks === "deployment" || fields?.speaks === "older"
       ? { speaks: fields.speaks }
       : {}),
   };

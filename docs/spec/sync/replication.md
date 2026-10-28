@@ -31,6 +31,12 @@ The last replicating client leaving stops replication.
 One failure ends replication, reported once by `ended`: `EMBEDDED_PROTOCOL_MISMATCH`, decided once a
 connection, its socket closed with no reconnect clock.
 
+## Older
+
+A deployment whose `embedded:pull` refuses the identity read for its arguments, or names no such
+function, is one release apart: the refusal is the mismatch, with no `expected` or `received`, not a
+failure tried again on the reconnect clock. Any other untyped failure of the read is tried again.
+
 ## Again
 
 Only the host's next `start`, or its network coming back up, connects again, rereading the identity.

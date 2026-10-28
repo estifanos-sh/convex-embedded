@@ -253,7 +253,7 @@ the device at once. The demo's document details read a document's likes and tags
  * plain ones, so every device's likes add up and tags merge; the status is a plain field changed
  * only by a signed-in reviewer.
  */
-export function DocumentMeta(props: {
+export const DocumentMeta = memo(function DocumentMeta(props: {
   documentId: Id<"documents">;
   signedIn: boolean;
   reportError: (error: unknown) => void;
@@ -283,11 +283,9 @@ counts in `inflightMutations` until the deployment settles it:
 <!-- sample: demos/notes/web/src/app.tsx -->
 
 ```tsx
-function RemoteStatus(props: {
-  body: EditorStatus | null;
-  connection: ConnectionState;
-}): ReactElement {
-  const { body, connection } = props;
+function RemoteStatus(props: { body: EditorStatus | null }): ReactElement {
+  const { body } = props;
+  const connection = useConvexConnectionState();
   const link: Link = connection.isWebSocketConnected
     ? "online"
     : connection.hasEverConnected || connection.connectionRetries > 0

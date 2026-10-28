@@ -24,7 +24,7 @@ export type Breaks = "rows" | "members" | { members: string };
  * - `deployment`: each identity answer the device receives is the refusal a deployment built
  *   against it answers this device's contract with.
  */
-export type Speaks = "device" | "deployment";
+export type Speaks = "device" | "deployment" | "older";
 
 /** A wire contract no build of this tree speaks. */
 export const FOREIGN = "0".repeat(64);
@@ -69,7 +69,7 @@ export class Tamper {
 
   /** `text` as the device receives it. */
   frame(text: string): string {
-    if (this.speaks === "deployment") return this.refuse(text);
+    if (this.speaks === "deployment" || this.speaks === "older") return this.refuse(text);
     if (this.speaks === "device") return this.swap(text);
     if (this.breaks === null) return text;
     const frame: unknown = JSON.parse(text);
@@ -134,6 +134,16 @@ export class Tamper {
       }
       if (!("deployment" in value)) return modification;
       found = true;
+      if (this.speaks === "older") {
+        return {
+          type: "QueryFailed",
+          queryId: fields.queryId,
+          errorMessage:
+            "ArgumentValidationError: Object contains extra field `contractIds` that is not in the validator.",
+          logLines: [],
+          journal: null,
+        };
+      }
       const message = "Embedded identity request has no supported wire contract.";
       return {
         type: "QueryFailed",

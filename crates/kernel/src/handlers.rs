@@ -830,7 +830,9 @@ impl Handlers {
             if receipt.status != MutationStatus::Accepted {
                 return Ok(Started::Answered(match receipt.status {
                     MutationStatus::Committed => {
-                        Done::Returned(receipt.result.unwrap_or(Value::Null).encode())
+                        let mut result = receipt.result.unwrap_or(Value::Null);
+                        ids::filed(store, &mut result).map_err(typed)?;
+                        Done::Returned(result.encode())
                     }
                     MutationStatus::Failed => Done::Threw(Box::new(receipt.error.map_or_else(
                         || Failure::plain(format!("mutation failed: {}", receipt.mutation_id)),

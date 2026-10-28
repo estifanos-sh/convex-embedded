@@ -70,7 +70,7 @@ export class MismatchCheck {
     const { scale, out } = this.setting;
     const verdict = new Verdict(out, scale, "mismatch");
     const observed: Observed[] = [];
-    for (const speaks of ["device", "deployment"] as const) {
+    for (const speaks of ["device", "deployment", "older"] as const) {
       observed.push(await this.direction(speaks, verdict));
     }
     const failures = observed.flatMap((seen) =>

@@ -736,7 +736,8 @@ impl Session {
         result: &FunctionResult,
     ) -> RemoteResult<(AcceptedIdentity, Value)> {
         let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(WIRE_ENDPOINT_PULL, result));
+            return Err(unspoken(result)
+                .unwrap_or_else(|| function_result_error(WIRE_ENDPOINT_PULL, result)));
         };
         let accepted = parse_identity_response(value, &[CURRENT_WIRE_CONTRACT_ID])?;
         Ok((accepted, parse_deployment(value)?))
@@ -762,6 +763,26 @@ impl Session {
         })?;
         Ok(bind && self.store.bind(&accepted.identity_key))
     }
+}
+
+/// The mismatch an identity read's untyped refusal is, when Convex refuses it for the call's shape:
+/// a deployment whose `embedded:pull` has other arguments, or none, is one release apart from this
+/// build (docs/spec/sync/replication.md, Mismatch). Any other untyped failure is the deployment's
+/// own and is tried again.
+#[cold]
+#[inline(never)]
+fn unspoken(result: &FunctionResult) -> Option<RemoteError> {
+    let FunctionResult::ErrorMessage(message) = result else {
+        return None;
+    };
+    ["ArgumentValidationError", "Could not find public function"]
+        .iter()
+        .any(|shape| message.contains(shape))
+        .then(|| {
+            RemoteError::mismatch(format!(
+                "{WIRE_ENDPOINT_PULL} identity is not one this build speaks: {message}"
+            ))
+        })
 }
 
 #[must_use]

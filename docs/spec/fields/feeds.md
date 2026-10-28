@@ -94,7 +94,7 @@ and a reopened or moved store follows every disclosed field again and releases t
 A field a disclosure leaves the device reading at once (seq 0, or one it holds page-less) names its
 row changed in the turn that holds it, as an installed snapshot and a feed that moves it do, so a
 run that read it as a manifest runs again: a page that discloses a field ends in its arrival or,
-offline, its refusal (disclosure.md, Manifest), never in a wait.
+offline, its refusal (fields/disclosure.md, Manifest), never in a wait.
 
 ## Taken
 

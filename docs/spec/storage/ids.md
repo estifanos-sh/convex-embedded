@@ -34,6 +34,11 @@ rewrites no push and a keystroke records nothing.
 A write naming a minted id now filed under its hosted id stores the hosted id, and any call handed one
 (`get`, `normalizeId`, a write, any argument) reaches it by lineage.
 
+## Replayed
+
+A replayed mutation's answer, kept as its worker's receipt, names each row under the id the store
+files it under now: an insert's minted id answers as its hosted id once its settlement refiled the row.
+
 ## Staged
 
 A `get` of an unmapped minted id reads the row filed under it, staged by the run or committed here.
