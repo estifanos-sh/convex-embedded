@@ -17,7 +17,7 @@ import { Key } from "../key";
 import { Values } from "../values";
 import type { KeyedEdit } from "./ops";
 import { type Hashes, type Leaf, Row, View } from "./view";
-import type { Keyed } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });

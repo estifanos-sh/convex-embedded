@@ -108,7 +108,7 @@ The background passes (batches, floors, sweeps, detached and page passes) wait f
 ## Ended
 
 At the end the stamp is current, every collaborative field is its kind's empty value at seq 0 under
-its lineage's `fieldRef` with no head (fields/disclosure.md), every plain column unchanged, and
+its lineage's `fieldRef` with no head (fields/disclosure.yaml), every plain column unchanged, and
 every revision kept.
 
 ## Replayed

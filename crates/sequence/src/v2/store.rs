@@ -285,7 +285,7 @@ impl Memory {
     }
 
     /// Delete the rows retired at or below `floor`, which no version a reader may still hold
-    /// reads (docs/spec/fields/floor.md, Retained).
+    /// reads (docs/spec/fields/floor.yaml, Retained).
     pub fn collect(&mut self, floor: u64) {
         let rows = &mut self.rows;
         self.retired.retain(|(key, until)| {

@@ -25,8 +25,8 @@ import type { Page } from "../../sequence/v2/store";
 import { Frame } from "./frame";
 import { Bytes } from "./bytes";
 import { type Name, Named } from "./named";
-import type { Rich } from "../../../../../docs/spec/fields/kinds.md";
-import type { Merged, Rooted } from "../../../../../docs/spec/fields/merge.md";
+import type { Rich } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Merged, Rooted } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** The run's write of one field, and the `B` it read there. */
 export interface Written {

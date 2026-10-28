@@ -49,10 +49,10 @@ import {
 import { Tag } from "./tag";
 import { type Lists, type Placed, type Placing, type Roots, Text } from "./text";
 import { Hashes, Item, type Leaf, Row, View } from "./view";
-import type { Drop, Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.md";
-import type { Nesting } from "../../../../../docs/spec/fields/kinds.md";
+import type { Drop, Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.yaml";
+import type { Nesting } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
-import type { Slot } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Claimed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Json } from "../../../../../docs/spec/storage/component/rendered.md";
 
 /** A container's content. */
@@ -526,7 +526,7 @@ export class Field implements Base {
 
   /**
    * Apply a keyed edit, a fold's under its `claim` (its seq, past `FOLD`), an entry's (`claim` 0)
-   * leaving a slot a fold claimed ({@link Slot}); a count's is its
+   * leaving a slot a fold claimed ({@link Claimed}); a count's is its
    * difference, which any order sums alike while every count it passes is an integer within 2^53:
    * an entry applied after a fold's past that refuses, so the overlay is folded again.
    */

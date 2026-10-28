@@ -6,7 +6,7 @@
  */
 import { Id, type Writer } from "../id";
 import type { Edit } from "../op";
-import type { Resolved } from "../../../../../docs/spec/fields/merge.md";
+import type { Resolved } from "../../../../../docs/spec/fields/merge.yaml";
 
 export class Mint {
   constructor(

@@ -12,7 +12,7 @@ import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { Release } from "../../../docs/spec/sync/pages.yaml";
-import type { Landing } from "../../../docs/spec/fields/disclosure.md";
+import type { Landing } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Cold as ColdRule } from "../../../docs/spec/runtime/shell.md";
 import type { Handoff as HandoffRule } from "../../../docs/spec/runtime/tabs.md";
 import type { Held } from "../../../docs/spec/storage/opfs.md";

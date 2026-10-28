@@ -11,7 +11,7 @@ import type { Id, Writer } from "../id";
 import type { Order } from "./order";
 import { Lazy } from "./summary";
 import type { Text } from "./text";
-import type { Drop as DropLaw } from "../../../../../docs/spec/fields/drops.md";
+import type { Drop as DropLaw } from "../../../../../docs/spec/fields/drops.yaml";
 
 export class Collect {
   /**

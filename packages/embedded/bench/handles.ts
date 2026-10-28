@@ -14,7 +14,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Handles as HandlesLaw } from "../../../docs/spec/fields/sequencer.md";
+import type { Reject } from "../../../docs/spec/fields/sequencer.yaml";
 import type { Sequenced } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Moved, Unrecognised } from "../../../docs/spec/search/handles.md";
 
@@ -62,7 +62,7 @@ type Archived = { title: string; code?: string; data: unknown };
 type Handles = { version: string; retire: string };
 
 /**
- * The `handles` check ({@link Moved}, {@link Unrecognised}; {@link HandlesLaw}):
+ * The `handles` check ({@link Moved}, {@link Unrecognised}; {@link Reject}):
  *
  * 1. `poison`: a device types `POISON` into a title, whose every version the bench's versions
  *    function then refuses (an application's own data failure), and `BEHIND` keystrokes after it

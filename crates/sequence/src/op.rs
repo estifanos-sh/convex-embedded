@@ -117,7 +117,7 @@ pub struct Edit {
 }
 
 /// One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
-/// `cap` (the page answer's capability, docs/spec/fields/disclosure.md, Capability) and `sig` (an author's signature)
+/// `cap` (the page answer's capability, docs/spec/fields/disclosure.yaml, Capability) and `sig` (an author's signature)
 /// are reserved: neither changes what the record means, so neither enters its claim.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Write {
@@ -130,7 +130,7 @@ pub struct Write {
 
 /// A field's edits, `0x00 count v2edit*` or `0x01 view[32] count edit*`. Resolved edits are
 /// identities, standing on `base` and the writer's in-flight records, with no view: equal ids
-/// on another `B` are the same write (docs/spec/fields/merge.md, Rooted); the device authors only
+/// on another `B` are the same write (docs/spec/fields/merge.yaml, Rooted); the device authors only
 /// these (`fields::held`). Positional edits carry the root of the view their device authored them
 /// on (canonical(S) and its pending records), so one merges only where the deployment's `B` has
 /// that root.
@@ -155,7 +155,7 @@ pub struct Record {
 }
 
 /// Why the sequencer refused a record it placed as a Head that writes nothing
-/// (docs/spec/fields/merge.md, Failure), as the record's revision names it: the deployment's error
+/// (docs/spec/fields/merge.yaml, Failure), as the record's revision names it: the deployment's error
 /// (`EMBEDDED_REJECTED`, with the `ConvexError` data it threw), or Convex's limit
 /// (`EMBEDDED_INADMISSIBLE` `limitExceeded`).
 #[derive(Clone, Debug, PartialEq)]

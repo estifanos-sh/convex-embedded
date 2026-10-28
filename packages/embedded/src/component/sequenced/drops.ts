@@ -1,7 +1,7 @@
 import type { Id, Writer } from "../../sequence/id";
 import { Collect } from "../../sequence/v2/collect";
 import type { Text } from "../../sequence/v2/text";
-import type { Drop as DropLaw } from "../../../../../docs/spec/fields/drops.md";
+import type { Drop as DropLaw } from "../../../../../docs/spec/fields/drops.yaml";
 
 /**
  * Collection as a causal event ({@link DropLaw}), at a text's head. A tombstone whose

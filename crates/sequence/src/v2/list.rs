@@ -1,4 +1,4 @@
-//! Lists, trees and their moves (docs/spec/fields/conflicts.md, Placements): each sibling list (a
+//! Lists, trees and their moves (docs/spec/fields/conflicts.yaml, Placements): each sibling list (a
 //! list's one, a tree's one per parent node) is an order tree of placements and a view tree of the
 //! items they render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖
 //! tree(children)` for a tree node. A placement is keyed by its item's id (a first placement) or by
@@ -12,8 +12,8 @@
 //! out, an item a retraction named that a concurrent move placed elsewhere is taken out there, and
 //! a tree move that closes a cycle is put back where it stood (the cycle law). A `B`'s fold is a
 //! view, placed at seqs past `FOLD`, which keeps what those head laws repair: their reads walk a
-//! subtree, which no entry applied to a fold in place could repeat (docs/spec/fields/conflicts.md,
-//! Fold).
+//! subtree, which no entry applied to a fold in place could repeat (docs/spec/fields/conflicts.yaml,
+//! Fix).
 
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
@@ -1235,7 +1235,7 @@ impl List {
         Ok(out)
     }
 
-    /// The laws a record's placements leave (docs/spec/fields/conflicts.md, Placements): its moved
+    /// The laws a record's placements leave (docs/spec/fields/conflicts.yaml, Placements): its moved
     /// items' superseded placements taken out, and at the head its placements of retracted items
     /// and the other placements of the items it retracted taken out with their subtrees, and a tree
     /// move that closes a cycle put back where it stood.
@@ -1532,7 +1532,7 @@ impl List {
     }
 
     /// Apply another writer's canonical op, on the head or on a version with pending records
-    /// folded on (docs/spec/fields/base.md, Device). `owner` is the writer a Head entry
+    /// folded on (docs/spec/fields/base.yaml, Device). `owner` is the writer a Head entry
     /// was written for, whose own its placements are. Answers the fresh items it placed with
     /// their values.
     pub fn apply(&mut self, op: &ListOp, tag: Tag, owner: Option<Writer>) -> Result<Fresh, Error> {

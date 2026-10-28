@@ -8,8 +8,8 @@ import type { MutationCtx, QueryCtx } from "../server";
 import type { stoodValidator } from "./answers";
 import { Bytes } from "./bytes";
 import { Segments } from "./segments";
-import type { Floored } from "../../../../../docs/spec/fields/base.md";
-import type { Settle } from "../../../../../docs/spec/fields/floor.md";
+import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
+import type { Settle } from "../../../../../docs/spec/fields/floor.yaml";
 import type { Immutable } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**

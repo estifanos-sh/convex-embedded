@@ -155,7 +155,7 @@ refusal.
 
 ## Decided
 
-The deployment's run decides what it writes, as for a record of no field (fields/merge.md, Head).
+The deployment's run decides what it writes, as for a record of no field (fields/merge.yaml, Head).
 
 ## Rejected
 

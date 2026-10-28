@@ -12,7 +12,7 @@
  */
 import { type Id, Writer } from "../id";
 import { Tag, type Under } from "./tag";
-import type { Purge } from "../../../../../docs/spec/fields/drops.md";
+import type { Purge } from "../../../../../docs/spec/fields/drops.yaml";
 
 /** No marks, shared by every run that holds none. */
 const NONE: readonly (readonly [Writer, number])[] = [];

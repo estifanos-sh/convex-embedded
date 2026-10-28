@@ -12,7 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Taken } from "../../../docs/spec/fields/pins.md";
+import type { Refused } from "../../../docs/spec/fields/pins.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -34,7 +34,7 @@ interface Stats {
 type Answer = null | { code: string; refusal: string };
 
 /**
- * The `pins` product check: {@link Taken} on the notes' plain text, against
+ * The `pins` product check: {@link Refused} on the notes' plain text, against
  * the private backend `run.ts --venue backend` deployed the bench's application to.
  *
  * 1. `refused`: a replica's first pin carrying a capability the deployment never minted is

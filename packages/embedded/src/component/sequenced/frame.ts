@@ -15,10 +15,10 @@ import { FRAME } from "./overlay";
 import { Store } from "./store";
 import { Standing } from "./standing";
 import { type Held, Tracks } from "./tracks";
-import type { Frame as FrameLaw } from "../../../../../docs/spec/fields/merge.md";
+import type { Sealed } from "../../../../../docs/spec/fields/base.yaml";
 
 /**
- * `B`'s order as a push's compile reads it ({@link FrameLaw}, `Branch.frame`): the version its
+ * `B`'s order as a push's compile reads it ({@link Sealed}, `Branch.frame`): the version its
  * branch stands on, the fold space it read (its writer's cursor's, or none), its top, the order
  * pages the branch changed or read from that space (keyed at `FRAME`), its overrides and marks,
  * and its aliases. Every other page is the version's or the fold space's, read by its exact key as

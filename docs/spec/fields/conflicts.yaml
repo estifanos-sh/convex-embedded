@@ -1,0 +1,104 @@
+# Conflicts: a read returns a field's merged value alone, never its concurrent writes, a `basis` or
+# a resolution, and an application keeps conflict facts in its own rows; the value follows from the
+# field's log, ordered by `seq`.
+
+Keyed:
+  rule: >-
+    A cell, map key or set member renders the last write placed on it (`Assign`, `Unset`, `Add`,
+    `Remove`, `Cell`, `Clear`), whoever wrote it; unset and cleared render absent. A count sums its
+    differences, alike in any order while each sum is an integer within 2^53.
+  from: []
+
+Positions:
+  rule: >-
+    Text scalars and list or tree placements integrate from the left origin their record resolved:
+    the visible item before the insertion point, the only origin a record names.
+  from: []
+  checked: [converge]
+
+Gap:
+  rule: >-
+    One gap orders by placed seq: canonical entries by `seq`, the replica's unsequenced records after
+    them in author order, an own record once answered at its `seq`; a replica never reorders two of
+    its records.
+  from: [Positions]
+
+Pass:
+  rule: >-
+    From the item after its left origin on its writer's branch, a placement passes the items its
+    record did not know (another writer's, placed past its base) within the left origin's subtree,
+    stopping at the first known item or the subtree's end, at a cost of the tree's depth, never the
+    siblings; items a drop at or before its base took out are absent.
+  from: [Positions, Branches, principles.Cost]
+  checked: [converge]
+
+Commutes:
+  rule: >-
+    A placement never reads a later item's origins, so an entry placed before a record but applied
+    after lands where the record would have passed it: a fold is the same either way, and an overlay
+    is kept by applying each entry to it.
+  from: [Positions, Pass]
+
+Claimed:
+  rule: >-
+    On an overlay a pending record's keyed write (a slot, or a mark's scalars and key) claims it at
+    its fold seq against entries placed before the record and applied after, until the record's own
+    entry releases it; a count entry that would then pass 2^53 folds again.
+  from: [Keyed, Marks, Commutes]
+
+Tombstone:
+  rule: A deleted scalar or item renders nothing and anchors its neighbours until collection drops it.
+  from: []
+
+Branches:
+  rule: >-
+    A writer's branch is the shared order plus its overrides: its item placed after a tombstone the
+    shared order puts after it carries its branch place (`under`), its own deletes stay on the runs
+    they took (`authored`) even where another's came first, and its later records resolve and place
+    there.
+  from: []
+
+Expiry:
+  rule: >-
+    A writer's overrides, marks and own runs are read by each record above its own floor, so both
+    sides frame alike, and a batch moving the field's floor
+    expires those at or below it; a run an override carries or names is never purged while it
+    stands.
+  from: [Branches, fields/pins.RecordFloor, fields/floor.Stands]
+
+Placements:
+  rule: An item two moves placed in the same entry renders at the newest placement only.
+  from: [Keyed]
+
+Retracted:
+  rule: >-
+    At the head, a retracted item leaves every placement for good, a node with its subtree and any
+    later move.
+  from: []
+
+Cycle:
+  rule: >-
+    At the head, a tree move that closes a cycle is reverted to where the node stood (the root when
+    that is now under it).
+  from: []
+
+Fix:
+  rule: >-
+    A device's view, a fold of pending records included, makes the same repairs to its own records,
+    kept with each, so a replay stands where its record did, which an entry applied in place could
+    not repeat.
+  from: [Retracted, Cycle, principles.Deterministic]
+
+Marks:
+  rule: >-
+    A mark covers exactly the scalars visible in its `B` between its ends, none deleted since or
+    inserted later, so a character inserted beside it later is unmarked unless its own writer marks
+    it; per scalar and key the canonically latest renders, a valueless one rendering the key absent.
+  from: [Keyed]
+
+Retired:
+  rule: >-
+    An edit of a retracted item's fields applies to its kept container and renders nothing; a plain
+    list item keeps its value for life and a move carries it, so an item retracted in a list opened
+    from pages takes its value from the move that places it again.
+  from: [Retracted]

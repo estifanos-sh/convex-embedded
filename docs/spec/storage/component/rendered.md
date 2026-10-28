@@ -60,7 +60,7 @@ capability; an unbuilt one answers seq 0 and its capability until its start, and
 
 ## Base
 
-A mutation's reads answer each field's `B` (fields/base.md), read ahead for a batch's records in
+A mutation's reads answer each field's `B` (fields/base.yaml), read ahead for a batch's records in
 the call admitting them.
 
 ## Seqs

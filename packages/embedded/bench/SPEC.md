@@ -247,7 +247,7 @@ one into an unsearched text, its documents per keystroke counted from the functi
 search's documents read at `--scales` edits of a row and at `--scales` rows, then 50 rounds of
 four writes of the title sent at once (two filter moves, two edits) forcing G1's interleaving, and
 the backend's log read for every search mark it committed, none with another in its gap
-(`search marks`), docs/spec/search/versions.md, Gaps, `bench/searchhosted.ts`), `handles` (a device types a mark into a title whose every version the bench's versions function refuses, an application's own data failure, with a full batch of keystrokes behind it: the field halves its batch down to that record alone, which is refused and archived on its device as a `rejected` revision coded `EMBEDDED_REJECTED` with no data (an untyped throw), the keystrokes behind it are placed and no batch fails after the refusal, while a second device's 100 offline keystrokes into another title are all placed; then, while a term places a second poisoned record's backlog, a `begin` handing the component handles that name no function starts a term that is refused and stops, and the superseded term starts no batch past its next list and ends without a relay; then a `begin` with the deployment's own handles, and no push, refuses the record, whose versions threw a `ConvexError`, archived `EMBEDDED_REJECTED` with that error's data, and places the rest; every driver call counted from the function log by phase and term, docs/spec/search/handles.md, Moved and docs/spec/fields/sequencer.md, Handles, `bench/handles.ts`), `paged` (a held paginated list of `--scales`
+(`search marks`), docs/spec/search/versions.md, Gaps, `bench/searchhosted.ts`), `handles` (a device types a mark into a title whose every version the bench's versions function refuses, an application's own data failure, with a full batch of keystrokes behind it: the field halves its batch down to that record alone, which is refused and archived on its device as a `rejected` revision coded `EMBEDDED_REJECTED` with no data (an untyped throw), the keystrokes behind it are placed and no batch fails after the refusal, while a second device's 100 offline keystrokes into another title are all placed; then, while a term places a second poisoned record's backlog, a `begin` handing the component handles that name no function starts a term that is refused and stops, and the superseded term starts no batch past its next list and ends without a relay; then a `begin` with the deployment's own handles, and no push, refuses the record, whose versions threw a `ConvexError`, archived `EMBEDDED_REJECTED` with that error's data, and places the rest; every driver call counted from the function log by phase and term, docs/spec/search/handles.md, Moved and docs/spec/fields/sequencer.yaml, Halve, Alone, Reject, `bench/handles.ts`), `paged` (a held paginated list of `--scales`
 rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
 once; then the five queries a note's screen subscribes together, the page reads and holds until
 each answers counted, docs/spec/sync/pages.yaml, Order, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
@@ -263,7 +263,7 @@ mutation and a plain query issued meanwhile each answer behind at most one page 
 hold, counted on the wire and timed; docs/spec/sync/pages.yaml, Order, `bench/paged.ts`), `kinds`
 (`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
 `drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every
-kind at its boundary, docs/spec/fields/base.md, Batched), `files` (one device
+kind at its boundary, docs/spec/fields/base.yaml, Batched), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
 once, posting it over an uplink paced to 10 MiB/s while another device types into a note it watches,
 which it must keep showing while the POST is in flight, its longest gap reported; every device and
@@ -287,12 +287,12 @@ or queued with it, docs/spec/storage/ids.md, Bound, `bench/refs.ts`), `reads` (o
 of its plain name, by another device or the deployment, after its write lands, after it wrote
 offline, and crossing it; and its insert of a block whose id it writes into the sheet's body
 merges and archives no revision; offline, a block it inserts reads back at once in the mutation that
-inserted it and in a later query, docs/spec/storage/ids.md, Staged and docs/spec/fields/lineage.md, Rendered, `bench/plain.ts`), `structured` (seeded cases of 2 to 4 devices adding,
+inserted it and in a later query, docs/spec/storage/ids.md, Staged and docs/spec/fields/lineage.yaml, Rendered, `bench/plain.ts`), `structured` (seeded cases of 2 to 4 devices adding,
 moving, typing into and deleting blocks ordered by an `e.list(v.id("blocks"))` and retitling,
 going offline and back, that must all show what the deployment shows once idle; a write an offline
 device makes on a field its page disclosed but whose state had not landed is refused
 `EMBEDDED_FIELD_PENDING`, counted, never red, and the same refusal online is red,
-docs/spec/fields/disclosure.md, Landing, `bench/structured.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
+docs/spec/fields/disclosure.yaml, Landing, `bench/structured.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
 note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives
 `visible` (keystroke → shown on another device) and what became of every keystroke in the
 deployment's final text (merged, Head, gone), and a check passes when every device's value, read

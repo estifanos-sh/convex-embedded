@@ -9,7 +9,7 @@
 //! the overlay's pages it changed, and a reopen reads the overlay's pages. An answer page applies
 //! each entry to the overlay as to the canonical version, and lands the replica's own record where
 //! its fold already stands (`Text::promote`): a placement never reads a later item's origins
-//! (docs/spec/fields/conflicts.md, Commutes), so a fold is the same whichever of it and an entry
+//! (docs/spec/fields/conflicts.yaml, Commutes), so a fold is the same whichever of it and an entry
 //! came first. What takes a record out otherwise (a refusal, a Head, a snapshot, a reclaim) folds
 //! the overlay again.
 
@@ -1004,7 +1004,7 @@ impl Shared {
             .map_or(self.meta.seq, |pin| pin.min(self.meta.seq))
     }
 
-    /// The pin this replica's records hold the field at (docs/spec/fields/pins.md, Carried): the
+    /// The pin this replica's records hold the field at (docs/spec/fields/pins.yaml, Carried): the
     /// lowest base a pending record's `B` folds a record at (its `pin`), else the seq the device
     /// holds. An override placed past it can still decide where a pending record's fold sits, so it
     /// stays on both sides; one at or below it decides nothing any pending or later record reads.
@@ -1214,7 +1214,7 @@ impl Shared {
 
     /// Purge every dropped run no pending or later record of this replica can read: its
     /// drop and its `named` watermark at or below the replica's pin, and no override carrying or
-    /// naming it (docs/spec/fields/drops.md, Purge). A record standing below either may name it, or
+    /// naming it (docs/spec/fields/drops.yaml, Purge). A record standing below either may name it, or
     /// fold against an item its contraction would re-parent; every later one stands past both. The
     /// descent visits only subtrees holding dropped runs, which are few once each is purged.
     fn purge(text: &mut Text, nodes: &dyn Nodes, pin: u64) -> Result<(), sequence::Error> {

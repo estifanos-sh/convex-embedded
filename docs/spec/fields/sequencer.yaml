@@ -1,0 +1,56 @@
+# Sequencer: the driver that places every field's queued records in batches.
+
+Driver:
+  rule: >-
+    One driver term at a time starts a batch for each field with queued records and none running,
+    each field apart, so a hot backlog hides no other field; it stops only by clearing its row under
+    its term and listing once more, and a record queued after wakes a fresh driver, so no queued
+    record waits on a wake that never comes.
+  from: [principles.Events, principles.NoLoss]
+
+Batch:
+  rule: >-
+    A batch is one transaction: its records placed at the head, each merged on its writer's branch,
+    in one log page.
+  from: [principles.Deterministic]
+
+Halve:
+  rule: >-
+    A batch failing otherwise (OCC retries lost, time limit, a refused text version) fails its field
+    alone, which runs again half as large.
+  from: []
+  checked: [handles]
+
+Alone:
+  rule: >-
+    A failing batch of one is its record's own failure, decided by the event with no count or clock,
+    unless it lost OCC retries: contention never refuses a valid write.
+  from: [Halve, principles.Events, principles.NoLoss]
+  checked: [handles]
+
+Reject:
+  rule: >-
+    That failure refuses the record as a Head writing nothing (fields/merge.yaml, Unplaceable)
+    carrying the error, archived on its device, and the field goes on: at most one failed batch per
+    halving of `sequencerBatch` and one refusal.
+  from: [Alone, fields/merge.Unplaceable]
+  checked: [handles]
+
+Meets:
+  rule: >-
+    A batch meets a push only by moving a floor past the oldest version a record's `B` stands on, or
+    under a later read-ahead segment or `ahead`, which read the call's own writes in its transaction.
+  from: [fields/floor.Append, fields/pins.Carried]
+
+Rest:
+  rule: >-
+    A record that lost to contention, or whose refusal fails, stays queued and holds its field, which
+    the term lists nothing at or after; the next term tries it again, and contention ends, a batch
+    meeting only what Meets and fields/hosted.yaml, Concurrency name.
+  from: [Alone, Meets, fields/hosted.Concurrency]
+
+Bounds:
+  rule: >-
+    The driver's declared bounds are `LIMITS` `sequencerBatch`, `sequencerRelay`, `snapshotPages` and
+    `snapshotBytes`; all else is metered against Convex's limits.
+  from: [principles.OnePath]

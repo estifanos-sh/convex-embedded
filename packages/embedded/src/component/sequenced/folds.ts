@@ -15,9 +15,8 @@ import { Ids } from "./ids";
 import { Tops } from "./tops";
 import { Tracks } from "./tracks";
 import { Standing } from "./standing";
-import type { Floored } from "../../../../../docs/spec/fields/base.md";
-import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.md";
-import type { RecordFloor } from "../../../../../docs/spec/fields/pins.md";
+import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.yaml";
+import type { Floored, RecordFloor } from "../../../../../docs/spec/fields/pins.yaml";
 
 /** A record's place among its writer's: the oldest it may fold (`since`) and its own counter. */
 export interface Span {

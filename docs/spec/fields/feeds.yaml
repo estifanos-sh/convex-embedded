@@ -1,0 +1,118 @@
+# Feeds: how pages disclose collaborative fields and the device follows them.
+
+References:
+  rule: >-
+    A result holds a collaborative value by reference (place, field, seq S), never its bytes; the
+    device reads it at exactly S without pending records, loading until the field reaches S.
+  from: [principles.Deterministic, principles.Cost]
+
+Batch:
+  rule: >-
+    A page reads its fields' heads, and the lineage id of a row a replica inserted offline, in one
+    call per read batch: reads made while a call is in flight (`Promise.all` over `ctx.db.get`) go
+    together in the next, which that call's answer sends, never a wait for more.
+  from: [principles.Cost, principles.Events]
+
+Stream:
+  rule: >-
+    A stream (`for await`) reads none ahead, as Convex's read set covers only yielded rows, so it
+    costs a call a row.
+  from: [principles.Convex]
+
+Disclose:
+  rule: >-
+    A page discloses exactly, for each row it carries, its lineage and each field's kind and
+    `fieldRef` with `{seq, cap}`, or a lazy manifest for a field no run read; opening a page reads
+    its rows and their membership whatever their fields hold.
+  from: [fields/disclosure.Capability, fields/disclosure.Lazy, principles.Authorization]
+
+HeldFields:
+  rule: >-
+    A field is held exactly while a held page discloses it or a device record is pending in it; then
+    it leaves as a manifest, keeping its refused writes' after-images.
+  from: [sync/pages.Held, principles.NoLoss]
+  checked: [unread]
+
+Feed:
+  rule: >-
+    A device follows each field it holds past seq 0 through its feed (`embedded:pull` `feed`):
+    entries past its seq, a page at a time, under the newest capability it holds, each answer
+    handing the next.
+  from: [HeldFields, References]
+
+Delivered:
+  rule: >-
+    A feed or snapshot answers one field: the device applies an entry only to it, checks each op's
+    expected ids and the field's root after each answer page, and installs a snapshot of a field
+    whose page does not hold.
+  from: [Snapshot, fields/ids.Expected]
+
+CapabilityRefused:
+  rule: >-
+    A feed or snapshot read under no capability, another caller's or field's, one below the log's
+    floor, or of a collected field is refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`,
+    `capabilityForeign`, `capabilityStale`).
+  from: [fields/disclosure.Capability, principles.Typed]
+
+Unrevoked:
+  rule: >-
+    The device reports such a refusal, keeps the snapshot owed until a page discloses the field under
+    another capability, and stays online, the deployment being reachable; any other feed or snapshot
+    failure is the session's.
+  from: [CapabilityRefused, principles.Events]
+
+Snapshot:
+  rule: >-
+    A field installs a snapshot when its feed cannot continue its seq: never held, collected past
+    it, held at 0 under a later disclosure, or with no entry past it under a later capability.
+  from: [Feed, principles.Cost]
+
+Install:
+  rule: >-
+    A snapshot is read from a hold on the head's version, a page at a time, each answer reading only
+    the pages it returns and the path above the first, never the tree again, until `close` releases
+    the hold; an order page carries only the opener's own writers' overrides and marks.
+  from: [Snapshot, principles.Cost, principles.Authorization]
+
+Many:
+  rule: >-
+    Fields owing snapshots install at once, each step of every install in one request as Convex's
+    argument limits allow and each field answered or refused in it apart, so many fields cost one
+    install's round trips.
+  from: [Install, sync/pages.Alone, principles.Cost]
+
+Installed:
+  rule: >-
+    The field answers from the snapshot once its last page is staged, before the close answers, then
+    follows its feed from the hold's seq.
+  from: [Install, principles.Deterministic]
+
+LetGo:
+  rule: >-
+    A field let go while its snapshot installs stages none of its pages: the install closes its hold
+    and ends, the field a manifest the device holds nothing of, installed again only once a page
+    discloses it.
+  from: [HeldFields, Install]
+
+Durable:
+  rule: >-
+    Each disclosure is stored with its row in the page's write, a write changing it only for the rows
+    it carries or lets go of, so a crash before the `ack` loses none and a reopened or moved store
+    follows every disclosed field again and releases the rest.
+  from: [HeldFields, principles.NoLoss]
+  checked: [install]
+
+Arrives:
+  rule: >-
+    A field a disclosure leaves the device reading at once (seq 0, or one it holds page-less) names
+    its row changed in the turn that holds it, as an installed snapshot and a feed that moves it do,
+    so a run that read it as a manifest runs again: a page that discloses a field ends in its arrival
+    or, offline, its refusal, never in a wait.
+  from: [fields/disclosure.Manifest, principles.Deterministic, principles.Events]
+
+Taken:
+  rule: >-
+    A disclosure is held only once its page's rows land, and a feed answer is taken up only once its
+    entries are applied in one transaction; an answer that does not continue the held seq installs a
+    snapshot, and the feed follows on from the seq it installed.
+  from: [Snapshot, principles.Deterministic]

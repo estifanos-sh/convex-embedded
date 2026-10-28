@@ -38,7 +38,7 @@ import type { Order } from "./order";
 import { Assigned } from "./assigned";
 import type { Leaf } from "./view";
 import { View } from "./view";
-import type { Marks as MarksLaw } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Marks as MarksLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /** Where a leaf's key starts in its bytes: after its tag, its two scalars and its length. */
 const KEYED = 9 + 2 * ID;

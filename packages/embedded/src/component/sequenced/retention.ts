@@ -5,7 +5,7 @@ import type { Head } from "./fields";
 import { Floors } from "./floors";
 import { Pins } from "./pins";
 import { Sweeps } from "./sweeps";
-import type { Stands } from "../../../../../docs/spec/fields/floor.md";
+import type { Stands } from "../../../../../docs/spec/fields/floor.yaml";
 
 /**
  * What a text keeps ({@link Stands}): the newest version at or below its floor, the

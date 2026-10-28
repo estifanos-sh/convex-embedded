@@ -108,7 +108,7 @@ pub(crate) struct Calls {
     /// The mutations refused on a field a held page disclosed that the device has not reached,
     /// oldest first, and every mutation that came after them, which runs only behind them: each
     /// is judged and runs again once a field lands or the deployment's reachability moves
-    /// (docs/spec/fields/disclosure.md, Behind).
+    /// (docs/spec/fields/disclosure.yaml, Behind).
     loading: VecDeque<Waiting>,
     /// The mutations the deployment answers that it has not been sent yet, oldest first: each
     /// runs on the device again once the deployment is out of reach

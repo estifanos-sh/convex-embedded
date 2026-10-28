@@ -15,7 +15,7 @@ reaching are deleted in the same step.
 
 An answer page moves overlay and canonical version entry by entry: another writer's entry applies to
 both, the replica's own placed record lands where its fold stands taking the entry's tags
-(docs/spec/fields/conflicts.md, Commutes), costing its entries and a log factor; the moved overlay
+(docs/spec/fields/conflicts.yaml, Commutes), costing its entries and a log factor; the moved overlay
 is rewritten in the same step past every page its checkpoint retired.
 
 ## Waiting

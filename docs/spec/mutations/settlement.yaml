@@ -3,7 +3,7 @@
 
 Outcomes:
   rule: >-
-    A settlement keeps its decisions apart: applied as `merge`, `head` or `none` (fields/merge.md);
+    A settlement keeps its decisions apart: applied as `merge`, `head` or `none` (fields/merge.yaml);
     `EMBEDDED_INADMISSIBLE` with its `refusal`, a crossed bound, in the refusal vocabulary both
     languages share; `EMBEDDED_REJECTED`, its run threw, the handler or the deployment refusing to run
     it (mutations/replay.yaml, Unplaced, Run), with the thrown error's data; `EMBEDDED_REPLAY_RECLAIMED`,

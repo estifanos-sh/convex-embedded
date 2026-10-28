@@ -61,7 +61,7 @@ build, or a component job whose search handle names a function the deployment no
 ## Pending
 
 `EMBEDDED_FIELD_PENDING` refuses offline, committing nothing, a read or write of a field held only as
-a manifest, no held page disclosing it (fields/disclosure.md); online the query loads it and the
+a manifest, no held page disclosing it (fields/disclosure.yaml); online the query loads it and the
 deployment runs the mutation.
 
 ## Landing

@@ -1,4 +1,4 @@
-import type { CapabilityRefused } from "../../../../docs/spec/fields/feeds.md";
+import type { CapabilityRefused } from "../../../../docs/spec/fields/feeds.yaml";
 /**
  * Why a write was refused by a bound it crossed, rather than by the application's handler: the
  * one admission refusal the device and the deployment share, an `EmbeddedError`'s `refusal` on the

@@ -5,7 +5,7 @@
 //! holds `k` in flight, after which that device learns the head. Every entry's canonical ops, the
 //! head's view root and every device's convergence are printed as one JSON line per trace. After
 //! every eighth placement the head collects at the floor every device's pin holds
-//! (docs/spec/fields/drops.md, Drop): the tombstones it has passed are dropped, unless a record
+//! (docs/spec/fields/drops.yaml, Drop): the tombstones it has passed are dropped, unless a record
 //! still in flight names them (a left origin or a delete's end), and the dropped runs it and their
 //! `named` watermark have passed are purged at the head unless an override carries or names them.
 //! Devices never purge. `walker/collect.ts` is the same. A rich replay types the same trace into a
@@ -16,7 +16,7 @@
 //! frame, so a device reclaimed again chains its writers.
 //!
 //! A record's seq is its commit ordinal, and a drop takes none: it carries the ordinal of the
-//! commit it rides with and applies after it (docs/spec/fields/drops.md, Ordinal), so the device
+//! commit it rides with and applies after it (docs/spec/fields/drops.yaml, Ordinal), so the device
 //! whose commit it is learns both together. The checks of ARCHITECTURE.md §5: a cuts pass runs a
 //! commit behind every device, so every record sampled at a base is known before the cut at that
 //! base: at each cut it persists its copy of the head, folds the next interval onto the cut

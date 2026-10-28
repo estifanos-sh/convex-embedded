@@ -6,7 +6,7 @@ import type { Override } from "../../sequence/v2/frame";
 import type { Listed } from "../../sequence/v2/held";
 import { Tag, type Under } from "../../sequence/v2/tag";
 import type { Mark } from "../../sequence/v2/text";
-import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /**
  * A text's standing overrides and own-authored-delete marks: the index of what its order's runs

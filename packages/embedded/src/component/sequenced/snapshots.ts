@@ -5,7 +5,7 @@ import { Detached } from "./detached";
 import type { Head } from "./fields";
 import { Retention } from "./retention";
 import type { Handles } from "./search";
-import type { Install } from "../../../../../docs/spec/fields/feeds.md";
+import type { Install } from "../../../../../docs/spec/fields/feeds.yaml";
 
 /**
  * The snapshot holds a device pages through ({@link Install}), each under its own capability:

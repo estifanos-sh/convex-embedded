@@ -1,0 +1,45 @@
+# Drops: collection inside a text, list or tree, a causal event.
+
+Drop:
+  rule: >-
+    A tombstone whose delete and `named` watermark the floor passed is dropped by a deployment-writer
+    entry, out of every view from its ordinal on every replica.
+  from: [fields/conflicts.Tombstone, fields/floor.Stands, Named]
+
+Ordinal:
+  rule: >-
+    A drop carries the ordinal of the commit it rides with, applied after that commit's records, so
+    a replica holding an ordinal holds every entry at it.
+  from: [Drop, principles.Deterministic]
+
+Named:
+  rule: >-
+    In a text no queued record may name the tombstone (an insert's left origin, a range's ends); in a
+    list or tree its delete or retraction stands at or below the queue's oldest `needs`.
+  from: [principles.NoLoss]
+
+Purge:
+  rule: >-
+    A dropped run's bytes are purged once the floor reaches its drop's ordinal and passes its `named`
+    watermark (the newest seq a placement made it readable at, as origin or as a tombstone in an
+    insertion gap), and, at a text's head, once its drop is at or below the lowest standing
+    override's floor, unless an override carries or names it.
+  from: [Drop, fields/conflicts.Expiry]
+
+Walk:
+  rule: >-
+    A batch whose floor stands below every dropped run's drop walks for no purge, and a floor that
+    moves again walks the tombstones by the order's summaries, skipping what is not due, never by
+    position, since inserts shift it.
+  from: [Purge, principles.Cost]
+
+Reparent:
+  rule: >-
+    A purged run's items take its place under its parent; no origin naming it is rewritten.
+  from: [fields/merge.Rooted]
+
+Device:
+  rule: >-
+    A device applies drops from its feed and purges on its own events once no own pending record
+    stands below; which side purges when changes no result.
+  from: [Purge, principles.Deterministic, principles.Events]

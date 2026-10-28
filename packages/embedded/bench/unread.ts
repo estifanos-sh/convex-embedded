@@ -12,7 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Forwarded, Started, Zero } from "../../../docs/spec/fields/disclosure.md";
+import type { Forwarded, Started, Zero } from "../../../docs/spec/fields/disclosure.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");

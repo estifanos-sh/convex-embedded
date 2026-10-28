@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import type { Disclose } from "../../../../docs/spec/fields/feeds.md";
+import type { Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 
 export const mergeKindValidator = v.union(
   v.literal("text"),

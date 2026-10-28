@@ -1,4 +1,4 @@
-//! The feed lane (docs/spec/fields/feeds.md, Feed; docs/spec/fields/disclosure.md, Capability): one `embedded:pull`
+//! The feed lane (docs/spec/fields/feeds.yaml, Feed; docs/spec/fields/disclosure.yaml, Capability): one `embedded:pull`
 //! subscription per held field, keyed by the `{seq, cap}` a page disclosed, its snapshot and its
 //! release.
 
@@ -78,7 +78,7 @@ struct Held {
     feed: Feed,
 }
 
-/// The feeds a replica follows (docs/spec/fields/feeds.md, `HeldFields`).
+/// The feeds a replica follows (docs/spec/fields/feeds.yaml, `HeldFields`).
 #[derive(Default)]
 pub(crate) struct Feeds {
     /// Every field the device holds, by `fieldRef`.
@@ -234,7 +234,7 @@ impl Feeds {
     }
 
     /// Rebuilds the feeds, once per partition, from what the store holds
-    /// (docs/spec/fields/feeds.md, Durable).
+    /// (docs/spec/fields/feeds.yaml, Durable).
     pub(crate) fn restore(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if self.partition.is_some() {
@@ -369,7 +369,7 @@ impl Feeds {
             if let Some((_, references)) = carried.get_mut(index) {
                 references.insert(reference.clone());
             }
-            // docs/spec/fields/feeds.md, Arrives
+            // docs/spec/fields/feeds.yaml, Arrives
             if feed.ready && !self.held.contains_key(&reference) {
                 tick.row(feed.place.changed());
             }
@@ -1225,7 +1225,7 @@ impl Feeds {
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let staged = match result {
-            // docs/spec/fields/feeds.md, LetGo
+            // docs/spec/fields/feeds.yaml, LetGo
             FunctionResult::Value(_) if !self.held.contains_key(&install.reference) => None,
             FunctionResult::Value(page) => {
                 let SnapshotPage { pages, next, done } = SnapshotPage::decode(page)?;

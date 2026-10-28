@@ -5,7 +5,7 @@ import { LIMITS } from "../../lib/limits";
 import { Minted } from "../../lib/minted";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Rendered } from "./rendered";
-import type { Row } from "../../../../../docs/spec/fields/lineage.md";
+import type { Row } from "../../../../../docs/spec/fields/lineage.yaml";
 
 /**
  * A minted id's parts (`Minted`): its table, random prefix and counter, or `undefined` for text no

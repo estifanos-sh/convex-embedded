@@ -14,7 +14,7 @@ import { Codec } from "./codec";
 import type { OrderPage } from "./order";
 import type { ViewPage } from "./view";
 import type { Pages as PagesLaw } from "../../../../../docs/spec/storage/component/versions.md";
-import type { Retained } from "../../../../../docs/spec/fields/floor.md";
+import type { Retained } from "../../../../../docs/spec/fields/floor.yaml";
 
 /**
  * A page's tree: a container's order, its view, a rich text's mark view, a field's directory, or a

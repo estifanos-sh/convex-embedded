@@ -1,4 +1,4 @@
-//! The write law (docs/spec/fields/kinds.md, Diff): the edits a written value authors against its
+//! The write law (docs/spec/fields/kinds.yaml, Diff): the edits a written value authors against its
 //! base, per kind, for the device's record and the deployment's compile alike, so model A compares
 //! bytes.
 //!

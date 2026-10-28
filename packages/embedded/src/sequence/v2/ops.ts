@@ -15,8 +15,8 @@ import type { Id } from "../id";
 import { type Path, readPath, writePath } from "../op";
 import { Codec, Writers } from "./codec";
 import type { Interval, Range } from "./resolve";
-import type { Drop } from "../../../../../docs/spec/fields/drops.md";
-import type { Resolved } from "../../../../../docs/spec/fields/merge.md";
+import type { Drop } from "../../../../../docs/spec/fields/drops.yaml";
+import type { Resolved } from "../../../../../docs/spec/fields/merge.yaml";
 
 export const INSERT = 0x01;
 export const DELETE = 0x02;

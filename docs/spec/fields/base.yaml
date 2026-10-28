@@ -1,0 +1,54 @@
+# Base: `B`, the field as the mutation found it, read or not, which its write is diffed against; a
+# blind `patch` compiles against the same `B` as a read-then-write.
+
+Device:
+  rule: >-
+    On the device `B` is the overlay: canonical(S) with the replica's pending records folded on in
+    counter order (storage/fields/overlay.md).
+  from: [principles.Convex, principles.Deterministic]
+
+Deployment:
+  rule: >-
+    The deployment rebuilds the device's `B` for every kind: the newest version at or below S, its
+    batch's entries through S (the writer's own as placed, others applied) under the writer's
+    overrides, then the writer's records since `since` that canonical(S) lacks, folded once each in
+    counter order at its own floor: merged as authored, Head'ed as its Head entry, `none` or rejected
+    not at all; `B` stands at least on the newest base of what it folds.
+  from: [Device, fields/merge.Merged]
+
+Flat:
+  rule: Nothing recurses, so no record is replayed at its own base.
+  from: [principles.Cost]
+
+Sealed:
+  rule: >-
+    `B` reaches the compile sealed by the deployment's secret, exactly as the handler read it, so no
+    caller hands the compile a base of its own.
+  from: [principles.Authorization]
+
+Once:
+  rule: >-
+    A mutation writing a field repeatedly authors one record, from `B` to the last value, and reads
+    its writes; one leaving `B` equal authors nothing.
+  from: [fields/kinds.Diff, principles.Convex]
+
+Replace:
+  rule: >-
+    A `replace` must name every collaborative field, refused `EMBEDDED_INVALID_ARGUMENT` otherwise,
+    where Convex would drop the field: dropping it would delete a log other writers still merge into.
+  from: [principles.NoLoss, principles.Typed]
+
+Seeded:
+  rule: >-
+    An insert starts each named field empty at seq 0 under the row's lineage, its value the first
+    write, placed in the starting transaction, so no committed write stands unplaced at 0; a write
+    finding no head starts its field the same way.
+  from: [principles.Deterministic]
+  checked: [structured]
+
+Batched:
+  rule: >-
+    A batch names the replica's pending records once (a record's are those and the batch's records
+    before it); each `B` folds only the batch-mates since the record before it read the field.
+  from: [Device, Once]
+  checked: [drain-kinds]

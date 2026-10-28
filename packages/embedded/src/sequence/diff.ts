@@ -24,7 +24,7 @@ import { Values } from "./values";
 import { Members } from "./v2/keyed";
 import type { Text as Sequence } from "./v2/text";
 import type { Leaf } from "./v2/view";
-import type { Diff as DiffLaw } from "../../../../docs/spec/fields/kinds.md";
+import type { Diff as DiffLaw } from "../../../../docs/spec/fields/kinds.yaml";
 
 /**
  * What the write law reads of the base a write stands on, a container at a time by its path: a

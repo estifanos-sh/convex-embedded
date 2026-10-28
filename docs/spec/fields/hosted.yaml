@@ -1,0 +1,31 @@
+# Hosted: a mutation no device ran (internal, scheduled, cron, a client's direct call) writing a
+# collaborative field.
+
+Write:
+  rule: >-
+    Each field it patches is compiled against the head as a record of the field's hosted writer,
+    placed at the head in the mutation's own transaction, so later queries read it, and placed as a
+    device's merged record is.
+  from: [principles.Convex, fields/merge.Merged]
+  checked: [hosted]
+
+Atomicity:
+  rule: >-
+    The record commits or rolls back with the mutation's row writes, and its idempotency is the
+    mutation's own, as Convex's.
+  from: [principles.Convex]
+
+Counter:
+  rule: >-
+    The hosted writer's counter and clock are its admission row's, moved in the mutation's
+    transaction only when it places a record: one that changes nothing, is refused or rolls back
+    spends none.
+  from: [Atomicity, fields/ids.Counter]
+
+Concurrency:
+  rule: >-
+    Two hosted writes of a field serialize on the admission row; a hosted write meets a batch only on
+    the field's value, under OCC, or, writing a filter field of a row whose searched text has a head,
+    on that head, read for the version it writes, the batch's version reading the row
+    (search/versions.md).
+  from: [Write, principles.Convex]

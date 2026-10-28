@@ -139,7 +139,7 @@ pub(crate) struct Ran {
     pub(crate) value: Option<Value>,
     /// A mutation refused `EMBEDDED_FIELD_PENDING` on a field a held page disclosed that the
     /// device has not reached yet: it committed and recorded nothing, and while the deployment is
-    /// reachable it runs again once the field lands (docs/spec/fields/disclosure.md, Landing).
+    /// reachable it runs again once the field lands (docs/spec/fields/disclosure.yaml, Landing).
     pub(crate) loading: bool,
 }
 

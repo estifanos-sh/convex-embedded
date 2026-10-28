@@ -1,0 +1,69 @@
+# Pins: how a replica holds a field's floor at what it may still push.
+
+Carried:
+  rule: >-
+    Every push carries, per field whose pin the deployment holds otherwise, the lowest floor of the
+    device's unresolved records of it and of its queued mutations' reads, else the seq the device
+    holds it at, so nothing the device may still push stands below it.
+  from: [fields/floor.Stands, principles.NoLoss]
+
+RecordFloor:
+  rule: >-
+    A record's floor is the lowest of its base and the floors of its writer's records pending when
+    authored, at which its `B` places them on both sides.
+  from: [fields/base.Deployment]
+
+Bases:
+  rule: >-
+    A queued mutation's read floor is its envelope's `bases`, the lowest pin of the field's pending
+    records when it ran, held until the mutation is answered, whether or not those records resolved
+    on the device since.
+  from: [Carried]
+
+Up:
+  rule: >-
+    A pin moves only up, by an event: raised once the feed's `kept` (the oldest seq kept but for
+    pins) passes it, released when the field leaves the device.
+  from: [principles.Events]
+  checked: [pins]
+
+Retired:
+  rule: >-
+    A replica that will never push again loses every pin: one answered `reclaimed` or `acked`, and
+    one its device retired (a cleared store), which the store keeps telling the deployment until
+    taken.
+  from: [Up, principles.NoLoss]
+  checked: [pins]
+
+Disclosed:
+  rule: >-
+    A first pin shows the capability a page, feed or push handed the device; a field held unsealed
+    at seq 0 is pinned only by its push's `follow`.
+  from: [fields/disclosure.Capability, fields/disclosure.Follow]
+
+Kept:
+  rule: >-
+    The device keeps only the pins taken, so a reopened replica raises or releases what it no longer
+    holds; a replica the store takes on (a clear, a partition move) pins every field afresh.
+  from: [Up]
+
+Refused:
+  rule: >-
+    A first pin refused for its capability (`EMBEDDED_INVALID_ARGUMENT`,
+    fields/feeds.yaml, CapabilityRefused) pins nothing and is held nowhere: the device rereads the
+    disclosing pages and pins once one discloses under another capability.
+  from: [Disclosed, principles.Events, principles.Typed]
+  checked: [pins]
+
+Floored:
+  rule: >-
+    A branch never loads below the floor: an entry or record on a lost pin stands on the floor's
+    state, so a device naming its records wrongly changes only its own outcome.
+  from: [fields/floor.Settle, principles.Authorization]
+  checked: [drain-text]
+
+Holds:
+  rule: >-
+    A snapshot hold pins its version's rows until its device's `close`, its next `open`, a reset, or
+    its replica's retirement.
+  from: [fields/floor.Stands, principles.Events]

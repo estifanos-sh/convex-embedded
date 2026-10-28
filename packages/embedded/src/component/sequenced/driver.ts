@@ -5,8 +5,8 @@ import { LIMITS } from "../../lib/limits";
 import { internal } from "../_generated/api";
 import type { DataModel, Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { type Handles, Search } from "./search";
-import type { Failure } from "../../../../../docs/spec/fields/merge.md";
-import type { Reject } from "../../../../../docs/spec/fields/sequencer.md";
+import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Reject } from "../../../../../docs/spec/fields/sequencer.yaml";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
 

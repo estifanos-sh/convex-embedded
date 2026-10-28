@@ -3,12 +3,12 @@ import { Meter } from "../meter";
 import type { Id, MutationCtx } from "../server";
 import { Floors } from "./floors";
 import { Tops } from "./tops";
-import type { Sweep } from "../../../../../docs/spec/fields/floor.md";
+import type { Settle } from "../../../../../docs/spec/fields/floor.yaml";
 
 type Swept = "versions" | "logPages" | "placements";
 
 /**
- * Each field's one sweep ({@link Sweep}): the metered slices that collect what falls below
+ * Each field's one sweep ({@link Settle}): the metered slices that collect what falls below
  * its floor, one at a time, never in a batch. A floor move starts one unless one owns the field
  * (its `sweeps` row, standing from its scheduling through its last slice), which, once it has
  * collected below the floor it was handed, reads the floor again and carries on below one moved

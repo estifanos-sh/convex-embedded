@@ -1,4 +1,4 @@
-//! A collaborative field's snapshot (docs/spec/fields/feeds.md, Snapshot), whose `open` also
+//! A collaborative field's snapshot (docs/spec/fields/feeds.yaml, Snapshot), whose `open` also
 //! answers which of the opener's pending records the pinned version holds.
 
 use crate::{

@@ -57,7 +57,7 @@ import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
 import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
-import type { Manifest } from "../../../../docs/spec/fields/disclosure.md";
+import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /**
  * One traced unit of client or runtime work.

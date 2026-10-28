@@ -1,0 +1,18 @@
+# Detached: a deleted row's fields, collected whole.
+
+Order:
+  rule: >-
+    Each detached field is collected whole by its own pass, head first, so every path finding it by
+    head reads it gone at once.
+  from: [principles.Deterministic]
+  checked: [collect]
+
+Waits:
+  rule: >-
+    The pass waits, unscheduled, while a pin or snapshot hold stands or a record is queued, until the
+    event ending the last (a pin released, a hold closed, a batch placed), never for time.
+  from: [fields/floor.Stands, principles.Events]
+
+Lineage:
+  rule: The row's lineage is kept, so no later row claims it.
+  from: [fields/lineage.FieldRef]

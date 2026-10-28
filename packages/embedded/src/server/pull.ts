@@ -30,7 +30,7 @@ import {
   watchRequestValidator,
   watchedValidator,
 } from "./page";
-import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.md";
+import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";

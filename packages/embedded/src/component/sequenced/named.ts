@@ -1,7 +1,7 @@
 import type { Id as Ident } from "../../sequence/id";
 import type { Edit } from "../../sequence/v2/ops";
 import type { Id, MutationCtx } from "../server";
-import type { Named as NamedLaw } from "../../../../../docs/spec/fields/drops.md";
+import type { Named as NamedLaw } from "../../../../../docs/spec/fields/drops.yaml";
 
 /** An id a queued text record names: its writer, in hex, and clock. */
 export interface Name {

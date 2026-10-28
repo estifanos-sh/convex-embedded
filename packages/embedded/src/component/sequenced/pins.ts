@@ -6,7 +6,8 @@ import { Capabilities, type CapabilityCode, capabilityValidator } from "./capabi
 import { Detached } from "./detached";
 import { Retention } from "./retention";
 import type { Handles } from "./search";
-import type { Carried, Follow } from "../../../../../docs/spec/fields/pins.md";
+import type { Carried } from "../../../../../docs/spec/fields/pins.yaml";
+import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /**
  * One field's pin as a replica's push carries it: the seq every record its device may still push

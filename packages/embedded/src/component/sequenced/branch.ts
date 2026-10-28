@@ -20,8 +20,8 @@ import { Store } from "./store";
 import { Standing } from "./standing";
 import { Tops } from "./tops";
 import type { Held } from "./tracks";
-import type { Text as TextLaw } from "../../../../../docs/spec/fields/base.md";
-import type { Floored } from "../../../../../docs/spec/fields/pins.md";
+import type { Deployment } from "../../../../../docs/spec/fields/base.yaml";
+import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 /** A record of the writer, as a branch folds it: its counter, base and edits. */
@@ -58,7 +58,7 @@ export interface Cursor<D extends QueryCtx["db"] = QueryCtx["db"]> {
 }
 
 /**
- * A writer's branch of a text ({@link TextLaw}): `B(r) = C_w(S) ⊕ fold(O)`. `C_w(S)` is the
+ * A writer's branch of a text ({@link Deployment}): `B(r) = C_w(S) ⊕ fold(O)`. `C_w(S)` is the
  * newest version at or below S, its view pages read whole (the handler reads the whole value) and
  * its order descended into (`Descent`), then the entries of S's batch through S: the writer's own
  * placed as it placed them, so they keep their overrides, and every other writer's applied. `O`

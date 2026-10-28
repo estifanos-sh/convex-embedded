@@ -37,10 +37,10 @@ import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
-import type { Install } from "../../../../docs/spec/fields/feeds.md";
+import type { Install } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
-import type { Cursor } from "../../../../docs/spec/fields/cost.md";
+import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 
 /**

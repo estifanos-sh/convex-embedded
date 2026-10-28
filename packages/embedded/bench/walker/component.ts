@@ -40,7 +40,7 @@ import { Store } from "../../src/component/sequenced/store";
 import { Texts } from "../../src/component/sequenced/texts";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Deployment, Spent } from "./deployment";
-import type { Purge } from "../../../../docs/spec/fields/drops.md";
+import type { Purge } from "../../../../docs/spec/fields/drops.yaml";
 
 interface Txn {
   readonly patches: readonly (readonly [number, number, string])[];

@@ -19,7 +19,7 @@ moved one.
 
 Only `FunctionHandleNotFound`, Convex's catchable refusal of a moved handle, is
 `EMBEDDED_DEFINITION`; other failures of `version` or `retire` (a document past Convex's size) fail
-the call as they are, a batch's being its field's alone (fields/sequencer.md, Halve).
+the call as they are, a batch's being its field's alone (fields/sequencer.yaml, Halve).
 
 ## Refused
 

@@ -12,7 +12,7 @@ snapshot installed. A plain-field write moves the creation time and filter value
 ## Rows
 
 A row written where the index holds none takes its rendered terms; a deleted row and a released field
-(`fields/feeds.md`, HeldFields) drop them; a row refiled under its hosted id leaves its minted id
+(`fields/feeds.yaml`, HeldFields) drop them; a row refiled under its hosted id leaves its minted id
 before its field moves.
 
 ## Window

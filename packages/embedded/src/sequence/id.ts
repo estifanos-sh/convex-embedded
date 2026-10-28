@@ -1,12 +1,12 @@
 /**
- * Identities ({@link Owner} and {@link Widths}): a writer is a namespace byte and a 16-byte
+ * Identities ({@link Owner}): a writer is a namespace byte and a 16-byte
  * author id, and an id (a scalar, a list item or tree node, a record) is its writer and a u64 of
  * that writer's: its clock, or its counter. An application reads a list item's or tree node's id as
  * `_id`, the 25 bytes in base64url without padding. `crates/sequence/src/id.rs` is the same.
  */
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import type { Counter, Owner, Widths } from "../../../../docs/spec/fields/ids.md";
+import type { Counter, Owner } from "../../../../docs/spec/fields/ids.yaml";
 
 export const WRITER = 17;
 export const ID = 25;

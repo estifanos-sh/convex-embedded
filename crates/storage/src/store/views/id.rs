@@ -53,7 +53,7 @@ impl Id<'_> {
 
     /// The id every replica names `table`'s row `id` by, its lineage id: the id another replica
     /// minted for a row it inserted offline, which the store files under its hosted id, else the
-    /// id the store holds it under (docs/spec/fields/lineage.md, Row).
+    /// id the store holds it under (docs/spec/fields/lineage.yaml, Row).
     pub fn lineage(&self, table: &str, id: value::RowId<'_>) -> Result<String, StorageError> {
         let value::RowId::Hosted { text, .. } = id else {
             return Ok(id.text().to_owned());

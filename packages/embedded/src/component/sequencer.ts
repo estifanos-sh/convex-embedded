@@ -66,15 +66,15 @@ import {
   query,
   type QueryCtx,
 } from "./server";
-import type { Disclose, Feed, Install } from "../../../../docs/spec/fields/feeds.md";
-import type { Seeded } from "../../../../docs/spec/fields/base.md";
-import type { Cursor } from "../../../../docs/spec/fields/cost.md";
-import type { Slice } from "../../../../docs/spec/fields/floor.md";
-import type { Head as HeadLaw } from "../../../../docs/spec/fields/merge.md";
-import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.md";
+import type { Disclose, Feed, Install } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
+import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
+import type { Settle } from "../../../../docs/spec/fields/floor.yaml";
+import type { Head as HeadLaw } from "../../../../docs/spec/fields/merge.yaml";
+import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
-import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.md";
 
 // The sequencer's functions: the push, the driver that places every
@@ -514,7 +514,7 @@ export const owe = internalMutation({
 });
 
 /**
- * One metered slice of the field's sweep (`Sweeps`, {@link Slice}): the page rows retired
+ * One metered slice of the field's sweep (`Sweeps`, {@link Settle}): the page rows retired
  * at or below the version its floor stands on, the versions and log pages below it, and the fold
  * cursors past it. It reads no head, pin or queue, so no placement or push meets it, and a slice
  * that leaves any schedules the next.

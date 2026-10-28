@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import type { Disclose } from "../../../../docs/spec/fields/feeds.md";
+import type { Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 
 /**
  * A replicated row's sync state as a page carries it ({@link Disclose}): its lineage id (the id

@@ -22,7 +22,7 @@ insert records the item it was typed after, its **left origin**. Placing an inse
 its origin and stepping past the items that belong between them, and two inserts into the same
 gap are ordered by the sequence the deployment's log gave their records, so every replica that
 applies the same records reaches the same order. Deletes leave the item in place, marked, so a
-later insert can still find its origin (Conflicts, `docs/spec/fields/conflicts.md`, Tombstone).
+later insert can still find its origin (Conflicts, `docs/spec/fields/conflicts.yaml`, Tombstone).
 
 Placement follows FugueMax, from Weidner and Kleppmann's "The Art of the Fugue": the scan from the
 item after the left origin passes every item the record could not have known that stands in the
@@ -53,7 +53,7 @@ plain value with `ctx.db.patch`; the engine computes the edits between the value
 and the value it wrote, and the deployment replays the same mutation. If the deployment's run
 produces the same edits, the record merges; if not, the deployment's run stands, as plain Convex
 would have it, and the device keeps what it showed as a `rejected` revision (Merge,
-`docs/spec/fields/merge.md`, Merged, Head).
+`docs/spec/fields/merge.yaml`, Merged, Head).
 
 ## Where it sits
 
@@ -105,14 +105,14 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
 ## Invariants
 
 - **Positions**: placement from the left origin; two writes into one gap ordered by sequence;
-  placement never reads a later item's origins (`docs/spec/fields/conflicts.md`, Gap, Commutes).
-- **Branches, placements, marks, keyed slots**: Conflicts (`docs/spec/fields/conflicts.md`).
-- **The write law and model A**: Kinds and Merge (`docs/spec/fields/kinds.md`, `docs/spec/fields/merge.md`). A record past the
+  placement never reads a later item's origins (`docs/spec/fields/conflicts.yaml`, Gap, Commutes).
+- **Branches, placements, marks, keyed slots**: Conflicts (`docs/spec/fields/conflicts.yaml`).
+- **The write law and model A**: Kinds and Merge (`docs/spec/fields/kinds.yaml`, `docs/spec/fields/merge.yaml`). A record past the
   protocol's command bound is refused `limitExceeded` and writes nothing.
-- **Ids and widths**: Ids (`docs/spec/fields/ids.md`, Owner, Widths),
+- **Ids and widths**: Ids (`docs/spec/fields/ids.yaml`, Owner),
   Fields limits (`docs/spec/runtime/limits/fields.md`).
 - **Claim**: Admission (`docs/spec/mutations/admission.yaml`, Claim).
-- **Drops, purges, expiry and reclaim aliases**: `docs/spec/fields/drops.md`, `docs/spec/sync/reclaim.yaml`.
+- **Drops, purges, expiry and reclaim aliases**: `docs/spec/fields/drops.yaml`, `docs/spec/sync/reclaim.yaml`.
 
 ## Where the cost lives
 

@@ -1,9 +1,9 @@
-//! The record and canonical forms of every kind (docs/spec/fields/merge.md, Resolved): an edit or
+//! The record and canonical forms of every kind (docs/spec/fields/merge.yaml, Resolved): an edit or
 //! op names its container by its path (`step*`; the field's root is the empty path, so a text's
 //! bytes are a container varint of 0, as before), then its kind's form. A record's edits are
 //! resolved identities; an entry's ops are id form, with ranks gone from the wire. A drop (`0x0F
 //! count (first u64(len))*`) takes id runs out of every view at its entry's seq
-//! (docs/spec/fields/drops.md, Drop). Every id is spelled among its message's (`codec::Writers`).
+//! (docs/spec/fields/drops.yaml, Drop). Every id is spelled among its message's (`codec::Writers`).
 
 use value::{Reader, Refusal, Writer as Bytes};
 

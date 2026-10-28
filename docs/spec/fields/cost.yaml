@@ -1,0 +1,14 @@
+# Cost: what a write of a collaborative field costs.
+
+Linear:
+  rule: >-
+    The compile scans base and value once, and engine work (ops, ids, bytes) is bounded by what
+    changed: a keystroke in a large plain text is one scan and one hunk, and another kind opens only
+    the pages its steps reach.
+  from: [principles.Cost]
+
+Cursor:
+  rule: >-
+    A call its meter cut hands its fold on to the writer's next call, so a drain folds each record
+    once.
+  from: [fields/base.Flat, principles.Cost]

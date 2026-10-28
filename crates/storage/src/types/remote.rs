@@ -117,7 +117,7 @@ pub struct ResultRow {
 }
 
 /// One collaborative value a retained result names by reference
-/// (docs/spec/fields/feeds.md, References): at `path` in its skeleton goes the value at `at` in
+/// (docs/spec/fields/feeds.yaml, References): at `path` in its skeleton goes the value at `at` in
 /// `field` at `seq`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultField {
@@ -375,7 +375,7 @@ pub enum Membership {
 }
 
 /// A row a page write carries, with the `fieldRef` of each field its page discloses of it
-/// (docs/spec/fields/feeds.md, Durable) and the hosted files it names. A row the write does
+/// (docs/spec/fields/feeds.yaml, Durable) and the hosted files it names. A row the write does
 /// not carry keeps what it held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Holding {

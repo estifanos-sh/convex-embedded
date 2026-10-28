@@ -13,8 +13,8 @@ import { FOLD } from "./integrate";
 import type { Order, Spot } from "./order";
 import type { Run } from "./run";
 import type { Summary } from "./summary";
-import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
-import type { Resolved } from "../../../../../docs/spec/fields/merge.md";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Resolved } from "../../../../../docs/spec/fields/merge.yaml";
 
 /**
  * A selection as a record carries it: its first and last identities, and the index of the edit it

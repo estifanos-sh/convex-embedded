@@ -9,15 +9,14 @@ import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { ID, Id, WRITER, Writer } from "../id";
 import type { Interval, Range } from "./resolve";
-import type { Spelled } from "../../../../../docs/spec/fields/ids.md";
 
 /**
  * The writers one message names (a record's field, an entry, a step, a text's lists), which its ids
  * are spelled against, each against the ones before it: `u64(slot) [writer] i64(clock)`, its writer's slot among the writers the
  * message named before it, one past them naming a new writer spelled whole there, and its clock
  * less the last the message spelled of that writer (0 for a new one). A writer alone is its slot.
- * Every message starts its own, so each reads alone and keeps every id its author assigned
- * ({@link Spelled}). `crates/sequence/src/v2/codec.rs` `Writers` writes the same bytes.
+ * Every message starts its own, so each reads alone and keeps every id its author assigned.
+ * `crates/sequence/src/v2/codec.rs` `Writers` writes the same bytes.
  */
 export class Writers {
   /** Writing: each writer's slot by its hex. */

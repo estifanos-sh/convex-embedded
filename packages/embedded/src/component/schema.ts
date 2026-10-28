@@ -20,14 +20,14 @@ import {
 } from "../contract/revision";
 import type { Refused } from "../../../../docs/spec/search/handles.md";
 import type { Mark } from "../../../../docs/spec/search/versions.md";
-import type { Branches, Expiry } from "../../../../docs/spec/fields/conflicts.md";
-import type { Carried } from "../../../../docs/spec/fields/lineage.md";
+import type { Branches, Expiry } from "../../../../docs/spec/fields/conflicts.yaml";
+import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Admission, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Head } from "../../../../docs/spec/storage/component/heads.md";
 import type { Copy } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
 import type { Ids, Pages } from "../../../../docs/spec/storage/component/versions.md";
-import type { Cursor } from "../../../../docs/spec/fields/cost.md";
+import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Pairs } from "../../../../docs/spec/sync/reclaim.yaml";
 
 /**

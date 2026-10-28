@@ -13,7 +13,7 @@ use super::resolve::{Interval, Range};
 /// the message named before it, one past them naming a new writer spelled whole there, and its
 /// clock less the last the message spelled of that writer (0 for a new one). A writer alone is its
 /// slot. Every message starts its own, so each reads alone, with no table outside it, and keeps
-/// every id its author assigned (docs/spec/fields/ids.md, Spelled): only the spelling is shorter.
+/// every id its author assigned: only the spelling is shorter.
 /// A writer the message names twice reads as the same ids; nothing compares the bytes it reads,
 /// since a claim and model A's compare encode the decoded edits again.
 /// `packages/embedded/src/sequence/v2/codec.ts` writes the same bytes.

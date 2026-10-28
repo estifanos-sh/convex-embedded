@@ -1,4 +1,4 @@
-//! `reopened`: a note's field the device let go of, asked for again (`docs/spec/fields/feeds.md`,
+//! `reopened`: a note's field the device let go of, asked for again (`docs/spec/fields/feeds.yaml`,
 //! `Arrives`), the driver fed inputs as a host would and a
 //! deployment played in process, with no device.
 //!
@@ -13,7 +13,7 @@
 //! `letgo`: the note's page discloses the field past seq 0, so the device owes it a snapshot,
 //! and the app closes the note while the snapshot's `open` is unanswered: the install stages
 //! nothing, closes its hold, and the driver runs on, the field a manifest
-//! (`docs/spec/fields/feeds.md`, `LetGo`).
+//! (`docs/spec/fields/feeds.yaml`, `LetGo`).
 //!
 //! `moved`: the list holds the row, its field a manifest, and the store moves to another
 //! partition under the session, as the core moves it on a sign-in it already knows: the session's

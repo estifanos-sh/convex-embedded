@@ -34,8 +34,8 @@ import { Sweeps } from "./sweeps";
 import { Rope } from "./rope";
 import { Store } from "./store";
 import { Tops } from "./tops";
-import type { Unplaceable } from "../../../../../docs/spec/fields/merge.md";
-import type { Floored } from "../../../../../docs/spec/fields/pins.md";
+import type { Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Frame } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 

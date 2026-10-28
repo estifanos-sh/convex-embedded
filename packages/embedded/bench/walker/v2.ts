@@ -49,7 +49,7 @@ import { Values } from "../../src/sequence/values";
 import { Hashes } from "../../src/sequence/v2/view";
 import { Collector, type Dropped } from "./collect";
 import { Shadow } from "./lazy";
-import type { Ordinal } from "../../../../docs/spec/fields/drops.md";
+import type { Ordinal } from "../../../../docs/spec/fields/drops.yaml";
 import type { Aliases } from "../../../../docs/spec/sync/reclaim.yaml";
 
 /** When a replay reads the head's root: after every placement, at batch ends (`BATCHES`), or only at the end. */

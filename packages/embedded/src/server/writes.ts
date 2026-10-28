@@ -9,7 +9,7 @@ import type { Kind } from "../sequence/schema";
 import type { Bases } from "./bases";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import type { Once } from "../../../../docs/spec/fields/base.md";
+import type { Once } from "../../../../docs/spec/fields/base.yaml";
 
 /** One collaborative field a mutation wrote, as the component compiles it. */
 export interface Written {

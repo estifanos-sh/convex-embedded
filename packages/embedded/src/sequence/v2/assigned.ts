@@ -6,7 +6,7 @@
 import type { Value } from "convex/values";
 
 import { Values } from "../values";
-import type { Claimed } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Claimed } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export class Assigned {
   constructor(

@@ -19,7 +19,7 @@ import { Ids } from "./ids";
 import type { Shown } from "./rendered";
 import { Store } from "./store";
 import { Standing } from "./standing";
-import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { View } from "../../../../../docs/spec/storage/component/versions.md";
 
 const decoder = new TextDecoder();

@@ -1,4 +1,4 @@
-//! A container's overrides or own-authored-delete marks (docs/spec/fields/conflicts.md, Branches),
+//! A container's overrides or own-authored-delete marks (docs/spec/fields/conflicts.yaml, Branches),
 //! by writer and then by the seq each was placed at: a branch reads only its writer's placed past
 //! its floor, and expiry takes a writer's oldest, so neither costs what the other writers hold. A
 //! clone shares the chunks (`Sorted`).
@@ -18,7 +18,7 @@ pub trait Track: Copy {
     /// The floor of the record that placed it.
     fn pin(&self) -> u64;
     /// The ids it carries or names, which no purge takes while it stands
-    /// (docs/spec/fields/drops.md, Named).
+    /// (docs/spec/fields/drops.yaml, Named).
     fn names(&self) -> [Option<Id>; 2];
     /// The same entry, its writer `writer`.
     #[must_use]

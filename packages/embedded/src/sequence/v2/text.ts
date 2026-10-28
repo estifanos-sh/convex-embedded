@@ -45,9 +45,9 @@ import type { Key, Locator, Nodes, Page, Position } from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import { type Hashes, type Item, type Leaf, View } from "./view";
-import type { Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.md";
+import type { Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.yaml";
 import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
-import type { Expiry, Positions } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Expiry, Positions } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 

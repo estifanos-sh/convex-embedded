@@ -20,7 +20,7 @@ one holding a text or a list.
 
 An item holding map or set rows, or a text or list that may hold history (tombstone, dropped run,
 override, own-delete mark), named beside the tops (`Field::lists`), is restored at open, so expiry,
-collection and reclaim reach it (fields/drops.md, Expire; fields/floor.md; sync/reclaim.yaml). An item
+collection and reclaim reach it (fields/conflicts.yaml, Expiry; fields/floor.yaml; sync/reclaim.yaml). An item
 restored after a reclaim reads the reclaims of the list holding it.
 
 ## Items

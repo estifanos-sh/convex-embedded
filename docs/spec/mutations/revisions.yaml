@@ -37,7 +37,7 @@ Origin:
 
 Sequenced:
   rule: >-
-    A record the sequencer refused (fields/merge.md, Failure) names its Head entry's failure, read
+    A record the sequencer refused (fields/merge.yaml, Failure) names its Head entry's failure, read
     from the archiving feed entry; any other Head or `none` names no code or data.
   from: [Origin, fields/merge.Failure]
   checked: [handles]

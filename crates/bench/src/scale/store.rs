@@ -76,7 +76,7 @@
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 //! - `append`: one item appended to a list of `n` as a handler appends it, reading the list whole
 //!   and writing it back with the item after it. The write law costs a write by the value it is
-//!   handed (docs/spec/fields/cost.md, Linear), so its allocations and its peak are held linear,
+//!   handed (docs/spec/fields/cost.yaml, Linear), so its allocations and its peak are held linear,
 //!   not flat; the record it authors, what the store persists and the replica sends, is held flat.
 //!   `count append` is the same with a count incremented: a value that does not grow, read from the
 //!   overlay the store keeps with its `n` records pending, so its read and write and its peak are

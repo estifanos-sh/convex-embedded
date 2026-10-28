@@ -6,7 +6,7 @@ import { record } from "../lib/record";
 import type { IdReference } from "../schema/id";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
-import type { Lineage } from "../../../../docs/spec/fields/lineage.md";
+import type { Lineage } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;

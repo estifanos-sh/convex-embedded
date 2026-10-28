@@ -46,4 +46,4 @@ The deployment opens a field of another kind in part (storage/component/trees.md
 directory entries, view and order pages its records touch and the paths above, a `B` its directory and
 views whole and orders where its steps reach, a compile what `B`'s frame lacks. A hosted read reads a
 text's view pages at the head, another kind's rendered value from its rope, and a mutation its `B`
-(fields/base.md); a rich text's marks render only the runs returned.
+(fields/base.yaml); a rich text's marks render only the runs returned.

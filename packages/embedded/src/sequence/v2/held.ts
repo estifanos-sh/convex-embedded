@@ -16,8 +16,8 @@ import { Starts } from "../starts";
 import type { Override } from "./frame";
 import type { Own } from "./integrate";
 import type { Mark } from "./text";
-import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
-import type { Named } from "../../../../../docs/spec/fields/drops.md";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Named } from "../../../../../docs/spec/fields/drops.yaml";
 
 /** What a container holds per writer, read off each entry. */
 export interface Track<T> {

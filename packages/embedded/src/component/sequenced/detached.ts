@@ -8,7 +8,7 @@ import { Lineage } from "./lineage";
 import { Owed } from "./owed";
 import { type Handles, Search, searchValidator } from "./search";
 import type { Collected } from "../../../../../docs/spec/mutations/delete.yaml";
-import type { Order } from "../../../../../docs/spec/fields/detached.md";
+import type { Order } from "../../../../../docs/spec/fields/detached.yaml";
 
 /** The rows a mutation deleted, each with the collaborative fields its table declares. */
 export const deletedValidator = v.array(

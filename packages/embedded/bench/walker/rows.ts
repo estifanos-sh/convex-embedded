@@ -12,7 +12,7 @@ import type { Installation } from "../../src/server/installation";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
 import { Spent } from "./deployment";
-import type { Batch, Stream } from "../../../../docs/spec/fields/feeds.md";
+import type { Batch, Stream } from "../../../../docs/spec/fields/feeds.yaml";
 
 export class RowsCost {
   static async run(rows: number): Promise<number> {

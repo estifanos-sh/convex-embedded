@@ -1,4 +1,4 @@
-//! Rich text marks (docs/spec/fields/conflicts.md, Marks): a mark is a framed range of the text
+//! Rich text marks (docs/spec/fields/conflicts.yaml, Marks): a mark is a framed range of the text
 //! with a key and a value; at the head one op per interval, each an assignment over the visible
 //! scalars it covers.
 //!

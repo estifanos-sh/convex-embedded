@@ -22,7 +22,7 @@ pub(crate) struct PendingRemoteWrite {
 /// A row by its table and hosted id.
 pub(crate) type Row = (String, String);
 
-/// What a page write changes of the fields its page discloses (docs/spec/fields/feeds.md,
+/// What a page write changes of the fields its page discloses (docs/spec/fields/feeds.yaml,
 /// HeldFields): each row it carries with its merge manifests, the rows it lets go of, and, for a
 /// write that names every row the page holds, those rows, the page letting go of every other.
 #[derive(Default)]

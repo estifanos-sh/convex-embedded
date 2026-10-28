@@ -1,5 +1,5 @@
 //! Positions on `B` to identities, and a framed range back to the identities it names
-//! (docs/spec/fields/merge.md, Resolved). A range is two ids and the frame it is read in: exactly
+//! (docs/spec/fields/merge.yaml, Resolved). A range is two ids and the frame it is read in: exactly
 //! the items visible in its record's `B` between them. At the head, or on a later `B`, it names the
 //! items between them that the record knew and that still render, split into maximal intervals by
 //! the items it did not know (concurrent ones, which a delete leaves and a mark does not cover).
@@ -167,7 +167,7 @@ impl Resolve<'_> {
 
     /// The runs between `first` and `last` in the writer's branch that the record knew rendering
     /// at its base and that another entry took out since: what its delete names though it is a
-    /// no-op here (docs/spec/fields/conflicts.md, Branches). Shared positions, a range a run.
+    /// no-op here (docs/spec/fields/conflicts.yaml, Branches). Shared positions, a range a run.
     pub fn passed(
         &self,
         frame: &Frame,

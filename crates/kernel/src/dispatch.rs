@@ -160,7 +160,7 @@ impl Core {
     /// a `ConvexError` or Convex's refusal of an argument or write; any other code is the device's
     /// own refusal. A field the device holds only as a manifest, met by the handler or by the
     /// commit of a blind write, is the deployment's too: its run reads the field's value
-    /// (docs/spec/fields/disclosure.md, Forwarded).
+    /// (docs/spec/fields/disclosure.yaml, Forwarded).
     fn decides(&self, request: &CallRequest, done: &Done) -> bool {
         const PENDING: Option<&str> = Some("EMBEDDED_FIELD_PENDING");
         let deployment = match done {

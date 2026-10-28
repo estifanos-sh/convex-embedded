@@ -28,7 +28,7 @@ pub struct Extra {
     branch: Option<Box<Branch>>,
 }
 
-/// A run's place on the branches (docs/spec/fields/conflicts.md, Branches): an override, a
+/// A run's place on the branches (docs/spec/fields/conflicts.yaml, Branches): an override, a
 /// retraction, own-authored-delete marks, a Head's owner.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Branch {
@@ -109,7 +109,7 @@ pub struct Run {
     pub slope: i8,
     /// The head seq the drop that took the run out of every view was appended at.
     pub dropped: Option<u64>,
-    /// The newest seq a placement made the run readable at (docs/spec/fields/drops.md, Purge).
+    /// The newest seq a placement made the run readable at (docs/spec/fields/drops.yaml, Purge).
     pub named: u64,
     pub extra: Option<Arc<Extra>>,
 }

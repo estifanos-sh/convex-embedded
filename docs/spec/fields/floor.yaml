@@ -1,0 +1,29 @@
+# Floor: the versions a field keeps, and collection below its floor.
+
+Append:
+  rule: >-
+    Nothing written changes again, so a push reads its `B` from documents a batch only adds to past
+    its head.
+  from: []
+
+Stands:
+  rule: >-
+    The floor stands on the newest version at or below the lowest of the field's pins, open
+    snapshots, queued records' `needs` (the oldest seq a placement reads) and head; it moves only up,
+    on an event that may move it (a batch, a pin released, a hold closed, a hosted write), and only
+    by a batch while a record is queued.
+  from: [principles.NoLoss, principles.Events]
+
+Settle:
+  rule: >-
+    Moving the floor deletes the versions below it in metered slices that read no head, pin or
+    queue, the floor on the oldest left; a `B` below it reads the floor's state, and every seq from
+    the floor up is built.
+  from: [Stands, principles.Cost]
+  checked: [drain-text]
+
+Retained:
+  rule: >-
+    No version from the one that replaced a row reads it, so collection never takes a row a kept
+    version reads.
+  from: [Append, Stands]

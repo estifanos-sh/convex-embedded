@@ -48,7 +48,7 @@ reads (`Writes.row`) and patches (`Place.persist`) the head and reads the row (`
 
 Of two writers inside each other's window the later conflicts and reruns over the earlier's mark: a
 placement inside a filter write's on the head, the reverse on the row, two placements on the head,
-two filter writes on the row. No other conflict is added (fields/hosted.md, Concurrency), and no
+two filter writes on the row. No other conflict is added (fields/hosted.yaml, Concurrency), and no
 writer writes the app row.
 
 ## One

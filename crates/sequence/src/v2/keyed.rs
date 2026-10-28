@@ -1,4 +1,4 @@
-//! Map, set, count and cell (docs/spec/fields/conflicts.md, Keyed): a view tree only, one leaf a
+//! Map, set, count and cell (docs/spec/fields/conflicts.yaml, Keyed): a view tree only, one leaf a
 //! key or member (the digest's grammar: map `0x05 ‖ lp(key) ‖ slot` keyed `lp(key)` in the key's
 //! byte order, set `0x06 ‖ lp(memberKey) ‖ val(member)` keyed by the member's index key), replaced
 //! on its path, and a count's or cell's root over its one slot. Their records and ops are the same

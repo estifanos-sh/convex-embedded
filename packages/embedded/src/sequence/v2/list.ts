@@ -13,7 +13,7 @@
  * an item a retraction named that a concurrent move placed elsewhere is taken out there, and a tree
  * move that closes a cycle is put back where it stood (the cycle law). A `B`'s fold is a view,
  * placed at seqs past `FOLD`, which keeps what those head laws repair: their reads walk a subtree,
- * which no entry applied to a fold in place could repeat ({@link Fold}).
+ * which no entry applied to a fold in place could repeat ({@link Fix}).
  * `crates/sequence/src/v2/list.rs` is the same.
  */
 import type { Value } from "convex/values";
@@ -45,9 +45,12 @@ import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import type { Lists, Placed, Placing, Roots } from "./text";
 import { type Hashes, type Leaf, Row, View } from "./view";
-import type { Drop as DropLaw, Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.md";
-import type { Resolved } from "../../../../../docs/spec/fields/merge.md";
-import type { Fold, Placements, Retracted } from "../../../../../docs/spec/fields/conflicts.md";
+import type {
+  Drop as DropLaw,
+  Purge as PurgeLaw,
+} from "../../../../../docs/spec/fields/drops.yaml";
+import type { Resolved } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Fix, Placements, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /** Where a moved item stood at the head before its move: its list and the item before it there. */
 export type Left = readonly [Id | undefined, Id | undefined] | undefined;

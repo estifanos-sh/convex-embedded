@@ -385,7 +385,7 @@ impl Field {
     }
 
     /// Apply a keyed edit, a fold's under its `claim` (its seq, past `FOLD`), an entry's (`claim`
-    /// 0) leaving a slot a fold claimed (docs/spec/fields/conflicts.md, Slot); a count's is its
+    /// 0) leaving a slot a fold claimed (docs/spec/fields/conflicts.yaml, Claimed); a count's is its
     /// difference, which any order sums alike while every count it passes is an integer within
     /// 2^53: an entry applied after a fold's past that refuses, so the overlay is folded again.
     fn keyed(body: &mut Container, edit: &KeyedEdit, claim: u64) -> Result<(), Error> {

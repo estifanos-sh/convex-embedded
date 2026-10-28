@@ -1,5 +1,5 @@
-//! Model A end to end on the v2 field, in one process (docs/spec/fields/merge.md, Merged,
-//! docs/spec/fields/drops.md, Purge): devices author resolved records on their overlay (their
+//! Model A end to end on the v2 field, in one process (docs/spec/fields/merge.yaml, Merged,
+//! docs/spec/fields/drops.yaml, Purge): devices author resolved records on their overlay (their
 //! canonical field with their pending records folded on), and a deployment builds each record's `B`
 //! (the version at its base with its writer's records past it folded on), runs the handler there,
 //! compiles the run's write on `B`, places the record as authored when the compile is its edits

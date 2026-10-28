@@ -13,7 +13,7 @@ import { Collect } from "../../src/sequence/v2/collect";
 import type { Order } from "../../src/sequence/v2/order";
 import type { Run } from "../../src/sequence/v2/run";
 import type { Text } from "../../src/sequence/v2/text";
-import type { Purge as PurgeLaw } from "../../../../docs/spec/fields/drops.md";
+import type { Purge as PurgeLaw } from "../../../../docs/spec/fields/drops.yaml";
 
 /** A dropped stretch: its first id and its length. */
 export type Dropped = readonly [Id, number];

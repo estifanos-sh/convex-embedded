@@ -10,7 +10,7 @@ import {
 import { Edit, type Op } from "../../sequence/v2/ops";
 import { Bytes } from "./bytes";
 import type { Placing, Row } from "./fields";
-import type { Drop } from "../../../../../docs/spec/fields/drops.md";
+import type { Drop } from "../../../../../docs/spec/fields/drops.yaml";
 
 /**
  * A text record's edits as its log row keeps them: each insert's text held once, in the entry's

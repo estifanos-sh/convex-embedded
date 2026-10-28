@@ -182,7 +182,7 @@ async function drop(ctx: MutationCtx, block: Block): Promise<void> {
 /**
  * A block's rich text as the editor shows it, written whole: the engine writes what changed. The
  * marks are the editor's; a character typed beside a mark is unmarked unless they mark it
- * (`docs/spec/fields/kinds.md, Marks`).
+ * (`docs/spec/fields/conflicts.yaml, Marks`).
  */
 export const edit = replicated.mutation({
   args: { id: v.id("blocks"), content: contentValidator },
@@ -271,7 +271,7 @@ export const convert = replicated.mutation({
 /**
  * A new block of `text` under `parent` (the body when null), after `after` (first when null). Its
  * marks are a later write: a rich text's insert seeds characters alone
- * (`docs/spec/fields/kinds.md, Rich`).
+ * (`docs/spec/fields/kinds.yaml, Rich`).
  */
 export const insert = replicated.mutation({
   args: {

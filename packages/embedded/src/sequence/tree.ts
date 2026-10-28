@@ -20,7 +20,7 @@
  */
 import { EmbeddedUnloadedError } from "../lib/error";
 import { Slots } from "./v2/slots";
-import type { Positions } from "../../../../docs/spec/fields/conflicts.md";
+import type { Positions } from "../../../../docs/spec/fields/conflicts.yaml";
 
 const NODE_CHILDREN = 32;
 const NIL = -1;

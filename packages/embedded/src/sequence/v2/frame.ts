@@ -21,7 +21,7 @@ import type { Order, Spot } from "./order";
 import type { Held } from "./held";
 import { DEEPEST } from "./summary";
 import { Tag, type Under } from "./tag";
-import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /**
  * One override, as the container's index holds it: its writer, its run's first item, where its

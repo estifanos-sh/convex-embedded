@@ -1,8 +1,8 @@
 import type { Document } from "../../../../docs/spec/runtime/limits/documents.md";
 import type { Query, Terms } from "../../../../docs/spec/runtime/limits/transactions.md";
 
-import type { Commands } from "../../../../docs/spec/fields/kinds.md";
-import type { Bounds as BoundsLaw } from "../../../../docs/spec/fields/sequencer.md";
+import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Bounds as BoundsLaw } from "../../../../docs/spec/fields/sequencer.yaml";
 /**
  * Every bound the device and the deployment both enforce: the one declaration of them.
  * `tools/generate.ts` evaluates this module, folds it into the wire and storage contract IDs,

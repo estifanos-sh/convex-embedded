@@ -35,7 +35,7 @@ import { Run } from "./run";
 import { Transport } from "./transport";
 import { Writes, type Written } from "./writes";
 import type { Replace } from "../../../../docs/spec/search/versions.md";
-import type { Write } from "../../../../docs/spec/fields/hosted.md";
+import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has

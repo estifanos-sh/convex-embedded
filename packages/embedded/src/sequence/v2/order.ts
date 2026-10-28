@@ -29,8 +29,8 @@ import { Slots } from "./slots";
 import { BUDGET, Key, type Locator, Need, type Nodes, Position } from "./store";
 import { DEEPEST, Lazy, Summary } from "./summary";
 import type { Tag } from "./tag";
-import type { Positions } from "../../../../../docs/spec/fields/conflicts.md";
-import type { Purge } from "../../../../../docs/spec/fields/drops.md";
+import type { Positions } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Purge } from "../../../../../docs/spec/fields/drops.yaml";
 
 /** Children a page names at most, as the tree's leaves and nodes hold them. */
 export const CAP = 32;

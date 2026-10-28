@@ -5,7 +5,7 @@ import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import type { QueryCtx } from "../server";
 import { CAPABILITY_CODES } from "./capabilities";
-import type { Many } from "../../../../../docs/spec/fields/feeds.md";
+import type { Many } from "../../../../../docs/spec/fields/feeds.yaml";
 
 type Refused = Infer<typeof Fieldwise.refusedValidator>;
 

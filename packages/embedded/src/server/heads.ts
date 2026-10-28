@@ -11,7 +11,7 @@ import { emptyMergeValue } from "../schema/field";
 import type { Kind } from "../sequence/schema";
 import { Identities } from "./identities";
 import type { Installation } from "./installation";
-import type { Capability, Started } from "../../../../docs/spec/fields/disclosure.md";
+import type { Capability, Started } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Span } from "../../../../docs/spec/sync/pages.yaml";
 

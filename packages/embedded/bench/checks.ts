@@ -56,8 +56,8 @@ import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { OwnWrites, Settled, StoreRefused } from "../../../docs/spec/queries/watches.yaml";
 import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
-import type { Foreign } from "../../../docs/spec/fields/merge.md";
-import type { Taken } from "../../../docs/spec/fields/pins.md";
+import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
+import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.md";
 import type {
@@ -143,7 +143,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   watch's answer after it hold it back (`idle.ts`).
  * - `actions`: the deployment's actions a device runs on its session: answered, a `ConvexError`,
  *   refused offline, lost with the socket and never sent again (`actions.ts`).
- * - `pins`: {@link Taken}: a first pin refused for its capability holds nothing and
+ * - `pins`: {@link PinRefused}: a first pin refused for its capability holds nothing and
  *   one taken holds the floor until released, and a cleared device's retired replica releases its
  *   pins (`pins.ts`).
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its

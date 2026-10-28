@@ -1,7 +1,7 @@
 import type { Based, Read, Rows } from "../component/sequenced/answers";
 import { Heads, type Row, type Source } from "./heads";
 import type { Installation } from "./installation";
-import type { Reads } from "../../../../docs/spec/fields/merge.md";
+import type { Reads } from "../../../../docs/spec/fields/merge.yaml";
 
 /** One field's `B` as a mutation read it: its `fieldRef`, and the base it compiles against. */
 export interface Base {

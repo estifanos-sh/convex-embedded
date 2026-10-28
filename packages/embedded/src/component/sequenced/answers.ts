@@ -1,9 +1,9 @@
 import { type Infer, v } from "convex/values";
 
 import { headValidator } from "./head";
-import type { Follow } from "../../../../../docs/spec/fields/disclosure.md";
+import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
-import type { Expiry } from "../../../../../docs/spec/fields/conflicts.md";
+import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /**
  * How a record settled, kept as its receipt: merged as authored, its run's write sequenced under

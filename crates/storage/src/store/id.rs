@@ -142,7 +142,7 @@ impl Txn<'_> {
 
     /// The other id of the lineage pair `id` is one of in `table`: a hosted id's lineage, or the
     /// hosted id a lineage names, for a row the store files under its hosted id that another
-    /// replica inserted offline (docs/spec/fields/lineage.md, Pair).
+    /// replica inserted offline (docs/spec/fields/lineage.yaml, Pair).
     pub(super) fn lineage_read(
         &self,
         table: &str,

@@ -16,8 +16,8 @@ import type {
   Failure as FailureLaw,
   Resolved as ResolvedLaw,
   Rooted,
-} from "../../../../docs/spec/fields/merge.md";
-import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
+} from "../../../../docs/spec/fields/merge.yaml";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Verdict } from "../../../../docs/spec/mutations/admission.yaml";
 
 export type Step = { readonly key: string } | { readonly item: Id };

@@ -12,7 +12,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Collected } from "../../../docs/spec/mutations/delete.yaml";
-import type { Order } from "../../../docs/spec/fields/detached.md";
+import type { Order } from "../../../docs/spec/fields/detached.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");

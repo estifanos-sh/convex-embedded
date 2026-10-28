@@ -1168,7 +1168,7 @@ impl Txn<'_> {
         })
     }
 
-    /// One feed answer page for `field` (docs/spec/fields/scope.md, Delivered). A page that does
+    /// One feed answer page for `field` (docs/spec/fields/feeds.yaml, Delivered). A page that does
     /// not hold writes nothing and drops the resident field. A Head the deployment wrote for a
     /// record its push answered merged (one whose placement would cross a Convex limit) settles the
     /// record as Head: the field takes the deployment's write, and the record's write is archived
@@ -1552,7 +1552,7 @@ impl Txn<'_> {
         keys.field_replica_write(identity, &replica)
     }
 
-    /// One snapshot answer page for `field` (docs/spec/fields/feeds.md, Snapshot). Answers, on the
+    /// One snapshot answer page for `field` (docs/spec/fields/feeds.yaml, Snapshot). Answers, on the
     /// last page, the records the snapshot holds; a root that does not check clears what was
     /// staged and drops the resident field.
     pub(crate) fn fields_stage(

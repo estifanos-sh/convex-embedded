@@ -2,7 +2,7 @@ import { ConvexError, type Infer, v } from "convex/values";
 
 import type { QueryCtx } from "../server";
 import { Replicas } from "./replicas";
-import type { Snapshot } from "../../../../../docs/spec/fields/feeds.md";
+import type { Snapshot } from "../../../../../docs/spec/fields/feeds.yaml";
 
 /** A run of consecutive counters, `low` through `high`. */
 export const runValidator = v.object({ low: v.number(), high: v.number() });

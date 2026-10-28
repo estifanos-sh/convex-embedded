@@ -17,9 +17,9 @@ import { Texts } from "./texts";
 import { Release } from "./release";
 import type { Handles } from "./search";
 import { Writes } from "./writes";
-import type { Seeded } from "../../../../../docs/spec/fields/base.md";
-import type { Write } from "../../../../../docs/spec/fields/hosted.md";
-import type { Unplaceable } from "../../../../../docs/spec/fields/merge.md";
+import type { Seeded } from "../../../../../docs/spec/fields/base.yaml";
+import type { Write } from "../../../../../docs/spec/fields/hosted.yaml";
+import type { Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 
 /**
  * One batch of a field's sequencer chain: place the queued records `ids` at the head, in arrival

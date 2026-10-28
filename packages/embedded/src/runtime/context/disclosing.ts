@@ -1,7 +1,7 @@
 import { Disclosure, type Declared, type Rows } from "../../schema/disclosure";
 import { record } from "../../lib/record";
 import { Op, type Port } from "./port";
-import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure.md";
+import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /**
  * What a query's rows disclose ({@link Accessors}, {@link Lazy}): each row the handler receives holds

@@ -1,4 +1,4 @@
-//! A writer's branch (docs/spec/fields/conflicts.md, Branches): the shared order with that writer's
+//! A writer's branch (docs/spec/fields/conflicts.yaml, Branches): the shared order with that writer's
 //! unexpired overrides applied. An overridden run is the root of its shared subtree, and its
 //! author's branch holds that subtree as the newest child of its `under`, right after it: every
 //! other child `under` has was placed before it, since `under` was a tombstone when the run was

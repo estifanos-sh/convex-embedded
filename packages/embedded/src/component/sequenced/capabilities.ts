@@ -5,7 +5,7 @@ import { Keyed } from "../../lib/domain";
 import type { QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
-import type { Capability } from "../../../../../docs/spec/fields/disclosure.md";
+import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Collected } from "../../../../../docs/spec/mutations/delete.yaml";
 
 /**

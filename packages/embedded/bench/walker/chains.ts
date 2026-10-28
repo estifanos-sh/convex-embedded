@@ -1,5 +1,5 @@
 /**
- * G9 ({@link DroppedAt}), the TypeScript half of `crates/bench/src/scale/chains.rs`
+ * G9 ({@link Walk}), the TypeScript half of `crates/bench/src/scale/chains.rs`
  * `chains`: a pinned chain of 0, 10², 10³ and 10⁴ dropped tombstone runs after one item. A
  * placement's pass over it (absent from a record standing past the drop) and the `named` raise over
  * its gap each walk a number of nodes flat in the chain's length, at most two a level of height.
@@ -12,7 +12,7 @@ import { Lazy } from "../../src/sequence/v2/summary";
 import { Tag } from "../../src/sequence/v2/tag";
 import type { TextOp } from "../../src/sequence/v2/ops";
 import { Text } from "../../src/sequence/v2/text";
-import type { DroppedAt } from "../../../../docs/spec/fields/drops.md";
+import type { Walk } from "../../../../docs/spec/fields/drops.yaml";
 
 const writer = (index: number): Writer => Writer.replica(`gates writer-${index}`);
 

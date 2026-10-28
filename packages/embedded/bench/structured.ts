@@ -12,10 +12,10 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Landing } from "../../../docs/spec/fields/disclosure.md";
-import type { Conflicts } from "../../../docs/spec/fields/conflicts.md";
-import type { Seeded } from "../../../docs/spec/fields/base.md";
-import type { Diff } from "../../../docs/spec/fields/kinds.md";
+import type { Landing } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Conflicts } from "../../../docs/spec/fields/conflicts.yaml";
+import type { Seeded } from "../../../docs/spec/fields/base.yaml";
+import type { Diff } from "../../../docs/spec/fields/kinds.yaml";
 
 const reference = (name: string) => makeFunctionReference<"mutation">(`structured:${name}`);
 const create = reference("create");

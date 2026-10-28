@@ -847,7 +847,7 @@ impl Composite {
             .map_or(self.meta.seq, |pin| pin.min(self.meta.seq))
     }
 
-    /// The pin this replica's records hold the field at (docs/spec/fields/pins.md, Carried): the
+    /// The pin this replica's records hold the field at (docs/spec/fields/pins.yaml, Carried): the
     /// lowest floor a pending record's `B` folds a record at, else the seq the device holds.
     pub(crate) fn pin(&self) -> u64 {
         self.records.floor().unwrap_or(self.meta.seq)

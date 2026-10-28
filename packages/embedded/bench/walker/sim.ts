@@ -33,8 +33,8 @@ import { Memory } from "../../src/sequence/v2/store";
 import { Tag } from "../../src/sequence/v2/tag";
 import type { Placed, Placing } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
-import type { Drop as DropLaw } from "../../../../docs/spec/fields/drops.md";
-import type { Merged } from "../../../../docs/spec/fields/merge.md";
+import type { Drop as DropLaw } from "../../../../docs/spec/fields/drops.yaml";
+import type { Merged } from "../../../../docs/spec/fields/merge.yaml";
 
 const invariant = (message: string): never => {
   throw new EmbeddedInvariantError(message);

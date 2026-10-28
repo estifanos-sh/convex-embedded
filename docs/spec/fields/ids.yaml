@@ -1,0 +1,55 @@
+# Ids: opaque and scoped to one field.
+
+Writer:
+  rule: >-
+    A writer is a namespace byte and a 16-byte author: `0x01` a replica's; `0x02` the deployment's,
+    naming Head outcomes, hosted writes, drops and cycle reverts, which no replica writes as.
+  from: []
+
+Owner:
+  rule: >-
+    A replica writes every field as one writer, `0x01 ‖ H(author, lp(replicaId))` cut to 16 bytes,
+    which names no deployment, so a store authors before it learns one.
+  from: [Writer]
+
+Counter:
+  rule: >-
+    A replica's one counter numbers its records and its one clock names the scalars and items they
+    mint, across its fields; an `Id` is the writer and that clock, minted in order from the record's
+    `clock`.
+  from: [Owner]
+
+Root:
+  rule: >-
+    A replica's owner is its root, the replica id its partition was first minted with, kept by a
+    reclaim's fresh replica; a push carries both (`replicaId`, `replicaRoot`).
+  from: [Owner, sync/reclaim.Rotate]
+
+Prefix:
+  rule: >-
+    The first insert under an id prefix binds it to the inserter's owner; a replay claiming an id
+    under another owner's prefix, or another row's lineage or counter, is
+    `EMBEDDED_INVALID_ARGUMENT`. A reclaim's moved records insert under the replica's own prefixes,
+    and two signed-out replicas never share a writer or owner.
+  from: [Root, principles.Authorization, principles.Typed]
+
+Expected:
+  rule: >-
+    A path names a nested container for life (a map key, list item or tree node). Every op carries
+    the ids it expects (an insert's or placement's left neighbour; a delete's, mark's or retraction's
+    first and last; an unplace's target) and applies only where they hold, never by position.
+  from: []
+
+Containers:
+  rule: >-
+    A document's nested containers are its schema's, made with the field; an item's or node's is
+    made by the op placing it, under its id, and kept for the field's life, its item retracted or
+    not.
+  from: [Expected]
+
+Mismatch:
+  rule: >-
+    Ids that do not hold, or an edit naming a container or item the state lacks, is
+    `EMBEDDED_INVARIANT`: a device's feed page writes nothing and installs a snapshot; a deployment
+    batch places nothing and fails its field, so the record is refused alone and its field goes on.
+  from: [Expected, fields/sequencer.Reject, principles.Typed]

@@ -3,7 +3,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
-import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /**
  * The caller's identity as the deployment names it: a key derived from its token's identifier, the

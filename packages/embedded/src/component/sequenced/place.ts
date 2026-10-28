@@ -29,7 +29,7 @@ import { type Handles, Search } from "./search";
 import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
 import { Tops } from "./tops";
-import type { Merged, Unplaceable } from "../../../../../docs/spec/fields/merge.md";
+import type { Merged, Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 /** What the placements of one transaction left: the seq reached and the entries logged. */

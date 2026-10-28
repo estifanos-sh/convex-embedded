@@ -1,9 +1,9 @@
-//! Placement on a writer's branch (docs/spec/fields/conflicts.md, Pass): two writes into one gap
+//! Placement on a writer's branch (docs/spec/fields/conflicts.yaml, Pass): two writes into one gap
 //! render in the order they were placed. From the item after the left origin a record passes
 //! every item it could not know (placed after its base by another writer, so before the record)
 //! that stands in the left origin's subtree, and stops at the first item it knows or at the
 //! subtree's end. An item a drop at or before the base took out is absent from the record and
-//! passed over (docs/spec/fields/drops.md, Passed). The first item the record knew past its left is
+//! passed over (docs/spec/fields/conflicts.yaml, Pass). The first item the record knew past its left is
 //! the one its author saw there, so a record names only its left origin.
 //!
 //! The order is the origin tree in pre-order, so the left origin's subtree is one interval and its
