@@ -85,6 +85,16 @@ deployment answers one it already settled with its receipt, so it runs once.
 
 ## The clocks
 
+The rule comes from Replicate, the project before this one, which let time decide in ten
+places and paid in each: a sync debounce made clients miss changes, a cursor on `_creationTime`
+could skip a mutation still committing
+([Replicate #2](https://github.com/trestleinc/replicate/issues/2), Ian Macartney), and
+last-write-wins by device clock, heartbeat timeouts, time-based retention and fixed retry delays
+decided what the application's events should have. This repository put every deferred callback
+behind one seam and ratcheted raw timers shut on 2026-08-28 (`2b76380151`), wrote Principle 3 on
+2026-10-06 (`9a24ab7399`), and on 2026-10-17 cut the clocks to the three below. The
+[history](/architecture/decisions#history) tells it in full.
+
 The Principles allow three clocks, each Convex's own. Two are here, in `driver/clock.rs`:
 
 - **Reconnect backoff**, while the network is up and the deployment unreachable: a first wait

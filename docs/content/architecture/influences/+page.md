@@ -8,8 +8,8 @@ come from systems built for servers: log-structured storage engines, a financial
 compaction pacing, protocol libraries that do no I/O, and Convex's own client and backend. This
 page maps each outside design to the place it shaped, and to what we changed. Only designs the
 code, the laws or the commit history name as a source appear here. For the decisions themselves,
-see [design history](/architecture/decisions), whose [origins](/architecture/decisions#origins) tell where
-the project began.
+see [design history](/architecture/decisions), whose [history](/architecture/decisions#history) tells
+where the project began.
 
 Every source is named once, in one form: its linked name, then its authors and venue and year for
 a paper, or its project for code and documentation. Each row says what was taken, what was
@@ -105,6 +105,21 @@ source below.
 | [Asynchronous context tracking](https://nodejs.org/api/async_context.html), Node.js                                                                                                                                                            | `AsyncLocalStorage`: continuation data kept across awaits                                                | the engine keeps it in a patch                                 | [runtime](/architecture/crates/runtime)                            |
 | [FIPS 180-4, Secure Hash Standard](https://csrc.nist.gov/pubs/fips/180-4/upd1/final), NIST                                                                                                                                                     | SHA-256, the digest naming every pack section                                                            | —                                                              | [pack](/architecture/crates/pack)                                  |
 
+## Predecessors
+
+The projects and engines below were tried on the way to the current design and left; none is an
+authority for it. They appear because the [history](/architecture/decisions#history) names them,
+with the commit that took each in and the one that took it out.
+
+| Source                                                                 | Taken                                                                                  | Changed                                                                                         | Where                                      |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| [convex-test](https://github.com/convex/convex-test), Convex           | the TypeScript original's runtime, ported from it                                      | replaced by the Rust core running handlers in QuickJS-ng                                        | [history](/architecture/decisions#history) |
+| [Convex Rust client](https://github.com/convex/convex-rs), Convex      | the `convex` crate's `base-client`, the replication client on `wasm32` from 2026-06-23 | replaced on 2026-09-26 by our own sans-I/O sync client, the state machine `BaseConvexClient` is | [remote](/architecture/crates/remote)      |
+| [RxDB](https://github.com/pubkey/rxdb), RxDB project                   | Replicate's first replication layer                                                    | replaced by Automerge on 2025-10-24                                                             | [history](/architecture/decisions#history) |
+| [Automerge](https://github.com/automerge/automerge), Automerge project | Replicate's CRDT, conflict resolution without hand-written handlers                    | replaced by Yjs on 2025-11-04                                                                   | [history](/architecture/decisions#history) |
+| [Yjs](https://github.com/yjs/yjs), Yjs project                         | the CRDT under Replicate's and the TypeScript original's fields                        | replaced by Loro at the restart in June 2026                                                    | [history](/architecture/decisions#history) |
+| [Loro](https://github.com/loro-dev/loro), Loro project                 | fields and their branch history, then run as WebAssembly inside the hosted component   | deleted on 2026-09-07: a Loro update is opaque to the component                                 | [history](/architecture/decisions#history) |
+
 ## References
 
 **Convex**
@@ -198,8 +213,14 @@ source below.
 - [LevelDB](https://github.com/google/leveldb), Google
 - [RocksDB](https://rocksdb.org/), Meta
 
-**Origins**
+**Origins and predecessors**
 
 - [Replicate](https://github.com/trestleinc/replicate), trestleinc
 - [convex-embedded (TypeScript)](https://github.com/robelest/convex-embedded), robelest
 - [Concave](https://concave.dev/), Concave project
+- [convex-test](https://github.com/convex/convex-test), Convex
+- [Convex Rust client](https://github.com/convex/convex-rs), Convex
+- [RxDB](https://github.com/pubkey/rxdb), RxDB project
+- [Automerge](https://github.com/automerge/automerge), Automerge project
+- [Yjs](https://github.com/yjs/yjs), Yjs project
+- [Loro](https://github.com/loro-dev/loro), Loro project
