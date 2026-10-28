@@ -1,7 +1,17 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { useConvexConnectionState, useQuery } from "convex/react";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { useConvexConnectionState } from "convex/react";
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   AppState,
   Keyboard,
@@ -49,19 +59,75 @@ function documentHeader(center: React.ReactNode): ScreenStackHeaderConfigProps {
   };
 }
 
+/** Where the document's read stands: its first answer, or what the query threw. */
+type Read = "loading" | "found" | "missing" | { failed: unknown };
+
+function readOf(rows: () => readonly unknown[] | undefined): Read {
+  try {
+    const read = rows();
+    return read === undefined ? "loading" : read.length === 0 ? "missing" : "found";
+  } catch (error) {
+    return { failed: error };
+  }
+}
+
+/**
+ * The title's save state, which only the bar's pill reads, so a save settling re-renders the
+ * pill and not the screen.
+ */
+class Saving {
+  #state: DocumentSaveState = "saved";
+  readonly #listeners = new Set<() => void>();
+
+  readonly read = (): DocumentSaveState => this.#state;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  set(state: DocumentSaveState): void {
+    if (state === this.#state) return;
+    this.#state = state;
+    for (const listener of this.#listeners) listener();
+  }
+}
+
+/** The pill over a document, which alone reads the connection and the save state. */
+function DocumentPill({
+  saving,
+  state,
+  onRetry,
+}: {
+  saving: Saving;
+  state: "error" | "opening" | undefined;
+  onRetry: () => void;
+}) {
+  const connection = useConvexConnectionState();
+  const saved = useSyncExternalStore(saving.subscribe, saving.read);
+  return <StatusPill onRetry={onRetry} status={documentStatus(state ?? saved, connection)} />;
+}
+
 /**
  * One document pushed over the list, under the platform's own navigation bar (iOS's back button
  * and edge swipe, Android's back arrow), its title edited in place below it.
  */
-export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenProps>(
-  function DocumentScreen({ documentId: id, onClose }, ref) {
-    const connection = useConvexConnectionState();
-    const rows = useQuery(api.documents.read, { id });
-    const row = rows?.[0];
-    const error =
-      rows !== undefined && row === undefined ? "This document is no longer available." : null;
+export const DocumentScreen = memo(
+  forwardRef<DocumentScreenHandle, DocumentScreenProps>(function DocumentScreen(
+    { documentId: id, onClose },
+    ref,
+  ) {
+    // Held as where it stands rather than as the answer, so an answer that only moves the title
+    // re-renders nothing; the opener holds the query, so the cache answers it at once.
+    const [read, setRead] = useState<Read>(() =>
+      readOf(() => client.watchQuery(api.documents.read, { id }).localQueryResult()),
+    );
+    if (typeof read === "object") throw read.failed;
+    const error = read === "missing" ? "This document is no longer available." : null;
     const [title, setTitle] = useState("");
-    const [saveState, setSaveState] = useState<DocumentSaveState>("saved");
+    const [saving] = useState(() => new Saving());
     const [saveError, setSaveError] = useState<string | null>(null);
     const titleRef = useRef<{ title: Title } | null>(null);
     const titleValueRef = useRef("");
@@ -88,21 +154,22 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     // later than it arrived would undo the keystrokes a save still pending authored.
     useEffect(() => {
       const watch = client.watchQuery(api.documents.read, { id });
-      const read = (): void => {
+      const update = (): void => {
         let row: { title: string } | undefined;
-        try {
-          row = watch.localQueryResult()?.[0];
-        } catch {
-          return;
-        }
+        const next = readOf(() => {
+          const rows = watch.localQueryResult();
+          row = rows?.[0];
+          return rows;
+        });
+        setRead(next);
         if (row !== undefined) showTitle(row.title);
       };
-      const stop = watch.onUpdate(read);
-      read();
+      const stop = watch.onUpdate(update);
+      update();
       return stop;
     }, [id, showTitle]);
 
-    const openedDocumentId = row?._id;
+    const openedDocumentId = read === "found" ? id : undefined;
     useEffect(() => {
       if (openedDocumentId === undefined) return;
       const id = openedDocumentId;
@@ -121,24 +188,27 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
       };
     }, [openedDocumentId]);
 
-    const writeTitle = useCallback((value: string) => {
-      setTitle(value);
-      titleValueRef.current = value;
-      const opened = titleRef.current;
-      if (!opened) return;
-      setSaveState("queued");
-      setSaveError(null);
-      void opened.title.type(value).then(
-        () => {
-          if (opened.title.pending) return;
-          setSaveState("saved");
-        },
-        (reason: unknown) => {
-          setSaveState("error");
-          setSaveError(errorMessage(reason));
-        },
-      );
-    }, []);
+    const writeTitle = useCallback(
+      (value: string) => {
+        setTitle(value);
+        titleValueRef.current = value;
+        const opened = titleRef.current;
+        if (!opened) return;
+        saving.set("queued");
+        setSaveError(null);
+        void opened.title.type(value).then(
+          () => {
+            if (opened.title.pending) return;
+            saving.set("saved");
+          },
+          (reason: unknown) => {
+            saving.set("error");
+            setSaveError(errorMessage(reason));
+          },
+        );
+      },
+      [saving],
+    );
 
     const flushTitle = useCallback(() => {
       const opened = titleRef.current;
@@ -168,18 +238,18 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     }, [flushTitle, onClose]);
     useImperativeHandle(ref, () => ({ requestClose }), [requestClose]);
 
-    const editable = row !== undefined && error === null;
-    const status = documentStatus(
-      error !== null ? "error" : editable ? saveState : "opening",
-      connection,
+    const editable = read === "found";
+    const pillState = error !== null ? "error" : editable ? undefined : "opening";
+    const retry = error !== null ? requestClose : flushTitle;
+    const headerConfig = useMemo(
+      () => documentHeader(<DocumentPill onRetry={retry} saving={saving} state={pillState} />),
+      [pillState, retry, saving],
     );
 
     return (
       <ScreenStackItem
         contentStyle={styles.page}
-        headerConfig={documentHeader(
-          <StatusPill onRetry={error !== null ? requestClose : flushTitle} status={status} />,
-        )}
+        headerConfig={headerConfig}
         onDismissed={onClose}
         onHeaderBackButtonClicked={requestClose}
         screenId={`document:${id}`}
@@ -232,7 +302,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
         )}
       </ScreenStackItem>
     );
-  },
+  }),
 );
 
 function Unavailable({

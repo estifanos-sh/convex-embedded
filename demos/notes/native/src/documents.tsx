@@ -70,24 +70,9 @@ function linkedDocument(url: string | null | undefined): Id<"documents"> | undef
  */
 export function DocumentsScreen() {
   const insets = useSafeAreaInsets();
-  const connection = useConvexConnectionState();
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState("");
-  const page = usePaginatedQuery(api.documents.list, {}, { initialNumItems: PAGE_SIZE });
-  const searching = search.trim();
-  const found = usePaginatedQuery(
-    api.documents.search,
-    searching === "" ? "skip" : { query: searching },
-    { initialNumItems: PAGE_SIZE },
-  );
-  const listed = searching === "" ? page : found;
-  const query: ListState = page.status === "LoadingFirstPage" ? "loading" : "ready";
-  const pinnedDocuments = usePinnedDocuments();
-  const pinnedDocumentIds = React.useMemo(
-    () => new Set<string>(pinnedDocuments.map((document) => document._id)),
-    [pinnedDocuments],
-  );
   const [openingDocumentId, setOpeningDocumentId] = React.useState<Id<"documents"> | null>(null);
   const [selectedDocumentId, setSelectedDocumentId] = React.useState<Id<"documents"> | null>(null);
   const [editorVisible, setEditorVisible] = React.useState(false);
@@ -181,155 +166,77 @@ export function DocumentsScreen() {
     return () => subscription.remove();
   }, [documentOpened, requestCloseDocument]);
 
-  const documentRows: DocumentListItem[] = React.useMemo(() => {
-    const shown =
-      searching !== ""
-        ? found.results
-        : pinnedDocumentIds.size === 0
-          ? page.results
-          : [
-              ...pinnedDocuments,
-              ...page.results.filter((document) => !pinnedDocumentIds.has(document._id)),
-            ];
-    return shown.map((document) => ({
-      document,
-      opening: openingDocumentId === document._id,
-      pinned: pinnedDocumentIds.has(document._id),
-    }));
-  }, [
-    found.results,
-    openingDocumentId,
-    page.results,
-    pinnedDocumentIds,
-    pinnedDocuments,
-    searching,
-  ]);
-  const renderDocument = React.useCallback(
-    ({ item }: ListRenderItemInfo<DocumentListItem>) => (
-      <DocumentRow {...item} onOpen={openDocument} onTogglePin={togglePin} />
-    ),
-    [openDocument, togglePin],
-  );
-
   React.useEffect(() => {
     markFirstRender();
   }, []);
 
-  React.useEffect(() => {
-    if (query === "ready") markListReady();
-  }, [query]);
-
-  const compose: HeaderBarButtonItem[] | undefined = ios
-    ? [
-        {
-          type: "button",
-          accessibilityLabel: "Create document",
-          disabled: creating,
-          icon: { type: "sfSymbol", name: "square.and.pencil" },
-          onPress: () => void createDocument(),
-        },
-      ]
-    : undefined;
+  const searchChanged = React.useCallback(
+    (event: { nativeEvent: { text: string } }) => setSearch(event.nativeEvent.text),
+    [],
+  );
+  const searchClosed = React.useCallback(() => setSearch(""), []);
+  const headerConfig = React.useMemo(
+    () => ({
+      title: "Notes",
+      largeTitle: true,
+      backgroundColor: colors.background.primary,
+      color: colors.content.primary,
+      titleColor: colors.content.primary,
+      hideShadow: true,
+      largeTitleHideShadow: true,
+      headerRightBarButtonItems: ios
+        ? [
+            {
+              type: "button" as const,
+              accessibilityLabel: "Create document",
+              disabled: creating,
+              icon: { type: "sfSymbol" as const, name: "square.and.pencil" },
+              onPress: () => void createDocument(),
+            } satisfies HeaderBarButtonItem,
+          ]
+        : undefined,
+      children: (
+        <>
+          <ScreenStackHeaderRightView>
+            <SyncPill state="saved" />
+          </ScreenStackHeaderRightView>
+          <ScreenStackHeaderSearchBarView>
+            <SearchBar
+              autoCapitalize="none"
+              barTintColor={ios ? undefined : colors.background.primary}
+              headerIconColor={colors.content.primary}
+              hintTextColor={colors.content.tertiary}
+              onChangeText={searchChanged}
+              onClose={searchClosed}
+              placeholder="Search documents"
+              hideWhenScrolling={false}
+              placement="stacked"
+              textColor={colors.content.primary}
+              tintColor={colors.content.primary}
+            />
+          </ScreenStackHeaderSearchBarView>
+        </>
+      ),
+    }),
+    [createDocument, creating, searchChanged, searchClosed],
+  );
 
   return (
     <ScreenStack style={styles.screen}>
       <ScreenStackItem
         contentStyle={styles.screen}
-        headerConfig={{
-          title: "Notes",
-          largeTitle: true,
-          backgroundColor: colors.background.primary,
-          color: colors.content.primary,
-          titleColor: colors.content.primary,
-          hideShadow: true,
-          largeTitleHideShadow: true,
-          headerRightBarButtonItems: compose,
-          children: (
-            <>
-              <ScreenStackHeaderRightView>
-                <StatusPill status={documentStatus("saved", connection)} />
-              </ScreenStackHeaderRightView>
-              <ScreenStackHeaderSearchBarView>
-                <SearchBar
-                  autoCapitalize="none"
-                  barTintColor={ios ? undefined : colors.background.primary}
-                  headerIconColor={colors.content.primary}
-                  hintTextColor={colors.content.tertiary}
-                  onChangeText={(event) => setSearch(event.nativeEvent.text)}
-                  onClose={() => setSearch("")}
-                  placeholder="Search documents"
-                  hideWhenScrolling={false}
-                  placement="stacked"
-                  textColor={colors.content.primary}
-                  tintColor={colors.content.primary}
-                />
-              </ScreenStackHeaderSearchBarView>
-            </>
-          ),
-        }}
+        headerConfig={headerConfig}
         screenId="documents"
       >
-        <FlatList
-          automaticallyAdjustKeyboardInsets
-          contentContainerStyle={[
-            documentRows.length === 0 ? styles.emptyContent : styles.content,
-            { paddingBottom: (ios ? spacing.xxl : 88) + insets.bottom },
-          ]}
-          contentInsetAdjustmentBehavior="automatic"
-          data={documentRows}
-          keyboardDismissMode="on-drag"
-          keyboardShouldPersistTaps="handled"
-          keyExtractor={documentKey}
-          ListHeaderComponent={
-            <View style={styles.listHeader}>
-              {pinnedDocumentIds.size > 0 && searching === "" ? (
-                <View style={styles.inline}>
-                  <SymbolView
-                    name={{ ios: "pin.fill", android: "push_pin" }}
-                    size={ios ? 11 : 14}
-                    tintColor={colors.content.tertiary}
-                  />
-                  <Text style={styles.caption}>{pinnedDocumentIds.size} pinned on this device</Text>
-                </View>
-              ) : null}
-              {openingDocumentId !== null && !documentRows.some((row) => row.opening) ? (
-                <View style={styles.inline}>
-                  <ActivityIndicator color={colors.content.secondary} size="small" />
-                  <Text style={styles.caption}>Opening document…</Text>
-                </View>
-              ) : null}
-              {createError ? (
-                <View accessibilityRole="alert" style={styles.errorBanner}>
-                  <Text selectable style={styles.errorText}>
-                    {createError}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-          }
-          ListEmptyComponent={
-            searching && query === "ready" ? (
-              <View style={styles.state}>
-                <Text selectable style={styles.stateTitle}>
-                  No matching documents
-                </Text>
-                <Text selectable style={styles.stateCopy}>
-                  Try a different title.
-                </Text>
-              </View>
-            ) : (
-              <QueryState creating={creating} onCreate={createDocument} state={query} />
-            )
-          }
-          ListFooterComponent={
-            listed.status === "LoadingMore" && documentRows.length > 0 ? (
-              <ActivityIndicator color={colors.content.secondary} style={styles.listFooter} />
-            ) : undefined
-          }
-          onEndReached={() => listed.loadMore(PAGE_SIZE)}
-          onEndReachedThreshold={0.5}
-          renderItem={renderDocument}
-          style={styles.list}
+        <DocumentList
+          bottomInset={insets.bottom}
+          createError={createError}
+          creating={creating}
+          onCreate={createDocument}
+          onOpen={openDocument}
+          onTogglePin={togglePin}
+          openingDocumentId={openingDocumentId}
+          search={search}
         />
         {ios ? null : (
           <View style={[styles.fabWrap, { bottom: spacing.lg + insets.bottom }]}>
@@ -386,6 +293,188 @@ export function DocumentsScreen() {
       ) : null}
     </ScreenStack>
   );
+}
+
+type DocumentListProps = {
+  bottomInset: number;
+  createError: string | null;
+  creating: boolean;
+  onCreate: () => Promise<void>;
+  onOpen: (id: Id<"documents">) => void;
+  onTogglePin: (id: Id<"documents">) => Promise<void>;
+  openingDocumentId: Id<"documents"> | null;
+  search: string;
+};
+
+/**
+ * The documents, or those a search found, with the pinned first. It alone reads the list's
+ * queries, so an answer re-renders the list and not the bar or the document open over it.
+ */
+const DocumentList = React.memo(function DocumentList({
+  bottomInset,
+  createError,
+  creating,
+  onCreate,
+  onOpen,
+  onTogglePin,
+  openingDocumentId,
+  search,
+}: DocumentListProps) {
+  const page = usePaginatedQuery(api.documents.list, {}, { initialNumItems: PAGE_SIZE });
+  const searching = search.trim();
+  const found = usePaginatedQuery(
+    api.documents.search,
+    searching === "" ? "skip" : { query: searching },
+    { initialNumItems: PAGE_SIZE },
+  );
+  const listed = searching === "" ? page : found;
+  const query: ListState = page.status === "LoadingFirstPage" ? "loading" : "ready";
+  const pinnedDocuments = usePinnedDocuments();
+  const pinnedDocumentIds = React.useMemo(
+    () => new Set<string>(pinnedDocuments.map((document) => document._id)),
+    [pinnedDocuments],
+  );
+  // Every answer decodes its documents anew: an item whose row shows the same is kept, so the
+  // list re-renders only the rows that changed.
+  const items = React.useRef(new Map<string, DocumentListItem>());
+  const documentRows: DocumentListItem[] = React.useMemo(() => {
+    const shown =
+      searching !== ""
+        ? found.results
+        : pinnedDocumentIds.size === 0
+          ? page.results
+          : [
+              ...pinnedDocuments,
+              ...page.results.filter((document) => !pinnedDocumentIds.has(document._id)),
+            ];
+    const held = items.current;
+    const next = new Map<string, DocumentListItem>();
+    const rows = shown.map((document) => {
+      const opening = openingDocumentId === document._id;
+      const pinned = pinnedDocumentIds.has(document._id);
+      const kept = held.get(document._id);
+      const item =
+        kept !== undefined &&
+        kept.opening === opening &&
+        kept.pinned === pinned &&
+        kept.document.title === document.title &&
+        kept.document.updatedAt === document.updatedAt
+          ? kept
+          : { document, opening, pinned };
+      next.set(document._id, item);
+      return item;
+    });
+    items.current = next;
+    return rows;
+  }, [
+    found.results,
+    openingDocumentId,
+    page.results,
+    pinnedDocumentIds,
+    pinnedDocuments,
+    searching,
+  ]);
+  const renderDocument = React.useCallback(
+    ({ item }: ListRenderItemInfo<DocumentListItem>) => (
+      <DocumentRow {...item} onOpen={onOpen} onTogglePin={onTogglePin} />
+    ),
+    [onOpen, onTogglePin],
+  );
+  const loadMore = listed.loadMore;
+  const endReached = React.useCallback(() => loadMore(PAGE_SIZE), [loadMore]);
+  const empty = documentRows.length === 0;
+  const contentContainerStyle = React.useMemo(
+    () => [
+      empty ? styles.emptyContent : styles.content,
+      { paddingBottom: (ios ? spacing.xxl : 88) + bottomInset },
+    ],
+    [bottomInset, empty],
+  );
+  const pinnedCount = searching === "" ? pinnedDocumentIds.size : 0;
+  const openingElsewhere = openingDocumentId !== null && !documentRows.some((row) => row.opening);
+  const header = React.useMemo(
+    () => (
+      <View style={styles.listHeader}>
+        {pinnedCount > 0 ? (
+          <View style={styles.inline}>
+            <SymbolView
+              name={{ ios: "pin.fill", android: "push_pin" }}
+              size={ios ? 11 : 14}
+              tintColor={colors.content.tertiary}
+            />
+            <Text style={styles.caption}>{pinnedCount} pinned on this device</Text>
+          </View>
+        ) : null}
+        {openingElsewhere ? (
+          <View style={styles.inline}>
+            <ActivityIndicator color={colors.content.secondary} size="small" />
+            <Text style={styles.caption}>Opening document…</Text>
+          </View>
+        ) : null}
+        {createError ? (
+          <View accessibilityRole="alert" style={styles.errorBanner}>
+            <Text selectable style={styles.errorText}>
+              {createError}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    ),
+    [createError, openingElsewhere, pinnedCount],
+  );
+  const emptyState = React.useMemo(
+    () =>
+      searching && query === "ready" ? (
+        <View style={styles.state}>
+          <Text selectable style={styles.stateTitle}>
+            No matching documents
+          </Text>
+          <Text selectable style={styles.stateCopy}>
+            Try a different title.
+          </Text>
+        </View>
+      ) : (
+        <QueryState creating={creating} onCreate={onCreate} state={query} />
+      ),
+    [creating, onCreate, query, searching],
+  );
+  const loadingMore = listed.status === "LoadingMore" && !empty;
+  const footer = React.useMemo(
+    () =>
+      loadingMore ? (
+        <ActivityIndicator color={colors.content.secondary} style={styles.listFooter} />
+      ) : undefined,
+    [loadingMore],
+  );
+
+  React.useEffect(() => {
+    if (query === "ready") markListReady();
+  }, [query]);
+
+  return (
+    <FlatList
+      automaticallyAdjustKeyboardInsets
+      contentContainerStyle={contentContainerStyle}
+      contentInsetAdjustmentBehavior="automatic"
+      data={documentRows}
+      keyboardDismissMode="on-drag"
+      keyboardShouldPersistTaps="handled"
+      keyExtractor={documentKey}
+      ListHeaderComponent={header}
+      ListEmptyComponent={emptyState}
+      ListFooterComponent={footer}
+      onEndReached={endReached}
+      onEndReachedThreshold={0.5}
+      renderItem={renderDocument}
+      style={styles.list}
+    />
+  );
+});
+
+/** The bar's status pill, which alone reads the connection, so its changes re-render only it. */
+function SyncPill({ state }: { state: "saved" }) {
+  const connection = useConvexConnectionState();
+  return <StatusPill status={documentStatus(state, connection)} />;
 }
 
 /**
