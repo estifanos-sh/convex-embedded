@@ -10,12 +10,11 @@ import {
   clipped,
   mapped,
   marked,
+  rewritten,
   scalarAt,
   scalars,
-  stamp,
   typed,
   type Mark,
-  type Rich,
 } from "../lib/rich";
 
 type DataModel = ReplicatedDataModel<typeof schema>;
@@ -64,12 +63,17 @@ function moved(id: string): ConvexError<{ code: string; id: string }> {
 async function editable(ctx: MutationCtx, id: BlockId): Promise<Block> {
   const block = await ctx.db.get(id);
   if (block === null) throw missing(id);
+  await live(ctx, block.documentId);
+  return block;
+}
+
+/** Throws unless the document exists, found by its `meta` row (see `editable`). */
+async function live(ctx: MutationCtx, documentId: DocumentId): Promise<void> {
   const meta = await ctx.db
     .query("meta")
-    .withIndex("by_documentId", (q) => q.eq("documentId", block.documentId))
+    .withIndex("by_documentId", (q) => q.eq("documentId", documentId))
     .first();
-  if (meta === null) throw missing(block.documentId);
-  return block;
+  if (meta === null) throw missing(documentId);
 }
 
 /** The block, which must be in `documentId`. */
@@ -130,16 +134,6 @@ async function outside(ctx: MutationCtx, id: BlockId, parent: BlockId | undefine
   }
 }
 
-/** The fields that write `content` to `block`, its stamp in both places (`schema.ts`). */
-function rewritten(block: Block, content: Rich, blocks = block.children.blocks) {
-  const token = stamp(content);
-  return {
-    content,
-    stamp: token,
-    children: { ...block.children, ...(blocks === undefined ? {} : { blocks }), stamp: token },
-  };
-}
-
 /** Throws when another writer changed the block's text since the device read it. */
 function seen(block: Block): void {
   if (block.stamp !== block.children.stamp) throw moved(block._id);
@@ -195,7 +189,7 @@ export const edit = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, content }) => {
     const block = await editable(ctx, id);
-    await ctx.db.patch(id, rewritten(block, content));
+    await ctx.db.patch(id, rewritten(block.children, content));
     return null;
   },
 });
@@ -211,7 +205,7 @@ export const type = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, text, base }) => {
     const block = await editable(ctx, id);
-    await ctx.db.patch(id, rewritten(block, typed(block.content, base, text)));
+    await ctx.db.patch(id, rewritten(block.children, typed(block.content, base, text)));
     return null;
   },
 });
@@ -236,7 +230,7 @@ export const mark = replicated.mutation({
     const [start, end] = [from, to].map((at) => scalarAt(text, mapped(text, base, at)));
     await ctx.db.patch(
       id,
-      rewritten(block, { text, marks: marked(marks, start ?? 0, end ?? 0, key, value) }),
+      rewritten(block.children, { text, marks: marked(marks, start ?? 0, end ?? 0, key, value) }),
     );
     return null;
   },
@@ -267,7 +261,7 @@ export const convert = replicated.mutation({
       type,
       props,
       ...(strip !== "" && text.startsWith(strip)
-        ? rewritten(block, typed(block.content, text, text.slice(strip.length)))
+        ? rewritten(block.children, typed(block.content, text, text.slice(strip.length)))
         : {}),
     });
     return null;
@@ -289,6 +283,7 @@ export const insert = replicated.mutation({
   },
   returns: v.id("blocks"),
   handler: async (ctx, { documentId, parent, after, type, props, text }) => {
+    await live(ctx, documentId);
     const order = await level(ctx, documentId, parent ?? undefined);
     const id = await ctx.db.insert("blocks", {
       documentId,
@@ -323,6 +318,7 @@ export const image = replicated.mutation({
   },
   returns: v.id("blocks"),
   handler: async (ctx, { parent, after, width, height, ...file }) => {
+    await live(ctx, file.documentId);
     const order = await level(ctx, file.documentId, parent ?? undefined);
     const token = await attach(ctx, file);
     const id = await ctx.db.insert("blocks", {
@@ -370,7 +366,10 @@ export const split = replicated.mutation({
     const cut = scalarAt(text, mapped(text, base, at));
     const all = Array.from(text);
     const head = all.slice(0, cut).join("");
-    await ctx.db.patch(id, rewritten(block, { text: head, marks: clipped(marks, 0, cut) }));
+    await ctx.db.patch(
+      id,
+      rewritten(block.children, { text: head, marks: clipped(marks, 0, cut) }),
+    );
     const created = await ctx.db.insert("blocks", {
       documentId: block.documentId,
       ...(block.parent === undefined ? {} : { parent: block.parent }),
@@ -421,7 +420,11 @@ export const merge = replicated.mutation({
       const at = own.indexOf(id);
       await ctx.db.patch(
         into,
-        rewritten(target, content, [...own.slice(0, at), ...adopted, ...own.slice(at + 1)]),
+        rewritten(target.children, content, [
+          ...own.slice(0, at),
+          ...adopted,
+          ...own.slice(at + 1),
+        ]),
       );
     } else {
       await ctx.db.patch(

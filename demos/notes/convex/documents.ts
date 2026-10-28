@@ -7,7 +7,7 @@ import { type GenericId, type Infer, type Validator, type Value, v } from "conve
 
 import { replicated } from "./_embedded/documents";
 import { read as readTime } from "./time";
-import { typed } from "../lib/rich";
+import { rewritten, typed } from "../lib/rich";
 import { rebase } from "../lib/title";
 
 const summaryValidator = v.object({
@@ -404,17 +404,21 @@ export const saveBody = replicated.mutation({
           await write(block.children, existing._id),
           existing._id,
         );
+        const text =
+          block.base?.content === false
+            ? undefined
+            : rewritten(
+                existing.children,
+                rebasedContent(existing.content, block.base?.text, block.content),
+                order,
+              );
         const patch = {
           ...(existing.parent === parent ? {} : { parent }),
-          ...(block.base?.content === false
-            ? {}
-            : {
-                type: block.type,
-                props: block.props,
-                table: block.table,
-                content: rebasedContent(existing.content, block.base?.text, block.content),
-              }),
-          ...(order === undefined ? {} : { children: { ...existing.children, blocks: order } }),
+          ...(text === undefined
+            ? order === undefined
+              ? {}
+              : { children: { ...existing.children, blocks: order } }
+            : { ...text, type: block.type, props: block.props, table: block.table }),
         };
         if (Object.keys(patch).length > 0) await ctx.db.patch(existing._id, patch);
         written.ids.push(existing._id);
