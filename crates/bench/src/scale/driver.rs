@@ -104,7 +104,7 @@ fn laid(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), 
     Ok((store, entropy))
 }
 
-fn open(
+pub(super) fn open(
     store: Arc<EmbeddedStore>,
     entropy: value::Entropy,
     operations: Operations,
@@ -117,7 +117,7 @@ fn open(
 }
 
 /// The socket the driver's last `Connect` named.
-fn connected(effects: &[Effect]) -> Option<u32> {
+pub(super) fn connected(effects: &[Effect]) -> Option<u32> {
     effects.iter().rev().find_map(|effect| match effect {
         Effect::Connect { socket, .. } => Some(*socket),
         _ => None,
@@ -1040,13 +1040,13 @@ pub(super) fn timestamp(ts: u64) -> String {
 
 /// A deployment for the rows lane: it answers the driver's frames as the sync endpoint does, one
 /// page of one row per scope entry, and later updates every page it watches in one transition.
-struct Deployment {
+pub(super) struct Deployment {
     driver: RemoteDriver,
     /// The driver's store, read beside it.
-    store: Arc<EmbeddedStore>,
+    pub(super) store: Arc<EmbeddedStore>,
     socket: u32,
-    version: (u32, u64),
-    watching: Vec<(u64, String)>,
+    pub(super) version: (u32, u64),
+    pub(super) watching: Vec<(u64, String)>,
     /// Each watched page's base, which an `ack` made against it moves on by one.
     bases: BTreeMap<String, i64>,
     /// Each watched page's last answer, as a watch's answer before its base is filled in
@@ -1054,16 +1054,42 @@ struct Deployment {
     latest: BTreeMap<String, (u64, String)>,
     /// The session's `embedded:pull identity` read, once it asks.
     identity: Option<u64>,
-    acks: usize,
+    pub(super) acks: usize,
     /// The re-runs the driver asked for.
     reruns: usize,
     /// The bytes of the last acknowledgement's frame.
     acked: usize,
-    blocks: u64,
-    allocated: u64,
+    pub(super) blocks: u64,
+    pub(super) allocated: u64,
 }
 
 impl Deployment {
+    /// A deployment answering `driver`, whose socket `socket` it has yet to connect.
+    pub(super) fn new(driver: RemoteDriver, store: Arc<EmbeddedStore>, socket: u32) -> Self {
+        Self {
+            driver,
+            store,
+            socket,
+            version: (0, 0),
+            watching: Vec::new(),
+            bases: BTreeMap::new(),
+            latest: BTreeMap::new(),
+            identity: None,
+            acks: 0,
+            reruns: 0,
+            acked: 0,
+            blocks: 0,
+            allocated: 0,
+        }
+    }
+
+    /// `input` given to the driver, its allocations counted as a frame's are.
+    pub(super) fn input(&mut self, input: Input<'_>) {
+        let (usage, ()) = HEAP.measure(|| self.driver.input(value::Time::ZERO, input));
+        self.blocks += usage.blocks;
+        self.allocated += usage.allocated;
+    }
+
     fn feed(&mut self, text: &str) {
         let (usage, ()) = HEAP.measure(|| {
             self.driver.input(
@@ -1091,7 +1117,7 @@ impl Deployment {
         answer.replace(BASE, &base.to_string())
     }
 
-    fn transition(&mut self, query_set: u32, updates: &[(u64, String)]) {
+    pub(super) fn transition(&mut self, query_set: u32, updates: &[(u64, String)]) {
         let (set, ts) = self.version;
         let modifications = updates
             .iter()
@@ -1114,7 +1140,7 @@ impl Deployment {
 
     /// An open's page, which names its member, or a watch's answer for `page_id`, which names
     /// only what changed; either carries its result, the one row, whole.
-    fn page(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
+    pub(super) fn page(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
         let named = page_id.map_or_else(
             || format!(r#""base":0,"members":[{{"table":"notes","rowId":"r{at}"}}],"#),
             |id| format!(r#""pageId":"{id}","removed":[],"base":{BASE},"#),
@@ -1124,7 +1150,7 @@ impl Deployment {
         )
     }
 
-    fn drain(&mut self) -> Result<(), String> {
+    pub(super) fn drain(&mut self) -> Result<(), String> {
         loop {
             let effects = self.driver.effects();
             let frames = effects
@@ -1341,7 +1367,7 @@ fn watch_answer(
 
 /// Where a watch's answer names the base it was made against, which the deployment fills in as
 /// it sends the answer.
-const BASE: &str = "@base";
+pub(super) const BASE: &str = "@base";
 
 fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
     let name = format!("acks-{n}");
@@ -1692,7 +1718,7 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
 
 /// A driver whose scope holds `n` pages, every one watched, its store standing in `partition`
 /// when one is named.
-fn watching(
+pub(super) fn watching(
     dir: &Path,
     name: &str,
     n: usize,
@@ -1757,21 +1783,7 @@ fn watching(
             result: Ok(()),
         },
     );
-    let mut deployment = Deployment {
-        driver,
-        store: reader,
-        socket,
-        version: (0, 0),
-        watching: Vec::new(),
-        bases: BTreeMap::new(),
-        latest: BTreeMap::new(),
-        identity: None,
-        acks: 0,
-        reruns: 0,
-        acked: 0,
-        blocks: 0,
-        allocated: 0,
-    };
+    let mut deployment = Deployment::new(driver, reader, socket);
     deployment.drain()?;
     if deployment.watching.len() != n {
         return Err(format!(
@@ -1837,7 +1849,7 @@ fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
 }
 
 /// One gate line: `small` at `n`, `large` at `10n`, holding when `holds` does.
-fn report(
+pub(super) fn report(
     gate: &str,
     unit: &str,
     n: usize,
@@ -2486,7 +2498,14 @@ pub(crate) fn run() -> ExitCode {
         let dispatched = dispatches(&dir)?;
         let begun = begun(&dir)?;
         let reopened = super::reopened::run(&dir)?;
-        Ok(authenticated(&dir, 100)? && sharing(&dir)? && held && dispatched && begun && reopened)
+        let rewatched = super::rewatch::run(&dir)?;
+        Ok(authenticated(&dir, 100)?
+            && sharing(&dir)?
+            && held
+            && dispatched
+            && begun
+            && reopened
+            && rewatched)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

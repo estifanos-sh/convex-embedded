@@ -35,6 +35,13 @@ An open or a re-run reads the page whole, its part included, and names every mem
 A watch's answer lands in the page's own write, reading only the rows the answer names, so the page
 appears whole.
 
+## Unchanged
+
+A watch's answer made against the base the store holds its page at that carries no row, drops none
+and leaves its part standing writes nothing: the page has answered at the transition that carried
+it, so a reopened store's first run costs the pages that changed while it was closed, never every
+page it holds.
+
 ## ResultDigest
 
 An answer carries a page's result part only when its digest, which covers no row body, differs from

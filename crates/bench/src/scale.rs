@@ -13,7 +13,8 @@
 //!   and the codec's allocations per op (`merge/kinds.rs`);
 //! - `lsm`: the LSM's memtable range deletions (`lsm.rs`);
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a field the
-//!   device let go of, asked for again (`reopened.rs`);
+//!   device let go of, asked for again (`reopened.rs`), and a reopened store's held pages
+//!   watched again (`rewatch.rs`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
@@ -70,6 +71,8 @@ mod rendered;
 mod reopen;
 #[cfg(not(target_arch = "wasm32"))]
 mod reopened;
+#[cfg(not(target_arch = "wasm32"))]
+mod rewatch;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod rows;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

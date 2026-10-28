@@ -75,6 +75,13 @@ impl Maintenance<'_> {
         self.store.driver.held()
     }
 
+    /// The commits the engine attempted since it opened, counted for the gates that hold a path
+    /// to the commits it makes.
+    #[cfg(feature = "bench")]
+    pub fn commits(&self) -> Result<u64, StorageError> {
+        self.store.driver.commits()
+    }
+
     /// What reads cost the engine so far: lookups and scans, entries stepped, blocks cached or decoded.
     pub fn counters(&self) -> lsm::Counters {
         self.store.driver.counters()

@@ -1217,6 +1217,12 @@ impl RowsLane {
             page.fresh = None;
             self.fresh.remove(page_id);
         }
+        self.stood(page_id, read_at);
+    }
+
+    /// `page_id` holds what its watch answered at `read_at`: the page has landed, and has
+    /// answered at that deployment time.
+    fn stood(&mut self, page_id: &str, read_at: Option<f64>) {
         let Some(page) = self.pages.get(page_id) else {
             return;
         };
@@ -2669,6 +2675,18 @@ impl RowsLane {
                         self.backlog.push_back(page_id.to_owned());
                         watch.taken = Some(latest);
                         settled.push(watch.subscriber_id);
+                        return Ok(());
+                    }
+                    // docs/spec/sync/pages.md, Unchanged
+                    if answer.stands() && !answer.owed() && held.fresh.is_none() {
+                        watch.taken = Some(latest);
+                        settled.push(watch.subscriber_id);
+                        if self.current.insert(page_id.to_owned()) {
+                            if let Some(at) = self.answered.get(page_id) {
+                                self.answered_order.remove(&(*at, page_id.to_owned()));
+                            }
+                        }
+                        self.stood(page_id, session.results_ts);
                         return Ok(());
                     }
                     let asked = if answer.stands() {

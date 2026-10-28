@@ -302,6 +302,12 @@ impl Driver {
         self.pages.counts()
     }
 
+    /// The commits the engine attempted since it opened.
+    #[cfg(feature = "bench")]
+    pub(crate) fn commits(&self) -> Result<u64, StorageError> {
+        self.engine.version().map_err(|error| self.failed(error))
+    }
+
     /// Bytes the engine holds in memory: its memtables and its block cache.
     #[cfg(feature = "bench")]
     pub(crate) fn held(&self) -> Result<u64, StorageError> {
