@@ -9,7 +9,7 @@
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { WRITER, Writer } from "../id";
-import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.md";
+import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 const NONE = new Map<string, readonly [Writer, Writer]>();
 

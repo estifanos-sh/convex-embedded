@@ -8,7 +8,7 @@ How a replicated mutation's outcome is decided, kept, reported and ordered
 A settlement keeps its decisions apart: applied as `merge`, `head` or `none` (fields/merge.md);
 `EMBEDDED_INADMISSIBLE` with its `refusal`, a crossed bound, in the refusal vocabulary both languages
 share; `EMBEDDED_REJECTED`, its handler threw; `EMBEDDED_REPLAY_RECLAIMED`, another store copy pushed
-the counter (sync/reclaim.md).
+the counter (sync/reclaim.yaml).
 
 ## Event
 

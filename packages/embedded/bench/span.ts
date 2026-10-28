@@ -10,7 +10,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { Hex } from "../src/lib/digest";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Rows, Span } from "../../../docs/spec/sync/pages.md";
+import type { Rows, Span } from "../../../docs/spec/sync/pages.yaml";
 
 const pull = makeFunctionReference<"query">("embedded:pull");
 const seedWatch = makeFunctionReference<"mutation">("watch:seed");

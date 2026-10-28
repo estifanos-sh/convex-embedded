@@ -1,4 +1,4 @@
-//! `auth <pack> [dir]`: what one `setAuth` costs the core (docs/spec/sync/auth/admit.md). A
+//! `auth <pack> [dir]`: what one `setAuth` costs the core (docs/spec/sync/auth/admit.yaml). A
 //! client's provider, its source set and `n` watches open as it, sets a new source whose token
 //! names no one, as the store's signed-out identity does: counted are the inputs the host hands the
 //! core (the set and each token read's answer), the effects the core answers with by kind, the

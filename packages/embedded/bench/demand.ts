@@ -8,7 +8,7 @@ import { Replica } from "./linear/replica";
 import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Ack, CatchUp, Held } from "../../../docs/spec/sync/pages.md";
+import type { Ack, CatchUp, Held } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");

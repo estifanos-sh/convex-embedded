@@ -36,7 +36,7 @@ import { Store } from "./store";
 import { Tops } from "./tops";
 import type { Unplaceable } from "../../../../../docs/spec/fields/merge.md";
 import type { Floored } from "../../../../../docs/spec/fields/pins.md";
-import type { Frame } from "../../../../../docs/spec/sync/reclaim.md";
+import type { Frame } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 
 /** A record a batch places, and the queue entry it leaves: none for a hosted write's. */

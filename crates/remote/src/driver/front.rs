@@ -1,4 +1,4 @@
-//! The rows lane's interactive class (docs/spec/sync/pages.md, Order): the scope entries whose
+//! The rows lane's interactive class (docs/spec/sync/pages.yaml, Order): the scope entries whose
 //! first page an application waits on. An entry goes ahead of the hold only once a hold round trip
 //! has answered since it arrived, so the hold sends one request for each batch of entries.
 

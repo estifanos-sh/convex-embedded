@@ -8,7 +8,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Alone, Cut, Withheld } from "../../../docs/spec/sync/pages.md";
+import type { Alone, Cut, Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");

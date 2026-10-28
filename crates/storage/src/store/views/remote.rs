@@ -665,7 +665,7 @@ impl Retired<'_> {
 /// by any driver of the core, runs once, and no request id is numbered twice under the id. The id
 /// is minted at the open and never written: a copy of the store's files, restored and opened again,
 /// holds none of it, so it never numbers a request its original numbered
-/// (docs/spec/sync/reclaim.md, Session).
+/// (docs/spec/sync/hosted.yaml, Unwritten).
 impl Session<'_> {
     /// The session's id and the request id it numbers from.
     #[must_use]

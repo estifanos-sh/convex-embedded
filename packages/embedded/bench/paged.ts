@@ -11,8 +11,8 @@ import { Hop } from "./reload";
 import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.md";
-import type { Partition } from "../../../docs/spec/sync/auth/partitions.md";
+import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.yaml";
+import type { Partition } from "../../../docs/spec/sync/auth/partitions.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");

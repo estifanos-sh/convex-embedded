@@ -1,0 +1,192 @@
+# Pages: how a device holds, updates and releases its queries' pages.
+
+Transport:
+  rule: >-
+    The deployment runs a page through the query's generated internal transport
+    (`_embedded/transport/<module>`), the same handler under the reserved `embeddedTransport`
+    argument, and the handler cannot tell it from a call: `ctx.meta.getFunctionMetadata()` answers the
+    query's own name and visibility, and it answers the rows and reads the run captured, or its
+    refusal.
+  from: [principles.Convex]
+
+Nested:
+  rule: >-
+    A replicated query a run calls runs through its own transport, joining its rows and reads to the
+    caller's; one already on the stack is refused `EMBEDDED_DEFINITION`.
+  from: [Transport, principles.Typed]
+
+Watch:
+  rule: >-
+    Each held page's watch (`embedded:pull` `watch`) answers whole the rows whose member hash
+    differs and the rows it no longer returns, or `split`.
+  from: [principles.Deterministic, principles.Cost]
+
+Span:
+  rule: >-
+    A page's span (`embedded:pull` `span`) is keyed by what its run reads (query, arguments, cursor,
+    bounds, order, built fields, runtime, epoch), never by a replica, and reads the caller's identity
+    only where the handler does, so one run answers every caller Convex would answer alike.
+  from: [principles.Cost, principles.Authorization]
+
+Rows:
+  rule: >-
+    A page's rows (`embedded:pull` `rows`) runs its span again and answers, whole, only the rows the
+    run returns whose fingerprint was asked, so it discloses only rows the page returns.
+  from: [Span, principles.Authorization]
+
+Hash:
+  rule: >-
+    A row's member hash covers its body, its fields' manifests and its files, and an answer carries
+    manifests and files exactly with their row, each file once, whole, or `null` once the deployment
+    holds none.
+  from: [Watch, principles.Deterministic]
+
+Unchanged:
+  rule: >-
+    An answer against the base the store holds its page at that carries no row, drops none and leaves
+    its part standing writes nothing, so a reopened store's first run costs the pages that changed
+    while it was closed, never every page it holds.
+  from: [Base, principles.Cost]
+
+Ack:
+  rule: >-
+    Once the store holds an answer carrying a body, a dropped row or a result part, the device sends
+    `embedded:page` `ack` naming what changed, and the deployment records it as the page's members.
+  from: []
+
+Await:
+  rule: >-
+    The device takes up no later answer of a page until its `ack` is answered and the watch ran
+    again, or an answer against older members could omit a row that changed back.
+  from: [Ack, principles.Deterministic]
+
+Base:
+  rule: >-
+    A page stands at a base its record keeps, held in the write that lands it; every answer names its
+    base, and a page answered at another base is re-run before anything of it is applied, at the cost
+    of a number on each record, never a walk of the members.
+  from: [Ack, principles.Deterministic, principles.Cost]
+
+Hold:
+  rule: >-
+    `embedded:page` `hold` registers a read's pages as records no write reaches, so a hold conflicts
+    with no writer.
+  from: []
+
+Signed:
+  rule: >-
+    A hold's group carries the deployment's grant over the members the answer named; a group its grant
+    does not sign is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing, and the other groups are
+    held.
+  from: [Hold, principles.Authorization, principles.Typed]
+
+Withheld:
+  rule: >-
+    A refused hold or group holds nothing of what was refused: its query reports it once and is asked
+    again only on a reconnect or a rebase.
+  from: [Signed, principles.Events]
+  checked: [withheld]
+
+Order:
+  rule: >-
+    One page request is on the wire at a time, and a query's first page goes ahead of the hold's own
+    traffic (later pages, re-runs, `ack`s, closes), waiting at most one hold round trip, counted by
+    answers, so neither waits forever.
+  from: [principles.Events]
+  checked: [paged, priority]
+
+Together:
+  rule: >-
+    Every first page waiting goes in one `embedded:pull` `open` at one snapshot, read in the order
+    named, and one `embedded:page` `hold`; closes batch alike.
+  from: [Order, principles.Cost]
+
+Cut:
+  rule: >-
+    A request is cut only at Convex's limits, the first open always read: a later open crossing a
+    limit goes first in the next request, never on a clock, and only a first open is refused
+    `limitExceeded`.
+  from: [principles.OnePath, principles.Events]
+  checked: [withheld]
+
+Alone:
+  rule: A refused open or group is refused alone, as Convex fails one query of many.
+  from: [principles.Convex]
+  checked: [withheld]
+
+Held:
+  rule: >-
+    A query's pages leave the device only when the app drops it: a scope written this session names
+    it and a later full scope does not; the partial scopes written while subscribing again drop
+    nothing.
+  from: []
+  checked: [paged]
+
+Closing:
+  rule: >-
+    Closing the client drops no query, and a closing watch keeps its result, so a query never
+    subscribed again keeps its rows until the partition resets.
+  from: [Held]
+
+Release:
+  rule: >-
+    A row stays while a held query lists it or a device write to it is pending, and leaves only by a
+    release, never because a page dropped it.
+  from: [Held, principles.Deterministic]
+  checked: [online]
+
+Quiet:
+  rule: >-
+    A release runs only once every held page has landed and nothing is opening, closing or untaken.
+  from: [Release, principles.Deterministic]
+
+Swap:
+  rule: >-
+    A released page stops on the deployment at once, but its rows leave the store only once every
+    scope entry holds a page again, so a query swapped for another never loses a row the next page
+    discloses.
+  from: [Release, principles.Deterministic]
+
+Applied:
+  rule: >-
+    An applied write's rows, collaborative-only writes included, are released once every held page
+    has answered at or after its commit, the row taking the deployment's last answer.
+  from: [Release]
+
+Rejected:
+  rule: >-
+    A refused write's rows go back at once to the deployment's last answer, a row only the device
+    inserted leaving the device, while the write is kept as a `rejected` revision; a later local write
+    standing on such a row keeps it pending under that write.
+  from: [Release, principles.NoLoss]
+
+Newer:
+  rule: >-
+    A stored row is replaced only by a version read at a later snapshot, so a page staged after a
+    settlement never overwrites the settled row.
+  from: [principles.Deterministic]
+
+Adopt:
+  rule: >-
+    A page member with no id mapping on the device is a row to adopt under a new mapping, never a
+    desync.
+  from: [principles.Deterministic]
+
+CatchUp:
+  rule: >-
+    A held page not watched (offline, reopened) is caught up by its watch once watched again, and its
+    fields by their feeds from the stored seq, or a snapshot.
+  from: [Watch, principles.Cost]
+  checked: [paged]
+
+Collected:
+  rule: >-
+    A page's stale generations and a retired epoch's or replica's pages are collected in metered
+    slices, their members with them.
+  from: [principles.Cost]
+
+Cost:
+  rule: >-
+    A re-run costs what the page returns, within a log factor, and an `ack` what the answers changed:
+    a change costs its page two runs, and K changes send K bodies, never K².
+  from: [principles.Cost]

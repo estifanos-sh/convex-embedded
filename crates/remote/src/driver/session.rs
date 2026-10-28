@@ -767,7 +767,7 @@ impl Session {
 
 /// The mismatch an identity read's untyped refusal is, when Convex refuses it for the call's shape:
 /// a deployment whose `embedded:pull` has other arguments, or none, is one release apart from this
-/// build (docs/spec/sync/replication.md, Mismatch). Any other untyped failure is the deployment's
+/// build (docs/spec/sync/replication.yaml, Mismatch). Any other untyped failure is the deployment's
 /// own and is tried again.
 #[cold]
 #[inline(never)]

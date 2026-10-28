@@ -16,7 +16,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Release } from "../../../docs/spec/sync/pages.md";
+import type { Release } from "../../../docs/spec/sync/pages.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.md";
 
 const store = makeFunctionReference<"mutation">("attachments:store");

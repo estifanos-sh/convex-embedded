@@ -11,7 +11,7 @@ import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { Handoff } from "../../../docs/spec/runtime/tabs.md";
-import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.md";
+import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.yaml";
 import type { Written } from "../../../docs/spec/storage/opfs.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");

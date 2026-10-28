@@ -31,7 +31,7 @@
 //!   wrote otherwise), its feed, refusals and `Clock` answers. None may be apart.
 //! - `reclaim wait`: the value a list of texts renders before a reclaim and after it, opened cold
 //!   with the item its moved record edits waiting in the directory
-//!   (docs/spec/sync/reclaim.md, Directory).
+//!   (docs/spec/sync/reclaim.yaml, Directory).
 //! - `retire wait <list of texts | tree>`: the kept overlay, read whole after each of 48 answers
 //!   that edit an item's text or a tree's sibling list waiting in the directory on both versions
 //!   while each answer's checkpoint retires their rows: a fold of the pending records again, and
@@ -895,7 +895,7 @@ fn texted(value: &Value, text: &str) -> Value {
     Value::Array(vec![Value::Object(item)])
 }
 
-/// A reclaim reaches a list item waiting in the directory (docs/spec/sync/reclaim.md, Directory):
+/// A reclaim reaches a list item waiting in the directory (docs/spec/sync/reclaim.yaml, Directory):
 /// the device authors `a`, settled, then `aX` and `aYX`, the first of them settled, so the item's
 /// text holds no history and waits once the store opens again; the reclaim then moves `aYX`, whose
 /// `B` is below `X`, to the fresh writer, which must still read `X` as its own run. The value

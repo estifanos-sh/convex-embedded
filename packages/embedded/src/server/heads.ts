@@ -13,7 +13,7 @@ import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import type { Capability, Started } from "../../../../docs/spec/fields/disclosure.md";
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
-import type { Span } from "../../../../docs/spec/sync/pages.md";
+import type { Span } from "../../../../docs/spec/sync/pages.yaml";
 
 /** One collaborative field of a row as a read answers it. */
 export interface Held {

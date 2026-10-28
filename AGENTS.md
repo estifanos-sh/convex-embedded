@@ -69,7 +69,9 @@ it; never work around the check.
   `backend.ts`, `citations.ts`, `contract/`, `hooks/`).
 - `docs/content`: the published documentation (`docs.json` is its sidebar); `docs/spec`: the
   specification, tracked and unpublished, by the Convex concept an app author knows (one word per
-  folder and file), its `##` rules typed by `tools/spec` for TypeScript 7.1; `docs/engineering`:
+  folder and file), its rules typed by `tools/spec` for TypeScript 7.1 (`sync/` and
+  `principles.yaml` are YAML, each rule a key with its `rule` and what it follows `from`; the rest
+  still `##` Markdown); `docs/engineering`:
   the code's rules in the same form (`shape.md`, `size.md`, `lexicon.md`).
 - Generated, never hand-edited; `node tools/generate.ts` writes them all: every `_generated/`
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
@@ -227,10 +229,12 @@ The skills show each in real code. In brief:
 - **Docs** (enforced: `tools/citations.ts`): every link in `docs/` and the backticked repo paths
   in this file and our skills name a tracked file; a `<!-- sample: path -->` block is verbatim.
   A spec or engineering rule is cited by its id (enforced: `vp run spec`): `import type { Held }`
-  from its file in `docs/spec` and `{@link Held}` in TypeScript, `docs/spec/sync/pages.md, Held`
+  from its file in `docs/spec` and `{@link Held}` in TypeScript, `docs/spec/sync/pages.yaml, Held`
   in a Rust comment; the citation stands in for a comment that would restate the rule. Anywhere
-  else, `docs/spec/<path>.md, Rule` (inside the spec, `<path>.md, Rule`) must name a file and rules
-  it holds (enforced: `tools/citations.ts`).
+  else, `docs/spec/<path>.yaml, Rule` (inside the spec, `<path>.yaml, Rule`) must name a file and
+  rules it holds, and a YAML rule's `from` must resolve without a cycle (enforced:
+  `tools/citations.ts`, whose `--report` lists the axioms and the rules no code cites or check
+  exercises).
 - **Comments**: see the top; the hook reports narration it can recognise and new comments in a
   file that had none.
 - **Lexicon**: verbs and receivers in `docs/engineering/lexicon.md`; a deliberate vocabulary change

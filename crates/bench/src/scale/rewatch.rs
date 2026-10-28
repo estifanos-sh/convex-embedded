@@ -5,7 +5,7 @@
 //! is: an answer that changes nothing writes nothing, and one page that changed costs its own
 //! write. Each count prints one `gate` line.
 //!
-//! docs/spec/sync/pages.md, Unchanged
+//! docs/spec/sync/pages.yaml, Unchanged
 
 use std::path::Path;
 use std::sync::Arc;

@@ -32,7 +32,7 @@ import {
 } from "./page";
 import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.md";
 import type { Tiling } from "../../../../docs/spec/queries/pagination.md";
-import type { Watch } from "../../../../docs/spec/sync/pages.md";
+import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
 
 /**

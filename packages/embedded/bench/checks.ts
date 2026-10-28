@@ -55,7 +55,7 @@ import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { OwnWrites, Settled, StoreRefused } from "../../../docs/spec/queries/watches.md";
-import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.md";
+import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.md";
 import type { Taken } from "../../../docs/spec/fields/pins.md";
 import type { Cost } from "../../../docs/spec/mutations/nested.md";
@@ -66,7 +66,7 @@ import type {
 } from "../../../docs/spec/runtime/tabs.md";
 import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.md";
 import type { Bound } from "../../../docs/spec/storage/ids.md";
-import type { Identities } from "../../../docs/spec/sync/contracts.md";
+import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
 
 /**

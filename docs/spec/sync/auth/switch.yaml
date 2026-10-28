@@ -1,0 +1,42 @@
+# Switch: a mid-session auth change, authenticated in place.
+
+InPlace:
+  rule: >-
+    The running session sends `Authenticate` with the new token on its socket and reads the identity
+    the deployment accepts; connection, queries and reconnect state carry on, counting no connection
+    or failure, and a socket still opening reopens under the new token.
+  from: [principles.Convex]
+
+Paused:
+  rule: >-
+    Until that identity answers, the session sends no push, walks no transfer and takes up no answer,
+    holding them, and mutations and actions asked meanwhile go after the new `Authenticate`, in order;
+    the pause ends only on the identity's answer, the provider failing to give a token, `stop` or
+    another change.
+  from: [InPlace, principles.Authorization, principles.Events]
+
+Ends:
+  rule: >-
+    An identity in the same partition takes the held answers up and continues; one in another
+    partition drops them and ends the session, with no backoff or failure, its unanswered writes
+    queued in their partition for the session that replaces it; a session whose store moved under it
+    ends alike, closed, at its next store job.
+  from: [Paused, sync/auth/partitions.Session, principles.NoLoss]
+
+Dropped:
+  rule: >-
+    A socket dropping in the pause ends nothing: the next socket of the reconnect clock reads the
+    identity again and resends the token.
+  from: [Paused, principles.Events]
+
+Reconnect:
+  rule: >-
+    A plain reconnect resends the last token without refresh; a host is asked again only for a new
+    source or, forced, after a refusal, so no host keeps a token.
+  from: [principles.Convex]
+
+Stale:
+  rule: >-
+    An `AuthError` of a version the session moved past, or one the token update did not cause while a
+    token awaits confirmation, refuses nothing and restarts no socket.
+  from: [principles.Convex]

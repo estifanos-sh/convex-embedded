@@ -1,0 +1,74 @@
+# Driver: replication as a state machine its host advances, and the waits and clocks it keeps.
+
+Inputs:
+  rule: >-
+    The host hands the driver inputs (calls, frames, closes, completions, network changes, the wake
+    instant) and performs the effects it answers, keeping one timer re-armed to the wake each step
+    names; a completion answering nothing current is dropped and counted.
+  from: [principles.Events]
+
+Ends:
+  rule: >-
+    Each wait ends on a named input: a round trip on its answering frame (the session resends every
+    query and unanswered mutation on each connection, so a wait names a live request), a connect on
+    completion or close, a token on the provider's answer, a wait after a failure on the reconnect
+    clock or the network coming up.
+  from: [Inputs, principles.Events]
+
+Post:
+  rule: >-
+    An upload's POST ends only on its answer, which outlives its driver, whose close settles once
+    every POST it issued answered.
+  from: [Ends]
+
+Lost:
+  rule: A connect failing before its socket opens is a lost socket.
+  from: [Ends]
+  checked: [handshake]
+
+Released:
+  rule: >-
+    A socket the core drops while connecting is released by its host at once: a browser opens one
+    connection to a host at a time (RFC 6455, 4.1), so a hung handshake would block the next.
+  from: [principles.Events]
+
+DownAtStart:
+  rule: >-
+    A page whose network hint is down as it starts its worker says so: the worker dials nothing as it
+    loads and the core holds its first start for the network.
+  from: [Network]
+  checked: [handshake]
+
+Backoff:
+  rule: >-
+    The reconnect backoff is Convex's `WebSocketManager.nextBackoff`, jittered from the core's
+    entropy, running only while the network is up, and starting over once the session synced past its
+    last reconnect (`hasSyncedPastLastReconnect`); it outlives the client that armed it.
+  from: [principles.Convex, principles.Events]
+
+Silence:
+  rule: >-
+    A socket silent 60 s is closed and reconnected; silence counts only while the core waits on the
+    socket, never while backpressure holds a frame.
+  from: [principles.Events, sync/frames.Credit]
+
+Network:
+  rule: >-
+    A browser's network change is what `navigator.onLine` reads at an `online` or `offline` event,
+    never the event alone, since Chromium fires `online` at a document navigating away while emulated
+    offline.
+  from: [principles.Events]
+
+Installed:
+  rule: >-
+    A start the host gives beside its install and arrival dials once the install has answered and,
+    for a store holding an identity, once a provider holds the session; the core holds the dial for
+    both events, so a host never awaits them before it starts.
+  from: [principles.Events]
+
+Modified:
+  rule: >-
+    Query-set modifications a turn queues go out as one `ModifyQuerySet`, joining the last queued
+    message only while it is an unsent `ModifyQuerySet`, so a mutation queued between two keeps its
+    place.
+  from: [principles.Convex, principles.Cost]

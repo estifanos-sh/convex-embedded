@@ -1284,7 +1284,7 @@ impl RowsLane {
     /// The lane's work the deployment has yet to see through: a page request on the wire, each
     /// `ack` owed, each page to close or re-run, queued or held by the pass, and, until the
     /// results reach the newest fence, the transition after a re-run or an `ack`
-    /// (docs/spec/sync/pages.md, Await), or after the newest push, as Convex's
+    /// (docs/spec/sync/pages.yaml, Await), or after the newest push, as Convex's
     /// client counts a mutation in flight until a transition reaches its commit. A scope entry
     /// with no page, or with a page the deployment has not answered, counts in `pending`.
     #[must_use]
@@ -2686,7 +2686,7 @@ impl RowsLane {
                         settled.push(watch.subscriber_id);
                         return Ok(());
                     }
-                    // docs/spec/sync/pages.md, Unchanged
+                    // docs/spec/sync/pages.yaml, Unchanged
                     if answer.stands() && !answer.owed() && held.fresh.is_none() {
                         watch.taken = Some(latest);
                         settled.push(watch.subscriber_id);

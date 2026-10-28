@@ -1,6 +1,6 @@
 import type { Online } from "../../../../docs/spec/queries/watches.md";
 import type { Judge } from "../../../../docs/spec/runtime/tabs.md";
-import type { Holder } from "../../../../docs/spec/sync/auth/claims.md";
+import type { Holder } from "../../../../docs/spec/sync/auth/claims.yaml";
 /**
  * The storage binding's call table: every type that crosses between the package's JavaScript and
  * a store artifact, and every operation of the receiver table, in one declaration.

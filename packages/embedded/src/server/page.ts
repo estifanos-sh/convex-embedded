@@ -47,7 +47,7 @@ import type {
   Rows as RowsRule,
   Span as SpanRule,
   Together,
-} from "../../../../docs/spec/sync/pages.md";
+} from "../../../../docs/spec/sync/pages.yaml";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;

@@ -63,7 +63,7 @@ refuse each other rather than misread each other.
 
 - **Both sides are generated from one declaration**, so a host and the core cannot drift. The
   storage and host contract identities digest the declaration and the compiled surfaces, so a
-  change rotates them (`docs/spec/sync/contracts.md`).
+  change rotates them (`docs/spec/sync/contracts.yaml`).
 - **A panic crosses as nothing.** A store call runs as a store job: a panic ends the instance and
   answers `EMBEDDED_INVARIANT` (End, `docs/spec/storage/end.md`, Panic).
 - **Every failure is typed.** A `Failure` carries the lexicon code and refusal of the `StorageError`

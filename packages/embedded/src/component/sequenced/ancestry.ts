@@ -1,7 +1,7 @@
 import { Writer } from "../../sequence/id";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
-import type { Pairs } from "../../../../../docs/spec/sync/reclaim.md";
+import type { Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 /**
  * The writers a replica's root pushed as before its current one ({@link Pairs}): a reclaim

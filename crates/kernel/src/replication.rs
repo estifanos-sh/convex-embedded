@@ -1,5 +1,5 @@
 //! The replication supervisor, the one owner of whether the store replicates and where that
-//! stands (docs/spec/sync/replication.md). It starts the client the host's `start` asks
+//! stands (docs/spec/sync/replication.yaml). It starts the client the host's `start` asks
 //! for, reads the identity the deployment accepts, pulls on each local commit, reconnect and
 //! drained upload, and starts the client again after a failure once the reconnect clock lets it,
 //! after the store moved partition, and under options that differ. The session takes its tokens

@@ -101,7 +101,7 @@ is a refusal, never a deletion.
 ## Invariants
 
 - **One transaction, one engine frame**; a mutation's reply and its record settle in one store
-  transaction (Push, `docs/spec/sync/push.md`, Settles; `docs/engineering/shape.md`, Run).
+  transaction (Push, `docs/spec/sync/push.yaml`, Settles; `docs/engineering/shape.md`, Run).
 - **The outbox.** A call's frame is written ahead of its commit into zeros held past the last
   frame, every fence orders the outbox before the log's one sync, an open zeroes any tail past the
   frames it read, compaction rewrites the live frames when dead bytes reach live bytes and a

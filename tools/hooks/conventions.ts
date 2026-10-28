@@ -276,8 +276,8 @@ const cited = async (files: string[]): Promise<string[]> => {
       ];
 };
 
-const CITED = /import type \{([^}]*)\} from "[^"]*docs\/(spec\/[a-z/]+)\.md"/g;
-const RULED = /^docs\/(spec|engineering)\/.+\.md$/;
+const CITED = /import type \{([^}]*)\} from "[^"]*docs\/(spec\/[a-z/]+\.(?:md|yaml))"/g;
+const RULED = /^docs\/(spec|engineering)\/.+\.(?:md|yaml)$/;
 
 // What `vp run spec` and `tools/citations.ts` fail on, for the files just edited: a rule cited that
 // its file does not hold, and a spec or engineering file whose headings are not rules.
@@ -288,7 +288,7 @@ const specified = (files: string[]): string[] => {
     const source = readFileSync(join(ROOT, file), "utf8");
     const ruled = RULED.test(file);
     if (ruled) {
-      for (const problem of new Spec(source).problems) {
+      for (const problem of Spec.decode(file, source).problems) {
         findings.push(`${file} spec: ${problem.messageText}`);
       }
     }

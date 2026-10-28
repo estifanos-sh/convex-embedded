@@ -10,7 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Rotate } from "../../../docs/spec/sync/reclaim.md";
+import type { Rotate } from "../../../docs/spec/sync/reclaim.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");

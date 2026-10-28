@@ -437,7 +437,7 @@ impl Txn<'_> {
         })
     }
 
-    /// The replica takes writer `to` (a reclaim, docs/spec/sync/reclaim.md, Rotate): every record
+    /// The replica takes writer `to` (a reclaim, docs/spec/sync/reclaim.yaml, Rotate): every record
     /// it holds unresolved, none of which the deployment answered, goes again under `to`, its
     /// counter on the wire counted from the oldest of them, its clocks kept, and every id it minted
     /// renamed to `to`'s wherever the records and their fields' pending state name it. Each is held

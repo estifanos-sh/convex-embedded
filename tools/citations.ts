@@ -3,12 +3,15 @@
 // after `<!-- sample: path -->` appears verbatim in that file. The agent harness (AGENTS.md and
 // the skills this repository writes, not those `skills-lock.json` installs) is held to its
 // backticked repository paths too, since an agent follows them. Every tracked text file is held
-// to its citations of the spec and the engineering rules (`docs/spec/sync/pages.md, Held`), and a
-// page of either to its own (`sync/pages.md, Held`): the file must exist and hold each rule named.
+// to its citations of the spec and the engineering rules (`docs/spec/sync/pages.yaml, Held`), and a
+// page of either to its own (`sync/pages.yaml, Held`): the file must exist and hold each rule named.
+// A YAML spec rule's `from` must name rules that exist, and no rule may follow from itself through
+// them. `--report` prints, without failing, the YAML rules that are axioms, that no code cites and
+// that no product check exercises.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { extname, posix } from "node:path";
-import { Citations, Library } from "./spec/spec.ts";
+import { Citations, Library, Sources } from "./spec/spec.ts";
 
 const SITE = "docs/content/";
 const SPEC = "docs/spec/";
@@ -90,6 +93,66 @@ for (const file of tracked) {
     const problem = library.check(cited);
     if (problem !== undefined) found.push(`${file}: ${problem}`);
   }
+}
+// A rule's key in the graph of `from`: its file under `docs/` and its id, `spec/sync/pages.yaml#Held`.
+const graph = new Map<string, string[]>();
+for (const file of tracked.filter((path) => path.startsWith(SPEC) && path.endsWith(".yaml"))) {
+  const spec = library.spec(file.slice("docs/".length));
+  for (const rule of spec?.rules ?? []) {
+    const edges: string[] = [];
+    for (const source of rule.from ?? []) {
+      const [path, id] = Sources.split(source.name);
+      const target = path === undefined ? file : (Sources.file(".", path) ?? `${SPEC}${path}.yaml`);
+      const cited = { file: target.slice("docs/".length), rule: id, start: 0, length: 0 };
+      const problem = library.check(cited);
+      if (problem === undefined) edges.push(`${cited.file}#${id}`);
+      else found.push(`${file}: ${rule.id} follows from ${source.name}, which ${problem}`);
+    }
+    graph.set(`${file.slice("docs/".length)}#${rule.id}`, edges);
+  }
+}
+const done = new Set<string>();
+const walk = (key: string, path: string[]): void => {
+  if (path.includes(key)) {
+    found.push(
+      `${SPEC}: a rule follows from itself: ${[...path.slice(path.indexOf(key)), key].join(" from ")}`,
+    );
+    return;
+  }
+  if (done.has(key)) return;
+  for (const next of graph.get(key) ?? []) walk(next, [...path, key]);
+  done.add(key);
+};
+for (const key of graph.keys()) walk(key, []);
+if (process.argv.includes("--report")) {
+  const IMPORT = /import type \{([^}]*)\} from "([^"]*docs\/spec\/[^"]*\.yaml)"/g;
+  const cited = new Set<string>();
+  for (const file of tracked.filter((path) => !path.startsWith(SPEC))) {
+    const text = readFileSync(file, "utf8");
+    for (const citation of new Citations(text).found)
+      cited.add(`${citation.file}#${citation.rule}`);
+    for (const [, names = "", specifier = ""] of text.matchAll(IMPORT)) {
+      const target = posix.relative(
+        "docs",
+        posix.normalize(posix.join(posix.dirname(file), specifier)),
+      );
+      for (const name of names.split(",")) cited.add(`${target}#${name.trim().split(/\s/)[0]}`);
+    }
+  }
+  const rules = [...graph.keys()].filter((key) => !key.startsWith("spec/principles.yaml#"));
+  const axioms = rules.filter((key) => graph.get(key)?.length === 0);
+  const uncited = rules.filter((key) => !cited.has(key));
+  const unchecked = rules.filter((key) => {
+    const [file = "", id] = key.split("#");
+    return library.spec(file)?.rules.find((rule) => rule.id === id)?.checked.length === 0;
+  });
+  process.stdout.write(
+    [
+      `${rules.length} YAML rules, ${axioms.length} axioms: ${axioms.join(" ")}`,
+      `${uncited.length} cited by no code: ${uncited.join(" ")}`,
+      `${unchecked.length} exercised by no product check: ${unchecked.join(" ")}`,
+    ].join("\n\n") + "\n",
+  );
 }
 if (found.length > 0) {
   process.stderr.write(`${found.join("\n")}\n`);

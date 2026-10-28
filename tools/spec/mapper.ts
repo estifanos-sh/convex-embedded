@@ -1,8 +1,9 @@
 // The spec's content mapper (TypeScript 7.1 `contentMappers`, protocol version 1): a spec file
-// (`docs/spec/<topic>/<file>.md`) reaches the compiler as a module exporting each rule as a
-// `unique symbol`, documented by the rule's text and mapped to its heading, and a source file of
-// another language (`.rs`) as the re-exports of the rules its comments cite, each mapped to its
-// citation. A rule renamed or deleted fails `tsc` at every import and citation of it.
+// (`docs/spec/<topic>/<file>.yaml` or `.md`) reaches the compiler as a module exporting each rule
+// as a `unique symbol`, documented by the rule's text and mapped to its id, and re-exporting the
+// rules a YAML rule follows `from`, each mapped to its name; a source file of another language
+// (`.rs`) as the re-exports of the rules its comments cite, each mapped to its citation. A rule
+// renamed or deleted fails `tsc` at every import, citation and `from` of it.
 import { resolve } from "node:path";
 import { stdin, stdout } from "node:process";
 import { Citations, Spec, type Mapped } from "./spec.ts";
@@ -50,8 +51,8 @@ class Server {
   }
 
   private transform(fileName: string, content: string): Mapped {
-    return fileName.endsWith(".md")
-      ? new Spec(content).map()
+    return fileName.endsWith(".md") || fileName.endsWith(".yaml")
+      ? Spec.decode(fileName, content).map(fileName, this.root)
       : new Citations(content).map(fileName, this.root);
   }
 

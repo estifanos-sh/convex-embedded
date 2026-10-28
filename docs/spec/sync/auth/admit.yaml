@@ -1,0 +1,33 @@
+# Admit: how `setAuth` and `clearAuth` admit a client's identity, and what `onChange` reports.
+
+Withdrawn:
+  rule: >-
+    Both withdraw the client's identity at once: local calls and uploads wait and watches load until
+    the next identity is admitted, none running as the old identity or in its partition.
+  from: [principles.Authorization, principles.Deterministic]
+
+Clear:
+  rule: "`clear` admits signed out at once, offline."
+  from: [Withdrawn]
+
+Set:
+  rule: >-
+    `set` admits the identity negotiated in a session under the provider, moving to its partition;
+    until then only the store's own identity is admitted, when the token names its issuer and subject
+    (unverified, never to enter a partition), so a same-user start or refresh runs offline and any
+    other waits.
+  from: [Withdrawn, principles.Authorization]
+
+First:
+  rule: >-
+    Before the first `set` or `clear` the client runs as the store's last accepted identity: a
+    signed-in store starts no replication session and a signed-out one replicates at once; with no
+    deployment, a provider naming another identity refuses every call `EMBEDDED_OFFLINE`.
+  from: [Set, principles.Typed]
+
+Reported:
+  rule: >-
+    `onChange` reports once per `set`, for the current source, `clear` reporting nothing: `true` when
+    admitted, `false` when the provider names no one or the deployment refuses its token (the session
+    then runs signed out); a provider awaiting the deployment reports nothing.
+  from: [principles.Convex]

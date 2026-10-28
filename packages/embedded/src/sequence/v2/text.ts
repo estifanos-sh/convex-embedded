@@ -46,7 +46,7 @@ import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import { type Hashes, type Item, type Leaf, View } from "./view";
 import type { Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.md";
-import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.md";
+import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Expiry, Positions } from "../../../../../docs/spec/fields/conflicts.md";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });

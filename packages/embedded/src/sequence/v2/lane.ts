@@ -17,7 +17,7 @@ import { Lazy } from "./summary";
 import type { Tag, Under } from "./tag";
 import type { Mark, Placing } from "./text";
 import type { Purge } from "../../../../../docs/spec/fields/drops.md";
-import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.md";
+import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Branches, Conflicts } from "../../../../../docs/spec/fields/conflicts.md";
 
 /**

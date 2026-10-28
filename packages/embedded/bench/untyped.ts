@@ -11,7 +11,7 @@ import { Replica } from "./linear/replica";
 import { ReclaimCheck, type Wire } from "./reclaim";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Untyped } from "../../../docs/spec/sync/push.md";
+import type { Untyped } from "../../../docs/spec/sync/push.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");

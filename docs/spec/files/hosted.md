@@ -17,7 +17,7 @@ row reference's mapped id. Online a query reading it loads until then; offline i
 ## Hash
 
 The page's run reads every file its rows name, so a delete on the deployment re-runs its watch and
-takes the file off every device; a row's member hash covers its files (`sync/pages.md`, Hash).
+takes the file off every device; a row's member hash covers its files (`sync/pages.yaml`, Hash).
 
 ## Carried
 

@@ -63,10 +63,10 @@ TypeScript both reproduce. Everything else is hand-written. See
   so two equal values have equal bytes and a hash of the bytes is a hash of the value (the
   Principles' "a value keeps one representation").
 - **One hash.** Every digest goes through `Hasher` under a registered domain; only the generated
-  `domain.rs` can name one. Parts are framed with a big-endian length (`docs/spec/sync/contracts.md`,
+  `domain.rs` can name one. Parts are framed with a big-endian length (`docs/spec/sync/contracts.yaml`,
   Hasher).
 - **Limits are declared once.** Convex's limits and the protocol's bounds come from one
-  declaration, generated into Rust and TypeScript (`docs/spec/sync/contracts.md`, Limits;
+  declaration, generated into Rust and TypeScript (`docs/spec/sync/contracts.yaml`, Limits;
   `docs/spec/runtime/limits/fields.md`, `docs/spec/runtime/limits/documents.md`).
 - **Time and entropy enter through the host.** Every core call takes one `Time`; the core reads no
   clock and draws no randomness of its own beyond an action's crypto (`docs/engineering/shape.md`, Time, Entropy).

@@ -1,0 +1,29 @@
+# Claims: which provider the one session authenticates for. The tabs of an origin share a store and
+# partition; each client (a page's runner in the leader, or a host's one client) has its own
+# provider.
+
+Holder:
+  rule: >-
+    The session authenticates for one provider, the one the core judges holds it among replicating
+    clients with a source; a new holder or source moves it on in place, and a replaced source's reads
+    are let go.
+  from: [sync/hosted.Session]
+
+Fresh:
+  rule: >-
+    A `set`, a `clear`, or the source a page carries to a new leader after holding the session takes
+    the session; another carried source ranks higher where the store holds its identity, takes the
+    session only from a claim of no higher rank, and never lowers one it holds.
+  from: [Holder]
+
+Latest:
+  rule: >-
+    Within a rank the latest set taken wins, never by provider number, and claims stay ranked, so
+    judging never walks every client.
+  from: [Fresh, principles.Cost]
+
+None:
+  rule: >-
+    A session no provider holds runs under none while the store holds an identity, so a leader never
+    authenticates as its own page.
+  from: [Holder, principles.Authorization]

@@ -9,7 +9,7 @@ use crate::{fields::Fields, sync::Value, RemoteError, RemoteResult};
 pub struct PullChange {
     pub row: RowChange,
     pub plain_hash: String,
-    /// The row's member hash (docs/spec/sync/pages.md, Hash), which the `ack` names it by; None
+    /// The row's member hash (docs/spec/sync/pages.yaml, Hash), which the `ack` names it by; None
     /// for a row with neither manifest nor files, whose member hash is `plain_hash`.
     pub hash: Option<String>,
     /// The hosted files the row names.
@@ -258,14 +258,14 @@ fn result_fields(value: Value) -> RemoteResult<Vec<storage::ResultField>> {
 pub enum PullMembers {
     /// An open or a re-run reads the page whole: every row it holds.
     Whole(Vec<PullMember>),
-    /// A watch's answer (docs/spec/sync/pages.md, Watch): these rows are members no longer.
+    /// A watch's answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer.
     Changed { removed: Vec<PullMember> },
 }
 
 /// One complete authorized result from the app-defined retained pull query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
-    /// The page record's base (docs/spec/sync/pages.md, Base).
+    /// The page record's base (docs/spec/sync/pages.yaml, Base).
     pub base: i64,
     pub members: PullMembers,
     pub changes: Vec<PullChange>,

@@ -10,7 +10,7 @@ use super::mutation::{CommitResult, Digest};
 pub struct RemotePending {
     pub mutations: usize,
     /// One while a record its push answered merged awaits its entries through the feed, which
-    /// holds the replica's next batch (docs/spec/sync/status.md, Settlements), else none.
+    /// holds the replica's next batch (docs/spec/sync/push.yaml, Serial), else none.
     pub settlements: usize,
     pub uploads: usize,
 }
@@ -370,7 +370,7 @@ impl ResultEntry {
 pub enum Membership {
     /// An open or a re-run, which reads the page whole: every row it holds.
     Whole(Vec<RemoteMember>),
-    /// A watch's answer (docs/spec/sync/pages.md, Watch): these rows are members no longer.
+    /// A watch's answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer.
     Changed { removed: Vec<RemoteMember> },
 }
 
@@ -464,7 +464,7 @@ pub struct RemoteHeldPage {
     /// The retained result the page's query answers into, which leaves with the query's last
     /// page when the query leaves the scope, even one it left while no driver ran.
     pub result_key: String,
-    /// The page's base once this write's answer is acknowledged (docs/spec/sync/pages.md, Base);
+    /// The page's base once this write's answer is acknowledged (docs/spec/sync/pages.yaml, Base);
     /// None while no answer the deployment holds a base for stands.
     pub base: Option<i64>,
 }

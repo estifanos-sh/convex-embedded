@@ -28,7 +28,7 @@ import type { Copy } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
 import type { Ids, Pages } from "../../../../docs/spec/storage/component/versions.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.md";
-import type { Pairs } from "../../../../docs/spec/sync/reclaim.md";
+import type { Pairs } from "../../../../docs/spec/sync/reclaim.yaml";
 
 /**
  * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies ({@link Copy}),

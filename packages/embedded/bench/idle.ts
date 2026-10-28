@@ -9,8 +9,8 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Ack } from "../../../docs/spec/sync/pages.md";
-import type { Idle } from "../../../docs/spec/sync/status.md";
+import type { Ack } from "../../../docs/spec/sync/pages.yaml";
+import type { Idle } from "../../../docs/spec/sync/status.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");

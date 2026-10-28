@@ -32,7 +32,7 @@ socket closed (`nextBackoff`), doubling to a cap, reset only after the session h
 its last reconnect (`hasSyncedPastLastReconnect`). A paused socket during a token change follows
 convex-js's `AuthenticationManager`. Inbound backpressure leans on the deployment's own bound,
 convex-backend's `SYNC_MAX_SEND_TRANSITION_COUNT`: a device that reads slowly gets fewer, coarser
-transitions and loses nothing (Frames, `docs/spec/sync/frames.md`, Coarser).
+transitions and loses nothing (Frames, `docs/spec/sync/frames.yaml`, Coarser).
 
 ## Where it sits
 
@@ -99,11 +99,11 @@ core combines them.
 
 ## Invariants
 
-- **No timer, every wait ends on its input** (Driver, `docs/spec/sync/driver.md`; enforced by `crates/remote/clippy.toml`).
+- **No timer, every wait ends on its input** (Driver, `docs/spec/sync/driver.yaml`; enforced by `crates/remote/clippy.toml`).
 - **One push batch at a time; settlements in order, each one store transaction**
-  (Push, `docs/spec/sync/push.md`; Admission, `docs/spec/mutations/admission.md`).
+  (Push, `docs/spec/sync/push.yaml`; Admission, `docs/spec/mutations/admission.md`).
 - **The session is fenced to its identity partition**: a job for an old partition is refused
-  (Partitions, `docs/spec/sync/auth/partitions.md`, Session).
+  (Partitions, `docs/spec/sync/auth/partitions.yaml`, Session).
 - **A field is held while a held page discloses it or an own record is pending in it**
   (Feeds, HeldFields; Disclosure).
 - **An upload POST outlives the driver**: a close answers once none is unanswered (Files,
@@ -125,7 +125,7 @@ core combines them.
   the stamp of their latest source, so finding the holder or moving one claim costs a logarithm of
   the claims; the latest set of the highest rank holds the session, never the lowest provider
   number, so after a failover the latest carried source wins (Claims,
-  `docs/spec/sync/auth/claims.md`, Latest).
+  `docs/spec/sync/auth/claims.yaml`, Latest).
 
 ## Further reading
 

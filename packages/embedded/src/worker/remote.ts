@@ -6,7 +6,7 @@ import { EmbeddedError } from "../lib/error";
 import type { RemoteTransportHost, RemoteTransportIngress } from "../storage/types";
 import type { RemoteInit, WorkerFrame } from "./protocol";
 import type { Performers, Worker } from "./runtime";
-import type { Derived } from "../../../../docs/spec/sync/status.md";
+import type { Derived } from "../../../../docs/spec/sync/status.yaml";
 
 /** The driver reading this socket's frames has ended, so nothing reads them any more. */
 

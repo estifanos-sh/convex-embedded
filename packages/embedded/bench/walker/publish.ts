@@ -25,7 +25,7 @@ import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
 import type { CallRequest, CoreAnswer, WatchEdit } from "../../src/storage/call";
 import type { BlobUrlSurface, FileMetadata, WatchHandler } from "../../src/storage/types";
-import type { Cost } from "../../../../docs/spec/sync/pages.md";
+import type { Cost } from "../../../../docs/spec/sync/pages.yaml";
 
 interface Counts {
   decodes: number;

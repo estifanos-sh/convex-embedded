@@ -11,12 +11,12 @@ import type { Row } from "./linear/measure";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
-import type { Release } from "../../../docs/spec/sync/pages.md";
+import type { Release } from "../../../docs/spec/sync/pages.yaml";
 import type { Landing } from "../../../docs/spec/fields/disclosure.md";
 import type { Cold as ColdRule } from "../../../docs/spec/runtime/shell.md";
 import type { Handoff as HandoffRule } from "../../../docs/spec/runtime/tabs.md";
 import type { Held } from "../../../docs/spec/storage/opfs.md";
-import type { Released } from "../../../docs/spec/sync/driver.md";
+import type { Released } from "../../../docs/spec/sync/driver.yaml";
 
 /** The notes demo as the session drives it: its deployment, its build, and the hop's port. */
 export interface Demo {

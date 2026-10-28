@@ -1,4 +1,4 @@
-//! A field's reclaims (docs/spec/sync/reclaim.md, Aliases): each writer a reclaim retired, mapped
+//! A field's reclaims (docs/spec/sync/reclaim.yaml, Aliases): each writer a reclaim retired, mapped
 //! to the writer that holds its frame now, resolved as each pair is added so a read is one lookup
 //! and never walks a chain. A run's author is read through it, so a reclaim moves no run: its cost
 //! is its pairs, and the set is bounded by the reclaims the field has seen. A version's tops carry

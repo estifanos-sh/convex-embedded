@@ -1,0 +1,58 @@
+# Push: how a device authors its records and sends them.
+
+Author:
+  rule: >-
+    A replicated mutation's record is authored in its committing transaction, each collaborative
+    value diffed against its overlay under the replica's next counter, and held unsent; a mutation
+    changing no field has a record of no field.
+  from: []
+
+Judged:
+  rule: >-
+    A record is judged at the base it was authored at: it is authored again only over a snapshot it
+    installs, and its ids minted again only for a `clock` answer or a reclaim.
+  from: [Author, principles.Deterministic]
+
+Batch:
+  rule: >-
+    One `embedded:push` call carries queued records as authored, oldest first, as many as one Convex
+    array and `functionArgumentBytes` hold, naming the newest counter whose answer the device holds.
+  from: [principles.Convex, principles.OnePath]
+
+Serial:
+  rule: >-
+    One call is on the replica's session at a time: the next goes once the last is answered and no
+    merged record awaits its entries through the feed.
+  from: [Judged]
+
+Waiting:
+  rule: >-
+    Every queued record goes at once while a feed page or snapshot waits on one of the replica's
+    records, so the feed and the push never wait on each other.
+  from: [Serial, principles.Events]
+
+Stub:
+  rule: >-
+    A record alone past the argument bound goes as a stub (counter, clock, mutation, size), refused
+    `limitExceeded`, spending its counter, and archived as any refusal.
+  from: [Batch, principles.OnePath, principles.NoLoss]
+
+Settles:
+  rule: >-
+    Each answer settles its mutation then its record in one store transaction: a record leaves only
+    once answered and, if merged, once the feed brings its entries.
+  from: [principles.NoLoss]
+
+Lost:
+  rule: >-
+    An admitted record whose answer was lost goes again byte for byte and is answered from its
+    receipt, or reclaimed once the receipt retired (sync/reclaim.yaml, Settled).
+  from: [Settles, principles.NoLoss]
+
+Untyped:
+  rule: >-
+    A call the deployment failed untyped is never resent as it was: each of its records goes alone on
+    the reconnect clock, and a record that fails alone goes as its stub naming the failure, which the
+    deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping a `rejected` revision.
+  from: [Stub, principles.NoLoss, principles.Typed]
+  checked: [untyped]

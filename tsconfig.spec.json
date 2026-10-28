@@ -11,6 +11,7 @@
     "packages/embedded/bench",
     "crates/**/*.rs",
     "docs/spec/**/*.md",
+    "docs/spec/**/*.yaml",
     "docs/engineering/*.md"
   ],
   "exclude": [
@@ -18,5 +19,5 @@
     "packages/embedded/**/*.md",
     "packages/embedded/src/spec.d.ts"
   ],
-  "contentMappers": [{ "package": "spec-mapper", "extensions": [".md", ".rs"] }]
+  "contentMappers": [{ "package": "spec-mapper", "extensions": [".md", ".yaml", ".rs"] }]
 }

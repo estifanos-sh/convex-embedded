@@ -1,0 +1,60 @@
+# Principles: the nine every design question is decided by, in order (AGENTS.md, Principles); every
+# spec rule follows from them, from other rules, or is an axiom (`from: []`).
+
+Convex:
+  rule: >-
+    An application reads and writes plain Convex, and its queries, mutations, `ctx.db`, pagination,
+    file storage and errors behave as Convex's do; where the device must differ (offline) it differs
+    in the one way a rule states, never by a mode or option.
+  from: []
+
+OnePath:
+  rule: >-
+    One implementation and one rule per behaviour: no arbitrary number, threshold, fallback or second
+    read path; a bound exists only where something outside imposes it, and crossing it is a typed
+    refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing.
+  from: []
+
+Events:
+  rule: >-
+    An outcome is decided by causal facts, counts or explicit state, and every wait ends when its
+    event arrives; the only clocks are Convex's three: the reconnect backoff, a wake at the store's
+    next deadline, and the 60 s inactivity close of a silent socket.
+  from: []
+
+Deterministic:
+  rule: >-
+    Online an answer is the deployment's copy, loading until it lands; offline the store is the
+    device's whole truth; a page appears whole, a list is the in-order prefix of loaded pages, and
+    nothing renders a stand-in that later swaps.
+  from: []
+
+NoLoss:
+  rule: >-
+    A write is applied, or refused with a typed code and kept on its device as a `rejected`
+    revision; never vanished, silently partial, or retried forever.
+  from: []
+
+Authorization:
+  rule: >-
+    A query discloses exactly what its handler returns, a mutation checks access again, and the
+    device holds only what a held query disclosed.
+  from: []
+
+Cost:
+  rule: >-
+    Every path costs what it reads, writes or returns times a logarithmic factor; a quadratic is a
+    bug, and a value keeps one representation inside the system.
+  from: []
+
+Typed:
+  rule: >-
+    Every visible failure is a typed lexicon code; problems are found by reading the paths and by
+    review, and size is reported, never gated.
+  from: []
+
+NoCompat:
+  rule: >-
+    A protocol or layout change rotates its contract and deletes the old path, with no aliases or
+    translation; the outbox alone is read across versions.
+  from: []

@@ -22,7 +22,7 @@ import { Tops } from "./tops";
 import type { Held } from "./tracks";
 import type { Text as TextLaw } from "../../../../../docs/spec/fields/base.md";
 import type { Floored } from "../../../../../docs/spec/fields/pins.md";
-import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.md";
+import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 /** A record of the writer, as a branch folds it: its counter, base and edits. */
 export interface Folded {

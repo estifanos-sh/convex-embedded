@@ -1,0 +1,43 @@
+# Contracts: a contract identity guards one boundary between things built or deployed apart.
+
+Derived:
+  rule: >-
+    `tools/generate.ts` derives each identity from what a compiler, the encoder or the declarations
+    say, never source text: comments, formatting and body-only refactors never rotate one, a signature
+    or declaration edit always does, and no version is kept by hand.
+  from: []
+
+Identities:
+  rule: >-
+    Six identities guard six boundaries: `wire` a device against a deployment
+    (`EMBEDDED_PROTOCOL_MISMATCH`), `storage` the package's JavaScript against its native or WASM
+    artifact, `host` React Native, Swift and Kotlin against the host library, `browser` tabs and
+    workers of different bundles sharing one store, `runtime` a bytecode pack against its engine
+    (`EMBEDDED_DEFINITION`), and `outbox`, frozen (storage/outbox.md, Frozen).
+  from: [Derived, principles.NoCompat]
+  checked: [mismatch]
+
+Limits:
+  rule: >-
+    Every bound both languages enforce is declared once and generated as `LIMITS` and
+    `value::Limits`; neither language keeps a copy.
+  from: [principles.OnePath]
+
+Hasher:
+  rule: >-
+    Every hash is `H(domain, framed parts)` under a domain declared once; each language has one
+    `Hasher` (SHA-256 with `u32` big-endian framing, HMAC-SHA256 for a keyed domain), and generation
+    fails unless both reproduce each domain's digest over fixed parts.
+  from: [principles.OnePath]
+
+Admit:
+  rule: >-
+    Every platform hands the library the contracts it was generated with before opening a store, and
+    the library refuses a mismatch `EMBEDDED_RUNTIME` alike on every host.
+  from: [Identities, principles.Typed]
+
+Rebuilt:
+  rule: >-
+    An incompatible artifact or store is rebuilt, never aliased, versioned by hand or translated; the
+    outbox alone is read across versions (storage/outbox.md, Frozen).
+  from: [principles.NoCompat]

@@ -1,4 +1,4 @@
-//! The push lane (docs/spec/sync/push.md, Serial): the replica's queued mutations, each with its
+//! The push lane (docs/spec/sync/push.yaml, Serial): the replica's queued mutations, each with its
 //! record, sent as one `embedded:push` batch call while nothing it sent awaits the feed, and each
 //! answer settled in counter order.
 
@@ -190,7 +190,7 @@ pub(crate) struct PushLane {
     acked: Option<u64>,
     /// The counter, as the device keeps it, through which the deployment settled a replica a push
     /// of which it answered reclaimed or acked: a copy of this store pushed under this replica
-    /// (a store restored from an older copy of itself, docs/spec/sync/reclaim.md, Rotate). Once
+    /// (a store restored from an older copy of itself, docs/spec/sync/reclaim.yaml, Rotate). Once
     /// every record through it is answered, the store takes a fresh replica and the rest go under
     /// it.
     reclaimed: Option<u64>,

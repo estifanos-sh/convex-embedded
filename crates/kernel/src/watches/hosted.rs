@@ -1455,7 +1455,7 @@ impl Watches {
                 self.hosts.moving.remove(&table);
             }
         }
-        // The retained result stays (docs/spec/sync/pages.md, Closing).
+        // The retained result stays (docs/spec/sync/pages.yaml, Closing).
         if let Some(key) = key {
             if self.hosts.scope.holders(&key).next().is_none() {
                 self.hosts.refusals.remove(&key);

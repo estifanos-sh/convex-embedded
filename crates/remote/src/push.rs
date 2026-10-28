@@ -1,4 +1,4 @@
-//! A device's batch push (docs/spec/sync/push.md, Batch): the records it sends in one
+//! A device's batch push (docs/spec/sync/push.yaml, Batch): the records it sends in one
 //! `embedded:push` call, each beside the mutation that authored it, and the deployment's answer for
 //! each.
 

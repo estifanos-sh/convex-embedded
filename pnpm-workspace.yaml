@@ -87,6 +87,8 @@ catalog:
   # bundles (`npm-packages/udf-runtime/package.json`), so the classes behave alike.
   web-streams-polyfill: ~3.3.0
   abortcontroller-polyfill: 1.7.6
+  # The spec's YAML files (`tools/spec`): a YAML 1.2 parser that keeps each key's offset.
+  yaml: ^2.9.1
 
 catalogs:
   # The spec check alone (`tools/spec`): content mappers are TypeScript 7.1's, and `vp check`'s

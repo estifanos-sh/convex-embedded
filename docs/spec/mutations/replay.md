@@ -21,7 +21,7 @@ own, under what the call has left less what settling a refusal spends (`Meter.SE
 ## Transport
 
 A mutation's transport is an internal mutation the bundler generates (`_embedded/transport/<module>`,
-sync/pages.md, Transport): the mutation's arguments plus the reserved `embeddedTransport` (a record's
+sync/pages.yaml, Transport): the mutation's arguments plus the reserved `embeddedTransport` (a record's
 replay or a nested call's join), the same handler, and `ctx.meta.getFunctionMetadata()` answering the
 mutation's own name and visibility.
 

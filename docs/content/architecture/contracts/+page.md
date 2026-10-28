@@ -79,7 +79,7 @@ frame bytes or the bytecode changes, and never for a comment or formatting.
 ## Rotation
 
 The system is unreleased, and nothing ships for compatibility: a change that moves an identity
-deletes the old path, with no alias or translation (`docs/spec/sync/contracts.md`, Rebuilt; the
+deletes the old path, with no alias or translation (`docs/spec/sync/contracts.yaml`, Rebuilt; the
 Principles). After a change, `node tools/generate.ts` rewrites every output that drifted and
 the new identity takes effect in every artifact built from it. A deployment and a device on
 different wire identities refuse each other until both are rebuilt.

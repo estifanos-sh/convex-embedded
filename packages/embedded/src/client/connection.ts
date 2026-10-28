@@ -6,7 +6,7 @@ import {
   errorMessage,
 } from "../lib/error";
 import type { Status } from "../storage/call";
-import type { Facts } from "../../../../docs/spec/sync/status.md";
+import type { Facts } from "../../../../docs/spec/sync/status.yaml";
 
 /**
  * Current state of the device-local runtime and durable store.

@@ -17,7 +17,7 @@ import type {
 import type { Publish } from "../../../../docs/spec/queries/watches.md";
 import type { Outbox } from "../../../../docs/spec/mutations/settlement.md";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
-import type { Answered } from "../../../../docs/spec/sync/auth/partitions.md";
+import type { Answered } from "../../../../docs/spec/sync/auth/partitions.yaml";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";

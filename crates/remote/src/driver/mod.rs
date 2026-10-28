@@ -1,4 +1,4 @@
-//! The replication driver as a state machine (docs/spec/sync/driver.md): every wait
+//! The replication driver as a state machine (docs/spec/sync/driver.yaml): every wait
 //! is a named state its input ends, and every call does bounded work and returns. A host hands it
 //! [`Input`]s and performs the [`Effect`]s it answers with; the driver touches no socket, holds no
 //! timer, and waits on nothing but the store (`Store`, `store.rs`).
@@ -153,7 +153,7 @@ pub enum Command {
     /// connection passed by; one that moves the store ends the driver, closed, with them dropped,
     /// the writes left queued in the partition they were made in. The host's mutations and
     /// actions asked for meanwhile go only after the new token's `Authenticate`, and a socket that
-    /// drops during the pause leaves the read waiting for the next (docs/spec/sync/auth/switch.md,
+    /// drops during the pause leaves the read waiting for the next (docs/spec/sync/auth/switch.yaml,
     /// Dropped).
     Authenticate { provider: Option<u32> },
     /// A change to the scope.
@@ -354,7 +354,7 @@ pub struct RemoteDriver {
     scope_written: bool,
     ended: Option<Result<(), RemoteExit>>,
     /// The host's close calls, answered once no POST is unanswered
-    /// (docs/spec/sync/driver.md, Post): the driver has ended, and settles each answer that comes
+    /// (docs/spec/sync/driver.yaml, Post): the driver has ended, and settles each answer that comes
     /// as its upload's receipt.
     closing: Vec<u64>,
 }
@@ -584,7 +584,7 @@ impl RemoteDriver {
                 tick.merge(self.pushes.carried());
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
                 self.observe(tick);
-                // docs/spec/sync/auth/switch.md, Ends
+                // docs/spec/sync/auth/switch.yaml, Ends
                 let ended = if self.session.store.moved() {
                     Ok(())
                 } else {

@@ -1,0 +1,47 @@
+# Hosted: how a device's calls of deployment functions travel, and when one is indeterminate.
+
+Session:
+  rule: >-
+    Every deployment function runs on the core's replication session, the one socket an application
+    opens to its deployment, numbered by one Convex session the store instance keeps for its life and
+    its reopening takes over; a mutation whose driver ended before its answer is resent under the same
+    session and request id, which the deployment runs once.
+  from: [principles.Convex]
+
+Unwritten:
+  rule: >-
+    The session is never stored, since a restored copy of the store would be answered its original's
+    outcomes for its own writes.
+  from: [Session, principles.NoLoss]
+
+Indeterminate:
+  rule: >-
+    `EMBEDDED_HOSTED_INDETERMINATE` is a hosted mutation or action a socket took that had no
+    definitive result before the client closed: it may have committed, and no session is left to
+    resend it.
+  from: [Session, principles.Typed]
+
+Wait:
+  rule: >-
+    A hosted call otherwise waits for its reply: an action whose connection was lost fails with
+    Convex's error, and a query the close ends is `EMBEDDED_CLOSED`.
+  from: [principles.Convex, principles.Typed]
+
+Action:
+  rule: >-
+    An action goes once on the socket, now or on the connection opening, never resent; with no
+    deployment configured or reachable it is refused `EMBEDDED_OFFLINE`, never queued, as a hosted
+    query or mutation is with no deployment configured.
+  from: [principles.Convex, principles.Typed]
+
+Ids:
+  rule: >-
+    An action's local id argument goes as the hosted id it maps to, waiting for the commit or
+    settlement mapping it, refused `EMBEDDED_DEPENDENCY_FAILED` once no pending write can.
+  from: [principles.Typed]
+
+Handoff:
+  rule: >-
+    A worker that may replay a hosted call (runtime/tabs.md, Handoff) records that the session took
+    it, and a successor's replay of it is `EMBEDDED_HOSTED_INDETERMINATE`.
+  from: [Indeterminate]

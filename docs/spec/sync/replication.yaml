@@ -1,0 +1,29 @@
+# Replication: the core supervises replication; a host performs its effects and shows what it
+# reports.
+
+Identity:
+  rule: >-
+    The core holds every start while the store holds an identity no provider holds the session for,
+    so no session signs a held identity out before a client sets or clears its source.
+  from: [principles.Authorization]
+
+Mismatch:
+  rule: >-
+    A deployment of another wire contract, or one release apart (its `embedded:pull` refuses the
+    identity read or names no such function), ends replication once with
+    `EMBEDDED_PROTOCOL_MISMATCH`, its data the two sides' contract digests; only the host's next
+    `start` or the network coming back up reads the identity again.
+  from: [sync/contracts.Identities, principles.Typed, principles.Events]
+  checked: [mismatch]
+
+Waiting:
+  rule: >-
+    Until accepted, every answer waiting on the deployment is that error (queries/watches.md,
+    Mismatch), and committed writes stay in the outbox, counted in flight, for a store a build of the
+    deployment's contract opens.
+  from: [Mismatch, principles.NoLoss]
+  checked: [mismatch]
+
+Ended:
+  rule: An ended store is no mismatch; the core reopens it and replicates on the new instance.
+  from: []

@@ -10,7 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { BrowserReplica, type Observed } from "./tabs/replica";
 import { Verdict } from "./verdict";
-import type { Lost } from "../../../docs/spec/sync/driver.md";
+import type { Lost } from "../../../docs/spec/sync/driver.yaml";
 
 /**
  * A trial: the hop fails the device's first dial as `fault` says, then is raised. `network` is

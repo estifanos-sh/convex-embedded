@@ -1,0 +1,67 @@
+# Status: the client's connection status.
+
+Derived:
+  rule: >-
+    Replication's state is derived by the core alone and reported by its `status` effect when it
+    moves; hosts show it as is.
+  from: []
+
+Convex:
+  rule: >-
+    Applications read Convex's `ConnectionState` (`connectionState`, `subscribeToConnectionState`,
+    `useConvexConnectionState`); replication's own states reach only the package's adapters
+    (devtools).
+  from: [principles.Convex]
+
+States:
+  rule: >-
+    Replication reads `starting` until first attached; `online` while its socket is open and its
+    identity accepted; `offline` while the network is down or its socket lost; `error` after a
+    terminal failure, while a pull diagnostic holds it, or from the second failed attempt in a row;
+    `closed` once stopped.
+  from: [Derived]
+  checked: [refused]
+
+Facts:
+  rule: >-
+    The status carries Convex's `ConnectionState` facts for the whole client, its hosted calls
+    sharing the one session: connected, ever connected, connections and retries in a row, actions and
+    mutations in flight, and the oldest request's wall time.
+  from: [Convex, sync/hosted.Session]
+
+Inflight:
+  rule: >-
+    A committed device write is a mutation in flight until the deployment settles it, session or
+    not, so `hasInflightRequests` false means no write is held unsettled; a device-only client reports
+    none.
+  from: [Facts, principles.NoLoss]
+
+Unsaved:
+  rule: >-
+    As with Convex's `unsavedChangesWarning` (on unless `false` where a `window` exists; `true`
+    without one is `EMBEDDED_UNSUPPORTED`), leaving the page asks confirmation while a mutation is in
+    flight, unsettled device writes included.
+  from: [Inflight, principles.Convex]
+
+Idle:
+  rule: >-
+    Replication `online` is `idle` only with nothing queued, in flight or owed, an empty store once
+    attached and its first pull reported; each case reads `queued` until its own event.
+  from: [States, principles.Events]
+
+Scope:
+  rule: >-
+    A page request on the wire, an owed `ack`, a page to close or re-run, and an `ack`, re-run or push
+    until results reach its commit each read `queued`.
+  from: [Idle, sync/pages.Ack]
+  checked: [reread]
+
+Spans:
+  rule: >-
+    Diagnostics are spans published to `trace.subscribe` as they open and close; no status derives
+    from one.
+  from: []
+
+Listener:
+  rule: A listener observes a committed transition and cannot change it by throwing.
+  from: [principles.Convex]

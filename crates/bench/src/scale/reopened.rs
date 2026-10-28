@@ -18,7 +18,7 @@
 //! `moved`: the list holds the row, its field a manifest, and the store moves to another
 //! partition under the session, as the core moves it on a sign-in it already knows: the session's
 //! next store job finds it moved and ends, closed, with no failure for the watches to read as the
-//! deployment out of reach (`docs/spec/sync/auth/switch.md`, `Ends`). Each count prints one `gate`
+//! deployment out of reach (`docs/spec/sync/auth/switch.yaml`, `Ends`). Each count prints one `gate`
 //! line.
 
 use std::path::Path;

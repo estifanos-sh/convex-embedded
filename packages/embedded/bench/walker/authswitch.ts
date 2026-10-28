@@ -13,7 +13,7 @@ import { PortRunner, type Link } from "../../src/worker/port";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { WorkerRemote } from "../../src/worker/remote";
 import { Worker } from "../../src/worker/runtime";
-import type { InPlace } from "../../../../docs/spec/sync/auth/switch.md";
+import type { InPlace } from "../../../../docs/spec/sync/auth/switch.yaml";
 
 type Counts = Map<string, number>;
 

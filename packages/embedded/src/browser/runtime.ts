@@ -16,7 +16,7 @@ import { BrowserTransfer } from "./transfer";
 import { NativeStore } from "../storage/native";
 import type { InitRequest, WorkerResponse } from "../worker/protocol";
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
-import type { DownAtStart } from "../../../../docs/spec/sync/driver.md";
+import type { DownAtStart } from "../../../../docs/spec/sync/driver.yaml";
 
 /** Where the runtime's store lives, what it runs on, and the page it reports to. */
 export interface WorkerStorage {

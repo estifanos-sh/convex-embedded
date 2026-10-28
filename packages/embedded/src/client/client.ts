@@ -56,7 +56,7 @@ import type { Offline, Online } from "../../../../docs/spec/queries/watches.md";
 import type { Device } from "../../../../docs/spec/mutations/optimistic.md";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.md";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
-import type { Inflight } from "../../../../docs/spec/sync/status.md";
+import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.md";
 
 /**

@@ -1,0 +1,63 @@
+# Reclaim: a replica restored from an older copy of its store; each record it holds unresolved under
+# the old writer ends one way, none lost or pushed twice.
+
+Refused:
+  rule: >-
+    A push at or below the replica's reclaimed sequence is refused `EMBEDDED_REPLAY_RECLAIMED`; the
+    replica takes a fresh writer and pushes the rest.
+  from: []
+
+Settled:
+  rule: >-
+    At or below `readyThrough` a record goes under the old writer until answered: by its receipt if
+    the copy pushed it (its true outcome), else `reclaimed`, settled rejected and archived, never sent
+    again.
+  from: [Refused, principles.NoLoss]
+
+Rotate:
+  rule: >-
+    Once nothing at or below the reclaimed counter is unanswered and no answered record awaits its
+    entries, the store rotates in one transaction: a fresh writer under the kept root, every unresolved
+    record moved to it with its clocks, its minted ids renamed wherever named.
+  from: [Settled]
+
+Moved:
+  rule: >-
+    A moved record whose renamed ids resolve otherwise on the deployment settles Head, archiving its
+    after-image.
+  from: [Rotate, principles.NoLoss]
+
+Aliases:
+  rule: >-
+    The fresh writer takes the retired writer's place in every field: authorship is read through a
+    field's reclaims, a chain resolving in one lookup.
+  from: [Rotate, principles.Cost]
+
+Frame:
+  rule: The retired writer's overrides and marks become the fresh writer's.
+  from: [Aliases]
+
+Directory:
+  rule: >-
+    A reclaim reaches every item of a field, held containers and those waiting in its directory alike.
+  from: [Aliases]
+
+Pairs:
+  rule: >-
+    The device adds its retired-to-fresh pair at rotation to each field holding a moved record; the
+    deployment adds it at the first batch placing the fresh writer, from the writers its root pushed as.
+  from: [Aliases]
+
+Wait:
+  rule: >-
+    Until its record is answered the device cannot tell it from the copy's, so a feed page naming it
+    waits and a snapshot naming it is not opened; pushes go on meanwhile.
+  from: [Settled, sync/push.Waiting]
+
+Copies:
+  rule: Two live copies of one store each rotate on their first reclaimed answer.
+  from: [Refused]
+
+Cost:
+  rule: A reclaim costs its overrides, marks and pairs, never the order.
+  from: [principles.Cost]

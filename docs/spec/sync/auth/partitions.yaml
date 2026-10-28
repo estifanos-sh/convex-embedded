@@ -1,0 +1,54 @@
+# Partitions: one partition per identity, and the fence that keeps calls, jobs and sessions in
+# theirs.
+
+Partition:
+  rule: >-
+    A device keeps a partition per authenticated user and one signed out, each its own replica, rows,
+    id mappings and field copies; a reset empties it but for its unsent writes, which its outbox
+    replays (storage/outbox.md, Frozen).
+  from: [principles.Authorization, principles.NoLoss]
+  checked: [paged]
+
+Reopen:
+  rule: >-
+    Signing in, switching or signing out moves the store to that identity's partition, the others
+    untouched: watches and pages reread, nothing of the left partition is served, and an application
+    drops state held across the move.
+  from: [Partition, principles.Authorization]
+
+Unpushed:
+  rule: The left partition's unpushed writes stay there and land once, under their own identity.
+  from: [Partition, principles.NoLoss]
+  checked: [online]
+
+Answered:
+  rule: >-
+    The core answers a call or watch only while the store stands in its identity's partition; until
+    then a call waits and a watch neither runs nor answers.
+  from: [Reopen, principles.Deterministic]
+
+Exclusive:
+  rule: >-
+    Writes and anything that moves the store run alone in arrival order, each grant rechecking the
+    partition; a query call is a watch's first answer, so no move lands under it.
+  from: [Answered]
+
+Fenced:
+  rule: >-
+    Uploads, devtools' rows, a local action's calls, `ctx.storage` and `ctx.scheduler`, and scheduled
+    jobs work under one grant of their partition; one whose partition was left is refused before it
+    begins (an action at its next effect), and a job's completion after a move is dropped, the job
+    left to that partition's next lease.
+  from: [Exclusive, principles.Authorization]
+
+Session:
+  rule: >-
+    A replication session is bound to its first store job's partition, or the one its own
+    negotiation moved to; none of its jobs runs once anything else moved the store.
+  from: [Fenced]
+
+Post:
+  rule: >-
+    A POST's answer is the one store write crossing a move: it settles only its own upload, in that
+    upload's partition and claim (files/upload.md, Orphan).
+  from: [Fenced, principles.NoLoss]

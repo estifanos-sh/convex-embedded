@@ -16,8 +16,7 @@ import type { Instruments } from "./linear/threaded";
 import { FOREIGN } from "./linear/tamper";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Reset as ResetLaw } from "../../../docs/spec/sync/collection.md";
-import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
+import type { Begin, Cleared, Ended, Slices } from "../../../docs/spec/sync/reset.md";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
@@ -80,7 +79,7 @@ class Sent {
 }
 
 /**
- * The `reset` product check: {@link Begin}, {@link Slices}, {@link Ended}, {@link ResetLaw},
+ * The `reset` product check: {@link Begin}, {@link Slices}, {@link Ended}, {@link Cleared},
  * Principles 3,
  * 4 and 8. A device writes rows of every kind (a text, a count, a set, a map, a list and a tree,
  * and a searched title), the deployment writes bulk texts past what one slice of the reset reads,

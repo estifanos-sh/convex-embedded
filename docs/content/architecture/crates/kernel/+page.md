@@ -113,7 +113,7 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.md`, Departure).
   `docs/spec/runtime/limits/transactions.md`; Local, `docs/spec/runtime/limits/local.md`; Meta,
   `docs/spec/runtime/meta.md`).
 - **A call runs only against an admitted identity** (Partitions,
-  `docs/spec/sync/auth/partitions.md`, Answered, Exclusive).
+  `docs/spec/sync/auth/partitions.yaml`, Answered, Exclusive).
 - **A store instance that ends is reopened on its path**, and the journal asks it again
   (End, `docs/spec/storage/end.md`, Reopen).
 - **A close waits for every upload POST's receipt** (`docs/spec/files/upload.md`, Close).

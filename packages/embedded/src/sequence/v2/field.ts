@@ -51,7 +51,7 @@ import { type Lists, type Placed, type Placing, type Roots, Text } from "./text"
 import { Hashes, Item, type Leaf, Row, View } from "./view";
 import type { Drop, Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.md";
 import type { Nesting } from "../../../../../docs/spec/fields/kinds.md";
-import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.md";
+import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Slot } from "../../../../../docs/spec/fields/conflicts.md";
 import type { Json } from "../../../../../docs/spec/storage/component/rendered.md";
 

@@ -10,7 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Speaks } from "./linear/tamper";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Identities } from "../../../docs/spec/sync/contracts.md";
+import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
