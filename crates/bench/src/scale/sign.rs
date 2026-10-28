@@ -1,5 +1,5 @@
 //! `sign <pack> [dir]`: the core's install of a pack under the key the application was built with
-//! (docs/spec/runtime/pack/signing.md, Verify), over the bench application's pack, its manifest
+//! (docs/spec/runtime/pack/signing.yaml, Verify), over the bench application's pack, its manifest
 //! re-signed here. Each case is placed as a host places a bundled pack, then installed through
 //! `CoreInput::Install`:
 //!

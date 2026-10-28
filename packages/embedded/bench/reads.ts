@@ -10,7 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Fan, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
-import type { Query } from "../../../docs/spec/runtime/limits/transactions.md";
+import type { Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const insert = makeFunctionReference<"mutation">("reads:insert");
 const bulk = makeFunctionReference<"mutation">("reads:bulk");

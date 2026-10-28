@@ -218,6 +218,12 @@ fn refused(message: String) -> StorageError {
 
 #[cold]
 #[inline(never)]
+fn exceeded(message: String) -> StorageError {
+    StorageError::Exceeded(message)
+}
+
+#[cold]
+#[inline(never)]
 pub(super) fn no_run() -> StorageError {
     StorageError::Invariant("no mutation run is open".to_owned())
 }
@@ -1608,7 +1614,7 @@ fn stage_check(
     numbers: &dyn Fn(&str) -> Option<u32>,
 ) -> Result<(Object, usize), StorageError> {
     if fields.len() + 2 > Limits::OBJECT_FIELDS {
-        return Err(refused(format!(
+        return Err(exceeded(format!(
             "Object has too many fields ({} > maximum number {})",
             Limits::OBJECT_FIELDS + 1,
             Limits::OBJECT_FIELDS
@@ -1616,7 +1622,7 @@ fn stage_check(
     }
     let row = Value::Object(fields);
     if let Some(nested) = DocumentSize::nested(row.nesting()) {
-        return Err(refused(nested));
+        return Err(exceeded(nested));
     }
     if let Some(validator) = &runtime.validator {
         if let Some(refusal) = validator.refusal(&row, &runtime.def.name, numbers) {
@@ -1628,7 +1634,7 @@ fn stage_check(
     };
     let size = DocumentSize::fields(&fields, hosted);
     if let Some(refusal) = DocumentSize::refusal(size) {
-        return Err(refused(refusal));
+        return Err(exceeded(refusal));
     }
     Ok((fields, size))
 }

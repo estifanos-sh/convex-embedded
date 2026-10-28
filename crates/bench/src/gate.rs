@@ -72,7 +72,7 @@ impl Harness {
         let mut stub = Stub::new(WALL_MS);
         stub.indexes.insert(
             "cards.by_n".to_owned(),
-            vec![FieldPath::decode("n").unwrap_or_else(|refused| fail("index", &refused.0))],
+            vec![FieldPath::decode("n").unwrap_or_else(|refused| fail("index", &refused.message))],
         );
         Self {
             engine,

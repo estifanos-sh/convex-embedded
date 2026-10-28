@@ -1,0 +1,34 @@
+# Meta: `ctx.meta` on the device holds every member Convex's holds for the function's kind,
+# answered as convex-backend answers it.
+
+Members:
+  rule: >-
+    `getFunctionMetadata()` is Convex's; `getTransactionMetrics()` reads each remaining `Infinity`
+    in a local function and counts `ctx.storage.store` and `get` as file metrics (files/storage.yaml, Counted);
+    `getDeploymentMetadata()` is the deployment's answer at the last connection, kept in the store,
+    and `EMBEDDED_OFFLINE` before any; `getRequestMetadata()` has `ip` and `userAgent` null, one
+    request id per top-level run shared by its calls (a scheduled run's naming its job), and
+    `authToken` the provider's last token, null without identity or session.
+  from: [principles.Convex, principles.Deterministic]
+
+Nested:
+  rule: >-
+    A nested `runQuery` or `runMutation` may grow each metric its `transactionLimits` names that
+    much past the transaction's spend, never past the limit in force, until it ends.
+  from: [principles.Convex]
+  checked: [nested]
+
+Stale:
+  rule: >-
+    A mutation's `runQuery(..., { useStaleSnapshot: true })` reads the store's current state without
+    the mutation's staged writes, on its own uncharged meter; a query refuses the option.
+  from: [principles.Convex]
+
+Load:
+  rule: >-
+    On the deployment both forward to Convex's, and a nested call starts only while its transaction
+    holds back a call's pre-handler reads (`Meter.CALL`), else it is refused `EMBEDDED_INADMISSIBLE`
+    `limitExceeded` with Convex's text, catchable, where Convex's own is an uncatchable system
+    error its sync worker retries forever, stalling the session's queries.
+  from: [principles.Typed, principles.NoLoss]
+  checked: [nested]

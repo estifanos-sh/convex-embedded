@@ -1,0 +1,22 @@
+# Names: an error's `name`, and how a failure crosses the core's wire.
+
+Convex:
+  rule: >-
+    A typed error from input Convex refuses with a plain `Error` (a `ctx.db` value or page options,
+    a cursor, a limit, a value past Convex's bounds) keeps its class and `code` but is named
+    `Error`, so `error.name`, `String(error)` and the stack header read as on Convex.
+  from: [principles.Convex, errors/codes.Typed]
+
+Embedded:
+  rule: >-
+    An error with no Convex counterpart (a closed client, a store's, a refused call of a handler
+    such as `EMBEDDED_FIELD_PENDING`) is named `ConvexEmbedded...`; a handler sees a refused call as
+    a `ConvexEmbeddedError` with its `code` and `refusal`, which a throw lets through unchanged.
+  from: [Convex, errors/codes.Typed]
+
+Failure:
+  rule: >-
+    A failure crosses the core's wire as a record, never text to parse: the code (none for an
+    application's error), `refusal`, words, the thrown error's `name`, and `ConvexError` `data`,
+    which without a code marks a `ConvexError`.
+  from: [principles.Typed]

@@ -1,6 +1,6 @@
 //! An Android package's stored entries as a pack's files: the package is a zip archive, and an
 //! asset its build stored uncompressed is a range of it, mapped where it lies
-//! (docs/spec/runtime/pack/placing.md, Package).
+//! (docs/spec/runtime/pack/placing.yaml, Placed).
 
 use std::fs::File;
 use std::os::unix::fs::FileExt as _;

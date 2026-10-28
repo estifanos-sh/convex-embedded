@@ -14,7 +14,7 @@ Disposition:
   rule: >-
     A write's durable lifecycle is its `Disposition`: `absent`, `failed`, `queued`, `committed`, or
     `rejected` with its `Rejection` code and, for `EMBEDDED_REJECTED`, the thrown `ConvexError` data
-    (errors/redaction.md, Settlement), which a same-id retry answers as `EmbeddedError.data`.
+    (errors/redaction.yaml, Settlement), which a same-id retry answers as `EmbeddedError.data`.
   from: [Outcomes, principles.NoLoss]
 
 Oversized:

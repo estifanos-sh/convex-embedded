@@ -81,5 +81,5 @@ Pack:
     The device pack bundles an application as Convex's CLI bundles it for its runtime, beside the
     shim, and keeps every function's source text, which `Function.prototype.toString` answers as V8
     does; ICU's data is not in the engine but the device's installed entries, each read at its first
-    use (docs/spec/runtime/intl.md, Untouched).
+    use (docs/spec/runtime/intl.yaml, Untouched).
   from: [principles.Convex]

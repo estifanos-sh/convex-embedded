@@ -41,7 +41,7 @@ replacing a locale's aliases, is ported (`locale.rs`).
 
 ## Invariants
 
-The Intl spec (`docs/spec/runtime/intl.md`) governs this crate:
+The Intl spec (`docs/spec/runtime/intl.yaml`) governs this crate:
 
 - ICU's data is read an item at a time from the pack, synchronously, at the item's first open: an
   application that never touches `Intl` holds none of it.

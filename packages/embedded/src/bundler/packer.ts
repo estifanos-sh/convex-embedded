@@ -20,8 +20,8 @@ import { CURRENT_RUNTIME_CONTRACT_ID } from "./contract";
 import { DEVICE_ENTRY, Device } from "./device";
 import type { Registration } from "./evaluate";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
-import type { Owned } from "../../../../docs/spec/runtime/handlers.md";
-import type { Signed } from "../../../../docs/spec/runtime/pack/signing.md";
+import type { Owned } from "../../../../docs/spec/runtime/handlers.yaml";
+import type { Signed } from "../../../../docs/spec/runtime/pack/signing.yaml";
 
 const run = promisify(execFile);
 

@@ -42,6 +42,6 @@ Ids:
 
 Handoff:
   rule: >-
-    A worker that may replay a hosted call (runtime/tabs.md, Handoff) records that the session took
+    A worker that may replay a hosted call (runtime/tabs.yaml, Handoff) records that the session took
     it, and a successor's replay of it is `EMBEDDED_HOSTED_INDETERMINATE`.
   from: [Indeterminate]

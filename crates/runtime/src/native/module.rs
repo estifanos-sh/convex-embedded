@@ -1,12 +1,15 @@
 //! An application's modules, evaluated when a call first reaches one of their functions: Convex
-//! loads only the called function's module (docs/spec/runtime/modules.md, Lazy), so opening a pack
+//! loads only the called function's module (docs/spec/runtime/modules.yaml, Lazy), so opening a pack
 //! costs the shim alone and a device holds the state of the modules its calls reached.
 
 use super::{entry, Call, Entry, Fault, Text};
-use crate::engine::{self, state, Failed};
+use crate::engine::{self, state, Ending, Failed};
 use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"evaluate", 1, evaluate)];
+
+/// The code of a module or chunk the pack lacks: a packaging bug.
+pub(super) const MISSING: &str = "EMBEDDED_INVARIANT";
 
 /// Convex's text for a module whose evaluation is still pending once its top level has run
 /// (`crates/isolate/src/execution_scope.rs`, `instantiate_and_eval_module`).
@@ -22,7 +25,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     linkable(ctx)?;
     match state(ctx).failed.get(name.str()) {
         Some(Failed::Exceeded) => return Err(Fault::Exceeded),
-        Some(Failed::Ended(message)) => return Err(Fault::Failed(message.clone())),
+        Some(Failed::Ended(ending)) => return Err(Fault::Failed(ending.clone())),
         Some(Failed::Rejected(reason)) => {
             // SAFETY: the state holds `reason`; the context takes the reference thrown.
             unsafe { sys::JS_Throw(ctx, sys::JS_DupValue(ctx, *reason)) };
@@ -63,12 +66,10 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let ended = if imported.exceeded {
         Some((Failed::Exceeded, Fault::Exceeded))
     } else {
-        imported.failed.as_ref().map(|message| {
-            (
-                Failed::Ended(message.clone()),
-                Fault::Failed(message.clone()),
-            )
-        })
+        imported
+            .failed
+            .as_ref()
+            .map(|ending| (Failed::Ended(ending.clone()), Fault::Failed(ending.clone())))
     };
     // SAFETY: `evaluated` is the promise of the module's evaluation, owned here and freed once;
     // its result, a reference of its own, is thrown or freed once.
@@ -116,23 +117,28 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 /// missing, and finds its modules by name for any later import, so no module may link after it.
 pub(super) fn linkable(ctx: *mut JSContext) -> Result<(), Fault> {
     match &state(ctx).unlinked {
-        Some(message) => Err(Fault::Failed(message.clone())),
+        Some(ending) => Err(Fault::Failed(ending.clone())),
         None => Ok(()),
     }
 }
 
-/// The refusal of a module graph whose `JS_ResolveModule` failed, kept for every later
-/// evaluation ([`linkable`]).
+/// The refusal of a module graph whose `JS_ResolveModule` failed, a pack lacking a module it
+/// names (docs/spec/runtime/pack/manifest.yaml, Missing), kept for every later evaluation
+/// ([`linkable`]).
 pub(super) fn unlinked(ctx: *mut JSContext) -> Fault {
     // SAFETY: the context holds the resolution's exception, taken here and freed once read.
     let message = unsafe {
         let thrown = sys::JS_GetException(ctx);
-        let message = format!("EMBEDDED_RUNTIME: {}", Text::of(ctx, thrown).str());
+        let message = Text::of(ctx, thrown).str().to_owned();
         sys::JS_FreeValue(ctx, thrown);
         message
     };
-    state(ctx).unlinked = Some(message.clone());
-    Fault::Failed(message)
+    let ending = Ending {
+        code: Some(MISSING),
+        message,
+    };
+    state(ctx).unlinked = Some(ending.clone());
+    Fault::Failed(ending)
 }
 
 /// Frees the rejection left by an import that failed otherwise.

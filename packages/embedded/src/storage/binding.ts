@@ -16,7 +16,7 @@ import type {
   UploadSurface,
   WatchSurface,
 } from "./types";
-import type { Judge } from "../../../../docs/spec/runtime/tabs.md";
+import type { Judge } from "../../../../docs/spec/runtime/tabs.yaml";
 
 /**
  * The storage port: one receiver tree every artifact adapts to. Nouns are receivers, verbs are

@@ -107,7 +107,7 @@ export const globalObject = query(() => [
   typeof Reflect.get(globalThis, "console"),
 ]);
 
-// A device runs no WebAssembly (`docs/spec/runtime/globals.md`, Wasm).
+// A device runs no WebAssembly (`docs/spec/runtime/globals.yaml`, Wasm).
 export const globalNames = query(() =>
   Object.getOwnPropertyNames(globalThis)
     .filter((name) => name !== "Convex" && name !== "WebAssembly")

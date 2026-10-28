@@ -5,7 +5,7 @@ import { build, type BuildOptions, type Plugin } from "esbuild";
 import { parseSync } from "oxc-parser";
 
 import { EmbeddedDefinitionError } from "../lib/error";
-import type { Wasm } from "../../../../docs/spec/runtime/globals.md";
+import type { Wasm } from "../../../../docs/spec/runtime/globals.yaml";
 
 /**
  * What the deployment holds that the pack names and never holds: its functions by Convex path

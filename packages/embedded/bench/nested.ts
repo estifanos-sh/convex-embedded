@@ -10,7 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Load, Nested } from "../../../docs/spec/runtime/meta.md";
+import type { Load, Nested } from "../../../docs/spec/runtime/meta.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");

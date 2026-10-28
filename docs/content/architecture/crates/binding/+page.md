@@ -67,7 +67,7 @@ refuse each other rather than misread each other.
 - **A panic crosses as nothing.** A store call runs as a store job: a panic ends the instance and
   answers `EMBEDDED_INVARIANT` (End, `docs/spec/storage/end.md`, Panic).
 - **Every failure is typed.** A `Failure` carries the lexicon code and refusal of the `StorageError`
-  or `RemoteError` it came from (`docs/spec/errors/names.md`, Failure).
+  or `RemoteError` it came from (`docs/spec/errors/names.yaml`, Failure).
 
 ## Where the cost lives
 

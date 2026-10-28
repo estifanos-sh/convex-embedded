@@ -365,7 +365,7 @@ impl<'p> Walk<'p> {
             if !self
                 .filters
                 .passes(id, creation_time, fields)
-                .map_err(|refused| StorageError::Convex(refused.0))?
+                .map_err(StorageError::from)?
             {
                 return Ok(Next::Go);
             }

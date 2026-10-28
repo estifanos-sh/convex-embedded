@@ -13,7 +13,7 @@ import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { type Kind, Schema } from "./schema";
 import { type Fields, Values } from "./values";
-import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.md";
+import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /** `,"_id":"…"`: a comma, the quoted key and its colon, and 34 base64url characters quoted. */
 const ID = 1 + 5 + 1 + 36;

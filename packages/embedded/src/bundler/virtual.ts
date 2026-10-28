@@ -3,7 +3,7 @@ import { RuntimeSchema } from "../schema/runtime";
 import type { Bundle } from "./bundle";
 import type { Packed } from "./packer";
 import { VirtualId } from "./id";
-import type { Trusted } from "../../../../docs/spec/runtime/pack/signing.md";
+import type { Trusted } from "../../../../docs/spec/runtime/pack/signing.yaml";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";
 export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";

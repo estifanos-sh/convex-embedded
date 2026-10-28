@@ -1,0 +1,21 @@
+# Local: the limits a local function's run is held to.
+
+Unbound:
+  rule: >-
+    A local function (`local.*`, actions included) never reaches Convex, so no Convex transaction or
+    function limit binds it: not on reads, writes, schedules, result size, `numItems` or run time.
+  from: []
+
+Metered:
+  rule: >-
+    Its meter still counts: `getTransactionMetrics` answers each `remaining` as `Infinity`,
+    `pageStatus` weighs only the page's `maximumRowsRead` and `maximumBytesRead`, and a nested
+    call's `transactionLimits` binds.
+  from: [Unbound, runtime/meta.Members]
+
+Values:
+  rule: >-
+    A local write still meets what makes a Convex value (runtime/limits/documents.yaml, Document),
+    and a local query answers search results and filters as Convex would, since local rows can flow
+    into replicated code.
+  from: [Unbound, runtime/limits/documents.Document]

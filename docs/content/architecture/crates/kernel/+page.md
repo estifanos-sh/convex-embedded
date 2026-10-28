@@ -100,7 +100,7 @@ its receipt, report it done, or settle it indeterminate) and keeps as receipts o
 worker still awaits, until that worker acknowledges them (`Ack`) or ends (`Gone`). When the core
 hears of a newer or conflicting term (`Heard`), it deposes itself (`CoreEffect::Deposed`); it asks
 the host to tell it when a worker ends (`Attend`). Nothing in it waits: a worker's end and a
-lock's release arrive as inputs (`docs/spec/runtime/tabs.md`, Departure).
+lock's release arrive as inputs (`docs/spec/runtime/tabs.yaml`, Judge).
 
 ## Invariants
 
@@ -108,10 +108,10 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.md`, Departure).
   caused (Watches, Publish; enforced by `.ast-grep/rules/outbox-only.yml`).
 - **One watch per provider and request**, closed with its last subscriber (Watches, Fan).
 - **A query or mutation runs to its end within the turn; a mutation holds the gate; an action
-  holds none between effects** (`docs/spec/runtime/handlers.md`).
+  holds none between effects** (`docs/spec/runtime/handlers.yaml`).
 - **Replicated runs are metered to Convex's limits; local runs are not** (Transactions,
-  `docs/spec/runtime/limits/transactions.md`; Local, `docs/spec/runtime/limits/local.md`; Meta,
-  `docs/spec/runtime/meta.md`).
+  `docs/spec/runtime/limits/transactions.yaml`; Local, `docs/spec/runtime/limits/local.yaml`; Meta,
+  `docs/spec/runtime/meta.yaml`).
 - **A call runs only against an admitted identity** (Partitions,
   `docs/spec/sync/auth/partitions.yaml`, Answered, Exclusive).
 - **A store instance that ends is reopened on its path**, and the journal asks it again

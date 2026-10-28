@@ -63,7 +63,7 @@ pub(crate) struct State {
     pub(crate) failed: FxHashMap<Box<str>, Failed>,
     /// The failure of the first module graph that did not link, which every later evaluation
     /// answers.
-    pub(crate) unlinked: Option<String>,
+    pub(crate) unlinked: Option<Ending>,
     /// `performance.timeOrigin`: the wall clock when the pack loaded.
     pub(crate) origin: f64,
     pub(crate) segment: Segment,
@@ -109,13 +109,21 @@ struct Unhandled {
     reason: JSValue,
 }
 
+/// What ended a run past every catch but its budget: Convex's uncatchable developer error, its
+/// text the failure's whole message, or a failure of the device itself under its lexicon code.
+#[derive(Clone, Debug)]
+pub(crate) struct Ending {
+    pub(crate) code: Option<&'static str>,
+    pub(crate) message: String,
+}
+
 /// How a module's import ended where QuickJS keeps no error of its own: a module whose top level
 /// ran past its budget or met an uncatchable error is left errored with the interrupt's own
 /// error, and one whose top level left a promise rejected is left evaluated.
 pub(crate) enum Failed {
     Exceeded,
-    /// An uncatchable developer error's text, the whole failure of every run that reaches it.
-    Ended(String),
+    /// What ended its import past every catch, the whole failure of every run that reaches it.
+    Ended(Ending),
     /// The reason of the first promise its top level rejected with no handler, which every later
     /// evaluation throws.
     Rejected(JSValue),
@@ -133,7 +141,7 @@ pub(crate) struct Caller {
 /// How a module's top level ended, beside what its evaluation answered.
 pub(crate) struct Imported {
     pub(crate) exceeded: bool,
-    pub(crate) failed: Option<String>,
+    pub(crate) failed: Option<Ending>,
     /// The reason of the first promise the top level left rejected with no handler.
     pub(crate) rejected: Option<JSValue>,
 }
@@ -166,8 +174,8 @@ pub(crate) struct Segment {
     /// The interrupt counter when this call began, from which the polls in it are counted.
     start: c_int,
     pub(crate) exceeded: bool,
-    /// Convex's text for an uncatchable developer error the run met (`run.fail`), which ends it.
-    pub(crate) failed: Option<String>,
+    /// What ended the run past every catch (`run.fail`, a failure of the device).
+    pub(crate) failed: Option<Ending>,
     /// Whether a module's top level is on the stack: Convex's import phase, where an action's
     /// async operations are refused (`require_executing`).
     pub(crate) importing: bool,
@@ -951,12 +959,16 @@ impl Engine {
         let failed = state(self.ctx()).segment.failed.take();
         if let Some(port) = self.port() {
             match &failed {
-                Some(message) => port.finish(
+                Some(Ending { code, message }) => port.finish(
                     run,
                     Outcome::Threw(Thrown {
-                        code: None,
+                        code: *code,
                         refusal: None,
-                        name: "",
+                        name: if code.is_some() {
+                            "ConvexEmbeddedError"
+                        } else {
+                            ""
+                        },
                         message,
                         stack: "",
                         data: None,

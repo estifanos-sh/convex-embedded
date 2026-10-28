@@ -1,0 +1,39 @@
+# Modules: when an application's modules evaluate on a device.
+
+Lazy:
+  rule: >-
+    A module evaluates, with its static imports, at the first call (nested included) naming one of
+    its functions, so open time and heap cost only the modules calls reach.
+  from: [principles.Cost]
+
+Import:
+  rule: >-
+    A top level runs in Convex's import phase, never in the calling run: at the engine's open clock
+    and seed (the generator fresh per module graph), on a budget of its own, Convex's per-request
+    limit, where the calling run is held to one, after which the run's clock, draws and spent work
+    resume unchanged.
+  from: [principles.Convex, runtime/limits/local.Unbound]
+
+Kind:
+  rule: >-
+    A top level runs as its calling run's kind: only an action's may draw cryptographic randomness,
+    and an action's `fetch`, `formData()` and timers are refused "… unsupported at import time".
+  from: [principles.Convex]
+
+Kept:
+  rule: What a top level leaves is the module's state for every later call.
+  from: []
+
+Failed:
+  rule: >-
+    A failed import fails its call and every later call of the module's functions alike: a throw
+    throws its error, a promise left rejected unhandled its reason, a spent budget
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's timeout text, an uncatchable developer
+    error its text, a module the pack lacks `EMBEDDED_INVARIANT`.
+  from: [Kept, principles.Convex, runtime/pack/manifest.Missing]
+
+Await:
+  rule: >-
+    A top-level await fails the build `EMBEDDED_DEFINITION` "Top-level awaits in source files are
+    unsupported", the pack compiler evaluating every module, and fails any call that meets one.
+  from: [principles.Convex]

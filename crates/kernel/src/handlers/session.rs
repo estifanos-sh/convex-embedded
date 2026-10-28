@@ -1734,7 +1734,7 @@ fn rejected(failure: &Failure) -> Rejected<'_> {
 
 /// The name of the `Error` a handler receives for `failure`, which crosses back as the name of
 /// the failure it throws: Convex's where the failure names it, else, for a device code with no
-/// Convex counterpart, the host's typed error's (docs/spec/errors/names.md, Thrown).
+/// Convex counterpart, the host's typed error's (docs/spec/errors/names.yaml, Embedded).
 pub(crate) fn thrown_name(failure: &Failure) -> Option<&str> {
     const EMBEDDED: &str = "ConvexEmbeddedError";
     failure

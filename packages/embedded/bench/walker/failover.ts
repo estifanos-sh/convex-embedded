@@ -20,7 +20,7 @@ import { Worker } from "../../src/worker/runtime";
 import type {
   Failover as FailoverRule,
   Handoff as HandoffRule,
-} from "../../../../docs/spec/runtime/tabs.md";
+} from "../../../../docs/spec/runtime/tabs.yaml";
 
 type Counts = Map<string, number>;
 

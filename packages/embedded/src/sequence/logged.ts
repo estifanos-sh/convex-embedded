@@ -9,7 +9,7 @@
 import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import type { Edit } from "./v2/ops";
-import type { Logged as LoggedLaw } from "../../../../docs/spec/runtime/limits/fields.md";
+import type { Logged as LoggedLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /** A key and its terminator, as a document holds it. */
 const key = (name: string): number => name.length + 1;

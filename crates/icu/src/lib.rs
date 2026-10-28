@@ -3,14 +3,11 @@
 //! It knows nothing of JavaScript: a service of [`Icu`] takes resolved options and answers plain
 //! values, and the engine's natives adapt them (`crates/runtime/src/native/intl`).
 //!
-//! Its rules (docs/spec/runtime/intl.md):
+//! ICU's data is read an item at a time from the host's [`Pack`], synchronously, at the item's
+//! first open, and an item Convex's dataset lacks is ICU's own missing resource (`data.rs`), apart
+//! from a failed read, [`Error::Pack`] (docs/spec/runtime/intl.yaml, Untouched, Absent). Beside
+//! those:
 //!
-//! - ICU's data is read an item at a time from the host's [`Pack`], synchronously, at the item's
-//!   first open and never before: an engine that never touches `Intl` holds none of it. The
-//!   build installed every item before the device counted as ready, so a read that fails is a
-//!   packaging bug, answered as [`Error::Pack`] whatever ICU would have fallen back to.
-//! - "Not in the dataset" and "not installed" stay apart: an item Convex's dataset lacks is ICU's
-//!   own missing resource, which it falls back from as V8's ICU does (`data.rs`).
 //! - What ICU read stays resident until the last `Icu` closes and ICU is torn down, since ICU's
 //!   process-wide caches keep pointers into it.
 //! - A formatter is built once per (locale, options) and kept, owned by its service, until the

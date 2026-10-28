@@ -1,0 +1,32 @@
+# Redaction: what of an application's error the deployment lets reach a device.
+
+Redacted:
+  rule: >-
+    An application error the deployment catches to settle a record or refuse a page reaches the
+    device as Convex's production redaction gives it (`[Request ID: <id>] Server Error`, a query's
+    `Server Error`), the deployment's log keeping it whole.
+  from: [principles.Convex]
+  source:
+    - name: Convex error handling
+      what: production redaction of a function error
+      url: https://docs.convex.dev/functions/error-handling/
+
+Always:
+  rule: >-
+    A function cannot learn whether its deployment redacts, so every deployment does, a development
+    one included: what a device keeps of a settlement never depends on which.
+  from: [Redacted, principles.Deterministic]
+
+Data:
+  rule: >-
+    Only an error the deployment raised as a `ConvexError` keeps data through redaction: an
+    application's, or an `EmbeddedError` hosted as one, whose data is its code, refusal and
+    words; an error the device raises carries none beyond its `code` and `refusal`.
+  from: [Redacted, errors/codes.Typed]
+
+Settlement:
+  rule: >-
+    A replay rejected for a thrown `ConvexError` carries its data in its settlement, kept on the
+    receipt beside its code, and a replay of the id fails with an `EmbeddedError` exposing it as
+    `data`.
+  from: [Data, principles.NoLoss]

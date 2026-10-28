@@ -151,7 +151,10 @@ fn namespace(ctx: *mut JSContext, name: &str) -> Result<JSValue, Fault> {
     let shim = &mut state(ctx).natives.shim;
     let code = modules::module(&mut *shim.pack, &format!("{}/{name}.js", modules::SHIM))
         .ok_or_else(|| {
-            Fault::Failed(format!("EMBEDDED_RUNTIME: the pack holds no chunk {name}"))
+            Fault::device(
+                super::module::MISSING,
+                format!("the pack holds no chunk {name}"),
+            )
         })?;
     // SAFETY: the context is live and `code` holds the module's bytecode, which `JS_ReadObject`
     // copies; the module value is taken by `JS_EvalFunction` and the promise it answers is
@@ -164,9 +167,10 @@ fn namespace(ctx: *mut JSContext, name: &str) -> Result<JSValue, Fault> {
         }
         if module.tag() != sys::JS_TAG_MODULE {
             sys::JS_FreeValue(ctx, module);
-            return Err(Fault::Failed(format!(
-                "EMBEDDED_RUNTIME: the chunk {name} is no module"
-            )));
+            return Err(Fault::device(
+                super::module::MISSING,
+                format!("the chunk {name} is no module"),
+            ));
         }
         let definition = module.ptr().cast();
         if sys::JS_ResolveModule(ctx, module) < 0 {

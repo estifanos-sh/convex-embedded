@@ -50,7 +50,7 @@ the OPFS handles the worker opened (`crates/storage/src/opfs.rs`), and ICU is a 
 - **A store job's panic ends the instance**: the addon answers `EMBEDDED_INVARIANT` from the job
   boundary; in the browser the module traps and the worker abandons the store (Settlement and
   durability).
-- **A pack is verified once, in chunks**, as the worker places it (`docs/spec/runtime/pack/manifest.md`, Verified).
+- **A pack is verified once, in chunks**, as the worker places it (`docs/spec/runtime/pack/manifest.yaml`, Verified).
 - **The package checks both identities** before using an artifact, and refuses a mismatch with
   `EMBEDDED_RUNTIME` (Contracts).
 

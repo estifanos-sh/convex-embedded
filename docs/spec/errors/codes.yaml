@@ -1,0 +1,68 @@
+# Codes: every error a caller can see is typed, and a caller branches on its code, never its
+# message.
+
+Typed:
+  rule: >-
+    A device error is an `EmbeddedError` with its `EmbeddedErrorCode`; a deployment error a
+    `ConvexError` whose data carries the code, which Convex forwards where it redacts others.
+  from: [principles.Typed]
+
+Inadmissible:
+  rule: >-
+    A run past a bound, on either side, is `EMBEDDED_INADMISSIBLE` with a `refusal` from the shared
+    `ADMISSION_CODES`, named alike in `EmbeddedError.refusal` and `data.refusal`; a bound Convex
+    imposes (a document's or value's, a transaction's, the execution limit) is `limitExceeded` in
+    Convex's text, and the run writes nothing.
+  from: [Typed, principles.OnePath]
+
+Argument:
+  rule: >-
+    `EMBEDDED_INVALID_ARGUMENT` is input the API refuses by its form (a missing document, another
+    table's id, a written system field, a value its validator or kind refuses, an `_id` its base
+    lacks), in Convex's text where Convex documents one.
+  from: [Typed, principles.Convex]
+
+Settled:
+  rule: >-
+    A same-id retry of a write settled without applying is rejected with its settlement code
+    (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`, `EMBEDDED_REPLAY_RECLAIMED`).
+  from: [Typed, principles.NoLoss]
+
+Pending:
+  rule: >-
+    `EMBEDDED_FIELD_PENDING` refuses offline, committing nothing, a read or write of what a held
+    page disclosed but the device does not hold: a field held only as a manifest, or a held file's
+    bytes (files/reads.yaml, Pending); online the reader waits and the deployment runs the mutation.
+  from: [Typed, principles.Deterministic]
+
+Invariant:
+  rule: >-
+    `EMBEDDED_INVARIANT` is a broken engine, binding or packaging assumption no caller can reach,
+    naming what broke: a bug, never a condition to handle.
+  from: [Typed]
+
+Definition:
+  rule: >-
+    `EMBEDDED_DEFINITION` is a definition the runtime cannot use, an application the bundler cannot
+    build, or a component job whose search handle names a function the deployment no longer has
+    (search/handles.yaml, Moved).
+  from: [Typed]
+
+Stale:
+  rule: >-
+    `EMBEDDED_SNAPSHOT_STALE` is a stale view (`useStaleSnapshot`) answering below its transaction's
+    snapshot (search/versions.yaml, Stale); no device path reaches it.
+  from: [Typed]
+
+Runtime:
+  rule: >-
+    `EMBEDDED_RUNTIME` is every failure of the device's own runtime, a tab of another application
+    version among them.
+  from: [Typed]
+
+Mismatch:
+  rule: >-
+    `EMBEDDED_PROTOCOL_MISMATCH` names only one wire contract against another: a device's against a
+    deployment's, or a component's state against its code's until a reset ends (sync/reset.md,
+    Refused).
+  from: [Typed, principles.NoCompat]

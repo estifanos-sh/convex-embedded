@@ -58,11 +58,11 @@ Rules:
   `docs/spec/mutations/revisions.yaml`.
 - `server/lineage.ts`, `identities.ts`, `allocation.ts`, `numbers.ts`, `component/replicas.ts`:
   `docs/spec/fields/lineage.yaml`, `docs/spec/storage/ids.md`, `docs/spec/fields/ids.yaml` (owners),
-  `docs/spec/runtime/limits/documents.md` (table numbers).
+  `docs/spec/runtime/limits/documents.yaml` (table numbers).
 - `server/search.ts`: `docs/spec/search/versions.yaml`, `docs/spec/search/handles.yaml`, `docs/spec/search/hosted.yaml`, `docs/spec/storage/component/searched.md`.
 - `server/expression.ts`: `docs/engineering/shape.yaml` (Filter).
 - `component/uploads.ts`: `docs/spec/files/upload.yaml`; `component/meter.ts`, `bounds.ts`:
-  `docs/spec/runtime/limits/`, `docs/spec/errors/codes.md`.
+  `docs/spec/runtime/limits/`, `docs/spec/errors/codes.yaml`.
 - `server/device/`, `server/replicated.ts`: `docs/engineering/size.yaml` (Device), `docs/engineering/lexicon.yaml`.
 
 ### Client: `packages/embedded/src/client/`, `schema/`, `lib/`
@@ -70,7 +70,7 @@ Rules:
 - `scan.ts`, `schema/disclosure.ts`: `docs/spec/fields/disclosure.yaml`, `docs/spec/storage/fields/cost.md`, `docs/spec/search/consistency.yaml` (a search's
   chunks).
 - `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `docs/spec/runtime/limits/`.
-- `core-runner.ts`, `described.ts`, `answers.ts`: `docs/spec/runtime/handlers.md`, the host's shell over the
+- `core-runner.ts`, `described.ts`, `answers.ts`: `docs/spec/runtime/handlers.yaml`, the host's shell over the
   core's runs.
 - `client.ts`, `connection.ts`, `runner.ts`: `docs/spec/sync/auth/` (partitions, switch,
   admit), `docs/spec/storage/close.md`, `docs/spec/sync/status.yaml`.
@@ -85,24 +85,24 @@ Rules:
 ### Hosts: `packages/embedded/src/browser/`, `worker/`, `node/`, `storage/`, `native/`, `bundler/`
 
 - `browser/coordinator/`, `browser/runtime.ts`, `proxy.ts`, `worker/leader.ts`, `worker/port.ts`,
-  `worker/identity.ts`: `docs/spec/runtime/tabs.md`; `docs/spec/sync/auth/claims.yaml` (tabs share one partition).
+  `worker/identity.ts`: `docs/spec/runtime/tabs.yaml`; `docs/spec/sync/auth/claims.yaml` (tabs share one partition).
 - `node/thread.ts`, `node/runner.ts`, `worker/runtime.ts`, `worker/remote.ts`:
-  `docs/spec/runtime/thread.md`, `docs/spec/sync/replication.yaml`, `docs/spec/sync/status.yaml`.
+  `docs/spec/runtime/thread.yaml`, `docs/spec/sync/replication.yaml`, `docs/spec/sync/status.yaml`.
 - `browser/opfs.ts`, `instance.ts`, `storage/loop.ts`, `remote.ts`:
   `docs/spec/storage/maintenance.md`, `docs/spec/storage/end.md`, `docs/spec/storage/opfs.md`,
   `docs/spec/sync/frames.yaml`.
-- `browser/shell.ts`, `bundler/shell.ts`: `docs/spec/runtime/shell.md`.
+- `browser/shell.ts`, `bundler/shell.ts`: `docs/spec/runtime/shell.yaml`.
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.yaml`, `docs/spec/files/storage.yaml`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.yaml` (storage contract).
 - `bundler/generated.ts`: `docs/spec/sync/pages.yaml` (Transport) and `docs/spec/mutations/replay.yaml` (Transport, Manifest: the generated `_embedded/` and
   `_embedded/transport/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.yaml`,
   `docs/spec/storage/component/searched.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
-  `unplugin.ts`, `metro.ts`: `docs/engineering/size.yaml`, `docs/spec/runtime/shell.md`.
+  `unplugin.ts`, `metro.ts`: `docs/engineering/size.yaml`, `docs/spec/runtime/shell.yaml`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`
 
 - `diff.rs` / `diff.ts`, `fits.rs` / `fits.ts`, `logged.rs` / `logged.ts`: `docs/spec/fields/kinds.yaml`;
-  `docs/spec/runtime/limits/fields.md`.
+  `docs/spec/runtime/limits/fields.yaml`.
 - `v2/` (`integrate`, `order`, `view`, `marks`, `run`, `frame`, `field`, `keyed`, `list`, `text`):
   `docs/spec/fields/conflicts.yaml`, `docs/spec/fields/merge.yaml`.
 - `v2/collect`, `v2/aliases`: `docs/spec/fields/drops.yaml`, `docs/spec/sync/reclaim.yaml` (Aliases).
@@ -129,10 +129,10 @@ Rules:
   `docs/spec/files/upload.yaml`, `docs/spec/files/hosted.yaml`. `session.rs`, `crates/remote/src/store.rs`: `docs/spec/sync/auth/` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
   `docs/spec/sync/frames.yaml`.
 - `crates/lsm/`: `docs/spec/storage/maintenance.md`, `segments.md`, `arenas.md`, `durability.md`.
-- `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `docs/spec/runtime/handlers.md`. In
+- `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `docs/spec/runtime/handlers.yaml`. In
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
   `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml`, `docs/spec/search/ranking.yaml`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`:
-  `docs/spec/runtime/limits/`, `docs/spec/runtime/meta.md`; `ids.rs`: `docs/spec/storage/ids.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
+  `docs/spec/runtime/limits/`, `docs/spec/runtime/meta.yaml`; `ids.rs`: `docs/spec/storage/ids.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
   `watches.rs`: `docs/spec/sync/auth/partitions.yaml` (the partition fence), `docs/spec/mutations/online.yaml`, `docs/spec/mutations/scheduler.yaml`. `watches/` (`hosted.rs`,
   `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read
   back): `docs/spec/queries/watches.yaml`. `fan.rs`, `edits.rs` and `outbox.rs` (the subscribers a watch is shared
@@ -163,7 +163,7 @@ Rules:
 | Why is a watch `undefined`, or a field `EMBEDDED_FIELD_PENDING`?  | `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml` |
 | When does a row, field or file leave the device?                  | `docs/spec/sync/pages.yaml` (Held), `docs/spec/files/hosted.yaml`, `docs/spec/fields/floor.yaml` |
 | What happens to a refused write?                                  | `docs/spec/mutations/revisions.yaml`       |
-| What survives a crash, a closed tab, a power cut?                 | `docs/spec/storage/durability.md`, `docs/spec/storage/end.md`, `docs/spec/runtime/tabs.md` |
+| What survives a crash, a closed tab, a power cut?                 | `docs/spec/storage/durability.md`, `docs/spec/storage/end.md`, `docs/spec/runtime/tabs.yaml` |
 | What may the deployment collect, and when?                        | `docs/spec/fields/floor.yaml`, `docs/spec/fields/pins.yaml` |
 | Does this change rotate a contract?                               | `docs/spec/sync/contracts.yaml`, `docs/spec/sync/reset.md` |
 | What may a device bundle, and how are artifacts built?            | `docs/engineering/size.yaml`              |

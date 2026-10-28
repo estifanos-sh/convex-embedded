@@ -1,0 +1,33 @@
+# Documents: a row is one Convex document under Convex's limits, measured Convex's way.
+
+Document:
+  rule: >-
+    A row holds at most 1 MiB by `getDocumentSize`, `_creationTime` and the deployment's `_id`
+    included; 1,024 top-level fields, `_id` and `_creationTime` among them and no other starting
+    with `_`; 16 levels of nesting (any other value, arguments in their one array or a return, 64);
+    and keys of at most 1,024 non-control ASCII characters with no leading `$`. A device write or
+    hosted replicated mutation past a bound, a key over 1,024 characters among them, is
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's text, named `Error`, and writes nothing; a
+    key of another form (a leading `$` or `_`, a control or non-ASCII character) is
+    `EMBEDDED_INVALID_ARGUMENT`.
+  from: [principles.Convex, errors/codes.Inadmissible, errors/names.Convex]
+  source:
+    - name: Convex limits
+      what: the document bounds
+      url: https://docs.convex.dev/production/state/limits
+
+Learned:
+  rule: >-
+    A hosted id is as long as its table's number (31 to 37 characters). The device keeps per table
+    the number the latest snapshot's rows showed (a row at snapshot `at` shows the incarnation live
+    then) and measures its rows with that length, offline too, learning only tables it touches with
+    no handshake; an older snapshot's row never replaces it and a reference never counts, so a
+    recreated table measures right from its first new row.
+  from: [Document]
+
+Shortest:
+  rule: >-
+    Before a table's first answered row, and for a device table, the shortest id is used, which
+    never refuses what the deployment accepts; a hosted insert reads its table's first row only
+    when the bound depends on it.
+  from: [Learned, principles.Convex]

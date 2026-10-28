@@ -11,7 +11,7 @@
 //! `<digest>.sec`, and the `manifest` naming them and the `icu` section (the data file `icu`) with
 //! the module graph and schema hashes `graph` and `schema`. ICU's section is never written to
 //! `out`: it is the package's own file, which every host takes from the package, so no
-//! application's tree holds a copy (docs/spec/runtime/pack/placing.md, Icu). When the file `key` is
+//! application's tree holds a copy. When the file `key` is
 //! named, it holds the 32-byte seed of the developer's Ed25519 signing key, and the manifest is
 //! signed with it; a file, never an argument, so the secret is in no process list.
 //!

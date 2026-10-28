@@ -8,7 +8,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Predicted } from "../../../docs/spec/runtime/limits/transactions.md";
+import type { Predicted } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const fill = makeFunctionReference<"mutation">("ceilings:fill");
 

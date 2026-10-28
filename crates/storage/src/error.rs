@@ -70,6 +70,12 @@ pub enum StorageError {
     #[error("admission refused {}: {}", .0.code(), .1)]
     Inadmissible(crate::types::Refusal, String),
 
+    /// A bound Convex imposes, crossed, in Convex's words, which Convex raises as a plain `Error`:
+    /// `limitExceeded` as any refusal of a bound (docs/spec/errors/codes.yaml, Inadmissible;
+    /// docs/spec/errors/names.yaml, Convex).
+    #[error("{0}")]
+    Exceeded(String),
+
     /// A committed pull page left a row the deployment disclosed unresolvable on this replica.
     ///
     /// The invariant holds at the page-commit boundary, so this names the exact row that broke it
@@ -107,7 +113,7 @@ impl StorageError {
             Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Closed => "EMBEDDED_CLOSED",
             Self::Invariant(_) => "EMBEDDED_INVARIANT",
-            Self::Inadmissible(..) => "EMBEDDED_INADMISSIBLE",
+            Self::Inadmissible(..) | Self::Exceeded(_) => "EMBEDDED_INADMISSIBLE",
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
             Self::IncompatibleStore(_) | Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
@@ -120,6 +126,7 @@ impl StorageError {
     pub const fn refusal(&self) -> Option<&'static str> {
         match self {
             Self::Inadmissible(refusal, _) => Some(refusal.code()),
+            Self::Exceeded(_) => Some(crate::types::Refusal::LimitExceeded.code()),
             _ => None,
         }
     }
@@ -129,7 +136,9 @@ impl StorageError {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Inadmissible(_, words) | Self::Convex(words) => words.clone(),
+            Self::Inadmissible(_, words) | Self::Convex(words) | Self::Exceeded(words) => {
+                words.clone()
+            }
             other => other.to_string(),
         }
     }
@@ -152,6 +161,7 @@ impl StorageError {
             | Self::Engine(_)
             | Self::Desync { .. }
             | Self::Inadmissible(..)
+            | Self::Exceeded(_)
             | Self::InvalidArgument(_)
             | Self::Convex(_)
             | Self::IncompatibleStore(_)

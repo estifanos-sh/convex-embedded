@@ -379,10 +379,7 @@ impl Session<'_, '_> {
             .unwrap_or(&[])
         {
             if let Some(filter) = operator.get("filter") {
-                stream.filters.push(
-                    expression(filter)
-                        .map_err(|message| typed(storage::StorageError::Convex(message)))?,
-                );
+                stream.filters.push(expression(filter).map_err(typed)?);
             } else if let Some(limit) = operator.get("limit") {
                 let limit = count(Some(limit))
                     .ok_or_else(|| invalid("limit: n must be a non-negative integer"))?;

@@ -21,7 +21,7 @@ The engine is QuickJS-ng, the maintained fork of Fabrice Bellard's [QuickJS](htt
 written in C, with no JIT, that compiles JavaScript to bytecode and can run that bytecode without
 its parser. The runtime keeps one engine warm per store and gives each run a fresh `ctx`, rather
 than an isolate per run; Convex's runtime remains the specification, and the compatibility gate
-compares the two row by row (`docs/spec/runtime/handlers.md`, Gate). Why QuickJS-ng and not [V8](https://v8.dev/), [Hermes](https://github.com/facebook/hermes) or
+compares the two row by row (`docs/spec/runtime/handlers.yaml`, Engine). Why QuickJS-ng and not [V8](https://v8.dev/), [Hermes](https://github.com/facebook/hermes) or
 [JavaScriptCore](https://docs.webkit.org/Deep%20Dive/JSC/JavaScriptCore.html), and what we changed in it, is told on [design history](/architecture/decisions).
 
 ## Where it sits
@@ -76,9 +76,9 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
 - **The handler port, the budget, lazy modules, the pack check, `Intl` and `Temporal`**: Engine
   (`docs/spec/runtime/`: handlers, modules, `pack/`, intl, globals). A pack compiled for
   another engine is refused before anything runs.
-- **No WebAssembly** on the device (`docs/spec/runtime/globals.md`, Wasm).
+- **No WebAssembly** on the device (`docs/spec/runtime/globals.yaml`, Wasm).
 - **The 1 s execution limit holds only replicated runs** (Transactions,
-  `docs/spec/runtime/limits/transactions.md`, Execution; `docs/spec/runtime/limits/local.md`, Unbound). The
+  `docs/spec/runtime/limits/transactions.yaml`, Execution; `docs/spec/runtime/limits/local.yaml`, Unbound). The
   budget is counted in interrupt polls, not wall time, so a run's limit does not depend on how
   loaded the device is.
 

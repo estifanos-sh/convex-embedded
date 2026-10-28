@@ -13,8 +13,10 @@ impl From<StorageError> for Failure {
     #[cold]
     #[inline(never)]
     fn from(error: StorageError) -> Self {
+        let convex = matches!(error, StorageError::Convex(_) | StorageError::Exceeded(_));
         Self {
             refusal: error.refusal().map(str::to_owned),
+            name: convex.then(|| "Error".to_owned()),
             ..Self::coded(error.code(), error.message())
         }
     }

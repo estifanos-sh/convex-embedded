@@ -1,0 +1,43 @@
+# Shell: the service worker every web build emits; embedded owns the origin's, with no flag and no
+# API.
+
+Cold:
+  rule: >-
+    Loaded once online, the app starts in a fresh browser process with no network or server, reads
+    its device's data, and writes reach the deployment on reconnect.
+  from: [principles.Deterministic, principles.NoLoss]
+  checked: [session]
+
+Emitted:
+  rule: >-
+    Every bundler the unplugin serves emits `convex-embedded-sw.js` at the build's base, precaching
+    every file the build wrote but source maps, paths with a `.` segment and precompressed copies;
+    Metro emits none.
+  from: [Cold]
+
+Dev:
+  rule: A dev server or watch build emits none and unregisters an earlier one.
+  from: []
+
+Esbuild:
+  rule: >-
+    esbuild hides watch and serve from plugins (evanw/esbuild#2823), so every esbuild build emits
+    the worker and a page there runs the build before last until it updates.
+  from: [Emitted]
+  source:
+    - name: esbuild
+      what: the plugin limit the rule works around
+      url: https://github.com/evanw/esbuild/issues/2823
+
+Serving:
+  rule: >-
+    Precached files come from the cache; a navigation goes to the network, then the precached page
+    or the HTML entry; everything else, Convex included, only to the network.
+  from: [Cold]
+
+Update:
+  rule: >-
+    A build's cache is named by its files' content and installs whole or not at all; a new build's
+    worker takes over once installed and deletes the old cache, so open pages keep their code, the
+    next load runs the new build, and no build waits for tabs to close.
+  from: [principles.Deterministic]

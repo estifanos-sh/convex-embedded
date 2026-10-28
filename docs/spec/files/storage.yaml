@@ -32,9 +32,9 @@ Counted:
   rule: >-
     Each `get` of a file not stored by the run counts once per file toward `filesRead` and
     `fileReadBytes`, each `store` toward `filesWritten` and `fileWriteBytes`, at Convex's bounds and
-    words (docs/spec/runtime/limits/transactions.md, Device); a `sha256` the bytes lack is refused
+    words (docs/spec/runtime/limits/transactions.yaml, Predicted); a `sha256` the bytes lack is refused
     with Convex's text.
-  from: [Parity, runtime/limits/transactions.Device]
+  from: [Parity, runtime/limits/transactions.Predicted]
   checked: [stored]
 
 Replayed:

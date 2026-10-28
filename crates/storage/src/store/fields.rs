@@ -215,7 +215,7 @@ fn broken(what: &str) -> StorageError {
 }
 
 /// The most a counter or clock reaches: the deployment holds them as JavaScript numbers, exact
-/// through 2^53 − 1 (docs/spec/runtime/limits/fields.md, Counter), so a record that would mint past
+/// through 2^53 − 1 (docs/spec/runtime/limits/fields.yaml, Counter), so a record that would mint past
 /// it is refused.
 const SAFE: u64 = (1 << 53) - 1;
 

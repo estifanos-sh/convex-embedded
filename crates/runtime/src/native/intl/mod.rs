@@ -89,7 +89,7 @@ fn index(call: &Call<'_>, at: usize) -> Result<u32, Fault> {
 #[inline(never)]
 fn fault(error: Error) -> Fault {
     match error {
-        Error::Pack(failed) => Fault::Failed(format!("{}: {failed}", failed.code())),
+        Error::Pack(failed) => Fault::device(failed.code(), failed.to_string()),
         Error::Icu(_) => Fault::range("Internal error. Icu error."),
     }
 }

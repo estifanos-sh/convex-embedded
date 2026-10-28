@@ -1,4 +1,4 @@
-//! The core runs the application's functions (docs/spec/runtime/handlers.md, Owned): a call the
+//! The core runs the application's functions (docs/spec/runtime/handlers.yaml, Owned): a call the
 //! store stands where it needs is run to its end in the core's engine, its answer one effect; a
 //! watch's query runs here and its answer goes to the host for its subscribers; a scheduled job
 //! runs here too.

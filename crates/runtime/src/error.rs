@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// Every failure of the engine itself, each with its lexicon code (docs/spec/errors/codes.md). What
+/// Every failure of the engine itself, each with its lexicon code (docs/spec/errors/codes.yaml). What
 /// an application's handler throws is not one: it settles its run as [`crate::Outcome::Threw`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScriptError {

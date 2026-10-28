@@ -1,0 +1,37 @@
+# Handlers: how the core runs an application's functions in its own JavaScript engine.
+
+Engine:
+  rule: >-
+    A device runs its functions in QuickJS-ng over the shim, which defines Convex's runtime
+    globals, each answering as Convex's V8 does.
+  from: [principles.Convex]
+  source:
+    - name: QuickJS-ng
+      what: the JavaScript engine
+      url: https://github.com/quickjs-ng/quickjs
+
+Owned:
+  rule: >-
+    The core runs every function in one engine opened from the pack the host installs: a call is
+    one input and its answer one effect, a query or mutation runs to its end within it, and a host
+    holds no handler, realm, `ctx`, entropy or clock on a run's path; a host without a pack opens
+    no runner.
+  from: [principles.OnePath]
+
+Staged:
+  rule: >-
+    A mutation holds the store's gate throughout and stages its writes, committed with its receipt,
+    schedules and push in one transaction.
+  from: [principles.Convex, principles.NoLoss]
+
+Seeded:
+  rule: >-
+    A nested call draws from a generator its caller's next draw seeds, so a replay draws what the
+    device drew.
+  from: []
+
+Action:
+  rule: >-
+    An action's `setTimeout` is a store deadline, never a host timer, and its `fetch` the host's;
+    no gate is held between its effects.
+  from: [principles.Events]

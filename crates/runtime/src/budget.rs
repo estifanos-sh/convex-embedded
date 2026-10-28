@@ -3,7 +3,7 @@
 //! "Function execution timed out (maximum duration: 1s)" (`crates/isolate/src/termination.rs`).
 //! Only a run Convex also runs is held to it, a replicated query's or mutation's: a local
 //! function's, an action's among them, never reaches Convex and has no budget
-//! (docs/spec/runtime/limits/local.md, Unbound). The engine reads no clock: it counts the work
+//! (docs/spec/runtime/limits/local.yaml, Unbound). The engine reads no clock: it counts the work
 //! QuickJS does instead, in QuickJS's interrupt polls (one each function call, backward jump,
 //! iteration of a builtin's loop, and block of regular-expression steps), and ends a bounded run
 //! past the polls that match V8's work in that time on typical hardware.

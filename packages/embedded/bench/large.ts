@@ -12,7 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Logged } from "../../../docs/spec/runtime/limits/fields.md";
+import type { Logged } from "../../../docs/spec/runtime/limits/fields.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const set = makeFunctionReference<"mutation">("notes:set");

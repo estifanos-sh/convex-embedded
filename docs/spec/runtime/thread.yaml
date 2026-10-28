@@ -1,0 +1,14 @@
+# Thread: a Node or Bun client's worker thread.
+
+Worker:
+  rule: >-
+    A Node or Bun client runs its store, handlers and replication on a `worker_threads` Worker it
+    owns; its main thread posts each call and watch there, as a page does, and answers token
+    requests by id.
+  from: []
+
+Failure:
+  rule: >-
+    A failing worker (`error`, `messageerror`, an exit the client did not ask) fails the client
+    `EMBEDDED_RUNTIME`, settling every held request at once, a posted mutation as indeterminate.
+  from: [Worker, principles.Typed, principles.NoLoss]

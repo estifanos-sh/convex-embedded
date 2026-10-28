@@ -1,5 +1,5 @@
-import { hostedError } from "../lib/error";
-import type { GenericId, Value as ConvexValue } from "convex/values";
+import { EmbeddedError, hostedError, hostedFailure, inadmissible } from "../lib/error";
+import { type GenericId, type Value as ConvexValue } from "convex/values";
 import type {
   GenericDataModel,
   GenericDatabaseReader,
@@ -632,8 +632,15 @@ function bounded(row: Record<string, unknown>, id: number): void {
   const stored = Object.fromEntries(
     Object.entries(row).filter(([, value]) => value !== undefined && value !== DELETE_FIELD),
   );
-  const oversized = DocumentSize.refusal(DocumentSize.measure(stored, id));
-  if (oversized !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", oversized);
+  let nesting: number;
+  try {
+    ({ nesting } = Value.measure(stored));
+  } catch (error) {
+    if (error instanceof EmbeddedError) throw hostedFailure(error);
+    throw error;
+  }
+  const oversized = DocumentSize.refusal(DocumentSize.measure(stored, id)) ?? Value.nested(nesting);
+  if (oversized !== undefined) throw inadmissible("limitExceeded", oversized);
 }
 
 function assignFieldPath(value: Record<string, unknown>, path: string, written: unknown): void {

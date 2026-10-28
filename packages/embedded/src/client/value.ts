@@ -1,4 +1,4 @@
-import { EmbeddedInvalidArgumentError } from "../lib/error";
+import { EmbeddedInadmissibleError, EmbeddedInvalidArgumentError } from "../lib/error";
 import { commitTsPlaceholder } from "../lib/commit";
 import { record } from "../lib/record";
 import {
@@ -365,18 +365,18 @@ class Walk {
 
   /** Convex's refusal of an object holding `count` fields. */
   static crowded(count: number): never {
-    throw new EmbeddedInvalidArgumentError(
-      `Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`,
-      true,
-    );
+    throw new EmbeddedInadmissibleError("limitExceeded", {
+      message: `Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`,
+      convex: true,
+    });
   }
 
   /** Convex's refusal of a value nested past `valueNesting`, which it meets building the 65th level. */
   private static nested(path: string): never {
-    throw new EmbeddedInvalidArgumentError(
-      `${path}: Value is too nested (nested ${LIMITS.valueNesting + 1} levels deep > maximum nesting ${LIMITS.valueNesting})`,
-      true,
-    );
+    throw new EmbeddedInadmissibleError("limitExceeded", {
+      message: `${path}: Value is too nested (nested ${LIMITS.valueNesting + 1} levels deep > maximum nesting ${LIMITS.valueNesting})`,
+      convex: true,
+    });
   }
 
   /** Convex's refusal of an object that is not a plain one, as `convexToJson` words it. */
@@ -491,9 +491,10 @@ class Walk {
     const shared = (frozen || this.copying === "share") && !view;
     if (Array.isArray(value)) {
       if (this.#fitted === 0 && value.length > LIMITS.arrayItems) {
-        throw new EmbeddedInvalidArgumentError(
-          `${this.#path()}: Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`,
-        );
+        throw new EmbeddedInadmissibleError("limitExceeded", {
+          message: `${this.#path()}: Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`,
+          convex: true,
+        });
       }
       let out: unknown[] | undefined =
         copy && !shared ? Array.from({ length: value.length }) : undefined;
@@ -543,6 +544,11 @@ class Walk {
         if (copy) out ??= this.prefix(fields, keys, index);
         continue;
       }
+      if (key.length > LIMITS.fieldNameLength)
+        throw new EmbeddedInadmissibleError("limitExceeded", {
+          message: `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`,
+          convex: true,
+        });
       const refusal = fieldRefusal(key);
       if (refusal !== undefined)
         throw new EmbeddedInvalidArgumentError(`${this.#path()}: ${refusal}`);
@@ -686,8 +692,6 @@ function entries(value: unknown): [string, unknown][] | undefined {
  * what `key` breaks, or `undefined`.
  */
 function fieldRefusal(key: string): string | undefined {
-  if (key.length > LIMITS.fieldNameLength)
-    return `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`;
   if (key.startsWith("$")) return `Field name ${key} starts with a '$', which is reserved.`;
   for (let i = 0; i < key.length; i += 1) {
     const charCode = key.charCodeAt(i);

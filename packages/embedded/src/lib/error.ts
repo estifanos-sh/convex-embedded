@@ -390,11 +390,22 @@ export class EmbeddedInvalidArgumentError extends EmbeddedError {
 export class EmbeddedInadmissibleError extends EmbeddedError {
   declare readonly refusal: AdmissionCode;
 
-  /** `options.message` is the deployment's own text for a refusal it names, such as a limit's. */
-  constructor(refusal: AdmissionCode, options?: ErrorOptions & { message?: string }) {
-    const { message = `the write was refused: ${refusal}`, ...rest } = options ?? {};
+  /**
+   * `options.message` is the deployment's own text for a refusal it names, such as a limit's;
+   * `options.convex` says Convex raises the bound with a plain `Error`, whose name this error then
+   * has.
+   */
+  constructor(
+    refusal: AdmissionCode,
+    options?: ErrorOptions & { message?: string; convex?: boolean },
+  ) {
+    const {
+      message = `the write was refused: ${refusal}`,
+      convex = false,
+      ...rest
+    } = options ?? {};
     super("EMBEDDED_INADMISSIBLE", message, { ...rest, refusal });
-    this.name = "ConvexEmbeddedInadmissibleError";
+    this.name = convex ? "Error" : "ConvexEmbeddedInadmissibleError";
   }
 }
 
@@ -472,8 +483,17 @@ export function capabilityRefused(
  */
 export function inadmissible(
   refusal: AdmissionCode,
-): ConvexError<{ code: "EMBEDDED_INADMISSIBLE"; refusal: AdmissionCode }> {
-  return new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal });
+): ConvexError<{ code: "EMBEDDED_INADMISSIBLE"; refusal: AdmissionCode }>;
+export function inadmissible(
+  refusal: AdmissionCode,
+  message: string,
+): ConvexError<{ code: "EMBEDDED_INADMISSIBLE"; refusal: AdmissionCode; message: string }>;
+export function inadmissible(refusal: AdmissionCode, message?: string) {
+  return new ConvexError(
+    message === undefined
+      ? { code: "EMBEDDED_INADMISSIBLE", refusal }
+      : { code: "EMBEDDED_INADMISSIBLE", refusal, message },
+  );
 }
 
 /**
@@ -485,7 +505,7 @@ export function inadmissible(
 export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, string>> {
   const admission = ADMISSION_CODES.find((known) => known === error.refusal);
   if (error.code === "EMBEDDED_INADMISSIBLE" && admission !== undefined)
-    return inadmissible(admission);
+    return inadmissible(admission, error.message);
   const capability = CAPABILITY_CODES.find((known) => known === error.refusal);
   if (error.code === "EMBEDDED_INVALID_ARGUMENT" && capability !== undefined)
     return capabilityRefused(capability, error.message);

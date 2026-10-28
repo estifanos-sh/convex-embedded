@@ -1,0 +1,37 @@
+# Globals: where a device's globals depart from Convex's, by the owner's decision, and `Temporal`.
+
+Wasm:
+  rule: >-
+    `WebAssembly` is absent; the bundler refuses `EMBEDDED_DEFINITION`, before writing anything, a
+    device graph importing a `.wasm` file or reading the global, which belongs in an action or the
+    deployment.
+  from: []
+
+Eval:
+  rule: >-
+    `eval`, indirect `eval` and the `Function`, `AsyncFunction` and `GeneratorFunction`
+    constructors throw `EvalError: Code generation from strings disallowed for this context`, as
+    Convex's isolate does, while `typeof eval` stays `"function"`.
+  from: [principles.Convex]
+
+Environment:
+  rule: >-
+    A device holds none of the deployment's environment variables: `process.env` refuses an invalid
+    name with Convex's text and reads every valid one `undefined`, while the deployment's run reads
+    its own.
+  from: [principles.Authorization, principles.Convex]
+
+Temporal:
+  rule: >-
+    `Temporal` is always on, the `temporal_rs` release Convex's V8 runs, under V8's object model and
+    argument reading, its errors reading `Temporal error: <message>`; its time zones are `Intl`'s
+    data, one tz release for both, and `Temporal.Now` is `Date.now()` in `UTC`.
+  from: [principles.Convex, runtime/intl.Data]
+  source:
+    - name: temporal_rs
+      what: the Temporal implementation
+      url: https://github.com/boa-dev/temporal
+
+Clone:
+  rule: "`structuredClone` refuses a Temporal or `Intl` object."
+  from: [principles.Convex]

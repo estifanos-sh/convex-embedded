@@ -14,7 +14,7 @@ use std::ptr;
 use icu::Icu;
 use value::Value;
 
-use crate::engine::{state, State};
+use crate::engine::{state, Ending, State};
 use crate::sys::{self, JSContext, JSValue};
 use crate::walk::Encoder;
 
@@ -29,14 +29,23 @@ pub(crate) enum Fault {
     Dom(&'static str, String),
     /// An exception QuickJS already holds (an allocation failure, a getter that threw).
     Pending,
-    /// A failure of the device itself, its lexicon code first: it ends the run past every catch,
-    /// as `run.fail` ends it.
-    Failed(String),
+    /// What ends the run past every catch, as `run.fail` ends it.
+    Failed(Ending),
     /// The run's budget spent: it ends past every catch, as the interrupt ends it.
     Exceeded,
 }
 
 impl Fault {
+    /// A failure of the device itself under its lexicon code, which ends the run past every catch.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn device(code: &'static str, message: String) -> Self {
+        Self::Failed(Ending {
+            code: Some(code),
+            message,
+        })
+    }
+
     #[cold]
     #[inline(never)]
     pub(crate) fn kind(message: &str) -> Self {
@@ -81,7 +90,7 @@ impl Fault {
                     sys::JS_ThrowDOMException(ctx, name.as_ptr(), format, text(message).as_ptr())
                 }
                 Self::Pending => JSValue::EXCEPTION,
-                Self::Failed(message) => run::fail(ctx, message),
+                Self::Failed(ending) => run::fail(ctx, ending),
                 Self::Exceeded => run::exceed(ctx),
             }
         }

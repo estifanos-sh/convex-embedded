@@ -1,0 +1,27 @@
+# Intl: `Intl` on the device.
+
+Data:
+  rule: >-
+    `Intl` is ICU4C over the `icudtl.dat` Convex hands V8 (`deno_core_icudata`, Chromium's filter),
+    called as V8 calls it and reading options as V8 does, so every locale-sensitive answer is a
+    Convex deployment's.
+  from: [principles.Convex]
+  source:
+    - name: ICU4C
+      what: the Intl implementation
+      url: https://unicode-org.github.io/icu/userguide/icu4c/
+    - name: deno_core_icudata
+      what: the ICU data Convex hands V8
+      url: https://crates.io/crates/deno_core_icudata
+
+Untouched:
+  rule: >-
+    No ICU data is resident until a run touches an item, and the first touch reads that entry
+    alone.
+  from: [principles.Cost]
+
+Absent:
+  rule: >-
+    An item the dataset lacks is ICU's missing resource, fallen back from as V8 does; one the
+    dataset has but the pack cannot answer fails the call.
+  from: [Data]

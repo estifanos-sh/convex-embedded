@@ -1,0 +1,27 @@
+# Manifest: a device's immutable bytes (application bytecode, the shim's, ICU data) are its pack,
+# rooted at its manifest, which names its engine, module graph and schema and each section's digest
+# and length.
+
+Ready:
+  rule: >-
+    The host places every section a manifest names before the device counts as ready, so a pack
+    read answers synchronously, never waiting or reaching the network.
+  from: [principles.Events]
+
+Engine:
+  rule: >-
+    A manifest's engine is the `runtime` contract its bytecode was compiled under; since QuickJS
+    reads bytecode unchecked, the core refuses `EMBEDDED_DEFINITION`, before reading anything else,
+    another engine's manifest or an `icu` section other than the data the engine pins.
+  from: [principles.Typed, principles.NoCompat]
+
+Verified:
+  rule: A file is verified once, as it is placed under its digest; reads never hash.
+  from: [principles.Cost, runtime/pack/signing.Verify]
+
+Missing:
+  rule: >-
+    A section, module or chunk a pack lacks is a packaging bug, `EMBEDDED_INVARIANT`, ending the run
+    past every catch, never rerun; a module graph that failed to link fails every later evaluation
+    alike.
+  from: [Ready, errors/codes.Invariant]

@@ -681,7 +681,7 @@ impl Core {
         provider
     }
 
-    /// An input of the scope's workers (docs/spec/runtime/tabs.md, Judge): a worker attached to this
+    /// An input of the scope's workers (docs/spec/runtime/tabs.yaml, Judge): a worker attached to this
     /// term, so its client arrives, the receipts of answers it no longer awaits go, and each
     /// request it carried is judged; a worker acknowledged answers or ended; a term was heard.
     fn coordinated(&mut self, input: CoreInput) {

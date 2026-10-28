@@ -1,7 +1,7 @@
 import type { ValidatorJSON } from "convex/values";
 
 import { fieldsJson, validatorJson } from "../schema/meta";
-import type { Lazy } from "../../../../docs/spec/runtime/modules.md";
+import type { Lazy } from "../../../../docs/spec/runtime/modules.yaml";
 
 /** What kind of function a registration is, as Convex names it. */
 export type Kind = "query" | "mutation" | "action";

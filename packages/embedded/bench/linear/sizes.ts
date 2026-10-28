@@ -1,5 +1,5 @@
 import type { Sizes } from "./measure";
-import type { Fits } from "../../../../docs/spec/runtime/limits/fields.md";
+import type { Fits } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /**
  * How much the field and file workloads write, from the environment `run.ts` sets: the

@@ -15,7 +15,7 @@ import type { Core } from "../../src/client/core";
 import { Leader, type RunnerState } from "../../src/worker/leader";
 import type { WorkerResponse } from "../../src/worker/protocol";
 import { Worker } from "../../src/worker/runtime";
-import type { Channels } from "../../../../docs/spec/runtime/tabs.md";
+import type { Channels } from "../../../../docs/spec/runtime/tabs.yaml";
 
 type Relayed = { clones: number; bytes: number };
 

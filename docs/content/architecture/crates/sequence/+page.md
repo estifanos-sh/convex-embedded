@@ -110,7 +110,7 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
 - **The write law and model A**: Kinds and Merge (`docs/spec/fields/kinds.yaml`, `docs/spec/fields/merge.yaml`). A record past the
   protocol's command bound is refused `limitExceeded` and writes nothing.
 - **Ids and widths**: Ids (`docs/spec/fields/ids.yaml`, Owner),
-  Fields limits (`docs/spec/runtime/limits/fields.md`).
+  Fields limits (`docs/spec/runtime/limits/fields.yaml`).
 - **Claim**: Admission (`docs/spec/mutations/admission.yaml`, Claim).
 - **Drops, purges, expiry and reclaim aliases**: `docs/spec/fields/drops.yaml`, `docs/spec/sync/reclaim.yaml`.
 

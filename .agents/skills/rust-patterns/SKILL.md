@@ -131,7 +131,7 @@ fn missing_envelope() -> StorageError {
 }
 ```
 
-Every visible failure carries a lexicon code (`RemoteError::code`, `docs/spec/errors/codes.md`); a new
+Every visible failure carries a lexicon code (`RemoteError::code`, `docs/spec/errors/codes.yaml`); a new
 code is the owner's decision.
 
 ## 5. No unwrap; borrow, don't clone

@@ -17,10 +17,9 @@ import { describe } from "./tick";
 import type { Trace } from "./trace";
 import { Watch } from "./watch";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
-import type { Root } from "../../../../docs/spec/runtime/pack/manifest.md";
 
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
-  /** Where the host placed the application's installed pack ({@link Root}). */
+  /** Where the host placed the application's installed pack. */
   pack: Placed;
 }
 

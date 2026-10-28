@@ -20,7 +20,7 @@ import {
 } from "../worker/protocol";
 import { Worker, type Performers, type WorkerPage } from "../worker/runtime";
 import type { Application } from "./application";
-import type { Worker as WorkerLaw } from "../../../../docs/spec/runtime/thread.md";
+import type { Worker as WorkerLaw } from "../../../../docs/spec/runtime/thread.yaml";
 
 /** What a Node or Bun host gives the thread that runs its store. */
 export interface ThreadHost {

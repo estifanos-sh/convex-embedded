@@ -1,5 +1,5 @@
-import type { Document } from "../../../../docs/spec/runtime/limits/documents.md";
-import type { Query, Terms } from "../../../../docs/spec/runtime/limits/transactions.md";
+import type { Document } from "../../../../docs/spec/runtime/limits/documents.yaml";
+import type { Predicted, Query } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Bounds as BoundsLaw } from "../../../../docs/spec/fields/sequencer.yaml";
@@ -8,7 +8,7 @@ import type { Bounds as BoundsLaw } from "../../../../docs/spec/fields/sequencer
  * `tools/generate.ts` evaluates this module, folds it into the wire and storage contract IDs,
  * and generates `LIMITS` (`src/lib/limits.ts`) and `value::Limits` (`crates/value/src/limits.rs`)
  * from it, so neither language holds a copy of its own: the document bounds ({@link Document}), a
- * replicated query's page reads ({@link Query}) and a replay's spend ({@link Terms}).
+ * replicated query's page reads ({@link Query}) and a replay's spend ({@link Predicted}).
  * `recordCommands` holds {@link Commands}, and the `sequencer*` bounds {@link BoundsLaw}.
  */
 export const LIMITS_DECLARATION = {

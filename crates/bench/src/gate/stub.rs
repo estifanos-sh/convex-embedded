@@ -178,7 +178,7 @@ fn expression(value: &Value) -> Result<Expression, String> {
         "$field" => match operand {
             Value::String(path) => FieldPath::decode(path)
                 .map(Expression::Field)
-                .map_err(|refused| refused.0),
+                .map_err(|refused| refused.message),
             _ => Err("$field takes a path".to_owned()),
         },
         "$literal" => Ok(Expression::Literal(Some(operand.clone()))),
@@ -289,7 +289,7 @@ impl Stub {
                         let Value::Object(fields) = &row else {
                             continue;
                         };
-                        if filter.passes(fields).map_err(|refused| refused.0)? {
+                        if filter.passes(fields).map_err(|refused| refused.message)? {
                             kept.push(row);
                         }
                     }
@@ -303,12 +303,14 @@ impl Stub {
     }
 
     fn index_fields(&self, name: &str) -> Result<Vec<FieldPath>, String> {
-        let creation = FieldPath::decode("_creationTime").map_err(|refused| refused.0)?;
+        let creation = FieldPath::decode("_creationTime").map_err(|refused| refused.message)?;
         if name.ends_with(".by_creation_time") {
             return Ok(vec![creation]);
         }
         if name.ends_with(".by_id") {
-            return Ok(vec![FieldPath::decode("_id").map_err(|refused| refused.0)?]);
+            return Ok(vec![
+                FieldPath::decode("_id").map_err(|refused| refused.message)?
+            ]);
         }
         let mut fields = self
             .indexes

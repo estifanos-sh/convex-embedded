@@ -1,6 +1,6 @@
 //! The application's functions, run in the core: QuickJS-ng holds the pack's modules warm, and
 //! every handler's reads and writes are answered here, in process, from the store
-//! (docs/spec/runtime/handlers.md, Port; docs/spec/runtime/handlers.md, Action).
+//! (docs/spec/runtime/handlers.yaml, Owned, Action).
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -30,8 +30,8 @@ use binding::{Failure, WatchChange, WatchedDoc};
 use runtime::{Kind, Now, Run, RunId};
 use rustc_hash::FxHashMap;
 use storage::{
-    EmbeddedStore, JobCompletion, MutationStatus, Refusal, RowChangeOp, RunEffects, RunFinish,
-    RunPush, RunStart, ScheduledFunctionKind, StorageError,
+    EmbeddedStore, JobCompletion, MutationStatus, RowChangeOp, RunEffects, RunFinish, RunPush,
+    RunStart, ScheduledFunctionKind, StorageError,
 };
 use value::{Entropy, Hex, Limits, Object, Time, Value};
 
@@ -216,7 +216,7 @@ pub(crate) struct Handlers {
 /// worker placed it under in a browser, and the ICU data file a host maps as its `icu` section in
 /// place of a copy beside the manifest (the package's own, on Node and Bun); and the public key
 /// the application's build wrote into its code, which every pack it installs is signed with, none
-/// for an application built without one (docs/spec/runtime/pack/signing.md, Unsigned).
+/// for an application built without one (docs/spec/runtime/pack/signing.yaml, Unsigned).
 #[derive(Clone)]
 pub(crate) struct Root {
     pub(crate) manifest: String,
@@ -318,7 +318,7 @@ pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
 
 /// The application's pack whose manifest is `root`, where the build put it: a directory of the
 /// application's bundle, or one inside its Android package (`pack::INSIDE`), mapped there and
-/// never copied (docs/spec/runtime/pack/placing.md, Package).
+/// never copied (docs/spec/runtime/pack/placing.yaml, Placed).
 ///
 /// # Errors
 /// The pack's own refusal: `EMBEDDED_INVARIANT` for a pack that is incomplete, of another engine,
@@ -436,14 +436,31 @@ fn record(failure: &Failure) -> String {
     out
 }
 
-/// A limit's refusal, whose text is Convex's: Convex raises it as a plain `Error`.
 fn exceeded(message: &str) -> Fault {
-    let mut fault = typed(StorageError::Inadmissible(
-        Refusal::LimitExceeded,
-        message.to_owned(),
-    ));
-    fault.name = Some("Error".to_owned());
-    fault
+    typed(StorageError::Exceeded(message.to_owned()))
+}
+
+/// A size as `humansize`'s `BINARY` writes it, as `Limit.result` in `lib/limit.ts` does.
+#[cold]
+#[inline(never)]
+fn sized(size: usize) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut unit = 0;
+    let mut divisor = 1_usize;
+    while unit + 1 < UNITS.len() && size / divisor >= 1024 {
+        divisor <<= 10;
+        unit += 1;
+    }
+    if unit == 0 {
+        return format!("{size} B");
+    }
+    let hundredths = (size * 100 + divisor / 2) / divisor;
+    let (whole, part) = (hundredths / 100, hundredths % 100);
+    match part {
+        0 => format!("{whole} {}", UNITS[unit]),
+        _ if part % 10 == 0 => format!("{whole}.{} {}", part / 10, UNITS[unit]),
+        _ => format!("{whole}.{part:02} {}", UNITS[unit]),
+    }
 }
 
 fn reads_of(state: &mut State) -> Reads {
@@ -982,10 +999,11 @@ impl Handlers {
             decoded = Some(value);
         }
         if limited && bytes.len() > Limits::FUNCTION_RESULT_BYTES {
-            return Err(Done::Failed(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("Function {name} return value is too large"),
-            )));
+            return Err(Done::Failed(exceeded(&format!(
+                "Function {name} return value is too large (actual: {}, limit: {})",
+                sized(bytes.len()),
+                sized(Limits::FUNCTION_RESULT_BYTES),
+            ))));
         }
         Ok(decoded)
     }

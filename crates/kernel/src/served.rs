@@ -3,7 +3,7 @@
 //! file storage uses, into a part that is verified against its digest name and only then renamed
 //! to it (`pack::Install`), one file at a time. The manifest streams first and is verified under
 //! the application's key before any section is fetched, and is renamed last, so a directory
-//! holding it holds every section it names (docs/spec/runtime/pack/signing.md, Served).
+//! holding it holds every section it names (docs/spec/runtime/pack/signing.yaml, Verify).
 
 use std::collections::VecDeque;
 

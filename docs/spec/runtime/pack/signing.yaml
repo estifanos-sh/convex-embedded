@@ -1,0 +1,47 @@
+# Signing: a pack's manifest may carry the developer's Ed25519 signature, verified under the public
+# half the application's own code carries.
+
+Signed:
+  rule: >-
+    A build given a key (`pack: { signingKey }`, a PKCS #8 PEM, alike on every bundler adapter and
+    `Bundle.compile`) appends the public half and its signature of every preceding byte; a build
+    without one writes a manifest marked unsigned.
+  from: []
+  source:
+    - name: Ed25519
+      what: the signature scheme
+      url: https://datatracker.ietf.org/doc/html/rfc8032
+
+Trusted:
+  rule: >-
+    The trusted key is the public half the build writes into the application's code, never one read
+    from or fetched with a pack, handed to the core as `CoreInput::Install`'s `key`; changing it
+    takes a new build.
+  from: [Signed]
+
+Verify:
+  rule: >-
+    The core verifies the manifest under the trusted key at every open of the pack, a served pack's
+    before any section is fetched, and before the store is set up for its schema or any of its
+    bytes runs.
+  from: [Trusted]
+
+Refused:
+  rule: >-
+    Under a trusted key, no signature, another key's, or any byte changed since signing is refused
+    `EMBEDDED_DEFINITION`: the install answers it, no handler is installed, and every call answers
+    that the pack is not installed.
+  from: [Verify, principles.Typed]
+
+Unsigned:
+  rule: >-
+    An application built without a key hands none, and its device installs its pack unverified,
+    trusting the platform's delivery (code signature, signed APK or bundle, page origin).
+  from: [Signed]
+
+Secret:
+  rule: >-
+    A signing key never stands in a process's arguments: the Swift and Gradle plugins take it as a
+    file path (`CONVEX_EMBEDDED_SIGNING_KEY_FILE`, `signingKeyFile`), and the packer reads its seed
+    from a file the bundler deletes when the packer ends.
+  from: [Signed]

@@ -64,8 +64,8 @@ import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml
 import type {
   Failover as FailoverRule,
   Handoff as HandoffRule,
-} from "../../../docs/spec/runtime/tabs.md";
-import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.md";
+} from "../../../docs/spec/runtime/tabs.yaml";
+import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Bound } from "../../../docs/spec/storage/ids.md";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";

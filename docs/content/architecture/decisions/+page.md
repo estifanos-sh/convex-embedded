@@ -132,8 +132,8 @@ Cold start and memory were the criteria, then per-operation cost; [QuickJS-ng](h
 builds as C for every target the core does, `wasm32-wasip1` included, so one engine runs inside
 the core on every host, and V8's Rust embedding had no prebuilt for Android's aarch64. QuickJS-ng was
 chosen on 2026-10-17, and two days later the core took over running every handler: the hosts hold
-no realm of the application's, no `ctx` and no entropy or clock swap (`docs/spec/runtime/handlers.md`,
-Hostless).
+no realm of the application's, no `ctx` and no entropy or clock swap (`docs/spec/runtime/handlers.yaml`,
+Owned).
 
 **What we changed in QuickJS-ng.** The engine is QuickJS-ng 0.17.0, fetched by digest
 (`tools/sources.ts`) and patched by `crates/runtime/quickjs/convex-embedded.patch`. The patch makes
@@ -190,5 +190,5 @@ packs byte-identical to the macOS compiler's. The bundler refuses a stale compil
 read, since QuickJS reads bytecode without checking it. A host places a pack by streaming each file
 into place, hashing it as it is copied, renaming it once it matches its name, and writing the
 manifest last, so a device counts as ready only once every section it names is present and
-verified. Reads never hash again (`docs/spec/runtime/pack/manifest.md`, Verified). Whether an application update carries a new
+verified. Reads never hash again (`docs/spec/runtime/pack/manifest.yaml`, Verified). Whether an application update carries a new
 pack is an open question in that law.

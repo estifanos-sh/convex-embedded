@@ -13,20 +13,50 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use value::{Object, Value};
 
+use crate::StorageError;
+
 /// A refusal in Convex's words: a malformed field path, or an evaluation Convex refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refused(pub String);
+pub struct Refused {
+    pub message: String,
+    /// A bound Convex imposes, refused as `limitExceeded` rather than as a malformed argument.
+    pub exceeded: bool,
+}
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
+    }
+}
+
+impl From<Refused> for StorageError {
+    #[cold]
+    #[inline(never)]
+    fn from(refused: Refused) -> Self {
+        if refused.exceeded {
+            Self::Exceeded(refused.message)
+        } else {
+            Self::Convex(refused.message)
+        }
     }
 }
 
 #[cold]
 #[inline(never)]
 fn refused(message: String) -> Refused {
-    Refused(message)
+    Refused {
+        message,
+        exceeded: false,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn exceeded(message: String) -> Refused {
+    Refused {
+        message,
+        exceeded: true,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +173,7 @@ fn field_name(name: &str) -> Result<(), Refused> {
         )));
     }
     if name.len() > value::Limits::FIELD_NAME_LENGTH {
-        return Err(refused(format!(
+        return Err(exceeded(format!(
             "Field name is too long ({} > maximum {})",
             name.len(),
             value::Limits::FIELD_NAME_LENGTH

@@ -1,0 +1,32 @@
+# Placing: how a build writes a pack and each host places it.
+
+Placed:
+  rule: >-
+    Every host places a file once, verified against its digest as it streams and never read back,
+    the manifest last, so a reader sees one whole pack; a file of another digest, or an Android
+    asset stored compressed where the build maps it in place, is refused `Malformed`.
+  from: [runtime/pack/manifest.Verified, principles.Deterministic]
+
+Kept:
+  rule: >-
+    A placed pack stays while something may run it: natively the bundled pack (never deleted, run by
+    a device that never connects), the current one and the previous, so a deployment naming it again
+    needs no download; in a browser every file a store lists.
+  from: [Placed, principles.Cost]
+
+Bundled:
+  rule: >-
+    Placing a bundled pack makes it bundled and current, and the one it replaced previous.
+  from: [Kept]
+
+Stale:
+  rule: >-
+    A packer of another engine than the package's would write a manifest the app refuses, so the
+    bundler refuses it, naming the rebuild.
+  from: [runtime/pack/manifest.Engine, principles.Typed]
+
+Embedding:
+  rule: >-
+    An embedding command (`react-native bundle`, `expo export:embed`) naming no `--bundle-output`,
+    `--platform` or, for iOS, `--assets-dest` is refused at the build; a plain `expo export` is not.
+  from: [principles.Typed]

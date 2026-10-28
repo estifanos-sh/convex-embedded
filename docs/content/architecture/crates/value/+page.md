@@ -67,7 +67,7 @@ TypeScript both reproduce. Everything else is hand-written. See
   Hasher).
 - **Limits are declared once.** Convex's limits and the protocol's bounds come from one
   declaration, generated into Rust and TypeScript (`docs/spec/sync/contracts.yaml`, Limits;
-  `docs/spec/runtime/limits/fields.md`, `docs/spec/runtime/limits/documents.md`).
+  `docs/spec/runtime/limits/fields.yaml`, `docs/spec/runtime/limits/documents.yaml`).
 - **Time and entropy enter through the host.** Every core call takes one `Time`; the core reads no
   clock and draws no randomness of its own beyond an action's crypto (`docs/engineering/shape.yaml`, Time, Entropy).
 - **`commitTs`.** A `CommitTs` placeholder is resolved in place to the commit's timestamp

@@ -194,8 +194,8 @@ fn verifiers() -> MutexGuard<'static, Vec<Option<pack::Verifier>>> {
 }
 
 /// Starts verifying the file whose name the block holds against the digest in it, answering a
-/// handle the host hands each of its bytes to as it places them (docs/spec/runtime/pack/placing.md,
-/// Browser), so the placed file is hashed once and never read back.
+/// handle the host hands each of its bytes to as it places them (docs/spec/runtime/pack/placing.yaml,
+/// Placed), so the placed file is hashed once and never read back.
 ///
 /// # Safety
 ///

@@ -1,16 +1,16 @@
 import { EmbeddedError } from "../lib/error";
 import type { Wasi } from "./wasi";
-import type { Browser } from "../../../../docs/spec/runtime/intl.md";
+import type { Untouched } from "../../../../docs/spec/runtime/intl.yaml";
 
 const NOSYS = 52;
 const IMPORT_SECTION = 2;
 const MEMORY = 2;
 
 /**
- * ICU4C as the module of its own `tools/build.ts wasm` builds ({@link Browser}): it imports
+ * ICU4C as the module of its own `tools/build.ts wasm` builds: it imports
  * the engine's memory and `convex_icu_read` from it, and the engine imports the ICU4C C API it exports, so
  * the module is instantiated by the first call into it, and no sooner, over pages the memory held
- * for it from its creation.
+ * for it from its creation ({@link Untouched}).
  */
 export class Icu {
   private instance: WebAssembly.Instance | undefined;

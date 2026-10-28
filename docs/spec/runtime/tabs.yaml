@@ -1,0 +1,67 @@
+# Tabs: the tabs of one origin share one store.
+
+Leader:
+  rule: >-
+    One dedicated worker leads the store under a term (fence and id); every other tab's worker
+    follows.
+  from: []
+
+Channels:
+  rule: >-
+    A frame reaches only the workers that hear its kind: a term's `lead` and `resetting` and each
+    worker's one `seek` every worker, an `attach` the leader, and everything else one follower's own
+    pair, so a frame is cloned once a hop whatever the number of tabs.
+  from: [Leader, principles.Cost]
+
+Term:
+  rule: >-
+    Every frame but `seek` carries its term: a stale one drops, a newer one moves a follower at
+    once, and one fence under two leaders, or a higher term, deposes the leader and fails the scope;
+    a promotion's fence exceeds every term its worker heard, so a reset store repeats none.
+  from: [Leader]
+
+Failover:
+  rule: >-
+    Promotion is delivered linearly however long it takes: one `lead` per worker, then each
+    follower's one `attach` and replay; no beacons, a follower waiting for the next `lead`.
+  from: [Leader, principles.Events]
+  checked: [failover]
+
+Request:
+  rule: >-
+    A request and its answer each reach one worker; a request whose follower closes before it began
+    is abandoned: a query, route or action never runs, and a mutation still commits, its answer
+    dropped.
+  from: [principles.NoLoss]
+
+Handoff:
+  rule: >-
+    Every request settles once: under its answering term, replayed to the next when safe, else
+    indeterminate.
+  from: [principles.NoLoss, principles.Typed]
+  checked: [failover, reload, session]
+
+Judge:
+  rule: >-
+    Workers are pipes; the leader's core judges. Each unsettled request goes to the next term marked
+    if sent before: unsent runs; a sent mutation with an id replays under its receipt; another sent
+    mutation or unsafe call is indeterminate; a reset whose term ended in it is done.
+  from: [Handoff]
+
+Hosted:
+  rule: >-
+    A sent deployment mutation replays `EMBEDDED_HOSTED_INDETERMINATE`: only the ended term's Convex
+    session could resend it under its request id, and a store holds no session.
+  from: [Judge, sync/hosted.Session]
+
+Tokens:
+  rule: >-
+    A token source no core took keeps its freshness; one taken is fresh only for the worker whose
+    page held the session.
+  from: [principles.Authorization]
+
+Build:
+  rule: >-
+    A frame of another coordination contract fails the scope `EMBEDDED_RUNTIME`; a `seek` still
+    reaches another build's leader.
+  from: [errors/codes.Runtime, principles.NoCompat]

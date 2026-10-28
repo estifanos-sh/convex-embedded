@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 import { runnerImport } from "vite-plus";
 
 import { Backend } from "../../../../tools/backend.ts";
-import type { Unbound } from "../../../../docs/spec/runtime/limits/local.md";
+import type { Unbound } from "../../../../docs/spec/runtime/limits/local.yaml";
 
 // The bundler imports the package's modules without extensions, which Vite resolves and Node's
 // type stripping does not.

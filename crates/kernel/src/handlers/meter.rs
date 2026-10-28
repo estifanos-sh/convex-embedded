@@ -1,11 +1,11 @@
 //! What one transaction has read, written and scheduled, counted as convex-backend counts it and
-//! refused where it refuses (docs/spec/runtime/meta.md, Members). A row is charged as an index
+//! refused where it refuses (docs/spec/runtime/meta.yaml, Members). A row is charged as an index
 //! yields it, before any filter; a `get`, and each row a search returns, reads one point of its
 //! table's id index; an index read files the keys it walked, and the index ranges counted are the
 //! disjoint spans those leave per index; a write counts once whatever it rewrites, at its new
 //! document's size; a scheduled function at its arguments' size. A local function's transaction
 //! never reaches Convex, so its meter counts and refuses nothing past what its own nested calls'
-//! `transactionLimits` ask (docs/spec/runtime/limits/local.md, Metered). A replicated mutation's
+//! `transactionLimits` ask (docs/spec/runtime/limits/local.yaml, Metered). A replicated mutation's
 //! run of a record it will push is held, besides, to what the deployment's replay of the record
 //! would spend: its handler's own work and the replay's beyond it ([`Replay`]), within what the
 //! push leaves the record, so a record the replay would carry past a limit is refused here first.
@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use storage::Refusal;
 use storage::{ColValue, StorageError};
 use value::{Limits, Minted, Value};
 
@@ -164,7 +163,7 @@ fn bytes(count: u64) -> String {
 #[cold]
 #[inline(never)]
 fn refuse(metric: Metric, limit: u64) -> StorageError {
-    StorageError::Inadmissible(Refusal::LimitExceeded, metric.text(limit))
+    StorageError::Exceeded(metric.text(limit))
 }
 
 /// One end of a range over index keys: a key prefix and the side of every key extending it that
@@ -340,7 +339,7 @@ impl Meter {
 
     /// Holds a replicated query's run to what the deployment's run of its page may read
     /// (`server/query.ts`, `PAGE_LIMITS`), so a query the deployment refuses `limitExceeded` is
-    /// refused here too (docs/spec/runtime/limits/transactions.md, Query). Its paginated read is
+    /// refused here too (docs/spec/runtime/limits/transactions.yaml, Query). Its paginated read is
     /// the exception: the deployment reads its rows as pieces of the page, each a run of its own
     /// ([`Self::paged`]).
     pub(crate) fn pages(&mut self) {

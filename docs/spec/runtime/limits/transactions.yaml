@@ -1,0 +1,65 @@
+# Transactions: Convex's transaction and execution limits on a replicated run.
+
+Convex:
+  rule: >-
+    A replay, hosted replicated mutation or replicated query that would cross a Convex limit
+    (documents scanned, data read, index ranges read, documents or data written) is refused
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text before Convex fails it untyped,
+    whether the handler or the compile and placement after it cross it; a hosted mutation counts
+    its whole transaction, and no other bound binds.
+  from: [principles.Convex, errors/codes.Inadmissible]
+  source:
+    - name: Convex limits
+      what: the transaction limits
+      url: https://docs.convex.dev/production/state/limits
+
+Component:
+  rule: >-
+    The component's work counts toward the run: reads of `B`, the record's enqueue and settlement,
+    rereads of the rows it wrote, and a join's rows its nested calls share.
+  from: [Convex, principles.Cost]
+
+Query:
+  rule: >-
+    A device's replicated query is held, offline too, to what the deployment's run of its page may
+    read (`PAGE_LIMITS`: `pageDocumentsRead`, `pageBytesRead`, `pageIndexRanges`); its paginated
+    read's rows, which the deployment reads as pieces each a run of its own, and the deployment's
+    render of fields count toward Convex's limits alone.
+  from: [Convex, principles.Deterministic]
+  checked: [reads]
+
+Predicted:
+  rule: >-
+    A device's run of a mutation it will push, nested calls included, holds its reads, writes,
+    schedules (functions, argument bytes) and files (stored and read, a stored file's replay
+    reading its upload row) plus a prediction of the replay's to Convex's limits, counted as Convex
+    counts, so a write the replay would carry past one is refused `EMBEDDED_INADMISSIBLE`
+    `limitExceeded` with Convex's text on the device and lands nothing.
+  from: [Convex, principles.NoLoss]
+  checked: [ceiling]
+
+Undercounted:
+  rule: >-
+    Nothing is undercounted, so the device refuses every write the deployment would for what the
+    run did, maybe one within its bounds' slack. What it cannot see (a `B` whose log past its base
+    costs more than its bound, replay reads of rows it lacked) the replay refuses and archives,
+    never lost.
+  from: [Predicted, principles.NoLoss]
+
+Replay:
+  rule: >-
+    A replay runs on what its push left less a refusal's settling cost: a first record crossing a
+    limit settles refused, archived `rejected`, never retried; a later one ends the call at a record
+    boundary.
+  from: [Convex, principles.NoLoss]
+
+Execution:
+  rule: >-
+    A replicated run is held to the 1 s execution limit, counted in QuickJS interrupt polls matched
+    to V8's work, never timed: past it the run ends `EMBEDDED_INADMISSIBLE` `limitExceeded`
+    (`Function execution timed out (maximum duration: 1s)`) and nothing it staged lands.
+  from: [Convex, principles.Events]
+  source:
+    - name: Convex limits
+      what: the execution time limit
+      url: https://docs.convex.dev/production/state/limits

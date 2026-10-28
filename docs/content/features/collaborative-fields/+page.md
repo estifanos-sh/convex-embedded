@@ -70,12 +70,12 @@ truncates or retries the write. The error is the same on the device and on the d
 nothing of the field's history, so the application decides what to do instead: split a long paste
 into several mutations, or keep a large body in rows of its own.
 
-| Limit                                                                                                                     | Past it                                            |
-| ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| A mutation's write compiles to at most 256 changes across every field it writes, its nested `runMutation` calls' included | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
-| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                             | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
-| One write of one field is at most 1 MiB as the deployment logs it (about 1,048,000 ASCII characters of text)              | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
-| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)                 | `EMBEDDED_INVALID_ARGUMENT`, with Convex's message |
-| A set member matches the member validator `e.set(member)` declares                                                        | `EMBEDDED_INVALID_ARGUMENT`                        |
-| A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document      | `EMBEDDED_INVALID_ARGUMENT`                        |
-| A list or tree `_id` the field holds, and a rich text whose first write carries no marks                                  | `EMBEDDED_INVALID_ARGUMENT`                        |
+| Limit                                                                                                                     | Past it                                          |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| A mutation's write compiles to at most 256 changes across every field it writes, its nested `runMutation` calls' included | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                             | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| One write of one field is at most 1 MiB as the deployment logs it (about 1,048,000 ASCII characters of text)              | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A set member matches the member validator `e.set(member)` declares                                                        | `EMBEDDED_INVALID_ARGUMENT`                      |
+| A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document      | `EMBEDDED_INVALID_ARGUMENT`                      |
+| A list or tree `_id` the field holds, and a rich text whose first write carries no marks                                  | `EMBEDDED_INVALID_ARGUMENT`                      |

@@ -111,7 +111,7 @@ late transfer) is refused as closed rather than reaching another store.
   polls; it checks its inbox before every continuation (`docs/spec/principles.yaml`, Events).
 - **Inbound frames are bounded by the driver taking them** (Frames, `docs/spec/sync/frames.yaml`).
 - **Time and entropy enter here**, never in the core (`docs/engineering/shape.yaml`, Time, Entropy).
-- **Placing a pack is single-flight and verifies each file once** (`docs/spec/runtime/pack/manifest.md`, Verified).
+- **Placing a pack is single-flight and verifies each file once** (`docs/spec/runtime/pack/manifest.yaml`, Verified).
 - **A panic ends the pass** it happened in, and the store answers `EMBEDDED_INVARIANT` from then on.
 - **The performer table splits each turn in two**: the effects the platform performs
   (`BINDING_DECLARATION.performer`) to `perform`, the rest to `app`, each in the turn's order
