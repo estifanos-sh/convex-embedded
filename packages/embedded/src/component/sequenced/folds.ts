@@ -377,6 +377,33 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
+   * The cursors a call its meter cut hands on (`sequencer.fold`), `records` in counter order: for
+   * each text field they wrote, the writer's cursor at the base of the last of them that wrote it,
+   * folding from that record's `since` ({@link CursorLaw}). A later record's `since` may pass a
+   * record of the writer's that this base lacks, whose items a fold from it would never hold.
+   */
+  static async hand(
+    this: void,
+    ctx: MutationCtx,
+    writer: Writer,
+    records: readonly Span[],
+  ): Promise<void> {
+    // A record of any kind keeps its floor (`pin`); `Folds.write` passes by a field of another kind
+    // by its version, never its head, which every sequencer batch writes.
+    const last = new Map<string, { readonly base: number; readonly since: number }>();
+    for (const { counter, since } of records)
+      for await (const row of ctx.db
+        .query("records")
+        .withIndex("by_hex_and_counter_and_field", (q) =>
+          q.eq("hex", writer.hex).eq("counter", counter),
+        ))
+        if (row.pin !== undefined) last.set(row.field, { base: row.base, since });
+    const through = Math.max(...records.map((record) => record.counter));
+    for (const [field, { base, since }] of last)
+      await Folds.write(ctx, field, writer, base, since, through);
+  }
+
+  /**
    * Write the writer's cursor at `base` for the records `since..through` (`sequencer.fold`): from
    * its cursor when it continues, folding only the records past it, else from canonical at `base`
    * into a space of its own, the old cursor's space handed to the field's collection

@@ -1036,7 +1036,8 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
  * Hold the deployment's path for fields of other kinds to its devices (`walker/composite.ts`) over
  * the histories that once parted them: every device must end on the head. A plain list's item a
  * Head'ed record retracted, which a later record of its writer moved across a reclaim, took no
- * value on a list opened from its pages until the move carried it.
+ * value on a list opened from its pages until the move carried it. Then a cut call's fold past a
+ * record of another field (`Simulation.handed`), which once failed `kinds` untyped.
  */
 const composites = async (runner: string): Promise<void> => {
   const seeds = Kinds.HISTORIES.map(([seed]) => String(seed));
@@ -1068,6 +1069,12 @@ const composites = async (runner: string): Promise<void> => {
       return record(parsed) && parsed["agreed"] === true ? [] : [line];
     });
   fail("a device parts from the head of a field of another kind", failures);
+  const handed = await workspace.capture("node", ["--no-warnings", runner, "v2", "handed"]);
+  const parsed: unknown = JSON.parse(handed);
+  fail(
+    "a cut call's fold cursor lacks a record its text's base lacks",
+    record(parsed) && parsed["agreed"] === true ? [] : [handed.trim()],
+  );
 };
 
 /**

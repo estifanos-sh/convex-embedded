@@ -578,6 +578,68 @@ export class Simulation {
   }
 
   /**
+   * A call its meter cut hands its fold on past a record of another field (`kinds`, which once
+   * failed every such call untyped): the device types `a`, then `b` after it while `a` is in
+   * flight; `a` settles, and the device writes another field, its record's `since` past `a`. One
+   * call carries `b` and that record and is cut, so `sequencer.fold` writes the text's cursor at
+   * `b`'s base, which lacks `a`: the cursor folds from `b`'s `since`, which holds `a`. Answers
+   * whether the fold and the head held, the records the cursor folded, and the documents the fold
+   * read.
+   */
+  static async handed(): Promise<{
+    agreed: boolean;
+    folded: number;
+    read: number;
+    text: string;
+    error?: string;
+  }> {
+    const simulation = new Simulation(1, 1);
+    await simulation.start();
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("handed: no device");
+    const [first, second] = ([[[0, 0, "a"]], [[1, 0, "b"]]] as const).map((patches) => {
+      const rec = Simulation.#record(device, patches);
+      if (rec !== undefined) device.take(rec);
+      return rec;
+    });
+    if (first === undefined || second === undefined) throw new Error("handed: nothing typed");
+    await simulation.deployment.run("push", async (ctx: MutationCtx) =>
+      simulation.#push(ctx, new Base(ctx.db, SECRET), device, first),
+    );
+    await simulation.sequence(0);
+    const other = { counter: device.next++, since: device.inflight[0]?.counter ?? device.next };
+    await simulation.deployment.run("call", async (ctx: MutationCtx) =>
+      simulation.#push(ctx, new Base(ctx.db, SECRET), device, second),
+    );
+    try {
+      const { result: folded, spent } = await simulation.deployment.run(
+        "fold",
+        async (ctx: MutationCtx) => {
+          await Folds.hand(ctx, device.writer, [second, other]);
+          const row = await ctx.db
+            .query("folds")
+            .withIndex("by_field_and_writer", (q) =>
+              q.eq("field", FIELD).eq("writer", device.writer.hex),
+            )
+            .unique();
+          return row?.folded ?? 0;
+        },
+      );
+      await simulation.sequence(0);
+      const text = device.text.render();
+      return { agreed: text === "ab", folded, read: spent.documentsRead, text };
+    } catch (error) {
+      return {
+        agreed: false,
+        folded: 0,
+        read: 0,
+        text: device.text.render(),
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /**
    * The quadratics audit's fifth item, held: a device pins the floor at the text's start while
    * another pastes `size` characters, deletes every fourth, and types 40 keystrokes, each record
    * its own batch; answers the documents a keystroke's batch reads. A drop's walk enters only

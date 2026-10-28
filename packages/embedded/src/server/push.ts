@@ -420,12 +420,11 @@ export class Push {
   ): Promise<number> {
     const last = records[to - 1];
     if (last === undefined || !(await Push.#halves(meter))) return from;
-    const counters = records.slice(from, to).map((record) => record.counter);
-    const { since } = last;
+    const handed = records.slice(from, to).map(({ counter, since }) => ({ counter, since }));
     try {
       await ctx.runMutation(
         this.installation.component.sequencer.fold,
-        { writer, since, counters },
+        { writer, records: handed },
         { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
       );
       return to;

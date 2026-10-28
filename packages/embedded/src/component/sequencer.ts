@@ -449,30 +449,19 @@ export const begin = mutation({
 });
 
 /**
- * A push call its meter cut hands its fold on ({@link Cursor}): for each text field the call's
- * records `counters` wrote, the writer's cursor at the base its last record stands on, folding its
- * records from `since` (its last record's) through the last of `counters`, so the next call folds
- * only its own records. It reads the call's record rows and the cursor it continues, and
- * writes the pages the fold changed.
+ * A push call its meter cut hands its fold on ({@link Cursor}) for the call's `records`, each its
+ * counter and `since`, so the next call folds only its own records. It reads the call's record rows
+ * and the cursor it continues, and writes the pages the fold changed.
  */
 export const fold = mutation({
-  args: { writer: v.bytes(), since: v.number(), counters: v.array(v.number()) },
+  args: {
+    writer: v.bytes(),
+    records: v.array(v.object({ counter: v.number(), since: v.number() })),
+  },
   returns: v.null(),
-  handler: async (ctx, { writer, since, counters }) => {
+  handler: async (ctx, { writer, records }) => {
     await Stamp.admit(ctx);
-    const author = new Writer(Bytes.of(writer));
-    // A record of any kind keeps its floor (`pin`); `Folds.write` passes by a field of another kind
-    // by its version, never its head, which every sequencer batch writes.
-    const bases = new Map<string, number>();
-    for (const counter of counters)
-      for await (const row of ctx.db
-        .query("records")
-        .withIndex("by_hex_and_counter_and_field", (q) =>
-          q.eq("hex", author.hex).eq("counter", counter),
-        ))
-        if (row.pin !== undefined) bases.set(row.field, row.base);
-    const through = Math.max(...counters);
-    for (const [field, base] of bases) await Folds.write(ctx, field, author, base, since, through);
+    await Folds.hand(ctx, new Writer(Bytes.of(writer)), records);
     return null;
   },
 });

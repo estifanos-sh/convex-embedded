@@ -39,6 +39,7 @@ import { WASI } from "node:wasi";
 import { frames } from "./walker/frames";
 import { Kinds } from "./walker/kinds";
 import { Chains } from "./walker/chains";
+import { Simulation } from "./walker/component";
 import { Kinds3 } from "./walker/composite";
 import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
@@ -60,6 +61,8 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
     process.stdout.write(
       `${JSON.stringify(await Kinds3.run(kind ?? "", Number(writers), Number(steps), Number(every), Number(seed), Number(process.env.EMBEDDED_DIVERGE ?? 0), Number(process.env.EMBEDDED_RECLAIM ?? 0)))}\n`,
     );
+} else if (command === "v2" && rest[0] === "handed") {
+  process.stdout.write(`${JSON.stringify(await Simulation.handed())}\n`);
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
 } else if (command === "v2" && rest[0] === "origin" && rest.length > 2) {

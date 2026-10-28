@@ -211,7 +211,10 @@ configurations, and each configuration's three ports, run as processes beside on
 composite cases (`walker/composite.ts`, `v2 kinds3`) type every schema of the kinds parity but the
 text-bearing `text` and `rich` (which the component's text-free path refuses) through the
 component's path, 14 histories each, and replay the histories that once parted a device from the
-head; a device that parts fails the bench. The engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
+head; a device that parts fails the bench. Beside them `v2 handed` cuts a call after a text's
+record and a later record of another field, whose `since` is past a record the text's base lacks:
+the fold cursor the cut writes must hold that record and the head converge (docs/spec/fields/cost.yaml,
+Cursor). The engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
 of `crates/bench`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed

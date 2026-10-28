@@ -913,7 +913,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       fold: FunctionReference<
         "mutation",
         "internal",
-        { counters: Array<number>; since: number; writer: ArrayBuffer },
+        {
+          records: Array<{ counter: number; since: number }>;
+          writer: ArrayBuffer;
+        },
         null,
         Name
       >;
