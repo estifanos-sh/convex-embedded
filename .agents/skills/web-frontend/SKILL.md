@@ -76,9 +76,9 @@ record mapping.
 
 ## No casts
 
-The rule from `code-patterns` holds here: no `as`, `!` or `any`; a new one is a finding. Fixes: import the library's or the backend's own type (`Doc<"documents">`,
-`Id<"blocks">`, `FunctionReturnType`), decode untrusted input where it enters, narrow with
-`instanceof`, and use `satisfies` for literal maps.
+The rule from `code-patterns` holds here: no `as`, `!` or `any`; a new one is a finding. Fixes: import the library's or the
+backend's own type (`Doc<"documents">`, `Id<"blocks">`, `FunctionReturnType`), decode untrusted
+input where it enters, narrow with `instanceof`, and use `satisfies` for literal maps.
 
 ## React review checklist
 

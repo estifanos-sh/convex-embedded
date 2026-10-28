@@ -313,6 +313,7 @@ export class Body implements Holder {
     return last;
   }
 
+  /** `#held` as an intent in the loop of {@link Body.#replay} may have set it, past TypeScript's narrowing. */
   get #holding(): Stroke[] | undefined {
     return this.#held;
   }
@@ -381,20 +382,23 @@ export class Body implements Holder {
     this.#held ??= [];
     const turn = ++this.#turn;
     this.#awaiting = true;
-    void this.#run(async () => {
-      await intent();
-      return true;
-    }).then((done) => {
+    this.#landing = undefined;
+    void this.#run(async () => ({ answer: await intent() })).then((done) => {
       if (turn !== this.#turn) return;
       this.#awaiting = false;
-      if (done !== true || landed()) this.#settled();
+      if (done === undefined || done.answer === false || landed()) this.#settled();
       else this.#landing = landed;
     });
   }
 
-  /** The held keys play once no caret is still to be placed. */
+  /**
+   * The held keys play once no caret is still to be placed: a caret asked for a block the list
+   * does not show is dropped, as that block's input will not come.
+   */
   #settled(): void {
     this.#landing = undefined;
+    const focus = this.#focus;
+    if (focus !== undefined && this.entry(focus.id) === undefined) this.#focus = undefined;
     if (this.#focus === undefined) this.#replay();
   }
 
@@ -543,14 +547,19 @@ export class Body implements Holder {
    * reaches: the outline and the pages answer apart, so a row moved or refiled reads for a moment
    * as under no order, and dropping it would take its input, and the caret, out of the page.
    */
-  #kept(current: readonly Entry[], next: Entry[], seen: ReadonlySet<BlockId>): Entry[] {
+  #kept(
+    current: readonly Entry[],
+    next: Entry[],
+    seen: ReadonlySet<BlockId>,
+    hidden: ReadonlySet<BlockId>,
+  ): Entry[] {
     const after = new Map<BlockId | undefined, Entry[]>();
     const blocks = new Map<string, Block>();
     for (const block of this.#blocks.values()) blocks.set(block.key, block);
     let anchor: BlockId | undefined;
     for (const entry of current) {
       const block = blocks.get(entry.key);
-      if (block === undefined) continue;
+      if (block === undefined || hidden.has(block.id)) continue;
       if (seen.has(block.id)) {
         anchor = block.id;
         continue;
@@ -570,11 +579,22 @@ export class Body implements Holder {
     const order = this.#order ?? [];
     const walked: Entry[] = [];
     const seen = new Set<BlockId>();
-    const walk = (ids: readonly BlockId[], parent: BlockId | null, depth: number): void => {
+    const hidden = new Set<BlockId>();
+    const walk = (
+      ids: readonly BlockId[],
+      parent: BlockId | null,
+      depth: number,
+      hiding: boolean,
+    ): void => {
       let number = 0;
       for (const id of ids) {
         const block = this.#blocks.get(id);
-        if (block === undefined || seen.has(id)) continue;
+        if (block === undefined || seen.has(id) || hidden.has(id)) continue;
+        if (hiding) {
+          hidden.add(id);
+          walk(block.row.children.blocks ?? [], id, depth + 1, true);
+          continue;
+        }
         seen.add(id);
         const { row } = block;
         const start = row.props.start;
@@ -588,12 +608,12 @@ export class Body implements Holder {
                 : 1;
         const collapsed = this.#collapsed.has(id);
         walked.push({ id, key: block.key, parent, depth, number, collapsed });
-        if (!collapsed) walk(row.children.blocks ?? [], id, depth + 1);
+        walk(row.children.blocks ?? [], id, depth + 1, collapsed);
       }
     };
-    walk(order, null, 0);
+    walk(order, null, 0, false);
     const current = this.entries.get();
-    const next = this.#kept(current, walked, seen);
+    const next = this.#kept(current, walked, seen, hidden);
     const same =
       current.length === next.length &&
       current.every((entry, at) => {
@@ -804,22 +824,28 @@ export class Body implements Holder {
           props: row.type === "checkListItem" ? { ...row.props, checked: false } : row.props,
         }
       : { type: "paragraph", props: paragraph };
-    this.#moving(async () => {
-      const content = block.row.content;
-      const marks = content.text === text ? rest(text, content.marks, at) : [];
-      const created = await this.client.mutation(api.blocks.split, {
-        id: block.id,
-        at,
-        next,
-        base: text,
-      });
-      this.focus(created, { start: 0, end: 0 });
-      if (marks.length > 0)
-        await this.client.mutation(api.blocks.edit, {
-          id: created,
-          content: { text: text.slice(at), marks },
+    let created: BlockId | undefined;
+    this.#moving(
+      async () => {
+        const content = block.row.content;
+        const marks = content.text === text ? rest(text, content.marks, at) : [];
+        created = await this.client.mutation(api.blocks.split, {
+          id: block.id,
+          at,
+          next,
+          base: text,
         });
-    });
+        this.focus(created, { start: 0, end: 0 });
+        if (marks.length > 0)
+          await this.client.mutation(api.blocks.edit, {
+            id: created,
+            content: { text: text.slice(at), marks },
+          });
+      },
+      () =>
+        created === undefined ||
+        this.entries.get().some((entry) => entry.key === created || entry.id === created),
+    );
   }
 
   /** Backspace at a block's start: a block other than a paragraph becomes one, a paragraph joins the one before. */

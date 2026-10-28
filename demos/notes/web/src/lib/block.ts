@@ -49,7 +49,7 @@ function mapped(was: string, now: string, caret: Caret): Caret {
 function looks(left: Look, right: BlockRow): boolean {
   return (
     left.type === right.type &&
-    left.table === right.table &&
+    JSON.stringify(left.table) === JSON.stringify(right.table) &&
     JSON.stringify(left.props) === JSON.stringify(right.props)
   );
 }
@@ -72,6 +72,10 @@ export class Block {
   /** The content last laid into the input: a row equal to it is not news. */
   #shown: string | undefined;
   #composing = false;
+  /** The latest row a pending write or a composition kept from the input, to lay once it ends. */
+  #skipped: BlockRow | undefined;
+  /** The text the input showed when the pending run of writes began. */
+  #before = "";
 
   constructor(
     private readonly holder: Holder,
@@ -146,14 +150,22 @@ export class Block {
   /** Writes `text` as what the input shows. */
   type(text: string): void {
     const started = !this.title.pending;
+    if (started) this.#before = this.title.draft;
     const written = this.title.type(text);
     if (!started) return;
     this.holder.writing(this, true);
     written.then(
-      () => this.holder.writing(this, false),
+      () => {
+        this.holder.writing(this, false);
+        const row = this.#skipped;
+        if (row === this.#row && row.content.text !== this.#before) this.#relay();
+        this.#skipped = undefined;
+      },
       (error: unknown) => {
         this.holder.writing(this, false);
         this.holder.failed(error);
+        this.#skipped = undefined;
+        this.#relay();
       },
     );
   }
@@ -171,7 +183,9 @@ export class Block {
   /** An IME composition began or ended: the input is not laid over while it runs. */
   compose(composing: boolean): void {
     this.#composing = composing;
-    if (!composing) this.input();
+    if (composing) return;
+    this.input();
+    if (this.#skipped === this.#row) this.#relay();
   }
 
   /** Puts the caret at `caret`, focusing the input. */
@@ -185,15 +199,21 @@ export class Block {
 
   /**
    * The row shown as it arrives, unless the input holds a keystroke not yet handed to its writer,
-   * or one still being written: the row is older than it. A row skipped so is never laid later,
-   * once the write settles ({@link Title.read}): the next row read is.
+   * or one still being written, or a composition runs: the row may be older than it. A row kept
+   * from the input so is laid once the write settles (unless it only shows the text before the
+   * writes, which predates them) or the composition ends; a failed write follows the row at once.
    */
   #relay(): void {
     const element = this.#element;
     if (element !== null && textOf(element) !== this.title.draft) return;
     const { content } = this.#row;
+    if (this.title.pending || this.#composing) {
+      this.#skipped = this.#row;
+      return;
+    }
+    this.#skipped = undefined;
     this.title.read(content.text);
-    if (element === null || this.title.pending || this.#composing) return;
+    if (element === null) return;
     const shown = JSON.stringify(content);
     if (shown === this.#shown && textOf(element) === content.text) return;
     this.#shown = shown;

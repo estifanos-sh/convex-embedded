@@ -459,31 +459,31 @@ export const move = replicated.mutation({
   },
 });
 
-/** Tab: the block becomes the last child of the block before it; the first of its order stays. */
+/** Tab: the block becomes the last child of the block before it; the first of its order stays (`false`). */
 export const indent = replicated.mutation({
   args: { id: v.id("blocks") },
-  returns: v.null(),
+  returns: v.boolean(),
   handler: async (ctx, { id }) => {
     const block = await editable(ctx, id);
     const order = await home(ctx, block);
     const before = order.ids[order.ids.indexOf(id) - 1];
-    if (before === undefined) return null;
+    if (before === undefined) return false;
     const parent = await sibling(ctx, before, block.documentId);
     await relocate(ctx, block, before, parent.children.blocks?.at(-1) ?? null);
-    return null;
+    return true;
   },
 });
 
-/** Shift-Tab: the block follows its parent in its parent's order; a top-level block stays. */
+/** Shift-Tab: the block follows its parent in its parent's order; a top-level block stays (`false`). */
 export const outdent = replicated.mutation({
   args: { id: v.id("blocks") },
-  returns: v.null(),
+  returns: v.boolean(),
   handler: async (ctx, { id }) => {
     const block = await editable(ctx, id);
-    if (block.parent === undefined) return null;
+    if (block.parent === undefined) return false;
     const parent = await sibling(ctx, block.parent, block.documentId);
     await relocate(ctx, block, parent.parent, parent._id);
-    return null;
+    return true;
   },
 });
 

@@ -51,12 +51,15 @@ export class Title {
   }
 
   /**
-   * A read of the title, taken as the draft unless a typed value is still to be authored. It must
+   * A read of the title, taken as the draft unless a typed value is still to be authored; after a
+   * failed write the title is the deployment's again, and the draft follows it. It must
    * be called as the read arrives, never later: a read that arrived while a write was pending can
    * predate that write, and taking it once the write is authored would drop what was typed.
    */
   read(title: string): void {
-    if (!this.pending && this.#failed === undefined) this.#show(title);
+    if (this.pending) return;
+    this.#failed = undefined;
+    this.#show(title);
   }
 
   /**
@@ -64,7 +67,7 @@ export class Title {
    * the text the draft showed before this edit: the edit is what changed from it, applied where
    * that text still stands, so an edit another writer made meanwhile is kept, not typed over. After
    * a failed write the edit is from the text that write was typed over, so writing the draft
-   * again retries it.
+   * again retries it, until a read of the title replaces the draft.
    */
   write(next: string, base?: string): Promise<void> {
     const from = this.#failed === undefined ? base : this.#failed.base;
@@ -141,8 +144,10 @@ function shared(left: readonly string[], right: readonly string[]) {
 
 /**
  * The span of `current` to replace and the text to put there. With a `base`, the edit is what
- * changed from `base` to `next`, placed where `base` still agrees with `current`; where another
- * writer changed the text it touches, and with no base, `current` is replaced by `next`.
+ * changed from `base` to `next`, placed where `base` still agrees with `current`. Where another
+ * writer changed the text it touches, both inserted texts are kept: this one goes before the
+ * other's change, or after it when it began inside it, and only the characters of the removal
+ * that no other change touched go. With no base, `current` is replaced by `next`.
  */
 function edit(current: readonly string[], base: readonly string[] | undefined, next: string[]) {
   const whole = () => {
@@ -164,5 +169,7 @@ function edit(current: readonly string[], base: readonly string[] | undefined, n
     const shift = current.length - base.length;
     return { from: start + shift, to: end + shift, inserted };
   }
-  return whole();
+  const length = current.length - kept.suffix;
+  if (start < kept.prefix) return { from: start, to: Math.min(end, kept.prefix), inserted };
+  return { from: length, to: length, inserted };
 }
