@@ -85,11 +85,13 @@ export class Wasi {
         view.setUint32(written, total, true);
         return SUCCESS;
       },
+      path_create_directory: () => NOTCAPABLE,
       path_filestat_get: () => NOTCAPABLE,
       path_open: () => NOTCAPABLE,
       path_readlink: () => NOTCAPABLE,
       path_remove_directory: () => NOTCAPABLE,
       path_unlink_file: () => NOTCAPABLE,
+      path_rename: () => NOTCAPABLE,
       poll_oneoff: () => NOTCAPABLE,
       proc_exit: (code: number) => {
         throw new EmbeddedError(

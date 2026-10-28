@@ -430,7 +430,7 @@ export const merge = replicated.mutation({
       await ctx.db.patch(
         into,
         rewritten(
-          target,
+          target.children,
           content,
           adopted.length === 0 ? target.children.blocks : [...own, ...adopted],
         ),
