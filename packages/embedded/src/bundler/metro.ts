@@ -327,7 +327,7 @@ class Live {
 
 /**
  * Adds embedded registry resolution to a Metro configuration: writes the generated files every
- * adapter writes (`convex/embedded.generated.ts`, `convex/embeddedTransport/` and
+ * adapter writes (`convex/embedded.generated.ts` and
  * `convex/_embedded/`), compiles the device pack, and serves it from the
  * development server. It finds the application as Convex's CLI does from the project root: the
  * functions directory `convex.json` names (default `convex/`), its `schema.ts`, and the device-only

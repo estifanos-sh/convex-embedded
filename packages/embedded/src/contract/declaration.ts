@@ -12,6 +12,7 @@ export const WIRE_DECLARATION = {
       pull: "embedded:pull",
       push: "embedded:push",
     },
+    transport: "_embedded/transport",
     pull: {
       identity: {
         fields: ["contractIds", "kind"],

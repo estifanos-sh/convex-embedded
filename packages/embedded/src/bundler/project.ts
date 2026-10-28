@@ -202,6 +202,7 @@ export class Project {
     if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return undefined;
     const base = path.resolve(path.dirname(importer), specifier).replace(/\.[cm]?[jt]sx?$/, "");
     if (!inside(base, this.buildersDir) || base === this.buildersDir) return undefined;
+    if (inside(base, this.transportDir)) return undefined;
     return posix(path.relative(this.buildersDir, base));
   }
 

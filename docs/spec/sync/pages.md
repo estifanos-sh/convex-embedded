@@ -5,7 +5,7 @@ How a device holds, updates and releases its queries' pages.
 ## Transport
 
 The deployment runs a page through the query's generated internal transport, never the query itself
-(`embeddedTransport/<module>`), the same handler with the reserved `embeddedTransport` argument (its
+(`_embedded/transport/<module>`), the same handler with the reserved `embeddedTransport` argument (its
 installation, the stack of queries the run is nested in, and the page's boundary, measure, built
 fields and watch), answering with the rows and reads the run captured, or the run's refusal.
 

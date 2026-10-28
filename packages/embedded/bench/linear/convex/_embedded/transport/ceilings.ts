@@ -3,7 +3,7 @@
 
 import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
-import * as $app from "../ceilings.js";
+import * as $app from "../../ceilings.js";
 
 const $transports = Transport.of($app, "ceilings", ["fill"]);
 

@@ -3,44 +3,36 @@
 
 import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
-import * as $app from "../notes.js";
+import * as $app from "../../structured.js";
 
-const $transports = Transport.of($app, "notes", [
-  "append",
-  "archive",
+const $transports = Transport.of($app, "structured", [
+  "add",
+  "block",
   "create",
-  "edit",
-  "flag",
-  "ids",
-  "list",
+  "listing",
   "move",
-  "pad",
-  "removals",
+  "outline",
+  "place",
   "remove",
-  "seed",
-  "set",
-  "text",
+  "rename",
+  "retitle",
+  "snapshot",
   "type",
-  "typeAll",
 ]);
 
 export const {
-  append,
-  archive,
+  add,
+  block,
   create,
-  edit,
-  flag,
-  ids,
-  list,
+  listing,
   move,
-  pad,
-  removals,
+  outline,
+  place,
   remove,
-  seed,
-  set,
-  text,
+  rename,
+  retitle,
+  snapshot,
   type,
-  typeAll,
 } = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no

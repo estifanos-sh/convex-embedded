@@ -3,11 +3,11 @@
 
 import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
-import * as $app from "../parts.js";
+import * as $app from "../../history.js";
 
-const $transports = Transport.of($app, "parts", ["get", "grow", "poke", "seed"]);
+const $transports = Transport.of($app, "history", ["drop", "get", "list", "restore", "save"]);
 
-export const { get, grow, poke, seed } = $transports;
+export const { drop, get, list, restore, save } = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

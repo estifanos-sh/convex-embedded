@@ -30,7 +30,7 @@ let package = Package(
           description: "Write the files the bundler generates beside the Convex functions"),
         permissions: [
           .writeToPackageDirectory(
-            reason: "Writes embedded.generated.ts, embeddedTransport/ and _embedded/")
+            reason: "Writes embedded.generated.ts and _embedded/")
         ])),
   ]
 )

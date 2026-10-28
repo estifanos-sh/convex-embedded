@@ -85,7 +85,7 @@ the internal `version`, `retire` and `hits` that keep a searched text's versions
 (`server/versions.ts`). A replicated function registers twice:
 as a plain Convex function, whose `ctx.db` captures reads and renders collaborative fields, and as
 an internal transport the device's records replay through. The generated
-`embeddedTransport/<module>.ts` in the application exports each transport (`Transport.of`), and
+`_embedded/transport/<module>.ts` in the application exports each transport (`Transport.of`), and
 `_embedded/<module>.ts` builds the module's `replicated` and `revisions` through
 `server/module.ts`, without the endpoints.
 

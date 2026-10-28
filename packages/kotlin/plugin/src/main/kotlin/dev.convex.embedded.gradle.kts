@@ -23,7 +23,7 @@ import dev.convex.embedded.path
  * which finds the application by the
  * rule the Vite and Metro adapters follow, bundles the device functions and compiles them with the
  * packer the package carries; `packConvexEmbedded<Variant>` is one task a variant. `generateConvexEmbedded` writes the files the bundler generates
- * beside the functions (`embedded.generated.ts`, `embeddedTransport/`, `_embedded/`); run it after
+ * beside the functions (`embedded.generated.ts`, `_embedded/`); run it after
  * changing the functions, then push them with `npx convex dev`.
  *
  * `root` is the nearest directory from the project's upward whose `node_modules` holds the

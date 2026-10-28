@@ -103,7 +103,7 @@ For each application, the bundler writes three things into its `convex/` directo
 
 - **`embedded.generated.ts`**: the schema, the device manifest, the module graph's hash, which
   modules are device-only, and the `local` builders.
-- **`embeddedTransport/<module>.ts`**: one module per application module with replicated
+- **`_embedded/transport/<module>.ts`**: one module per application module with replicated
   functions, exporting each function's transport, which a device's records replay through; a
   deploy of an application module it was not generated from fails as Convex analyzes it.
 - **`_embedded/<module>.ts`**: the builders the application module imports, `replicated` and

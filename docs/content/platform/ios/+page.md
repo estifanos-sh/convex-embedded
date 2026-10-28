@@ -48,7 +48,7 @@ package changes.
 - After changing the functions, run `GenerateConvexEmbedded` from the project's context menu in
   Xcode's navigator (or `swift package --allow-writing-to-package-directory
   generate-convex-embedded` where a `Package.swift` sits at the root). As the Vite and Metro
-  adapters do, it writes `embedded.generated.ts`, `embeddedTransport/` and `_embedded/`
+  adapters do, it writes `embedded.generated.ts` and `_embedded/`
   beside the functions; commit them and push with `npx convex dev`. A command plugin may write
   the package's directory alone: where the functions lie elsewhere, run `swift package
   --allow-writing-to-directory <functions directory> generate-convex-embedded`, which a refused

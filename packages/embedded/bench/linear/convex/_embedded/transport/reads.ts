@@ -3,20 +3,19 @@
 
 import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
-import * as $app from "../kinds.js";
+import * as $app from "../../reads.js";
 
-const $transports = Transport.of($app, "kinds", [
-  "archive",
-  "bound",
-  "edit",
-  "get",
-  "notes",
-  "seed",
-  "spoil",
-  "write",
+const $transports = Transport.of($app, "reads", [
+  "all",
+  "bulk",
+  "bump",
+  "gated",
+  "heavy",
+  "insert",
+  "view",
 ]);
 
-export const { archive, bound, edit, get, notes, seed, spoil, write } = $transports;
+export const { all, bulk, bump, gated, heavy, insert, view } = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

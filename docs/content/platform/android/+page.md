@@ -60,7 +60,7 @@ Studio launched from the Dock hands Gradle no shell `PATH`, so `node` is the fil
 Volta's, fnm's default or the newest nvm version's directory.
 
 An application with no web or Swift client writes the files `npx convex dev` deploys with
-`./gradlew generateConvexEmbedded`: `embedded.generated.ts`, `embeddedTransport/` and `_embedded/`
+`./gradlew generateConvexEmbedded`: `embedded.generated.ts` and `_embedded/`
 beside the Convex functions, as the Vite and Metro adapters write them on every build. Run it
 after changing the functions, then push them.
 

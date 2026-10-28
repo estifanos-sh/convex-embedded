@@ -1,6 +1,6 @@
 // Regenerates everything derived from the package's source: the name of Convex's ICU data file
 // (`tools/icu.ts`), the contract identities and every output they write, the component API (Convex codegen against a private backend), `dist`, each
-// application's checked-in `embedded.generated.ts`, `embeddedTransport/` and `_embedded/`, and the root
+// application's checked-in `embedded.generated.ts` and `_embedded/` (builders and transports), and the root
 // application's API (Convex codegen again).
 //
 //   node tools/generate.ts                 regenerate; print what was rewritten
@@ -126,7 +126,7 @@ const applications = async (): Promise<string[]> => {
   const listed = (): string[] =>
     APPLICATIONS.flatMap(([, convex]) => [
       join(root, convex, "embedded.generated.ts"),
-      ...["embeddedTransport", "_embedded"].flatMap((generated) => {
+      ...["_embedded"].flatMap((generated) => {
         const dir = join(root, convex, generated);
         return existsSync(dir)
           ? readdirSync(dir, { recursive: true, encoding: "utf8" }).map((file) => join(dir, file))

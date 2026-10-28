@@ -3,35 +3,37 @@
 
 import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
-import * as $app from "../structured.js";
+import * as $app from "../../blocks.js";
 
-const $transports = Transport.of($app, "structured", [
-  "add",
-  "block",
-  "create",
-  "listing",
+const $transports = Transport.of($app, "blocks", [
+  "convert",
+  "edit",
+  "image",
+  "indent",
+  "insert",
+  "mark",
+  "merge",
   "move",
-  "outline",
-  "place",
+  "outdent",
   "remove",
-  "rename",
-  "retitle",
-  "snapshot",
+  "set",
+  "split",
   "type",
 ]);
 
 export const {
-  add,
-  block,
-  create,
-  listing,
+  convert,
+  edit,
+  image,
+  indent,
+  insert,
+  mark,
+  merge,
   move,
-  outline,
-  place,
+  outdent,
   remove,
-  rename,
-  retitle,
-  snapshot,
+  set,
+  split,
   type,
 } = $transports;
 

@@ -93,8 +93,8 @@ Rules:
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.md`, `docs/spec/files/transfer.md`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.md` (storage contract),
   `docs/engineering/shape.md` (Binding).
-- `bundler/generated.ts`: `docs/spec/sync/pages.md` (Transport) and `docs/spec/mutations/replay.md` (Transport, Builders: the generated `embeddedTransport/` and
-  `_embedded/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.md`,
+- `bundler/generated.ts`: `docs/spec/sync/pages.md` (Transport) and `docs/spec/mutations/replay.md` (Transport, Builders: the generated `_embedded/` and
+  `_embedded/transport/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.md`,
   `docs/spec/storage/component/searched.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
   `unplugin.ts`, `metro.ts`: `docs/engineering/size.md`, `docs/spec/runtime/shell.md`.
 

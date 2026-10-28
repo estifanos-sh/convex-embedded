@@ -302,7 +302,7 @@ A device-only function is a Convex function reference too, imported from its mod
 **9. Generate, deploy and run**, in this order:
 
 ```sh
-npx vite build   # writes convex/embedded.generated.ts, convex/embeddedTransport/ and convex/_embedded/
+npx vite build   # writes convex/embedded.generated.ts and convex/_embedded/
 npx convex dev   # pushes the schema and functions; keep it running
 npx vite         # in a second terminal; open the URL it prints
 ```

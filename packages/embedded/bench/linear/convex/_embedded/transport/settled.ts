@@ -3,7 +3,7 @@
 
 import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
-import * as $app from "../settled.js";
+import * as $app from "../../settled.js";
 
 const $transports = Transport.of($app, "settled", [
   "approve",

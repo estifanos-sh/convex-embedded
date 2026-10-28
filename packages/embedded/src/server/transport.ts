@@ -21,11 +21,11 @@ import type { Transport as ReplayTransport } from "../../../../docs/spec/mutatio
  */
 export class Transport {
   /**
-   * The directory, beside the application's schema, holding one generated module a module of
-   * replicated functions: `embeddedTransport/<module>` exports the transport of each under its
-   * name.
+   * The directory, under the application's generated `_embedded` builders, holding one generated
+   * module a module of replicated functions: `_embedded/transport/<module>` exports the transport
+   * of each under its name, so a reference reads `internal._embedded.transport.<module>.<name>`.
    */
-  static readonly MODULE = "embeddedTransport";
+  static readonly MODULE = "_embedded/transport";
   /** The property of a deployment's replicated function holding its transport's registration. */
   static readonly KEY = "__embeddedTransport";
   /** The argument a transport takes beside the function's own; reserved from applications. */
