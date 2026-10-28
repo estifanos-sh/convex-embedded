@@ -404,12 +404,12 @@ impl Session<'_, '_> {
         };
         let table = &stream.def.name;
         match (stream.bounds.first(), stream.index_fields.first()) {
+            _ if windowed => {}
             (Some(Bound::Eq { value }), Some(field)) => {
                 self.state
                     .tracker
                     .scan(table, matching, field, value.clone());
             }
-            _ if windowed => {}
             (Some(Bound::Range { .. }), _) => {
                 self.state.tracker.range(
                     table,
@@ -946,11 +946,7 @@ impl Session<'_, '_> {
             Some(end) if !end.is_end() => Some(self.standing(&stream, end, &fields)?),
             _ => None,
         };
-        let windowed = stream
-            .bounds
-            .first()
-            .is_none_or(|bound| !matches!(bound, Bound::Eq { .. }));
-        self.track(&stream, windowed);
+        self.track(&stream, true);
         stream.after.clone_from(&after);
         let take = if answer.end.is_none() {
             size.min(stream.limit.unwrap_or(usize::MAX))
@@ -1016,20 +1012,18 @@ impl Session<'_, '_> {
                 )
                 .map_err(typed)?;
         }
-        if windowed {
-            self.track_window(
-                &stream,
-                &fields,
-                after.as_ref(),
-                end_key.clone().or_else(|| {
-                    if exhausted || last.is_none() {
-                        None
-                    } else {
-                        last.clone()
-                    }
-                }),
-            );
-        }
+        self.track_window(
+            &stream,
+            &fields,
+            after.as_ref(),
+            end_key.clone().or_else(|| {
+                if exhausted || last.is_none() {
+                    None
+                } else {
+                    last.clone()
+                }
+            }),
+        );
         let returned = rows.len();
         let kept_key = if cut { last } else { last_key };
         let entries = |key: Option<Vec<ColValue>>| -> Option<Position> {
@@ -1092,29 +1086,12 @@ impl Session<'_, '_> {
         after: Option<&Vec<ColValue>>,
         cut: Option<Vec<ColValue>>,
     ) {
-        let bound = bound_interval(&stream.bounds);
-        let side = if stream.order == Order::Desc { -1 } else { 1 };
-        let start = after.map(|key| End {
-            key: key.clone(),
-            side,
-        });
-        let stop = cut.map(|key| End { key, side });
-        let interval = if stream.order == Order::Desc {
-            Interval {
-                lower: stop.or(bound.lower),
-                upper: start.or(bound.upper),
-            }
-        } else {
-            Interval {
-                lower: start.or(bound.lower),
-                upper: stop.or(bound.upper),
-            }
-        };
+        // docs/spec/queries/pagination.md, Reached
         self.state.tracker.range(
             &stream.def.name,
             stream.index.as_deref().unwrap_or(CREATION_INDEX),
             fields.to_vec(),
-            interval,
+            between(stream, after, cut),
             Match {
                 fields: stream.index_fields.clone(),
                 bounds: stream.bounds.clone(),
@@ -1641,6 +1618,20 @@ fn walked(stream: &Stream, after: Option<&Vec<ColValue>>, exhausted: bool) -> Op
     if !exhausted && last.is_none() {
         return None;
     }
+    Some(between(
+        stream,
+        after,
+        if exhausted { None } else { last.cloned() },
+    ))
+}
+
+/// The keys past `start` up to `stop` that the stream's bounds admit, in its order: each absent
+/// end the end of its equality prefix narrowed by its range.
+fn between(
+    stream: &Stream,
+    start: Option<&Vec<ColValue>>,
+    stop: Option<Vec<ColValue>>,
+) -> Interval {
     let mut prefix = Vec::new();
     let mut range = None;
     for bound in &stream.bounds {
@@ -1698,19 +1689,12 @@ fn walked(stream: &Stream, after: Option<&Vec<ColValue>>, exhausted: bool) -> Op
     };
     let descending = stream.order == Order::Desc;
     let side = if descending { -1 } else { 1 };
-    let start = after.map(|key| End {
+    let start = start.map(|key| End {
         key: key.clone(),
         side,
     });
-    let stop = if exhausted {
-        None
-    } else {
-        last.map(|key| End {
-            key: key.clone(),
-            side,
-        })
-    };
-    Some(if descending {
+    let stop = stop.map(|key| End { key, side });
+    if descending {
         Interval {
             lower: Some(stop.unwrap_or(lower)),
             upper: Some(start.unwrap_or(upper)),
@@ -1720,7 +1704,7 @@ fn walked(stream: &Stream, after: Option<&Vec<ColValue>>, exhausted: bool) -> Op
             lower: Some(start.unwrap_or(lower)),
             upper: Some(stop.unwrap_or(upper)),
         }
-    })
+    }
 }
 
 fn file_document(file: &storage::FileMetadata) -> Object {

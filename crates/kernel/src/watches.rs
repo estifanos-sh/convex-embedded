@@ -46,6 +46,8 @@ pub(crate) struct Watches {
     /// The watches that owe a run.
     queued: BTreeSet<Watch>,
     hosts: Hosts,
+    /// The runs taken so far, which the scale gates count.
+    runs: u64,
 }
 
 /// A run the core executes now.
@@ -65,6 +67,7 @@ impl Watches {
             readers: Readers::default(),
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
+            runs: 0,
         }
     }
 
@@ -147,6 +150,11 @@ impl Watches {
         self.queued.extend(self.watched.keys().copied());
     }
 
+    #[cfg(feature = "bench")]
+    pub(crate) const fn runs(&self) -> u64 {
+        self.runs
+    }
+
     /// Whether some watch owes a run.
     pub(crate) fn owing(&self) -> bool {
         !self.queued.is_empty()
@@ -158,6 +166,7 @@ impl Watches {
         let watch = self.queued.pop_first()?;
         let entry = self.watched.get_mut(&watch)?;
         entry.run = entry.run.wrapping_add(1);
+        self.runs += 1;
         let mut pins = Pins {
             ends: entry.view.ends.clone(),
             starts: BTreeMap::new(),

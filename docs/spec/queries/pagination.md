@@ -27,6 +27,18 @@ connected and the store's while offline, never a mixture.
 A page's first complete answer pins its end: a page not done at its `continueCursor`, a done page at
 the range's end, which then grows with every row written past its start.
 
+## Reached
+
+A write reaches a page's watch only where it changes a row the page read or its row's index key
+falls within the page's window, from its start to its pinned end, or to the last key it read while
+unpinned, inside the read's equality prefix and range; so a write to one page of a list runs that
+page again, never the pages beside it.
+
+## Stops
+
+A pinned page's read walks the index to its end and the one key past it, which tells it stopped
+there, never the keys beyond.
+
 ## Complete
 
 A store answer given before the deployment's copy arrived is not complete and pins nothing.

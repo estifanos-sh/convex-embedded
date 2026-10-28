@@ -167,6 +167,7 @@ pub(super) fn doc_scan(
         lower: None,
         upper: None,
         after: None,
+        until: None,
         descending,
         limit: usize::MAX,
         budget: usize::MAX,

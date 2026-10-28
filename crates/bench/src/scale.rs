@@ -29,6 +29,8 @@
 //!   `device` feature).
 //! - `rendered <pack> [dir]`: the collaborative field renders a keystroke costs while three watches
 //!   read its row (`rendered.rs`, the `device` feature).
+//! - `typing <pack> [dir]`: what a keystroke into a row of a long list costs while every page of
+//!   the list is watched (`typing.rs`, the `device` feature).
 //! - `failover [dir]`: what a leader change costs the new leader's core with `n` workers and `k`
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
@@ -87,6 +89,8 @@ mod sign;
 mod store;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod tick;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod typing;
 
 use std::fmt::Display;
 #[cfg(not(target_arch = "wasm32"))]
@@ -301,6 +305,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("rendered") => rendered::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("typing") => typing::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
@@ -308,7 +314,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir] | typing <pack> [dir]"
             );
             ExitCode::FAILURE
         }

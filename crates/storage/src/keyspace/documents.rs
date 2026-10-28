@@ -263,6 +263,9 @@ pub(crate) struct Scan {
     pub(crate) upper: Edge,
     /// Resume strictly past this key, one value per column of the path.
     pub(crate) after: Option<Vec<ColValue>>,
+    /// The key a pinned page ends at, as `after`: the scan reads to it and the one key past it,
+    /// which tells the walk it stopped there, never the keys beyond.
+    pub(crate) until: Option<Vec<ColValue>>,
     pub(crate) descending: bool,
     pub(crate) limit: usize,
     /// The bytes of documents a scan reads before it stops reading bodies: it reads at least one,
@@ -1266,6 +1269,19 @@ impl Documents<'_, '_> {
             }
         };
         let (lower, upper) = range(&base, self.table, &columns, scan);
+        let until = scan
+            .until
+            .as_ref()
+            .map(|until| fold(&base, self.table, &columns, until, scan.path).into_bytes())
+            .filter(|until| {
+                let far = if scan.descending { &lower } else { &upper };
+                match far {
+                    Bound::Unbounded => true,
+                    Bound::Included(far) | Bound::Excluded(far) => {
+                        until != far && (until < far) != scan.descending
+                    }
+                }
+            });
         let order = if scan.descending {
             lsm::Order::Desc
         } else {
@@ -1277,37 +1293,59 @@ impl Documents<'_, '_> {
         let mut failed = None;
         let mut spent = 0usize;
         let mut cut = false;
-        self.keys.visit(
-            as_slice(&lower),
-            as_slice(&upper),
-            order,
-            scan.limit,
-            &mut |key, value| {
-                if failed.is_some() || cut {
+        let visited = std::cell::Cell::new(0usize);
+        let mut each = |key: &[u8], value: &[u8]| {
+            visited.set(visited.get() + 1);
+            if failed.is_some() || cut {
+                return;
+            }
+            if let Err(error) = out.hit(key, value, skip, table, path) {
+                failed = Some(error);
+                return;
+            }
+            // An id scan finds each body in the row it visits, and hands it on there.
+            if path == Path::Ids && out.read < bodies {
+                if spent >= scan.budget {
+                    cut = true;
                     return;
                 }
-                if let Err(error) = out.hit(key, value, skip, table, path) {
-                    failed = Some(error);
-                    return;
+                let index = out.hits.len() - 1;
+                match codec.split(value).and_then(|(_, data)| {
+                    spent = spent.saturating_add(8 + data.len());
+                    visit(&out, index, data)
+                }) {
+                    Ok(on) => cut = !on,
+                    Err(error) => failed = Some(error),
                 }
-                // An id scan finds each body in the row it visits, and hands it on there.
-                if path == Path::Ids && out.read < bodies {
-                    if spent >= scan.budget {
-                        cut = true;
-                        return;
-                    }
-                    let index = out.hits.len() - 1;
-                    match codec.split(value).and_then(|(_, data)| {
-                        spent = spent.saturating_add(8 + data.len());
-                        visit(&out, index, data)
-                    }) {
-                        Ok(on) => cut = !on,
-                        Err(error) => failed = Some(error),
-                    }
-                    out.read += 1;
+                out.read += 1;
+            }
+        };
+        match &until {
+            None => self.keys.visit(
+                as_slice(&lower),
+                as_slice(&upper),
+                order,
+                scan.limit,
+                &mut each,
+            )?,
+            Some(until) => {
+                let (to, past) = if scan.descending {
+                    (
+                        (Bound::Included(until.as_slice()), as_slice(&upper)),
+                        (as_slice(&lower), Bound::Excluded(until.as_slice())),
+                    )
+                } else {
+                    (
+                        (as_slice(&lower), Bound::Included(until.as_slice())),
+                        (Bound::Excluded(until.as_slice()), as_slice(&upper)),
+                    )
+                };
+                self.keys.visit(to.0, to.1, order, scan.limit, &mut each)?;
+                if visited.get() < scan.limit {
+                    self.keys.visit(past.0, past.1, order, 1, &mut each)?;
                 }
-            },
-        )?;
+            }
+        }
         if let Some(error) = failed {
             return Err(error);
         }
@@ -1930,10 +1968,7 @@ fn range(
         });
     }
     if let Some(after) = &scan.after {
-        let key = at(after
-            .get(..width(scan.path, columns.len()))
-            .unwrap_or(after))
-        .into_bytes();
+        let key = fold(base, table, columns, after, scan.path).into_bytes();
         if scan.descending {
             upper = Bound::Excluded(key);
         } else {
@@ -1941,6 +1976,18 @@ fn range(
         }
     }
     (lower, upper)
+}
+
+/// The key `values` spell under `base`, one per column of `path`.
+fn fold(base: &Key, table: &str, columns: &[Column], values: &[ColValue], path: Path) -> Key {
+    values
+        .get(..width(path, columns.len()))
+        .unwrap_or(values)
+        .iter()
+        .zip(columns)
+        .fold(base.clone(), |key, (value, physical)| {
+            column(key, table, physical, value)
+        })
 }
 
 /// The first key past every key that holds `key`'s fields, its last the column `last`. A value's

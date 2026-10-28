@@ -577,6 +577,13 @@ impl Core {
         self.store.maintenance().counters().operations
     }
 
+    /// The watch runs the core took so far, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_runs(&self) -> u64 {
+        self.watches.runs()
+    }
+
     /// How many times the store rendered a collaborative field's value, which the scale gates
     /// count.
     #[cfg(feature = "bench")]

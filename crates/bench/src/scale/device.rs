@@ -93,7 +93,7 @@ pub(super) struct Driven {
     plays: bool,
     /// The publications the core released, each with the subscribers it named, kept only for a
     /// gate that reads them.
-    published: Option<Vec<(Vec<u32>, Option<CoreAnswer>)>>,
+    pub(super) published: Option<Vec<(Vec<u32>, Option<CoreAnswer>)>>,
 }
 
 impl Driven {
