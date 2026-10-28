@@ -53,8 +53,17 @@ naming two, or an `endCursor` in other options, form no hosted subscription.
 
 ## Unnamed
 
-A copy whose end no held row names, or whose watch pinned another end, is no answer: while connected
-the watch loads until a copy it can name the end of lands.
+A copy ends where the deployment's `continueCursor` puts it, by the position its key spells past the
+read's equality prefix, so a page whose rows were deleted still names its end; one whose cursor names
+no position, or whose watch pinned another end, is no answer: while connected the watch loads until a
+copy it can name the end of lands.
+
+## Reloaded
+
+A watch whose journal pins nothing yet, as after the store reopens, asks a first page as Convex's
+reloaded client does: a held page a previous run left not done opens again unpinned, so it ends in
+the deployment's new page, never at an end whose rows the deployment deleted; a done one stays. A
+copy holding no row while not done pins nothing, so the page it answers opens again this way.
 
 ## Agrees
 

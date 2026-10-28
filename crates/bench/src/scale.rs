@@ -22,6 +22,8 @@
 //!   (`rows.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
 //!   feature), and its reopen of an ended store (`reopen.rs`, alone as `reopen <pack>`).
+//! - `deleted <pack> [dir]`: a store's list once the deployment deleted all but a few of its rows,
+//!   reopened, and what the reopen costs (`deleted.rs`, the `device` feature).
 //! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
 //!   `device` feature).
 //! - `rendered <pack> [dir]`: the collaborative field renders a keystroke costs while three watches
@@ -40,6 +42,8 @@ mod chains;
 #[cfg(not(target_arch = "wasm32"))]
 mod composite;
 mod costs;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod deleted;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod device;
 #[cfg(not(target_arch = "wasm32"))]
@@ -276,6 +280,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("device") => device::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("deleted") => deleted::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("reopen") => reopen::run_alone(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("fan") => device::fan(&args[1..]),
@@ -299,7 +305,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir]"
             );
             ExitCode::FAILURE
         }

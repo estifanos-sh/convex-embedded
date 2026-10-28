@@ -115,12 +115,21 @@ impl Played {
             for add in frame["modifications"].as_array().into_iter().flatten() {
                 let request = &add["args"][0]["request"];
                 if add["type"] == "Add" && request["kind"] == "open" {
-                    let opens = request["opens"].as_array().map_or(0, Vec::len);
-                    let pages = vec![
-                        r#"{"base":0,"members":[],"changes":[],"merge":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}"#;
-                        opens
-                    ];
-                    let groups = vec![r#"{"pages":[{"at":0}]}"#; opens];
+                    let (pages, groups): (Vec<&str>, Vec<&str>) = request["opens"]
+                        .as_array()
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .map(|open| match open["functionName"].as_str() {
+                            Some("deferred:logged") => (
+                                r#"{"pageId":"","refused":"Replicated functions cannot access non-replicated table deferredLog.","code":"EMBEDDED_UNSUPPORTED","removed":[]}"#,
+                                r#"{"refused":"Replicated functions cannot access non-replicated table deferredLog.","code":"EMBEDDED_UNSUPPORTED"}"#,
+                            ),
+                            _ => (
+                                r#"{"base":0,"members":[],"changes":[],"merge":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}"#,
+                                r#"{"pages":[{"at":0}]}"#,
+                            ),
+                        })
+                        .unzip();
                     updates.push(format!(
                         r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
@@ -575,15 +584,24 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 }
 
 /// A fake deployment's `held` for a hold: one page a group, the first named `page` and each
-/// later one apart from it.
+/// later one apart from it, and a group its read refused answered with that refusal.
 pub(super) fn held(request: &serde_json::Value) -> String {
     let groups = request["registration"]["groups"]
         .as_array()
-        .map_or(1, Vec::len);
-    (0..groups)
-        .map(|index| match index {
-            0 => r#"{"pageId":"page"}"#.to_owned(),
-            index => format!(r#"{{"pageId":"page{index}"}}"#),
+        .map_or(&[][..], Vec::as_slice);
+    if groups.is_empty() {
+        return r#"{"pageId":"page"}"#.to_owned();
+    }
+    groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| match (index, group.get("refused")) {
+            (_, Some(refused)) => format!(
+                r#"{{"pageId":"","refused":{refused},"code":{}}}"#,
+                group["code"]
+            ),
+            (0, None) => r#"{"pageId":"page"}"#.to_owned(),
+            (index, None) => format!(r#"{{"pageId":"page{index}"}}"#),
         })
         .collect::<Vec<_>>()
         .join(",")

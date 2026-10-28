@@ -2414,7 +2414,10 @@ impl RowsLane {
             let end = subscription.end.as_ref();
             let held = match self.pins.get(&key) {
                 Some(pin) => *pin == wanted || (end.is_some() && self.ends_at(&key, end)),
-                None => self.ends_at(&key, end),
+                None => match end {
+                    Some(_) => self.ends_at(&key, end),
+                    None => self.done(&key),
+                },
             };
             if held {
                 self.pins.insert(key, wanted);
@@ -2436,6 +2439,16 @@ impl RowsLane {
             .end
             .as_ref()
             .map_or_else(String::new, |end| value::Hex::encode(&end.encode()))
+    }
+
+    /// Whether the entry's pages run to the end of the range, which a first page that pins
+    /// nothing yet keeps: one a previous run left not done ended where that run's journal
+    /// pinned it, so it opens again unpinned (docs/spec/queries/pagination.md, Reloaded).
+    fn done(&self, key: &str) -> bool {
+        self.entry_pages(key)
+            .filter_map(|(_, page_id)| self.pages.get(page_id))
+            .last()
+            .is_none_or(|last| last.end().is_none())
     }
 
     /// Whether the entry's pages end where `pin` puts its end: past the pin's row while not done,

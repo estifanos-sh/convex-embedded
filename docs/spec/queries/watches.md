@@ -29,8 +29,10 @@ deployment's copy lands, even for a row never held.
 
 ## Throws
 
-A run that throws waits as one that returns: online, its error answers only once the deployment's
-copy lands or the deployment refuses the query.
+A run that throws waits as one that returns: online, it answers the deployment's copy once that
+lands, as a run that returned does, and its error only when the deployment refuses the query, since
+a row the run read outside the copy (one the deployment deleted that a query the device still holds
+lists) is no stand-in for it.
 
 ## OwnWrites
 

@@ -905,6 +905,14 @@ impl Session<'_, '_> {
             &mut journal,
         )
         .map_err(|message| fault("EMBEDDED_INVALID_ARGUMENT", &message))?;
+        let equal: Vec<ColValue> = stream
+            .bounds
+            .iter()
+            .map_while(|bound| match bound {
+                Bound::Eq { value } => Some(value.clone()),
+                Bound::Range { .. } => None,
+            })
+            .collect();
         let paged = |this: &mut Self, continue_cursor: &str, done: bool| {
             this.state.tracker.pages.push(super::tracker::Paged {
                 key: answer.key.clone(),
@@ -912,6 +920,7 @@ impl Session<'_, '_> {
                 is_done: done,
                 pinned: answer.pinned(),
                 fields: fields.clone(),
+                equal: equal.clone(),
                 scope: scope.clone(),
             });
         };

@@ -13,10 +13,10 @@ use value::{Digest, Domain, Object, Value};
 use crate::client::Client;
 use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::registry::{self, Placement, Registry};
-use crate::handlers::{rows, Done, Reads};
+use crate::handlers::tracker::Paged;
+use crate::handlers::{Done, Reads};
 use crate::outbox::Outbox;
 
-use super::order;
 use super::retained::{Edits, Reading, Retained};
 use super::scope::{Held, Scope, Watch};
 use super::Watches;
@@ -219,6 +219,13 @@ pub(super) enum Shown {
     Loading,
     Value(Vec<u8>),
     Error(binding::CoreAnswer),
+}
+
+/// What a run that threw answers by: the deployment's copy, read back, or whether its error
+/// answers.
+enum Landed {
+    Copy(Value),
+    Run(bool),
 }
 
 impl Watches {
@@ -854,7 +861,19 @@ impl Watches {
                     outcome = self.landed(watch, reads, scoped, lens);
                 });
                 match job.and(outcome) {
-                    Ok(Ok(landed)) => self.failed(watch, reads, answer_of(done), landed),
+                    Ok(Ok(Landed::Copy(value))) => self.shown(
+                        watch,
+                        Vec::new(),
+                        reads,
+                        Served {
+                            cache: Some(value),
+                            complete: true,
+                            local: false,
+                        },
+                    ),
+                    Ok(Ok(Landed::Run(landed))) => {
+                        self.failed(watch, reads, answer_of(done), landed)
+                    }
                     Ok(Err(refused)) => self.failed(watch, reads, refused, true),
                     Err(error) => self.failed(watch, reads, failed(error), true),
                 }
@@ -1009,32 +1028,50 @@ impl Watches {
         Shown::Error(answer)
     }
 
-    /// Whether the deployment's copy of what `watch` reads has landed for a run that threw, or
-    /// the deployment's refusal of it: a watch of the device alone, one whose subscription is not
-    /// formed, and one whose run read the device's own write have no copy to wait for.
+    /// What a run that threw answers by (docs/spec/queries/watches.md, Throws): online, the
+    /// deployment's copy of what `watch` reads, read back once it landed; else whether its error
+    /// answers, or the deployment's refusal. A watch of the device alone, one whose subscription
+    /// is not formed, and one whose run read the device's own write have no copy to wait for.
     fn landed(
         &mut self,
         watch: Watch,
         reads: &Reads,
         scoped: bool,
         lens: &Lens<'_>,
-    ) -> Result<Result<bool, binding::CoreAnswer>, StorageError> {
+    ) -> Result<Result<Landed, binding::CoreAnswer>, StorageError> {
         if !scoped {
-            return Ok(Ok(true));
+            return Ok(Ok(Landed::Run(true)));
         }
         let Some(key) = self.scoping(watch, lens) else {
-            return Ok(Ok(true));
+            return Ok(Ok(Landed::Run(true)));
         };
         if self.own(watch, reads, lens)? {
-            return Ok(Ok(true));
+            return Ok(Ok(Landed::Run(true)));
         }
         if let Some(refused) = self.refusal(watch) {
             return Ok(Err(refused));
         }
         let Some(entry) = self.watched.get_mut(&watch) else {
-            return Ok(Ok(true));
+            return Ok(Ok(Landed::Run(true)));
         };
-        retained(&self.store, &mut entry.view, &key).map(Ok)
+        if !retained(&self.store, &mut entry.view, &key)? {
+            return Ok(Ok(Landed::Run(false)));
+        }
+        if !self.online() || ahead(&self.store, reads)? {
+            return Ok(Ok(Landed::Run(true)));
+        }
+        let Some(mut kept) = self
+            .watched
+            .get_mut(&watch)
+            .and_then(|entry| entry.view.retained.take())
+        else {
+            return Ok(Ok(Landed::Run(false)));
+        };
+        let copy = self.copy(watch, reads, &mut kept, lens);
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.view.retained = Some(kept);
+        }
+        Ok(Ok(copy?.map_or(Landed::Run(false), Landed::Copy)))
     }
 
     /// The deployment's refusal of the subscription `watch` holds, if it refused it.
@@ -1125,8 +1162,6 @@ impl Watches {
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
-        let result = &kept.entry;
-        let mut retained = Retained::new(result, &store, reading);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
@@ -1138,23 +1173,45 @@ impl Watches {
         if !standing.retained {
             return Ok(Served::run(true));
         }
+        Ok(match self.copy(watch, reads, kept, lens)? {
+            None => Served::run(false),
+            Some(value) => Served {
+                cache: Some(value),
+                complete: true,
+                local: false,
+            },
+        })
+    }
+
+    /// The retained result `kept` read back as the value `watch` answers, its cursor at the
+    /// device's end; `None` while the store cannot read it whole yet.
+    fn copy(
+        &mut self,
+        watch: Watch,
+        reads: &Reads,
+        kept: &mut Kept,
+        lens: &Lens<'_>,
+    ) -> Result<Option<Value>, StorageError> {
+        let store = Arc::clone(&self.store);
+        let reading = match &mut kept.reading {
+            Some(reading) => reading,
+            None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
+        };
+        let result = &kept.entry;
+        let mut retained = Retained::new(result, &store, reading);
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return Ok(None);
+        };
         let returns = lens
             .registry
             .and_then(|registry| registry.get(registry::canonical(&entry.request.name)))
             .and_then(|function| function.returns_walk.as_ref());
         match retained.reconstruct(returns) {
             // A field the result names is held at another seq: the copy is read once it reaches it.
-            Ok(None) => Ok(Served::run(false)),
+            Ok(None) => Ok(None),
             Ok(Some(value)) => {
                 entry.view.unresolved = None;
-                Ok(match self.end(watch, reads, value)? {
-                    None => Served::run(false),
-                    Some(value) => Served {
-                        cache: Some(value),
-                        complete: true,
-                        local: false,
-                    },
-                })
+                Ok(self.end(watch, reads, value))
             }
             // The deployment's copy cannot be read back over what the store holds: the device's
             // own run is no stand-in for it, so a connected watch loads until a copy it can read
@@ -1168,7 +1225,7 @@ impl Watches {
                         .faults
                         .push(("cache.serve", binding::Failure::from(error).message));
                 }
-                Ok(Served::run(false))
+                Ok(None)
             }
         }
     }
@@ -1176,24 +1233,18 @@ impl Watches {
     /// A served page with the device's cursor at its end, never the deployment's
     /// (docs/spec/queries/pagination.md, Unnamed): the `endCursor` its arguments asked, once its
     /// subscription was formed with that end; its provisional end once it is done (the end it
-    /// pinned, once it has); or else the cursor just past its last row, which a page chained from
-    /// it resolves to the deployment's own cursor through that row. A value that paginated nothing
-    /// is served as it is; one that paginated and answers no page is not served, since a
-    /// deployment cursor may sit anywhere in it.
-    fn end(
-        &self,
-        watch: Watch,
-        reads: &Reads,
-        value: Value,
-    ) -> Result<Option<Value>, StorageError> {
+    /// pinned, once it has); or else the device's cursor at the position the deployment's cursor
+    /// names, which holds even once the rows of the page were deleted. A value that paginated
+    /// nothing is served as it is; one that paginated and answers no page is not served.
+    fn end(&self, watch: Watch, reads: &Reads, value: Value) -> Option<Value> {
         let [read] = reads.pages.as_slice() else {
-            return Ok(reads.pages.is_empty().then_some(value));
+            return reads.pages.is_empty().then_some(value);
         };
         let Value::Object(mut fields) = value else {
-            return Ok(None);
+            return None;
         };
         if !matches!(fields.get("continueCursor"), Some(Value::String(_))) {
-            return Ok(None);
+            return None;
         }
         // A copy whose end row was deleted or moved is still its page
         // (docs/spec/queries/pagination.md, Position). An end re-anchored at another page's pin
@@ -1217,7 +1268,7 @@ impl Watches {
                 "continueCursor",
                 Value::String(read.continue_cursor.clone()),
             );
-            return Ok(Some(Value::Object(fields)));
+            return Some(Value::Object(fields));
         }
         if fields.get("isDone") != Some(&Value::Boolean(false)) {
             let continued = if !read.pinned {
@@ -1225,62 +1276,29 @@ impl Watches {
             } else if Cursor::decode(&read.continue_cursor).is_some_and(|end| end.is_end()) {
                 read.continue_cursor.clone()
             } else {
-                return Ok(None);
+                return None;
             };
             fields.insert("continueCursor", Value::String(continued));
-            return Ok(Some(Value::Object(fields)));
+            return Some(Value::Object(fields));
         }
-        let last = fields
-            .get("page")
-            .and_then(Value::as_array)
-            .and_then(<[Value]>::last)
-            .and_then(|last| last.get("_id"))
+        let position = fields
+            .get("continueCursor")
             .and_then(Value::as_str)
-            .map(str::to_owned);
-        let Some(id) = last.as_deref() else {
-            return Ok(None);
-        };
-        let Some(table) = value::RowId::decode(id)
-            .map(|named| self.store.id().owner(named))
-            .transpose()?
-            .flatten()
-        else {
-            return Ok(None);
-        };
-        let table = table.as_str();
-        let page = self
-            .store
-            .doc()
-            .read(table, &[id.to_owned()], Some(&[]), false)?;
-        let names = self.store.doc().names(page.shape)?;
-        let Some(document) = rows::documents(&names, &page)
-            .map_err(|refusal| StorageError::Invariant(format!("a page of {table}: {refusal}")))?
-            .into_iter()
-            .next()
-        else {
-            return Ok(None);
-        };
-        let document = Value::Object(document);
-        let mut position = Vec::with_capacity(read.fields.len());
-        for field in &read.fields {
-            position.push((field.clone(), ColValue::of(order::field(&document, field))));
-        }
+            .and_then(|ended| ended_at(ended, read))?;
         let at = Cursor::at(&read.scope, position);
         if !read.pinned {
             fields.insert("continueCursor", Value::String(at.encode()));
-            return Ok(Some(Value::Object(fields)));
+            return Some(Value::Object(fields));
         }
-        let Some(pinned) = Cursor::decode(&read.continue_cursor) else {
-            return Ok(None);
-        };
+        let pinned = Cursor::decode(&read.continue_cursor)?;
         if !same(&at, &pinned, "_creationTime") {
-            return Ok(None);
+            return None;
         }
         fields.insert(
             "continueCursor",
             Value::String(read.continue_cursor.clone()),
         );
-        Ok(Some(Value::Object(fields)))
+        Some(Value::Object(fields))
     }
 
     /// Keeps the ends of the paginated reads the answered run made, as Convex's journal holds
@@ -1300,13 +1318,21 @@ impl Watches {
                 continued.to_owned(),
             ))
         });
+        // docs/spec/queries/pagination.md, Reloaded
+        let emptied = served.cache.as_ref().is_some_and(|value| {
+            value.get("isDone") == Some(&Value::Boolean(false))
+                && value
+                    .get("page")
+                    .and_then(Value::as_array)
+                    .is_some_and(<[Value]>::is_empty)
+        });
         let mut ends = BTreeMap::new();
         for read in &reads.pages {
             if let Some(pinned) = entry.view.ends.get(&read.key) {
                 ends.insert(read.key.clone(), pinned.clone());
                 continue;
             }
-            if read.pinned {
+            if read.pinned || emptied {
                 continue;
             }
             let (done, continued) = answered
@@ -1491,6 +1517,27 @@ fn boundary(row: Value) -> Value {
 }
 
 /// Whether two cursors stand at one place, ignoring the field `ignored`.
+/// Where the deployment's cursor `ended` says the page `read` ends, as the device positions it:
+/// the cursor's key holds the read's fields past its equality prefix (`server/position.ts`). The
+/// cursor, not the page's last item, names the end, so a page whose rows were all deleted still
+/// ends there.
+fn ended_at(ended: &str, read: &Paged) -> Option<cursor::Position> {
+    let body = storage::json::object(ended).ok()?;
+    let key = storage::json::array(body.get("k")?.get()).ok()?;
+    if read.equal.len() + key.len() != read.fields.len() {
+        return None;
+    }
+    let mut values = read.equal.clone();
+    for entry in key {
+        let entry = storage::json::array(entry.get()).ok()?;
+        values.push(match entry.first() {
+            None => ColValue::Undefined,
+            Some(value) => ColValue::of(Some(&storage::json::value(value.get()).ok()?)),
+        });
+    }
+    Some(read.fields.iter().cloned().zip(values).collect())
+}
+
 fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
     if left.scope != right.scope {
         return false;

@@ -168,6 +168,8 @@ pub(crate) struct Paged {
     /// Whether it read to a fixed end: the caller's `endCursor`, or the one its watch pinned.
     pub(crate) pinned: bool,
     pub(crate) fields: Vec<String>,
+    /// The values the read's leading fields equal, which a deployment's cursor leaves out.
+    pub(crate) equal: Vec<ColValue>,
     pub(crate) scope: String,
 }
 
