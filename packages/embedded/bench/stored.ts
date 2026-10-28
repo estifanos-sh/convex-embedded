@@ -12,6 +12,7 @@ import { Walk } from "../src/schema/id";
 import schema from "./linear/convex/schema";
 import { Footprint } from "./linear/footprint";
 import * as files from "./linear/local/files";
+import * as jobs from "./linear/local/jobs";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
@@ -20,7 +21,13 @@ import type { Release } from "../../../docs/spec/sync/pages.yaml";
 import type { Pending } from "../../../docs/spec/files/reads.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
 import type { Bind } from "../../../docs/spec/files/upload.yaml";
-import type { Missing, Refused } from "../../../docs/spec/files/hosted.yaml";
+import type { Downloads, Missing, Refused } from "../../../docs/spec/files/hosted.yaml";
+
+/**
+ * Local commits, each a pull, that a device whose downloads keep failing makes once it settles:
+ * past one walk of its files, which the reconnect clock may start meanwhile, none reads them again.
+ */
+const PULLS = 40;
 
 const store = makeFunctionReference<"mutation">("attachments:store");
 const storeNested = makeFunctionReference<"mutation">("attachments:storeNested");
@@ -118,8 +125,8 @@ type Folder = {
  * the record settles `rejected` `EMBEDDED_REJECTED` after one POST, and neither side keeps the row
  * ({@link Bind}). In steps 9 and 10 a device whose downloads answer 404 ({@link Missing}), and one
  * whose downloads answer other bytes ({@link Refused}), each answer no watch online and are refused
- * `EMBEDDED_FIELD_PENDING` offline, and once the network returns and its downloads read, answer
- * every URL. The report counts the property reads of the schema walk
+ * `EMBEDDED_FIELD_PENDING` offline, `PULLS` local commits read none of their files again past one
+ * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL. The report counts the property reads of the schema walk
  * (`schema/id.ts`) over a folder of `WALKED` and of ten times `WALKED` entries, and over a row of
  * a table typing no id. Waits are
  * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
@@ -543,12 +550,14 @@ export class StoredCheck {
     for (const withholding of ["missing", "garbled"] as const) {
       stage = `${withholding} download`;
       const asked = new Set<string>();
+      let fetches = 0;
       let everyAsked: () => void = () => {};
       const reading = new Promise<void>((resolve) => {
         everyAsked = resolve;
       });
       const refusing = new Replica(join(stores, `stored-${run}-${withholding}`, "store.db"), url, {
         withheld: (fetched) => {
+          fetches += 1;
           asked.add(fetched);
           if (asked.size >= withFiles) everyAsked();
         },
@@ -566,6 +575,10 @@ export class StoredCheck {
         refusing.idle(),
       );
       const shownOnline = answers.length;
+      const settled = fetches;
+      for (let at = 0; at < PULLS; at += 1) await refusing.mutation(jobs.jobsSchedule, { n: 1 });
+      await bounded(`the device to settle after ${PULLS} local commits`, refusing.idle());
+      const pulled = fetches - settled;
       refusing.network.cut();
       const offline = await failed(() => refusing.query(urls, { run }));
       await refusing.withhold("read");
@@ -584,12 +597,15 @@ export class StoredCheck {
       await refusing.destroy();
       refusedDownloads[withholding] = {
         fetched: asked.size,
+        fetchedByPulls: pulled,
+        fetchedPerPull: pulled / PULLS,
         shownOnline,
         offline: offline ?? null,
       };
       if (
         answers.some((answer) => answer.some(({ url }) => url === null)) ||
-        offline !== "EMBEDDED_FIELD_PENDING"
+        offline !== "EMBEDDED_FIELD_PENDING" ||
+        pulled > withFiles
       )
         failures.push(`${withholding} download: ${JSON.stringify(refusedDownloads[withholding])}`);
     }

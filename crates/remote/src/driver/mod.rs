@@ -807,7 +807,7 @@ impl RemoteDriver {
                 if local_progress && !self.fenced && !self.authenticating {
                     tick.merge(self.uploads.drain(&mut self.session)?);
                 }
-                self.downloads.owe();
+                self.downloads.pulled();
                 self.reconcile = true;
                 self.pulled.push(call);
                 // The core forgets what remains pending when it pulls after an attach or a local

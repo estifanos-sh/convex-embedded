@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, type FunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
@@ -13,7 +13,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Forwarded, Started, Zero } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Forwarded, Manifest, Started, Zero } from "../../../docs/spec/fields/disclosure.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -21,6 +21,8 @@ const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
 const list = makeFunctionReference<"query">("notes:list");
 const stats = makeFunctionReference<"query">("sequencer:stats");
+const card = makeFunctionReference<"mutation">("cards:seed");
+const cardOne = makeFunctionReference<"query">("cards:one");
 
 /** Characters each rewrite holds: past `copyRebase`'s span bytes, as the `pins` check's. */
 const BULK = 4096;
@@ -49,6 +51,11 @@ const REWRITES = 3;
  * ({@link Forwarded}). Reopened offline, a query of each note's plain text is refused
  * `EMBEDDED_FIELD_PENDING`, never answered empty; reopened online, it loads and answers the
  * deployment's text.
+ *
+ * 6. `absent`: online, the device inserts a card whose optional note no write sets, and a
+ *    device-only query reads the note absent before the card lands. The deployment inserts
+ *    another, and hosted queries hold both: each query, hosted or device-only, answers and never
+ *    loads for an optional field no write set ({@link Manifest}).
  *
  * 0. `owned`: offline, the device inserts a note and types into its plain text, which no page
  *    reads. Back online, its record merges and the device follows the field under the
@@ -234,6 +241,47 @@ export class UnreadCheck {
       failures.push(
         `restored: online a device-only query read the manifest-only field and answered ${JSON.stringify(caught[0])}, a stand-in`,
       );
+
+    stage = "absent";
+    /**
+     * The first answer of `n`'s card through `reference`, `undefined` when it loads past the
+     * settle; `strict` requires the note absent.
+     */
+    const answers = async (
+      what: string,
+      reference: FunctionReference<"query">,
+      n: number,
+      strict: boolean,
+    ) => {
+      let stop = () => {};
+      const answer = await Promise.race([
+        new Promise<{ note: string | null } | null>((resolve) => {
+          stop = device.watch<{ note: string | null } | null>(reference, { n }, resolve);
+        }),
+        new Promise<undefined>((resolve) => setTimeout(resolve, settleMs)),
+      ]);
+      if (answer === undefined)
+        failures.push(`absent: ${what} of a card with no note loaded for ${settleMs} ms`);
+      else if (strict && answer?.note !== null)
+        failures.push(`absent: ${what} answered ${JSON.stringify(answer)}, not an absent note`);
+      return stop;
+    };
+    const mine = 2 ** 40 + Number.parseInt(run, 16) * 2;
+    const deployed = mine + 1;
+    await device.mutation(card, { n: mine });
+    await hosted.mutation(card, { n: deployed });
+    (
+      await answers("a device-only query of its card before it lands", files.cardNote, mine, true)
+    )();
+    // The deployment answers an unstarted optional note "", where the device holds it absent.
+    const holds = [
+      await answers("a hosted query", cardOne, mine, false),
+      await answers("a hosted query", cardOne, deployed, false),
+    ];
+    await idle("holding both cards");
+    for (const n of [mine, deployed])
+      (await answers("a device-only query of a held card", files.cardNote, n, false))();
+    for (const stop of holds) stop();
 
     stage = "base0";
     const based = await hold();

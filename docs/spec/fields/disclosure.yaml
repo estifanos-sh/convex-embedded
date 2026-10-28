@@ -75,8 +75,11 @@ Manifest:
     A query reading a manifest-only field loads while connected, its page disclosing it (a call is a
     watch's first answer), and a query of the device alone that caught the refusal and returned loads
     as one that threw it, showing no stand-in that later swaps; offline it is refused
-    `EMBEDDED_FIELD_PENDING`.
+    `EMBEDDED_FIELD_PENDING`. An optional field no write set, of which the store holds nothing, is
+    absent, not manifest-only: a query reading it answers it absent, online or offline, and never
+    loads.
   from: [principles.Deterministic, principles.Typed]
+  checked: [unread]
 
 Forwarded:
   rule: >-

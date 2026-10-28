@@ -20,3 +20,15 @@ export const page = replicated.query({
       note: note ?? null,
     })),
 });
+
+/** Card `n`'s note, `null` when it has none. */
+export const one = replicated.query({
+  args: { n: v.number() },
+  handler: async (ctx, { n }) => {
+    const card = await ctx.db
+      .query("cards")
+      .withIndex("by_n", (q) => q.eq("n", n))
+      .first();
+    return card === null ? null : { note: card.note ?? null };
+  },
+});

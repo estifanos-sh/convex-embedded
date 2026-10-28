@@ -217,7 +217,7 @@ impl Txn<'_> {
                     keys.place(crate::keyspace::table::Table::FieldMeta, at)?
                         .as_bytes(),
                 )?
-                .ok_or_else(|| self.met(pending(table, row, field)))?;
+                .ok_or_else(|| pending(table, row, field))?;
             let kept = self
                 .store()
                 .fields

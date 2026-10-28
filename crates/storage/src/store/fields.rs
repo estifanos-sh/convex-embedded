@@ -616,11 +616,11 @@ impl Txn<'_> {
         self.store()
             .loads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.met(refusal)
+        refusal
     }
 
-    /// `refusal`, raised on a field the device does not hold, counted: a query that catches it
-    /// loads, online, until the field lands.
+    /// `refusal`, raised on a field the device does not hold that a row's read renders or refuses,
+    /// counted: a query that catches it loads, online, until the field lands.
     #[cold]
     #[inline(never)]
     pub(super) fn met(&self, refusal: StorageError) -> StorageError {
@@ -684,7 +684,7 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
-                .ok_or_else(|| txn.met(pending(field)))?;
+                .ok_or_else(|| pending(field))?;
             if !held.meta().ready {
                 return Err(txn.loading(pending(field)));
             }

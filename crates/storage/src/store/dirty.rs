@@ -182,15 +182,18 @@ impl Txn<'_> {
         for field in fields {
             let mut value = match self.fields_render(&table.name, id, &field.field) {
                 Ok(value) => value,
-                Err(refusal @ StorageError::FieldPending(_))
-                    if matches!(reader, Reader::Store)
-                        || ((field.optional || matches!(reader, Reader::Whole))
-                            && !self.fields_held(&table.name, id, &field.field)?) =>
-                {
-                    if !field.optional && !matches!(reader, Reader::Store) {
-                        drop(self.met(refusal));
+                Err(refusal @ StorageError::FieldPending(_)) => {
+                    let held = self.fields_held(&table.name, id, &field.field)?;
+                    // docs/spec/fields/disclosure.yaml, Manifest
+                    if field.optional && !held {
+                        continue;
                     }
-                    continue;
+                    let refusal = self.met(refusal);
+                    if matches!(reader, Reader::Store) || (matches!(reader, Reader::Whole) && !held)
+                    {
+                        continue;
+                    }
+                    return Err(refusal);
                 }
                 Err(error) => return Err(error),
             };

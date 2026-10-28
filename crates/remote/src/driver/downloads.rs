@@ -17,7 +17,8 @@ use crate::{ChangedRow, RemoteResult, RemoteTick};
 /// claim past the one before, so a file whose transfer keeps failing never stands in front of
 /// those after it, however many fail. Each transfer's answer (`Input::Downloaded`) installs the
 /// file and carries the walk on. A walk that failed a transfer leaves its file waiting, and the
-/// next walk waits for the host's reconnect clock; one a page owed meanwhile starts at once.
+/// next walk waits for the host's reconnect clock; one a page owed meanwhile starts at once, and a
+/// pull owes none.
 /// A transfer that answers anything but the file's bytes, a 404 and a whole body that is not the
 /// file's included, ends nothing: the file stays pending, read again with the rest
 /// (docs/spec/files/hosted.yaml, Missing, Refused).
@@ -77,9 +78,17 @@ impl Downloads {
         }
     }
 
-    /// A page left a file waiting, or a pull asks: the lane owes a walk.
+    /// A page left a file waiting: the lane owes a walk.
     pub(super) fn owe(&mut self) {
         self.owed = true;
+    }
+
+    /// A pull asks: the lane owes a walk, unless one failed a transfer, whose files wait for the
+    /// next connection event (docs/spec/files/hosted.yaml, Downloads).
+    pub(super) fn pulled(&mut self) {
+        if !self.retry.failing() {
+            self.owed = true;
+        }
     }
 
     /// Starts the walk the lane owes, unless one is under way.

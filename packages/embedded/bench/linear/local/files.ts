@@ -107,3 +107,18 @@ export const caughtText = local.query({
     }
   },
 });
+
+/**
+ * Card `n`'s note, `null` when it has none: a device-only query of an optional collaborative
+ * field no write set, which answers absent rather than loading (`bench/unread.ts`).
+ */
+export const cardNote = local.query({
+  args: { n: v.number() },
+  handler: async (ctx, { n }): Promise<{ note: string | null } | null> => {
+    const card = await ctx.db
+      .query("cards")
+      .withIndex("by_n", (q) => q.eq("n", n))
+      .first();
+    return card === null ? null : { note: card.note ?? null };
+  },
+});
