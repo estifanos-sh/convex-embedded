@@ -123,6 +123,8 @@ impl EmbeddedStore {
                 run: Guarded::new(None),
                 closed: super::AtomicBool::new(false),
                 loads: super::AtomicU64::new(0),
+                #[cfg(feature = "bench")]
+                renders: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),
                 barrier: Guarded::new(None),
@@ -446,6 +448,7 @@ impl Txn<'_> {
             }
         }
         *self.store().replica_id.lock() = None;
+        self.fields_forget();
         self.store().reset_commit_seq_cache(0);
         Ok(())
     }

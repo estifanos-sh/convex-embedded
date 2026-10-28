@@ -577,6 +577,14 @@ impl Core {
         self.store.maintenance().counters().operations
     }
 
+    /// How many times the store rendered a collaborative field's value, which the scale gates
+    /// count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn field_renders(&self) -> u64 {
+        self.store.fields().renders()
+    }
+
     /// The providers the core's identity admission and its session holder have examined, which
     /// the scale gates count.
     #[cfg(feature = "bench")]

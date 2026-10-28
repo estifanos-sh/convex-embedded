@@ -140,6 +140,13 @@ impl Fields<'_> {
         self.store.lock().fields_loads()
     }
 
+    /// How many times a collaborative field's value was rendered from its engine state.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn renders(&self) -> u64 {
+        self.store.lock().fields_renders()
+    }
+
     /// Whether a record the replica's push answered awaits its entries through the feed.
     pub fn answered(&self) -> Result<bool, StorageError> {
         self.store.lock().fields_answered()

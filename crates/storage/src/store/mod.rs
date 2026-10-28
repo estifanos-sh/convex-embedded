@@ -135,6 +135,9 @@ pub struct EmbeddedStore {
     closed: AtomicBool,
     /// How many reads met a field a held page disclosed that the device has not reached yet.
     loads: AtomicU64,
+    /// How many times a collaborative field's value was rendered from its engine state.
+    #[cfg(feature = "bench")]
+    renders: AtomicU64,
     /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,
     /// Every shape a page has named, by id (`Txn::shape_id`).

@@ -2,7 +2,8 @@
 //! is one store transaction under the operation lock, its writes gathered while the engine reads
 //! and staged once it succeeds. A field is decoded for the operation that reads it and leaves when
 //! the operation ends, so the next use reads it again from what the store committed; only a field
-//! a snapshot is being installed into stays between its answer pages.
+//! a snapshot is being installed into stays between its answer pages, and a field's rendered
+//! value between the operations that leave it under the same meta.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -36,9 +37,36 @@ pub(crate) type Resident = (Arc<str>, String, String, String);
 #[derive(Default)]
 pub(crate) struct Residents {
     held: FxHashMap<Resident, Held>,
+    /// docs/spec/storage/fields/cost.md, Rendered
+    rendered: FxHashMap<Resident, Rendering>,
+}
+
+/// A field's value as a read rendered it, stamped with the meta the store held it under.
+struct Rendering {
+    meta: Box<[u8]>,
+    value: Value,
 }
 
 impl Residents {
+    /// The value a read rendered the field at `key` as while the store held it under `meta`.
+    pub(super) fn rendering(&self, key: &Resident, meta: &[u8]) -> Option<Value> {
+        self.rendered
+            .get(key)
+            .filter(|rendering| *rendering.meta == *meta)
+            .map(|rendering| rendering.value.clone())
+    }
+
+    /// Keeps `value`, the field at `key` rendered under `meta`, in place of any it kept before.
+    pub(super) fn render(&mut self, key: Resident, meta: Box<[u8]>, value: &Value) {
+        self.rendered.insert(
+            key,
+            Rendering {
+                meta,
+                value: value.clone(),
+            },
+        );
+    }
+
     pub(crate) fn holds(&self, key: &Resident) -> bool {
         self.held.contains_key(key)
     }
@@ -48,25 +76,34 @@ impl Residents {
         self.held.remove(key)
     }
 
-    /// Puts a field an operation used back.
-    fn put(&mut self, key: Resident, field: Held) {
-        self.held.insert(key, field);
+    /// The fields an operation touched, once it committed: those still installing go back among
+    /// the residents, and none keeps a rendering from before it.
+    fn settle(&mut self, touched: Touched) {
+        for (key, field) in touched.0 {
+            self.rendered.remove(&key);
+            if field.installing() {
+                self.held.insert(key, field);
+            }
+        }
     }
 
     /// Drops the field at `key`.
     fn remove(&mut self, key: &Resident) {
         self.held.remove(key);
+        self.rendered.remove(key);
     }
 
     /// Drops every field.
     pub(crate) fn clear(&mut self) {
         self.held.clear();
+        self.rendered.clear();
     }
 
     /// Drops every field of `table`'s row `row` in `identity`'s partition.
     pub(crate) fn forget(&mut self, identity: &str, table: &str, row: &str) {
-        self.held
-            .retain(|(held, at, id, _), _| !(&**held == identity && at == table && id == row));
+        let of = |(held, at, id, _): &Resident| &**held == identity && at == table && id == row;
+        self.held.retain(|key, _| !of(key));
+        self.rendered.retain(|key, _| !of(key));
     }
 }
 
@@ -156,7 +193,7 @@ impl Touched {
 }
 
 impl Txn<'_> {
-    fn resident(identity: &Arc<str>, place: (&str, &str, &str)) -> Resident {
+    pub(super) fn resident(identity: &Arc<str>, place: (&str, &str, &str)) -> Resident {
         (
             Arc::clone(identity),
             place.0.to_owned(),
@@ -214,12 +251,7 @@ impl Txn<'_> {
     ) -> Result<T, StorageError> {
         let mut touched = Touched::default();
         let out = self.atomic(|| self.driver.keys(&mut |keys| work(self, keys, &mut touched)))?;
-        let mut residents = self.store().fields.lock();
-        for (key, field) in touched.0 {
-            if field.installing() {
-                residents.put(key, field);
-            }
-        }
+        self.store().fields.lock().settle(touched);
         Ok(out)
     }
 
@@ -299,12 +331,7 @@ impl Txn<'_> {
             work(keys, &mut texts)
         });
         if !touched.0.is_empty() {
-            let mut residents = self.store().fields.lock();
-            for (key, field) in touched.0 {
-                if field.installing() {
-                    residents.put(key, field);
-                }
-            }
+            self.store().fields.lock().settle(touched);
         }
         out
     }
@@ -525,10 +552,46 @@ impl Txn<'_> {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// How many times a collaborative field's value was rendered from its engine state.
+    #[cfg(feature = "bench")]
+    pub(crate) fn fields_renders(&self) -> u64 {
+        self.store()
+            .renders
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn fields_rendered(&self) {
+        self.store()
+            .renders
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A collaborative field's value as a handler reads it: the rendering the residents keep of
+    /// it while the store holds it under the meta it was rendered at, else rendered and kept.
     pub(crate) fn fields_read(&self, field: &Field<'_>) -> Result<Value, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
-        self.fields_run(&mut |txn, keys, touched| {
+        let key = Self::resident(&identity, place);
+        let mut kept = None;
+        self.driver.keys(&mut |keys| {
+            let meta = keys.place(
+                crate::keyspace::table::Table::FieldMeta,
+                Place {
+                    identity: &identity,
+                    table: place.0,
+                    row: place.1,
+                    field: place.2,
+                },
+            )?;
+            keys.read_with(meta.as_bytes(), &mut |meta| {
+                kept = self.store().fields.lock().rendering(&key, meta);
+            })
+        })?;
+        if let Some(value) = kept {
+            return Ok(value);
+        }
+        let (value, meta) = self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
             let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
@@ -536,12 +599,19 @@ impl Txn<'_> {
             if !held.meta().ready {
                 return Err(txn.loading(pending(field)));
             }
+            #[cfg(feature = "bench")]
+            txn.fields_rendered();
             let value = held.overlay((keys, &prefix))?;
             let mut staged = Writes::default();
             held.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);
-            Ok(value)
-        })
+            Ok((value, held.meta().encode()))
+        })?;
+        self.store()
+            .fields
+            .lock()
+            .render(key, meta.into_boxed_slice(), &value);
+        Ok(value)
     }
 
     #[cfg(feature = "bench")]
@@ -1013,6 +1083,10 @@ impl Txn<'_> {
                     )?;
             }
             touched.0.clear();
+            txn.store()
+                .fields
+                .lock()
+                .remove(&Self::resident(&identity, place));
             keys.delete(prefix.meta.clone());
             for range in prefix.ranges() {
                 keys.delete_range(range.clone(), Prefix::end(range));

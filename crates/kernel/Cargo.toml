@@ -13,7 +13,7 @@ doctest = false
 
 [features]
 # The entry points and counters only `crates/bench` drives (`Core::crash`); never shipped.
-bench = ["remote/bench", "runtime/bench"]
+bench = ["remote/bench", "runtime/bench", "storage/bench"]
 heap = ["runtime/heap"]
 
 [dependencies]

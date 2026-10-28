@@ -12,7 +12,17 @@ generation's overlay half past `OVERLAY`, named by the field's meta with the ver
 ## Resident
 
 A field is decoded for one operation and leaves when it ends: resident memory is what in-flight work
-reads, never the backlog, the same for one pending record or a hundred thousand.
+reads, never the backlog, the same for one pending record or a hundred thousand. What stays is its
+rendering (Rendered), never its decoded engine state.
+
+## Rendered
+
+A field renders once per version: its value as a read rendered it stays, stamped with the meta the
+store held it under, and every read of the field under that meta, the store's own or a pinned
+version's, takes it in place of rendering again. The store keeps at most one rendering a field, the
+value the read returns and no other form of it, and drops it once an operation moves the field, the
+field leaves the store, a transaction rolls back or the partition moves: no size bound and no
+eviction.
 
 ## Staged
 
