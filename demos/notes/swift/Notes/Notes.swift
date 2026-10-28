@@ -14,7 +14,8 @@ struct NotesScreen: View {
       }
       .toolbar(.hidden, for: .navigationBar)
       .modifier(BottomBar(
-        sync: SyncIcon(link: app.connection.link, saving: false, failure: nil),
+        sync: SyncIcon(
+          link: app.connection.link, pending: app.connection.pending, saving: false, failure: nil),
         create: CreateButton(creating: app.creating) { Task { await app.create() } }
       ))
       .searchable(text: $app.search, prompt: "Search documents")
@@ -232,12 +233,13 @@ private struct CreateButton: View {
 }
 
 enum Phase: CaseIterable {
-  case connecting, synced, offline, saving, retry
+  case connecting, synced, syncing, offline, saving, retry
 
   var label: String {
     switch self {
     case .connecting: "Connecting"
     case .synced: "Synced"
+    case .syncing: "Syncing"
     case .offline: "Saved offline"
     case .saving: "Saving"
     case .retry: "Retry"
@@ -248,6 +250,7 @@ enum Phase: CaseIterable {
     switch self {
     case .connecting: "icloud"
     case .synced: "checkmark.icloud"
+    case .syncing: "icloud.and.arrow.up"
     case .offline: "icloud.slash"
     case .saving: "icloud.and.arrow.up"
     case .retry: "exclamationmark.icloud"
@@ -256,7 +259,7 @@ enum Phase: CaseIterable {
 
   var tone: Color {
     switch self {
-    case .connecting, .saving: Theme.progress
+    case .connecting, .syncing, .saving: Theme.progress
     case .synced: Theme.success
     case .offline: Theme.warning
     case .retry: Theme.errorText
@@ -271,11 +274,13 @@ final class Status {
   var shown: Phase?
   @ObservationIgnored private let frames = Frames()
 
-  static func phase(link: Connection.Link, saving: Bool, failure: String?) -> Phase {
+  /// Synced only while the socket is open and the deployment has settled every write
+  /// (`docs/spec/sync/status.yaml, Inflight`).
+  static func phase(link: Connection.Link, pending: Bool, saving: Bool, failure: String?) -> Phase {
     if failure != nil { return .retry }
     if saving { return .saving }
     switch link {
-    case .online: return .synced
+    case .online: return pending ? .syncing : .synced
     case .offline: return .offline
     case .starting: return .connecting
     }
@@ -291,13 +296,14 @@ final class Status {
 /// The same status as one icon beside the search field; a tap retries only on a failure.
 struct SyncIcon: View {
   let link: Connection.Link
+  let pending: Bool
   let saving: Bool
   let failure: String?
   var retry: (() -> Void)?
   @State private var status = Status()
 
   var body: some View {
-    let target = Status.phase(link: link, saving: saving, failure: failure)
+    let target = Status.phase(link: link, pending: pending, saving: saving, failure: failure)
     let phase = status.shown ?? target
     Button {
       retry?()
@@ -319,13 +325,14 @@ struct SyncIcon: View {
 /// tells it (`demos/notes/native/src/status.ts`).
 struct StatusPill: View {
   let link: Connection.Link
+  let pending: Bool
   let saving: Bool
   let failure: String?
   var retry: (() -> Void)?
   @State private var status = Status()
 
   var body: some View {
-    let phase = status.shown ?? Status.phase(link: link, saving: saving, failure: failure)
+    let phase = status.shown ?? Status.phase(link: link, pending: pending, saving: saving, failure: failure)
     Button {
       retry?()
     } label: {
@@ -346,7 +353,7 @@ struct StatusPill: View {
     .buttonStyle(.plain)
     .disabled(failure == nil)
     .accessibilityLabel(failure.map { "\(phase.label): \($0)" } ?? phase.label)
-    .onChange(of: Status.phase(link: link, saving: saving, failure: failure)) { _, next in status.show(next) }
+    .onChange(of: Status.phase(link: link, pending: pending, saving: saving, failure: failure)) { _, next in status.show(next) }
   }
 
   private static func content(_ phase: Phase) -> some View {

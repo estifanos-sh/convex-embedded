@@ -6,7 +6,8 @@ import Foundation
 
 /// A client API for interacting with a Convex backend.
 ///
-/// convex-swift's `ConvexClient` calls, over this device's store, plus `flush()` and `close()`, the
+/// convex-swift's `ConvexClient` calls, over this device's store, plus `flush()`, `close()` and
+/// ``watchConnectionState()``, the
 /// `store` parameter of `init(deploymentUrl:store:)` (and of ``MobileConvexClient``), ``EmbeddedStore``,
 /// and ``ClientError/EmbeddedError(msg:code:refusal:)`` for a coded failure.
 ///
@@ -211,6 +212,18 @@ public class ConvexClient {
   /// hears only the changes after it subscribes. A client with no deployment never connects.
   public func watchWebSocketState() -> AnyPublisher<WebSocketState, Never> {
     return webSocketStateAdapter.newPublisher()
+  }
+
+  /// Publishes Convex's ``ConnectionState`` of this client: the current one first, then each one
+  /// whose facts moved.
+  ///
+  /// Not in convex-swift; convex-js's `connectionState()` and `subscribeToConnectionState()`. Every
+  /// write the device committed and the deployment has not yet settled counts in
+  /// ``ConnectionState/inflightMutations`` from its commit, so a client is synced only while its
+  /// socket is open and nothing is in flight. The state holds nothing connected and nothing in
+  /// flight until the store opens on the client's first call.
+  public func watchConnectionState() -> AnyPublisher<ConnectionState, Never> {
+    return webSocketStateAdapter.connection.eraseToAnyPublisher()
   }
 }
 
@@ -565,13 +578,21 @@ private class SubscriptionAdapter<T: Decodable>: TypedSubscriber {
   }
 }
 
-private class WebSocketStateAdapter: WebSocketStateSubscriber {
+private class WebSocketStateAdapter: ConnectionStateSubscriber {
   private let subject = PassthroughSubject<WebSocketState, Never>()
+  let connection = CurrentValueSubject<ConnectionState, Never>(
+    ConnectionState(
+      hasInflightRequests: false, isWebSocketConnected: false, hasEverConnected: false,
+      connectionCount: 0, connectionRetries: 0, inflightMutations: 0, inflightActions: 0))
   
   init() { }
 
   func onStateChange(state: WebSocketState) {
     subject.send(state)
+  }
+
+  func onConnectionStateChange(state: ConnectionState) {
+    connection.send(state)
   }
   
   func newPublisher() -> AnyPublisher<WebSocketState, Never> {

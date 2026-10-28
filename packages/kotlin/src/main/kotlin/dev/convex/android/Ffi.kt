@@ -14,6 +14,36 @@ interface WebSocketStateSubscriber {
     fun onStateChange(state: WebSocketState)
 }
 
+/**
+ * Convex's `ConnectionState`: the replication session's socket, and the requests in flight on it.
+ *
+ * Every write the device committed and the deployment has not yet settled is a mutation in flight
+ * from its commit, online or offline. Convex's `timeOfOldestInflightRequest` is left out: its use is
+ * an elapsed time, which the client never reports (`docs/spec/sync/status.yaml, Hosts`).
+ *
+ * @property hasInflightRequests a mutation or action is in flight
+ * @property isWebSocketConnected the replication session's socket is open
+ * @property hasEverConnected the socket has opened at least once
+ * @property connectionCount how many times the socket has opened
+ * @property connectionRetries how many attempts in a row have failed to open the socket
+ * @property inflightMutations the mutations in flight, the device's unsettled writes among them
+ * @property inflightActions the actions in flight
+ */
+data class ConnectionState(
+    val hasInflightRequests: Boolean,
+    val isWebSocketConnected: Boolean,
+    val hasEverConnected: Boolean,
+    val connectionCount: Long,
+    val connectionRetries: Long,
+    val inflightMutations: Long,
+    val inflightActions: Long,
+)
+
+/** A [WebSocketStateSubscriber] that also hears each change of the client's [ConnectionState]. */
+internal interface ConnectionStateSubscriber : WebSocketStateSubscriber {
+    fun onConnectionStateChange(state: ConnectionState)
+}
+
 /** A source of ID tokens, asked whenever the client needs one (and again with `forceRefresh`). */
 interface AuthTokenProvider {
     /** The current ID token, or null for none; a fresh one when [forceRefresh] is true. */

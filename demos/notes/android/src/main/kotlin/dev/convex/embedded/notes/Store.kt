@@ -12,7 +12,6 @@ import dev.convex.android.ConvexError
 import dev.convex.android.Float64
 import dev.convex.android.InternalError
 import dev.convex.android.ServerError
-import dev.convex.android.WebSocketState
 import dev.convex.android.toError
 import java.util.PriorityQueue
 import kotlinx.coroutines.CoroutineScope
@@ -251,11 +250,18 @@ inline fun <reified Item> ConvexClient.pages(
         live<PageResult<Item>>(scope, name, args + ("paginationOpts" to mapOf("numItems" to numItems, "cursor" to cursor)))
     }
 
-/** Where the replication socket stands: never yet open, open, or closed after it was. */
+/**
+ * Where the replication socket stands, never yet open, open, or closed after it was, and whether a
+ * write is in flight, as the Expo demo reads Convex's `ConnectionState`.
+ */
 class Connection(scope: CoroutineScope, client: ConvexClient) {
     enum class Link { Starting, Online, Offline }
 
     var link: Link by mutableStateOf(Link.Starting)
+        private set
+
+    /** A write the deployment has not settled, sent or not. */
+    var pending: Boolean by mutableStateOf(false)
         private set
 
     /** Told each time the socket opens. */
@@ -263,10 +269,16 @@ class Connection(scope: CoroutineScope, client: ConvexClient) {
 
     init {
         scope.launch {
-            client.webSocketStateFlow.collect { state ->
-                val connected = state == WebSocketState.CONNECTED
-                link = if (connected) Link.Online else if (link == Link.Starting) Link.Starting else Link.Offline
-                if (connected) opened?.invoke()
+            client.connectionStateFlow.collect { state ->
+                val next = when {
+                    state.isWebSocketConnected -> Link.Online
+                    state.hasEverConnected || state.connectionRetries > 0 -> Link.Offline
+                    else -> Link.Starting
+                }
+                val opening = next == Link.Online && link != Link.Online
+                link = next
+                pending = state.inflightMutations > 0
+                if (opening) opened?.invoke()
             }
         }
     }

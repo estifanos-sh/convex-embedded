@@ -37,6 +37,28 @@ public enum WebSocketState {
 
 extension WebSocketState: Equatable, Hashable {}
 
+/// Convex's `ConnectionState`: the replication session's socket, and the requests in flight on it.
+///
+/// Every write the device committed and the deployment has not yet settled is a mutation in
+/// flight from its commit, online or offline. Convex's `timeOfOldestInflightRequest` is left out:
+/// its use is an elapsed time, which the client never reports (`docs/spec/sync/status.yaml, Hosts`).
+public struct ConnectionState: Equatable, Hashable, Sendable {
+  /// A mutation or action is in flight.
+  public let hasInflightRequests: Bool
+  /// The replication session's socket is open.
+  public let isWebSocketConnected: Bool
+  /// The socket has opened at least once.
+  public let hasEverConnected: Bool
+  /// How many times the socket has opened.
+  public let connectionCount: Int
+  /// How many attempts in a row have failed to open the socket.
+  public let connectionRetries: Int
+  /// The mutations in flight, the device's unsettled writes among them.
+  public let inflightMutations: Int
+  /// The actions in flight.
+  public let inflightActions: Int
+}
+
 /// A source of ID tokens, asked whenever the client needs one (and again with `forceRefresh`).
 public protocol AuthTokenProvider: AnyObject {
   /// The current ID token, or nil for none; a fresh one when `forceRefresh` is true.
@@ -74,6 +96,11 @@ open class SubscriptionHandle: SubscriptionHandleProtocol {
 public protocol WebSocketStateSubscriber: AnyObject {
   /// The socket's state changed; called only on a change.
   func onStateChange(state: WebSocketState)
+}
+
+/// A ``WebSocketStateSubscriber`` that also hears each change of the client's ``ConnectionState``.
+protocol ConnectionStateSubscriber: WebSocketStateSubscriber {
+  func onConnectionStateChange(state: ConnectionState)
 }
 
 /// The client ``ConvexClient`` marshals its calls to: JSON text in, JSON text out.

@@ -48,8 +48,13 @@ final class Device: CorePerformer, @unchecked Sendable {
   private lazy var sockets = Sockets(device: self)
   private lazy var transfers = Transfers(device: self)
   private let reachability = NWPathMonitor()
-  /// Where replication stands, each time the core reports it moved.
-  var onStatus: ((Wire.Status) -> Void)?
+  /// Where replication stands, as the core last reported it.
+  private var status: Wire.Status?
+  /// Where replication stands, each time the core reports it moved; one set hears the last report
+  /// first, so none made before it is lost.
+  var onStatus: ((Wire.Status) -> Void)? {
+    didSet { if let status { onStatus?(status) } }
+  }
 
   private init(deployment: Deployment?) {
     self.deployment = deployment
@@ -325,7 +330,9 @@ final class Device: CorePerformer, @unchecked Sendable {
       } else {
         answered(.success(answer))
       }
-    case .status(let status): onStatus?(status)
+    case .status(let status):
+      self.status = status
+      onStatus?(status)
     case .publish(_, let subscribers, _, let answer, _):
       for subscriber in subscribers { watches[subscriber]?.publish(answer) }
     case .ended(let failure):

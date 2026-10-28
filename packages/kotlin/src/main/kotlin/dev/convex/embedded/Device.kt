@@ -113,8 +113,18 @@ internal class Device private constructor(
   val sockets = Sockets(this)
   val transfers = Transfers(this)
   val identity = Identity(this)
-  /** Where replication stands, each time the core reports it moved. */
+  /** Where replication stands, as the core last reported it. */
+  private var status: Status? = null
+
+  /**
+   * Where replication stands, each time the core reports it moved; one set on the core's thread
+   * hears the last report first, so none made before it is lost.
+   */
   var onStatus: ((Status) -> Unit)? = null
+    set(value) {
+      field = value
+      status?.let { value?.invoke(it) }
+    }
 
   /** Posts one encoded call to the core's thread; the reply settles on that thread. */
   override suspend fun call(request: ByteArray): ByteArray =
@@ -266,7 +276,10 @@ internal class Device private constructor(
       is CoreEffect.Trace -> Unit
       is CoreEffect.Tick -> Unit
       is CoreEffect.Migrated -> Unit
-      is CoreEffect.Status -> onStatus?.invoke(effect.status)
+      is CoreEffect.Status -> {
+        status = effect.status
+        onStatus?.invoke(effect.status)
+      }
       is CoreEffect.Publish -> effect.subscribers.forEach { watches[it]?.publish(effect.answer) }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)

@@ -219,11 +219,19 @@ private actor Opening {
       }
       if let subscriber {
         var connected = false
+        var state: ConnectionState?
+        let connection = subscriber as? ConnectionStateSubscriber
         device.run {
           device.onStatus = { status in
-            guard status.isWebSocketConnected != connected else { return }
-            connected = status.isWebSocketConnected
-            subscriber.onStateChange(state: connected ? .connected : .connecting)
+            if status.isWebSocketConnected != connected {
+              connected = status.isWebSocketConnected
+              subscriber.onStateChange(state: connected ? .connected : .connecting)
+            }
+            guard let connection else { return }
+            let next = ConnectionState(status)
+            guard next != state else { return }
+            state = next
+            connection.onConnectionStateChange(state: next)
           }
         }
       }
@@ -285,5 +293,19 @@ private final class Watcher: Watching {
       }
       typed.onError(failure)
     }
+  }
+}
+
+extension ConnectionState {
+  /// The core's report, less what Convex's `ConnectionState` does not carry.
+  init(_ status: Wire.Status) {
+    self.init(
+      hasInflightRequests: status.hasInflightRequests,
+      isWebSocketConnected: status.isWebSocketConnected,
+      hasEverConnected: status.hasEverConnected,
+      connectionCount: Int(status.connectionCount),
+      connectionRetries: Int(status.connectionRetries),
+      inflightMutations: Int(status.inflightMutations),
+      inflightActions: Int(status.inflightActions))
   }
 }

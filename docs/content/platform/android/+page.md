@@ -72,9 +72,13 @@ goes through its client factory:
 `ConvexClient(url) { url, id, sub -> MobileConvexClient(url, id, sub, EmbeddedStore.open(context, "other.store")) }`.
 
 Beside Convex's API the client has `flush()`, which returns once every write the client made is
-durable on the device, and `close()`, which closes the store and stops its subscriptions. A
-failure with one of the [error codes](/reference/errors) is a `ServerError` carrying `code` and
-`refusal`.
+durable on the device, `close()`, which closes the store and stops its subscriptions, and
+`connectionStateFlow`, a `StateFlow` of Convex's `ConnectionState` (convex-js's
+`connectionState()` and `subscribeToConnectionState()`): every write the device committed and the
+deployment has not settled counts in `inflightMutations`, offline too, so the client is synced
+only while `isWebSocketConnected` holds and nothing is in flight. Convex's
+`timeOfOldestInflightRequest` is left out. A failure with one of the
+[error codes](/reference/errors) is a `ServerError` carrying `code` and `refusal`.
 
 The core runs on its own thread; the socket and file transfers are OkHttp's.
 

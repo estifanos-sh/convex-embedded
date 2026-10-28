@@ -70,5 +70,10 @@ Beside `convex-swift`'s API the client has:
   `close()`, which closes the store once every write is durable and ends replication;
 - `ClientError.EmbeddedError(msg:code:refusal:)`, a failure with one of the
   [error codes](/reference/errors).
+- `watchConnectionState()`, a publisher of Convex's `ConnectionState` (convex-js's
+  `connectionState()` and `subscribeToConnectionState()`), the current state first: every write
+  the device committed and the deployment has not settled counts in `inflightMutations`, offline
+  too, so the client is synced only while `isWebSocketConnected` holds and nothing is in flight.
+  Convex's `timeOfOldestInflightRequest` is left out.
 
 The core runs on its own thread; the socket and file transfers are URLSession's.

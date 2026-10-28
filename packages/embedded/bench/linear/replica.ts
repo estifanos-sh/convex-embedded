@@ -5,6 +5,7 @@ import type { FunctionReference, FunctionReturnType, OptionalRestArgs } from "co
 import type { Value } from "convex/values";
 
 import type { EmbeddedClient, Watch } from "../../src/client/client";
+import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
 import type { Breaks, Speaks } from "./tamper";
@@ -34,6 +35,8 @@ export interface ReplicaPort {
   ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean>;
   idle(): Promise<void>;
   state(): unknown;
+  /** Resolves with the client's connection state once it satisfies `reached`. */
+  reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<EmbeddedConnectionState>;
 }
 
 /**
@@ -282,17 +285,19 @@ export class Replica implements ReplicaPort {
   }
 
   /** Resolves once the client's replication state satisfies `reached`. */
-  replication(
-    reached: (
-      state: ReturnType<EmbeddedClient[typeof handle]["connection"]["get"]>["replication"],
-    ) => boolean,
+  async replication(
+    reached: (state: EmbeddedConnectionState["replication"]) => boolean,
   ): Promise<void> {
+    await this.reach((state) => reached(state.replication));
+  }
+
+  reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<EmbeddedConnectionState> {
     const client = this.client();
-    return new Promise<void>((resolve) => {
-      const check = (state: ReturnType<EmbeddedClient[typeof handle]["connection"]["get"]>) => {
-        if (!reached(state.replication)) return;
+    return new Promise((resolve) => {
+      const check = (state: EmbeddedConnectionState) => {
+        if (!reached(state)) return;
         stop();
-        resolve();
+        resolve(state);
       };
       const stop = client[handle].connection.subscribe(check);
       check(client[handle].connection.get());

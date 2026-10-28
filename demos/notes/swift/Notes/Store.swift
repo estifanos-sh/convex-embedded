@@ -251,24 +251,32 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
   }
 }
 
-/// Where the replication socket stands: never yet open, open, or closed after it was.
+/// Where the replication socket stands, never yet open, open, or closed after it was, and whether
+/// a write is in flight, as the Expo demo reads Convex's `ConnectionState`.
 @MainActor @Observable
 final class Connection {
   enum Link { case starting, online, offline }
 
   private(set) var link: Link = .starting
+  /// A write the deployment has not settled, sent or not.
+  private(set) var pending = false
   /// Told each time the socket opens.
   @ObservationIgnored var opened: (() -> Void)?
   @ObservationIgnored private var subscription: AnyCancellable?
 
   init(_ client: ConvexClient) {
-    subscription = client.watchWebSocketState()
+    subscription = client.watchConnectionState()
       .receive(on: DispatchQueue.main)
       .sink { [weak self] state in
         MainActor.assumeIsolated {
           guard let self else { return }
-          self.link = state == .connected ? .online : self.link == .starting ? .starting : .offline
-          if state == .connected { self.opened?() }
+          let next: Link =
+            state.isWebSocketConnected
+            ? .online : state.hasEverConnected || state.connectionRetries > 0 ? .offline : .starting
+          let opening = next == .online && self.link != .online
+          if next != self.link { self.link = next }
+          if (state.inflightMutations > 0) != self.pending { self.pending = state.inflightMutations > 0 }
+          if opening { self.opened?() }
         }
       }
   }

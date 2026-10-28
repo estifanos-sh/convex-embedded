@@ -8,6 +8,7 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
+import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
@@ -89,7 +90,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `fields`: one device types into two notes in turn while a second types into the first.
  * - `typists-N`, `typists-N-fields-F`: N devices, typist i in note i mod F.
  * - `drain`: one device offline for `operations` writes while another types, then back online;
- *   timed from its return until every device agrees.
+ *   timed from its return until every device agrees. In every check a device that settles
+ *   counts no mutation in flight (`connectionState().inflightMutations`).
  * - `drain-text`: `drain` on the notes' plain text: the field's floor passes the returning device's
  *   base while it is away (its pins released), so its records stand on the oldest version the
  *   field keeps, where every one of them is an intended Head.
@@ -474,6 +476,11 @@ const decodeNoteIds = (answer: unknown): string[] | undefined => {
   }
   return ids;
 };
+/** The mutations a device's connection state counts in flight. */
+const inflightOf = (state: unknown): number => {
+  const count = record(record(state)?.session)?.inflightMutations;
+  return typeof count === "number" ? count : 0;
+};
 const quantiles = (values: readonly number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
   const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
@@ -509,6 +516,8 @@ type Report =
   | {
       done: "settled";
       idle: boolean;
+      /** The mutations the device counted in flight once settled. */
+      inflight: number;
       state: unknown;
       fault: string | undefined;
       /** How often a browser device's replication left `online`. */
@@ -1042,10 +1051,12 @@ async function device(index: number): Promise<void> {
           replica.idle().then(() => true),
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
         ]);
+        const state = replica.state();
         send({
           done: "settled",
           idle,
-          state: replica.state(),
+          inflight: inflightOf(state),
+          state,
           fault: me.reason,
           drops: tabs?.drops,
         });
@@ -1505,6 +1516,7 @@ async function parent(): Promise<void> {
       localErrors: typed[index]!.errors.length,
       readErrors: report.errors.length,
       bounded: report.bounded,
+      inflight: settled[index]!.inflight,
       fault: settled[index]!.idle ? undefined : settled[index]!.fault,
       ...(settled[index]!.idle ? {} : { state: settled[index]!.state }),
     };
@@ -1516,6 +1528,9 @@ async function parent(): Promise<void> {
         : [
             `device ${check.device} never went idle${check.fault === undefined ? "" : `: ${check.fault}`}`,
           ]),
+      ...(!check.idle || check.inflight === 0
+        ? []
+        : [`device ${check.device} went idle counting ${check.inflight} mutations in flight`]),
       ...(check.valuesMatch ? [] : [`device ${check.device}'s value parts from the deployment's`]),
       ...(check.unmatched === 0
         ? []

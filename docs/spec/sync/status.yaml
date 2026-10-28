@@ -36,6 +36,13 @@ Inflight:
     none.
   from: [Facts, principles.NoLoss]
 
+Hosts:
+  rule: >-
+    The Swift and Kotlin clients publish Convex's `ConnectionState` from the core's `status`, the
+    current state first and then each change of a fact, all its facts but the oldest request's wall
+    time, which a reader turns into elapsed time.
+  from: [Facts, Inflight, principles.Events]
+
 Unsaved:
   rule: >-
     As with Convex's `unsavedChangesWarning` (on unless `false` where a `window` exists; `true`

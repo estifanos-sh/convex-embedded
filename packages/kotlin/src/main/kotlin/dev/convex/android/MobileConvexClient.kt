@@ -88,10 +88,29 @@ class MobileConvexClient(
         }
         webSocketStateSubscriber?.let { subscriber ->
             var connected = false
-            opened.onStatus = { status ->
-                if (status.isWebSocketConnected != connected) {
-                    connected = status.isWebSocketConnected
-                    subscriber.onStateChange(if (connected) WebSocketState.CONNECTED else WebSocketState.CONNECTING)
+            var state: ConnectionState? = null
+            val connection = subscriber as? ConnectionStateSubscriber
+            withContext(opened.host) {
+                opened.onStatus = { status ->
+                    if (status.isWebSocketConnected != connected) {
+                        connected = status.isWebSocketConnected
+                        subscriber.onStateChange(if (connected) WebSocketState.CONNECTED else WebSocketState.CONNECTING)
+                    }
+                    if (connection != null) {
+                        val next = ConnectionState(
+                            hasInflightRequests = status.hasInflightRequests,
+                            isWebSocketConnected = status.isWebSocketConnected,
+                            hasEverConnected = status.hasEverConnected,
+                            connectionCount = status.connectionCount,
+                            connectionRetries = status.connectionRetries,
+                            inflightMutations = status.inflightMutations,
+                            inflightActions = status.inflightActions,
+                        )
+                        if (next != state) {
+                            state = next
+                            connection.onConnectionStateChange(next)
+                        }
+                    }
                 }
             }
         }

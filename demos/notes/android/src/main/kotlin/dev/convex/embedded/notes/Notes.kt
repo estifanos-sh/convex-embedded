@@ -289,7 +289,7 @@ private fun Search(app: AppModel) {
                             Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search")
                         }
                     }
-                    SyncIcon(app.connection.link, saving = false, failure = null)
+                    SyncIcon(app.connection.link, app.connection.pending, saving = false, failure = null)
                 }
             },
         )
@@ -438,8 +438,8 @@ private val UPDATED = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
  * tells it (`demos/notes/native/src/status.ts`).
  */
 @Composable
-fun StatusPill(link: Connection.Link, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
-    val shown = rememberPhase(link, saving, failure)
+fun StatusPill(link: Connection.Link, pending: Boolean, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
+    val shown = rememberPhase(link, pending, saving, failure)
     Surface(
         onClick = { retry?.invoke() },
         enabled = failure != null,
@@ -459,12 +459,17 @@ fun StatusPill(link: Connection.Link, saving: Boolean, failure: String?, retry: 
     }
 }
 
-/** The phase the status shows: one that holds for less than two frames never reaches the screen. */
+/**
+ * The phase the status shows: one that holds for less than two frames never reaches the screen.
+ * Synced only while the socket is open and the deployment has settled every write
+ * (`docs/spec/sync/status.yaml, Inflight`).
+ */
 @Composable
-private fun rememberPhase(link: Connection.Link, saving: Boolean, failure: String?): Phase {
+private fun rememberPhase(link: Connection.Link, pending: Boolean, saving: Boolean, failure: String?): Phase {
     val target = when {
         failure != null -> Phase.Retry
         saving -> Phase.Saving
+        link == Connection.Link.Online && pending -> Phase.Syncing
         link == Connection.Link.Online -> Phase.Synced
         link == Connection.Link.Offline -> Phase.Offline
         else -> Phase.Connecting
@@ -480,8 +485,8 @@ private fun rememberPhase(link: Connection.Link, saving: Boolean, failure: Strin
 
 /** The same status as one icon, for the search field's trailing end; a tap retries only on a failure. */
 @Composable
-fun SyncIcon(link: Connection.Link, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
-    val shown = rememberPhase(link, saving, failure)
+fun SyncIcon(link: Connection.Link, pending: Boolean, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
+    val shown = rememberPhase(link, pending, saving, failure)
     val pulse = if (shown == Phase.Connecting) {
         rememberInfiniteTransition(label = "pulse")
             .animateFloat(1f, 0.35f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "pulse").value
@@ -505,6 +510,7 @@ fun SyncIcon(link: Connection.Link, saving: Boolean, failure: String?, retry: ((
 enum class Phase(val label: String, @param:DrawableRes val icon: Int) {
     Connecting("Connecting", R.drawable.ic_cloud),
     Synced("Synced", R.drawable.ic_cloud_done),
+    Syncing("Syncing", R.drawable.ic_cloud_upload),
     Offline("Saved offline", R.drawable.ic_cloud_off),
     Saving("Saving", R.drawable.ic_cloud_upload),
     Retry("Retry", R.drawable.ic_sync_problem),
@@ -513,7 +519,7 @@ enum class Phase(val label: String, @param:DrawableRes val icon: Int) {
 @Composable
 private fun Phase.tone(): Color =
     when (this) {
-        Phase.Connecting, Phase.Saving -> MaterialTheme.colorScheme.primary
+        Phase.Connecting, Phase.Syncing, Phase.Saving -> MaterialTheme.colorScheme.primary
         Phase.Synced -> Tones.synced
         Phase.Offline -> Tones.offline
         Phase.Retry -> MaterialTheme.colorScheme.error

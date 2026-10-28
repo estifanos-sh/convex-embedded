@@ -47,8 +47,8 @@ typealias ConvexNum = Contextual
 /**
  * A client API for interacting with a Convex backend.
  *
- * Convex's Android `ConvexClient` calls, over this device's store, plus `flush()` and `close()`,
- * [ServerError.code] and [ServerError.refusal] for a coded failure, [ClientException.EmbeddedException],
+ * Convex's Android `ConvexClient` calls, over this device's store, plus `flush()`, `close()`,
+ * [connectionStateFlow], [ServerError.code] and [ServerError.refusal] for a coded failure, [ClientException.EmbeddedException],
  * and [EmbeddedStore] (named through [ffiClientFactory] and [MobileConvexClient]'s `store`
  * parameter).
  *
@@ -78,9 +78,24 @@ open class ConvexClient(
     ffiClientFactory: (deploymentUrl: String, clientId: String, webSocketStateSubscriber: WebSocketStateSubscriber?) -> MobileConvexClientInterface = ::MobileConvexClient
 ) {
     private val _webSocketStateFlow = MutableStateFlow(WebSocketState.CONNECTING)
-    private val webSocketStateSubscriber = object : WebSocketStateSubscriber {
+    private val _connectionStateFlow = MutableStateFlow(
+        ConnectionState(
+            hasInflightRequests = false,
+            isWebSocketConnected = false,
+            hasEverConnected = false,
+            connectionCount = 0,
+            connectionRetries = 0,
+            inflightMutations = 0,
+            inflightActions = 0,
+        )
+    )
+    private val webSocketStateSubscriber = object : ConnectionStateSubscriber {
         override fun onStateChange(state: WebSocketState) {
             _webSocketStateFlow.value = state
+        }
+
+        override fun onConnectionStateChange(state: ConnectionState) {
+            _connectionStateFlow.value = state
         }
     }
 
@@ -101,6 +116,17 @@ open class ConvexClient(
      * a client with no deployment never connects.
      */
     val webSocketStateFlow: StateFlow<WebSocketState> = _webSocketStateFlow.asStateFlow()
+
+    /**
+     * A [Flow] of Convex's [ConnectionState] of this client: convex-js's `connectionState()` and
+     * `subscribeToConnectionState()`, not in the official SDK.
+     *
+     * Every write the device committed and the deployment has not yet settled counts in
+     * [ConnectionState.inflightMutations] from its commit, so a client is synced only while its
+     * socket is open and nothing is in flight. Holds nothing connected and nothing in flight until
+     * the store opens on the first call.
+     */
+    val connectionStateFlow: StateFlow<ConnectionState> = _connectionStateFlow.asStateFlow()
 
     /**
      * Subscribes to the query with the given [name] and converts data from the subscription into a

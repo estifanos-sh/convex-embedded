@@ -203,8 +203,8 @@ export class BrowserReplica implements ReplicaPort {
     return Promise.resolve(!(replication?.status === "online" && replication.sync === "idle"));
   }
 
-  idle(): Promise<void> {
-    return this.reach(
+  async idle(): Promise<void> {
+    await this.reach(
       ({ replication }) => replication.status === "online" && replication.sync === "idle",
     );
   }
@@ -381,14 +381,14 @@ export class BrowserReplica implements ReplicaPort {
     for (const listener of this.listeners) listener();
   }
 
-  /** Resolves once the calling tab's state satisfies `reached`. */
-  reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<void> {
+  /** Resolves with the calling tab's state once it satisfies `reached`. */
+  reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<EmbeddedConnectionState> {
     return new Promise((resolve) => {
       const check = () => {
         const state = this.state();
         if (state === undefined || !reached(state)) return;
         this.listeners.delete(check);
-        resolve();
+        resolve(state);
       };
       this.listeners.add(check);
       check();

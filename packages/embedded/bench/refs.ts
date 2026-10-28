@@ -10,6 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Bound } from "../../../docs/spec/storage/ids.md";
+import type { Inflight } from "../../../docs/spec/sync/status.yaml";
 
 const insert = makeFunctionReference<"mutation">("refs:insert");
 const keep = makeFunctionReference<"mutation">("refs:keep");
@@ -30,7 +31,8 @@ type Ref = { _id: string; n: number; ref?: string };
  *
  * `refs:keep` refuses an id its lookup cannot find, so a minted id reaching the deployment rejects
  * the write. The deployment must hold all four rows, each named row by its hosted id, and the
- * device the same rows under the same ids. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a
+ * device the same rows under the same ids. {@link Inflight}: offline, the device counts the unsent
+ * insert in flight (`inflightMutations` above zero) and, settled, none. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a
  * hang guard; it writes `PREFIX.backend.SCALE.refs.json` and exits 1 when red.
  */
 export class RefsCheck {
@@ -71,8 +73,19 @@ export class RefsCheck {
     stage = "settled";
     device.network.cut();
     const first = minted(await device.mutation(insert, { run, n: 0 }));
+    let unsent = 0;
+    await bounded(
+      "the unsent insert to count in flight",
+      device
+        .reach(({ session }) => session.inflightMutations > 0)
+        .then(({ session }) => {
+          unsent = session.inflightMutations;
+        }),
+    );
     device.network.raise();
     await bounded("row 0 to settle", device.idle());
+    const settled = (await device.reach(() => true)).session.inflightMutations;
+    if (settled !== 0) failures.push(`${stage}: settled, the device counts ${settled} in flight`);
     device.network.cut();
     await device.mutation(keep, { run, n: 1, ref: first });
     device.network.raise();
@@ -116,6 +129,7 @@ export class RefsCheck {
       rows: [row],
       scale,
       minted: [first, second],
+      inflight: { unsent, settled },
       hostedRows: there.length,
       hostedNamed,
       deviceNamed,

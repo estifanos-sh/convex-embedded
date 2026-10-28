@@ -147,7 +147,7 @@ fun NoteScreen(note: NoteModel, app: AppModel, inPane: Boolean) {
                     }
                 },
                 title = {
-                    StatusPill(app.connection.link, note.saving, note.saveFailure) {
+                    StatusPill(app.connection.link, app.connection.pending, note.saving, note.saveFailure) {
                         note.title.retry()
                         note.body.retry()
                     }
