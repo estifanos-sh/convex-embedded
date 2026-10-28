@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { replicated } from "./_embedded/files";
-import { attachmentUrl } from "./lib/attachments";
+import { attach as attachFile, attachmentUrl } from "./lib/attachments";
 
 export const generateUploadUrl = replicated.mutation({
   args: {},
@@ -18,41 +18,7 @@ export const attach = replicated.mutation({
     token: v.string(),
   },
   returns: v.string(),
-  handler: async (ctx, args) => {
-    if (!(await ctx.db.get(args.documentId))) throw new Error("Document not found.");
-    if (!Number.isSafeInteger(args.size) || args.size < 0 || args.size > 8 * 1024 * 1024) {
-      throw new Error("Attachments must be 8 MB or smaller.");
-    }
-    const file = await ctx.db.system.get(args.storageId);
-    if (!file) throw new Error("The uploaded file is unavailable.");
-    if (file.size !== args.size) throw new Error("The uploaded file size does not match.");
-    if (file.contentType !== undefined && file.contentType !== args.contentType) {
-      throw new Error("The uploaded file type does not match.");
-    }
-    const existing = await ctx.db
-      .query("attachments")
-      .withIndex("by_token", (q) => q.eq("token", args.token))
-      .unique();
-    if (existing) {
-      if (
-        existing.documentId === args.documentId &&
-        existing.storageId === args.storageId &&
-        existing.name === args.name &&
-        existing.size === args.size &&
-        existing.contentType === args.contentType
-      ) {
-        return existing.token;
-      }
-      throw new Error("Attachment token is already in use.");
-    }
-    const storageAttachment = await ctx.db
-      .query("attachments")
-      .withIndex("by_storageId", (q) => q.eq("storageId", args.storageId))
-      .unique();
-    if (storageAttachment) throw new Error("The file is already attached.");
-    await ctx.db.insert("attachments", args);
-    return args.token;
-  },
+  handler: async (ctx, args) => await attachFile(ctx, args),
 });
 
 export const resolve = replicated.query({

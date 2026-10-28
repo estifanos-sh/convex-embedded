@@ -7,7 +7,8 @@ import { type GenericId, type Infer, type Validator, type Value, v } from "conve
 
 import { replicated } from "./_embedded/documents";
 import { read as readTime } from "./time";
-import { placed, rebase } from "../lib/title";
+import { typed } from "../lib/rich";
+import { rebase } from "../lib/title";
 
 const summaryValidator = v.object({
   _creationTime: v.number(),
@@ -227,10 +228,15 @@ const markValidator = v.object({
 const blockValidator = v.object({
   _id: v.id("blocks"),
   _creationTime: v.number(),
-  children: v.object({ blocks: v.optional(v.array(v.id("blocks"))) }),
+  children: v.object({
+    blocks: v.optional(v.array(v.id("blocks"))),
+    stamp: v.optional(v.number()),
+  }),
   content: v.object({ text: v.string(), marks: v.array(markValidator) }),
   documentId: v.id("documents"),
+  parent: v.optional(v.id("blocks")),
   props: v.record(v.string(), v.any()),
+  stamp: v.optional(v.number()),
   table: v.optional(v.any()),
   type: v.string(),
 });
@@ -339,15 +345,7 @@ function typedSince(base: string | undefined, next: string): string {
  */
 function rebasedContent(current: Content, base: string | undefined, next: Content): Content {
   if (base === undefined || base === current.text) return next;
-  const { text, from, to, inserted } = placed(current.text, base, next.text);
-  const shift = inserted - (to - from);
-  const marks = current.marks.flatMap((mark) => {
-    if (mark.to <= from) return [mark];
-    if (mark.from >= to) return [{ ...mark, from: mark.from + shift, to: mark.to + shift }];
-    const end = Math.max(from + inserted, mark.to + shift);
-    return end > mark.from ? [{ ...mark, to: end }] : [];
-  });
-  return { text, marks };
+  return typed(current, base, next.text);
 }
 
 /**
@@ -370,7 +368,10 @@ export const saveBody = replicated.mutation({
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
     const created: Record<string, GenericId<"blocks">> = {};
-    const write = async (blocks: readonly (BlockSaved | BlockKept)[]): Promise<Written> => {
+    const write = async (
+      blocks: readonly (BlockSaved | BlockKept)[],
+      parent: GenericId<"blocks"> | undefined,
+    ): Promise<Written> => {
       const written: Written = { ids: [], kept: new Set() };
       for (const block of blocks) {
         const known = ctx.db.normalizeId("blocks", block.id ?? "");
@@ -384,6 +385,7 @@ export const saveBody = replicated.mutation({
         if (existing === null || existing.documentId !== args.id) {
           const id = await ctx.db.insert("blocks", {
             documentId: args.id,
+            ...(parent === undefined ? {} : { parent }),
             type: block.type,
             props: block.props,
             ...(block.table === undefined ? {} : { table: block.table }),
@@ -399,9 +401,11 @@ export const saveBody = replicated.mutation({
         const order = await reorder(
           () => existing.children.blocks ?? [],
           block.base?.children,
-          await write(block.children),
+          await write(block.children, existing._id),
+          existing._id,
         );
         const patch = {
+          ...(existing.parent === parent ? {} : { parent }),
           ...(block.base?.content === false
             ? {}
             : {
@@ -410,7 +414,7 @@ export const saveBody = replicated.mutation({
                 table: block.table,
                 content: rebasedContent(existing.content, block.base?.text, block.content),
               }),
-          ...(order === undefined ? {} : { children: { blocks: order } }),
+          ...(order === undefined ? {} : { children: { ...existing.children, blocks: order } }),
         };
         if (Object.keys(patch).length > 0) await ctx.db.patch(existing._id, patch);
         written.ids.push(existing._id);
@@ -426,6 +430,7 @@ export const saveBody = replicated.mutation({
       current: () => readonly GenericId<"blocks">[],
       base: readonly string[] | undefined,
       next: Written,
+      parent: GenericId<"blocks"> | undefined,
     ): Promise<GenericId<"blocks">[] | undefined> => {
       // A handler discloses what it reads and the push reads ahead the base of every field a record
       // reads, so an order the editor left alone is not read (docs/spec/mutations/replay.md, Ahead).
@@ -435,11 +440,12 @@ export const saveBody = replicated.mutation({
       const read = new Set<string>(base ?? []);
       const present: GenericId<"blocks">[] = [];
       for (const id of next.ids) {
-        if (
-          next.kept.has(id) &&
-          ((read.has(id) && !now.has(id)) || (await ctx.db.get(id))?.documentId !== args.id)
-        )
-          continue;
+        if (next.kept.has(id)) {
+          if (read.has(id) && !now.has(id)) continue;
+          const kept = await ctx.db.get(id);
+          if (kept?.documentId !== args.id) continue;
+          if (kept.parent !== parent) await ctx.db.patch(id, { parent });
+        }
         present.push(id);
       }
       return rebased(() => held, base, present);
@@ -447,7 +453,8 @@ export const saveBody = replicated.mutation({
     const order = await reorder(
       () => document.body.blocks ?? [],
       args.base,
-      await write(args.blocks),
+      await write(args.blocks, undefined),
+      undefined,
     );
     // A body edit leaves the document's plain fields alone, as an edit of the body's text does.
     if (order !== undefined) await ctx.db.patch(args.id, { body: { blocks: order } });

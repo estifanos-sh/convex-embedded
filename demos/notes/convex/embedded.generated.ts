@@ -7,6 +7,21 @@ import schema from "./schema.js";
 export { schema };
 
 export const embeddedManifest = {
+  blocks: {
+    convert: { kind: "mutation", placement: "replicated", visibility: "public" },
+    edit: { kind: "mutation", placement: "replicated", visibility: "public" },
+    image: { kind: "mutation", placement: "replicated", visibility: "public" },
+    indent: { kind: "mutation", placement: "replicated", visibility: "public" },
+    insert: { kind: "mutation", placement: "replicated", visibility: "public" },
+    mark: { kind: "mutation", placement: "replicated", visibility: "public" },
+    merge: { kind: "mutation", placement: "replicated", visibility: "public" },
+    move: { kind: "mutation", placement: "replicated", visibility: "public" },
+    outdent: { kind: "mutation", placement: "replicated", visibility: "public" },
+    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    set: { kind: "mutation", placement: "replicated", visibility: "public" },
+    split: { kind: "mutation", placement: "replicated", visibility: "public" },
+    type: { kind: "mutation", placement: "replicated", visibility: "public" },
+  },
   documents: {
     blocks: { kind: "query", placement: "replicated", visibility: "public" },
     del: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -48,7 +63,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "9ac4df0b60320fb68db143b92144bb6a24e460b6c817eadd63a3f0b8700ffae7";
+export const moduleGraphHash = "8d9c30ed2748d0a580789edf7d2c271e2effdcb191b1b7d2281c93e3f9452dd1";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

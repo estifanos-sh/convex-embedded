@@ -16,6 +16,25 @@ or stores the bytes in a device-only action, as the demo attaches a file to a do
 <!-- sample: demos/notes/local/attachments.ts -->
 
 ```ts
+/** Stores the bytes on this device, checked against what was chosen. */
+async function store(
+  ctx: {
+    storage: {
+      store(blob: Blob): Promise<Id<"_storage">>;
+      get(id: Id<"_storage">): Promise<Blob | null>;
+    };
+  },
+  bytes: ArrayBuffer,
+  contentType: string,
+) {
+  const storageId = await ctx.storage.store(new Blob([bytes], { type: contentType }));
+  const stored = await ctx.storage.get(storageId);
+  if (stored === null || stored.size !== bytes.byteLength) {
+    throw new Error("The stored file does not match the chosen one.");
+  }
+  return { storageId, size: stored.size };
+}
+
 /**
  * Stores a file on this device and attaches it to a document, online or offline: the device
  * uploads the file before the attachment's replay reaches the deployment.
@@ -30,16 +49,12 @@ export const attach = local.action({
   },
   returns: v.string(),
   handler: async (ctx, { bytes, contentType, documentId, name, token }) => {
-    const storageId = await ctx.storage.store(new Blob([bytes], { type: contentType }));
-    const stored = await ctx.storage.get(storageId);
-    if (stored === null || stored.size !== bytes.byteLength) {
-      throw new Error("The stored file does not match the chosen one.");
-    }
+    const { storageId, size } = await store(ctx, bytes, contentType);
     await ctx.runMutation(api.files.attach, {
       contentType,
       documentId,
       name,
-      size: stored.size,
+      size,
       storageId,
       token,
     });

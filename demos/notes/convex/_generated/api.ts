@@ -8,13 +8,16 @@
  * @module
  */
 
+import type * as _embedded_blocks from "../_embedded/blocks.js";
 import type * as _embedded_documents from "../_embedded/documents.js";
 import type * as _embedded_files from "../_embedded/files.js";
 import type * as _embedded_meta from "../_embedded/meta.js";
 import type * as _embedded_rev from "../_embedded/rev.js";
 import type * as _embedded_review from "../_embedded/review.js";
+import type * as blocks from "../blocks.js";
 import type * as documents from "../documents.js";
 import type * as embedded from "../embedded.js";
+import type * as embeddedTransport_blocks from "../embeddedTransport/blocks.js";
 import type * as embeddedTransport_documents from "../embeddedTransport/documents.js";
 import type * as embeddedTransport_files from "../embeddedTransport/files.js";
 import type * as embeddedTransport_meta from "../embeddedTransport/meta.js";
@@ -37,13 +40,16 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  "_embedded/blocks": typeof _embedded_blocks;
   "_embedded/documents": typeof _embedded_documents;
   "_embedded/files": typeof _embedded_files;
   "_embedded/meta": typeof _embedded_meta;
   "_embedded/rev": typeof _embedded_rev;
   "_embedded/review": typeof _embedded_review;
+  blocks: typeof blocks;
   documents: typeof documents;
   embedded: typeof embedded;
+  "embeddedTransport/blocks": typeof embeddedTransport_blocks;
   "embeddedTransport/documents": typeof embeddedTransport_documents;
   "embeddedTransport/files": typeof embeddedTransport_files;
   "embeddedTransport/meta": typeof embeddedTransport_meta;

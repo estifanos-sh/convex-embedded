@@ -25,12 +25,24 @@ const schema = defineEmbeddedSchema({
     .index("by_token", ["token"]),
   blocks: replicatedTable({
     content: e.text({ marks: true }),
-    children: order(),
+    // `stamp` beside the order: the stamp of the text as this writer last saw it (see `stamp`).
+    children: e.doc(
+      v.object({ blocks: v.optional(e.list(v.id("blocks"))), stamp: v.optional(v.number()) }),
+    ),
     documentId: v.id("documents"),
+    // The block whose children order holds this one; absent at the top level. A replay reads it
+    // as the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
+    parent: v.optional(v.id("blocks")),
     props: v.record(v.string(), v.any()),
+    // A token of the rich text, written with it by `blocks.ts`. A replay reads this plain copy as
+    // the deployment holds it and `children.stamp` as the device read it; where they part, another
+    // writer changed the text the device did not see.
+    stamp: v.optional(v.number()),
     table: v.optional(v.any()),
     type: v.string(),
-  }).index("by_documentId", ["documentId"]),
+  })
+    .index("by_documentId", ["documentId"])
+    .index("by_parent", ["parent"]),
   documents: replicatedTable({
     body: order(),
     // A plain field: the deployment's run of each write decides it, and a write the app's own
@@ -53,11 +65,16 @@ const schema = defineEmbeddedSchema({
   // A savepoint's blocks, by value, under the revision of their document it was taken with.
   savedBlocks: replicatedTable({
     block: v.id("blocks"),
-    children: v.object({ blocks: v.optional(v.array(v.id("blocks"))) }),
+    children: v.object({
+      blocks: v.optional(v.array(v.id("blocks"))),
+      stamp: v.optional(v.number()),
+    }),
     content: v.any(),
     documentId: v.id("documents"),
+    parent: v.optional(v.id("blocks")),
     props: v.record(v.string(), v.any()),
     revId: v.string(),
+    stamp: v.optional(v.number()),
     table: v.optional(v.any()),
     type: v.string(),
   }).index("by_revId", ["revId"]),
