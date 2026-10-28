@@ -74,6 +74,6 @@ Beside `convex-swift`'s API the client has:
   `connectionState()` and `subscribeToConnectionState()`), the current state first: every write
   the device committed and the deployment has not settled counts in `inflightMutations`, offline
   too, so the client is synced only while `isWebSocketConnected` holds and nothing is in flight.
-  Convex's `timeOfOldestInflightRequest` is left out.
+  `timeOfOldestInflightRequest` is a `Date?`, the wall time the oldest of them was requested at.
 
 The core runs on its own thread; the socket and file transfers are URLSession's.

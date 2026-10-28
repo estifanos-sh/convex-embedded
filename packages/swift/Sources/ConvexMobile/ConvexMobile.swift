@@ -217,7 +217,11 @@ public class ConvexClient {
   /// Publishes Convex's ``ConnectionState`` of this client: the current one first, then each one
   /// whose facts moved.
   ///
-  /// Not in convex-swift; convex-js's `connectionState()` and `subscribeToConnectionState()`. Every
+  /// Unlike ``watchWebSocketState()``, it replays the current value to each new subscriber, as a
+  /// Kotlin `StateFlow` does. Not in convex-swift; convex-js's `connectionState()` and
+  /// `subscribeToConnectionState()`. The socket facts follow every client's
+  /// ``WebSocketStateSubscriber/onStateChange(state:)``; the in-flight facts and the oldest
+  /// request's time come from the store's own client alone. Every
   /// write the device committed and the deployment has not yet settled counts in
   /// ``ConnectionState/inflightMutations`` from its commit, so a client is synced only while its
   /// socket is open and nothing is in flight. The state holds nothing connected and nothing in
@@ -582,13 +586,25 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
   private let subject = PassthroughSubject<WebSocketState, Never>()
   let connection = CurrentValueSubject<ConnectionState, Never>(
     ConnectionState(
-      hasInflightRequests: false, isWebSocketConnected: false, hasEverConnected: false,
-      connectionCount: 0, connectionRetries: 0, inflightMutations: 0, inflightActions: 0))
+      hasInflightRequests: false, isWebSocketConnected: false, timeOfOldestInflightRequest: nil,
+      hasEverConnected: false, connectionCount: 0, connectionRetries: 0, inflightMutations: 0,
+      inflightActions: 0))
   
   init() { }
 
   func onStateChange(state: WebSocketState) {
     subject.send(state)
+    let connected = state == .connected
+    let held = connection.value
+    guard held.isWebSocketConnected != connected else { return }
+    connection.send(
+      ConnectionState(
+        hasInflightRequests: held.hasInflightRequests, isWebSocketConnected: connected,
+        timeOfOldestInflightRequest: held.timeOfOldestInflightRequest,
+        hasEverConnected: held.hasEverConnected || connected,
+        connectionCount: held.connectionCount + (connected ? 1 : 0),
+        connectionRetries: held.connectionRetries,
+        inflightMutations: held.inflightMutations, inflightActions: held.inflightActions))
   }
 
   func onConnectionStateChange(state: ConnectionState) {

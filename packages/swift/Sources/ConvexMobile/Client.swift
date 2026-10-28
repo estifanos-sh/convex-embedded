@@ -40,13 +40,15 @@ extension WebSocketState: Equatable, Hashable {}
 /// Convex's `ConnectionState`: the replication session's socket, and the requests in flight on it.
 ///
 /// Every write the device committed and the deployment has not yet settled is a mutation in
-/// flight from its commit, online or offline. Convex's `timeOfOldestInflightRequest` is left out:
-/// its use is an elapsed time, which the client never reports (`docs/spec/sync/status.yaml, Hosts`).
+/// flight from its commit, online or offline. `timeOfOldestInflightRequest` is the wall time the
+/// oldest of them was requested at, as a report only (`docs/spec/sync/status.yaml, Hosts`).
 public struct ConnectionState: Equatable, Hashable, Sendable {
   /// A mutation or action is in flight.
   public let hasInflightRequests: Bool
   /// The replication session's socket is open.
   public let isWebSocketConnected: Bool
+  /// When the oldest mutation or action in flight was requested, or nil with none in flight.
+  public let timeOfOldestInflightRequest: Date?
   /// The socket has opened at least once.
   public let hasEverConnected: Bool
   /// How many times the socket has opened.

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.Serializable
@@ -82,6 +83,7 @@ open class ConvexClient(
         ConnectionState(
             hasInflightRequests = false,
             isWebSocketConnected = false,
+            timeOfOldestInflightRequest = null,
             hasEverConnected = false,
             connectionCount = 0,
             connectionRetries = 0,
@@ -92,6 +94,15 @@ open class ConvexClient(
     private val webSocketStateSubscriber = object : ConnectionStateSubscriber {
         override fun onStateChange(state: WebSocketState) {
             _webSocketStateFlow.value = state
+            val connected = state == WebSocketState.CONNECTED
+            _connectionStateFlow.update { held ->
+                if (held.isWebSocketConnected == connected) held
+                else held.copy(
+                    isWebSocketConnected = connected,
+                    hasEverConnected = held.hasEverConnected || connected,
+                    connectionCount = held.connectionCount + if (connected) 1 else 0,
+                )
+            }
         }
 
         override fun onConnectionStateChange(state: ConnectionState) {
@@ -118,8 +129,11 @@ open class ConvexClient(
     val webSocketStateFlow: StateFlow<WebSocketState> = _webSocketStateFlow.asStateFlow()
 
     /**
-     * A [Flow] of Convex's [ConnectionState] of this client: convex-js's `connectionState()` and
+     * A [StateFlow] of Convex's [ConnectionState] of this client: convex-js's `connectionState()` and
      * `subscribeToConnectionState()`, not in the official SDK.
+     *
+     * The socket facts follow every client's [WebSocketStateSubscriber.onStateChange]; the in-flight
+     * facts and the oldest request's time come from the store's own [MobileConvexClient] alone.
      *
      * Every write the device committed and the deployment has not yet settled counts in
      * [ConnectionState.inflightMutations] from its commit, so a client is synced only while its

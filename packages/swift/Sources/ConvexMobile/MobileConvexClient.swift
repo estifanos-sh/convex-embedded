@@ -223,15 +223,17 @@ private actor Opening {
         let connection = subscriber as? ConnectionStateSubscriber
         device.run {
           device.onStatus = { status in
+            if let connection {
+              let next = ConnectionState(status)
+              if next != state {
+                state = next
+                connection.onConnectionStateChange(state: next)
+              }
+            }
             if status.isWebSocketConnected != connected {
               connected = status.isWebSocketConnected
               subscriber.onStateChange(state: connected ? .connected : .connecting)
             }
-            guard let connection else { return }
-            let next = ConnectionState(status)
-            guard next != state else { return }
-            state = next
-            connection.onConnectionStateChange(state: next)
           }
         }
       }
@@ -302,6 +304,9 @@ extension ConnectionState {
     self.init(
       hasInflightRequests: status.hasInflightRequests,
       isWebSocketConnected: status.isWebSocketConnected,
+      timeOfOldestInflightRequest: status.timeOfOldestInflightRequest.map {
+        Date(timeIntervalSince1970: $0 / 1000)
+      },
       hasEverConnected: status.hasEverConnected,
       connectionCount: Int(status.connectionCount),
       connectionRetries: Int(status.connectionRetries),

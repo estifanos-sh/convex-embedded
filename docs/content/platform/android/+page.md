@@ -76,8 +76,8 @@ durable on the device, `close()`, which closes the store and stops its subscript
 `connectionStateFlow`, a `StateFlow` of Convex's `ConnectionState` (convex-js's
 `connectionState()` and `subscribeToConnectionState()`): every write the device committed and the
 deployment has not settled counts in `inflightMutations`, offline too, so the client is synced
-only while `isWebSocketConnected` holds and nothing is in flight. Convex's
-`timeOfOldestInflightRequest` is left out. A failure with one of the
+only while `isWebSocketConnected` holds and nothing is in flight. `timeOfOldestInflightRequest` is
+an `Instant?`, the wall time the oldest of them was requested at. A failure with one of the
 [error codes](/reference/errors) is a `ServerError` carrying `code` and `refusal`.
 
 The core runs on its own thread; the socket and file transfers are OkHttp's.

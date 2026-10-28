@@ -18,11 +18,12 @@ interface WebSocketStateSubscriber {
  * Convex's `ConnectionState`: the replication session's socket, and the requests in flight on it.
  *
  * Every write the device committed and the deployment has not yet settled is a mutation in flight
- * from its commit, online or offline. Convex's `timeOfOldestInflightRequest` is left out: its use is
- * an elapsed time, which the client never reports (`docs/spec/sync/status.yaml, Hosts`).
+ * from its commit, online or offline. [timeOfOldestInflightRequest] is the wall time the oldest of
+ * them was requested at, as a report only (`docs/spec/sync/status.yaml, Hosts`).
  *
  * @property hasInflightRequests a mutation or action is in flight
  * @property isWebSocketConnected the replication session's socket is open
+ * @property timeOfOldestInflightRequest when the oldest mutation or action in flight was requested, or null with none in flight
  * @property hasEverConnected the socket has opened at least once
  * @property connectionCount how many times the socket has opened
  * @property connectionRetries how many attempts in a row have failed to open the socket
@@ -32,6 +33,7 @@ interface WebSocketStateSubscriber {
 data class ConnectionState(
     val hasInflightRequests: Boolean,
     val isWebSocketConnected: Boolean,
+    val timeOfOldestInflightRequest: java.time.Instant?,
     val hasEverConnected: Boolean,
     val connectionCount: Long,
     val connectionRetries: Long,

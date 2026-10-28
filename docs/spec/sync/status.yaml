@@ -39,8 +39,10 @@ Inflight:
 Hosts:
   rule: >-
     The Swift and Kotlin clients publish Convex's `ConnectionState` from the core's `status`, the
-    current state first and then each change of a fact, all its facts but the oldest request's wall
-    time, which a reader turns into elapsed time.
+    current state first and then each change of a fact, the oldest request's wall time among them
+    (`Date?` in Swift, `Instant?` in Kotlin); it is reported, never waited on or decided by. The
+    socket's facts follow any client's state callback; the writes in flight come from the store's own
+    client alone.
   from: [Facts, Inflight, principles.Events]
 
 Unsaved:
