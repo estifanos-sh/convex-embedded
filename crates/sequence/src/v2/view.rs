@@ -1630,6 +1630,18 @@ impl View {
         nodes: &mut dyn Nodes,
         hashes: &mut Hashes,
     ) -> Result<Option<Item>, Error> {
+        let lean = self.lean();
+        self.persist_as(nodes, hashes, lean)
+    }
+
+    /// [`Self::persist`], its written pages' leaves keeping their data unless `lean`: a directory
+    /// whose entries still wait, unrestored, is where they are read from again.
+    pub fn persist_as(
+        &mut self,
+        nodes: &mut dyn Nodes,
+        hashes: &mut Hashes,
+        lean: bool,
+    ) -> Result<Option<Item>, Error> {
         // Every row it needs is read before any leaves its list, so a read that fails leaves
         // them to the next persist.
         for stub in self.cut.iter().chain(&self.forgotten) {
@@ -1668,7 +1680,7 @@ impl View {
             ..
         }) = &top
         {
-            if self.lean() {
+            if lean {
                 let written = key.version;
                 if let Some(top) = &mut self.top {
                     Self::strip(top, Some(written))?;

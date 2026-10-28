@@ -36,6 +36,11 @@
 //!   that edit an item's text or a tree's sibling list waiting in the directory on both versions
 //!   while each answer's checkpoint retires their rows: a fold of the pending records again, and
 //!   every row it reads still standing.
+//! - `answer wait <list of texts | tree of texts>`: eight items or roots each holding a text, held
+//!   canonical and opened cold with every one waiting in the directory, then another writer's edit
+//!   of each in turn, answered alone on the field the store keeps resident: every answer applies,
+//!   and the value then read is the deployment's. A tree's stale roots climb through sibling lists
+//!   still waiting (docs/spec/storage/fields/overlay.md, Waiting).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -956,6 +961,97 @@ fn reclaim_wait(dir: &Path) -> Result<bool, StorageError> {
     Ok(pass)
 }
 
+/// Each answer of another writer's edit of one more item of a list or tree of texts opened cold, on the
+/// field the store keeps resident: the items not edited yet still wait in the directory the
+/// answers before wrote. The answers that failed or read apart from the deployment's value.
+fn answer_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
+    const ITEMS: usize = 8;
+    let node = Box::new(Kind::Map(vec![
+        ("n".to_owned(), Kind::Count),
+        ("s".to_owned(), Kind::Text),
+    ]));
+    let (name, kind) = if tree {
+        ("tree of texts", Kind::Tree(node))
+    } else {
+        ("list of texts", Kind::List(node))
+    };
+    let label = format!("scale-composite-answer-wait-{}", u8::from(tree));
+    let mut bench = Bench::open(dir, &label, &kind)?;
+    bench.theirs(&|_| {
+        Value::Array(
+            (0..ITEMS)
+                .map(|at| {
+                    Value::Object(Object::from([
+                        ("n", number(at)),
+                        ("s", Value::String(format!("{at:03000}"))),
+                    ]))
+                })
+                .collect(),
+        )
+    })?;
+    retire_feed(&mut bench)?;
+    let path = bench.device.path.clone();
+    let Bench {
+        device,
+        field,
+        deployment,
+        other,
+        log,
+        sent,
+    } = bench;
+    drop(device);
+    let mut bench = Bench {
+        device: Device::reopened(&path)?,
+        field,
+        deployment,
+        other,
+        log,
+        sent,
+    };
+    // The device's own record, never sent, keeps the field's overlay resident between answers.
+    bench.write(&|value| retire_edit(value, false, (0, 0), ('D', 40)))?;
+    let mut first = None;
+    let mut apart = 0u64;
+    for round in 0..3 * ITEMS {
+        let at = round % ITEMS;
+        bench.theirs(&|value| retire_edit(value, false, (at, round * 7), ('X', 2_000)))?;
+        let read = bench.feed(32).and_then(|fed| match fed {
+            Fed::Applied { .. } => bench.store().fields().read(&bench.field),
+            fed => Err(StorageError::Invariant(format!("an answer: {fed:?}"))),
+        });
+        let parity = read.and_then(|_| bench.store().fields().parity(&bench.field));
+        match parity {
+            Ok(parity) if parity.kept == parity.folded => {}
+            Ok(_) => {
+                apart += 1;
+                first.get_or_insert_with(|| format!("round {round}: a value apart"));
+            }
+            Err(error) => {
+                apart += 1;
+                first.get_or_insert_with(|| format!("round {round}: {error}"));
+                break;
+            }
+        }
+    }
+    if let Some(first) = &first {
+        eprintln!("answer wait {name}: {first}");
+    }
+    let pass = apart == 0;
+    println!(
+        "{}",
+        super::gate(
+            "overlay",
+            &format!("answer wait {name}"),
+            "answers failed or apart (N answers)",
+            (3 * ITEMS as u64, 3 * ITEMS as u64),
+            (apart, apart),
+            "0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 /// One node of a tree, or item of a list, numbered `at`.
 fn numbered(at: usize) -> Value {
     Value::Object(Object::from([("n", number(at))]))
@@ -1285,7 +1381,9 @@ const SALTS: usize = 4;
 /// Every kind's gates, in `shapes` order or, with `reverse`, last to first.
 pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
     let blocks = "allocations";
-    let mut pass = reclaim_wait(dir)?;
+    let mut pass = answer_wait(dir, false)?;
+    pass &= answer_wait(dir, true)?;
+    pass &= reclaim_wait(dir)?;
     pass &= retire_wait(dir, false)?;
     pass &= retire_wait(dir, true)?;
     let mut shapes = shapes();

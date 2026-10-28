@@ -1260,7 +1260,8 @@ impl Field {
             entries.push((key.finish(), Some(data.finish()), once));
         }
         self.enter(&*nodes, entries)?;
-        let top = self.directory.persist(nodes, hashes)?;
+        let lean = self.unread.is_none() && !self.paged;
+        let top = self.directory.persist_as(nodes, hashes, lean)?;
         let mut out = value::Writer::new();
         out.option(top.as_ref(), &mut |out, top| top.write(out));
         out.u32(self.next);
@@ -1476,8 +1477,23 @@ impl Field {
             // A root reads each stale item of the list in turn: they are restored together, so
             // it walks again once, not once an item.
             let mut items = vec![*item];
-            if let Container::List(list) = &self.held(container).body {
-                items.extend(list.stale()?);
+            // A paged tree's stale items climb to their parents through runs and sibling lists
+            // it may not have read yet: each is read in, and the climb goes again.
+            loop {
+                let stale = match &self.held(container).body {
+                    Container::List(list) => list.stale(),
+                    _ => Ok(Vec::new()),
+                };
+                match stale {
+                    Ok(stale) => {
+                        items.extend(stale);
+                        break;
+                    }
+                    Err(Error::Unreached(held, missed @ (Miss::Placement(_) | Miss::List(_)))) => {
+                        self.fill_order(nodes, held, &missed)?;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             return self.read_items(nodes, container, &items, None);
         }
