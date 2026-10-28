@@ -562,9 +562,10 @@ pub(crate) struct RowsLane {
     fresh: BTreeSet<String>,
     /// Entries whose page the store refused, read whole again since and not yet landed.
     rereading: BTreeSet<String>,
-    /// Held pages whose result is filed under another key than their entry now names (a pack
-    /// whose hashes moved), re-run until one carries the result whole under the entry's key.
-    rekeying: BTreeSet<String>,
+    /// How many held pages file their result under each key, and the keys a page left or went
+    /// from since a sweep: a retained result nothing reads is deleted (`sweep`).
+    filed: BTreeMap<String, usize>,
+    unread: BTreeSet<String>,
     /// Entries whose open the deployment did not grant, opened again since and not yet landed.
     regranting: BTreeSet<String>,
     /// The page request on the wire, and the pass it belongs to; a reconcile asked for while one
@@ -670,7 +671,9 @@ impl RowsLane {
     fn hold(&mut self, page_id: &str, page: HeldPage) {
         if let Some(held) = self.pages.remove(page_id) {
             self.unmark(page_id, &held);
+            self.unfile(&held.result_key);
         }
+        *self.filed.entry(page.result_key.clone()).or_default() += 1;
         self.opening.remove(&page.scope);
         self.orphans.remove(&page.scope);
         self.mark(&page.scope, Mark::Orphaned, false);
@@ -711,6 +714,32 @@ impl RowsLane {
         self.pages.insert(page_id.to_owned(), page);
     }
 
+    /// A page no longer files its result under `key`; once no page does, nor any scope entry
+    /// reads it, the next sweep deletes it.
+    fn unfile(&mut self, key: &str) {
+        if let Some(count) = self.filed.get_mut(key) {
+            *count -= 1;
+            if *count == 0 {
+                self.filed.remove(key);
+                self.unread.insert(key.to_owned());
+            }
+        }
+    }
+
+    /// Deletes each retained result a page or entry left that no page files and no entry reads.
+    /// It runs ahead of the writes a turn stages, so a crash between leaves a page recorded under
+    /// a key nothing reads, which the next scope write re-runs, and never a result nothing reads.
+    fn sweep(&mut self, session: &Session, pulls: &PullLane) -> RemoteResult<()> {
+        for key in std::mem::take(&mut self.unread) {
+            if !key.is_empty() && !self.filed.contains_key(&key) && !pulls.scope.reads(&key) {
+                session
+                    .store
+                    .write(move |store| Ok(store.result().delete(&key)?))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Readies the entries waiting on `endpoint`.
     fn wake(&mut self, endpoint: &Endpoint) {
         if let Some(keys) = self.blocked.remove(endpoint) {
@@ -730,10 +759,10 @@ impl RowsLane {
             self.answered_order.remove(&(at, page_id.to_owned()));
         }
         self.current.remove(page_id);
-        self.rekeying.remove(page_id);
         let Some(held) = self.pages.remove(page_id) else {
             return false;
         };
+        self.unfile(&held.result_key);
         self.unwatched.remove(page_id);
         if self.watches.contains_key(page_id) {
             self.unheld.insert(page_id.to_owned());
@@ -866,7 +895,6 @@ impl RowsLane {
                 .map(|(_, page_id)| page_id.clone())
                 .collect();
             for page_id in rekeyed {
-                self.rekeying.insert(page_id.clone());
                 self.backlog.push_back(page_id);
             }
             if self.standings.contains_key(key) {
@@ -1374,14 +1402,34 @@ impl RowsLane {
         self.pushed = None;
     }
 
+    /// Whether the request on the wire re-runs `page_id`, which a socket opened again answers.
+    fn asks(&self, page_id: &str) -> bool {
+        matches!(
+            &self.asking,
+            Some(Asking { then: Then::Rerun { page_id: asked }, .. }) if asked == page_id
+        )
+    }
+
     /// The session connected again, which runs every query again as Convex's client does: each
     /// page the store refused is read whole once more.
-    pub(crate) fn reconnected(&mut self) {
+    pub(crate) fn reconnected(&mut self, scope: &Scope) {
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
             self.backlog.push_back(page_id);
         }
-        for page_id in &self.rekeying {
-            self.backlog.push_back(page_id.clone());
+        let mut rekeying = self
+            .pages
+            .iter()
+            .filter(|(page_id, page)| {
+                scope
+                    .get(&page.scope)
+                    .is_some_and(|entry| entry.result_cache_key != page.result_key)
+                    && !self.asks(page_id)
+            })
+            .map(|(page_id, page)| (page.scope.clone(), page.position.clone(), page_id.clone()))
+            .collect::<Vec<_>>();
+        rekeying.sort();
+        for (_, _, page_id) in rekeying {
+            self.backlog.push_back(page_id);
         }
         // Both marks refuse and wait on nothing, so the counts stand.
         for (key, standing) in &mut self.standings {
@@ -1436,7 +1484,15 @@ impl RowsLane {
     /// superseded, and each scope entry opens a page again there.
     fn rebase(&mut self, session: &mut Session, epoch: i64) {
         self.epoch = epoch;
-        let pages = std::mem::take(&mut self.pages)
+        let pages = std::mem::take(&mut self.pages);
+        let keys = pages
+            .values()
+            .map(|page| page.result_key.clone())
+            .collect::<Vec<_>>();
+        for key in keys {
+            self.unfile(&key);
+        }
+        let pages = pages
             .into_keys()
             .map(|page_id| Self::key(&page_id))
             .collect::<Vec<_>>();
@@ -1855,6 +1911,7 @@ impl RowsLane {
         if pulls.writes.holds(PAGE_KEY) {
             return Ok(None);
         }
+        self.sweep(session, pulls)?;
         let ((watched, results), fault) = self.watch_answers(session);
         if !watched.is_empty() {
             let taken = Self::taken(&watched);
@@ -2347,25 +2404,10 @@ impl RowsLane {
         // A query that left the scope, even while no driver ran (a crash before its host's scope
         // write), takes its retained result with its last page: the result's rows would otherwise
         // stay held by a result nothing reads.
-        let left = self
-            .pages
-            .get(page_id)
-            .filter(|held| !self.standings.contains_key(&held.scope))
-            .map(|held| (held.scope.clone(), held.result_key.clone()));
         if self.forget(page_id) {
             self.superseded.push(Self::key(page_id));
         }
-        if let Some((scope, key)) = left {
-            if !key.is_empty()
-                && !pulls.scope.reads(&key)
-                && self.entry_pages(&scope).next().is_none()
-            {
-                session
-                    .store
-                    .write(move |store| Ok(store.result().delete(&key)?))?;
-            }
-        }
-        Ok(())
+        self.sweep(session, pulls)
     }
 
     /// Takes up a re-run's answers: the page re-run, and each piece its split left, positioned
@@ -2385,19 +2427,9 @@ impl RowsLane {
         while let Some(answer) = answers.next() {
             if answer.page_id() == page_id {
                 held = self.pages.get(answer.page_id()).map(HeldPage::asked);
-                self.rekeying.remove(page_id);
                 if let Some(page) = &mut held {
-                    let named = pulls
-                        .scope
-                        .get(&page.scope)
-                        .map(|entry| entry.result_cache_key.clone());
-                    if let Some(named) = named.filter(|named| *named != page.result_key) {
-                        let before = std::mem::replace(&mut page.result_key, named);
-                        if !before.is_empty() && !pulls.scope.reads(&before) {
-                            session
-                                .store
-                                .write(move |store| Ok(store.result().delete(&before)?))?;
-                        }
+                    if let Some(entry) = pulls.scope.get(&page.scope) {
+                        page.result_key.clone_from(&entry.result_cache_key);
                     }
                 }
                 parent = held
@@ -3024,6 +3056,7 @@ impl RowsLane {
                 .then(|| Self::key(page_id)),
             });
         }
+        self.sweep(session, pulls)?;
         self.supersede(pulls);
         while let Some((page_id, scope, page, kept)) = pages.pop() {
             let carried = if firsts.get(&scope) == Some(&pages.len()) {

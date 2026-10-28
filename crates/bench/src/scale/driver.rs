@@ -1063,6 +1063,20 @@ pub(super) struct Deployment {
     pub(super) reruns: usize,
     /// Whether a re-run is answered with its page whole, as an open's is.
     pub(super) rerunning: bool,
+    /// The entries (by `n`) whose open answers `pieces` more pages after the first, as a split
+    /// does, each page `10000` past the one before it.
+    pub(super) pieced: std::ops::Range<usize>,
+    pub(super) pieces: usize,
+    /// Added to every page an open answers, so a page opened again takes no earlier page's id.
+    pub(super) offset: usize,
+    /// The re-runs answered before one goes unanswered, if any.
+    pub(super) stall: Option<usize>,
+    /// A page whose next re-run the hold refuses.
+    pub(super) withhold: Option<String>,
+    /// The pages whose re-run was answered, in order.
+    pub(super) answered: Vec<String>,
+    /// The re-runs' queries already answered, which a socket opened again asks once more.
+    reasked: std::collections::BTreeSet<u64>,
     /// The bytes of the last acknowledgement's frame.
     acked: usize,
     pub(super) blocks: u64,
@@ -1084,6 +1098,13 @@ impl Deployment {
             acks: 0,
             reruns: 0,
             rerunning: false,
+            pieced: 0..0,
+            pieces: 0,
+            offset: 0,
+            stall: None,
+            withhold: None,
+            answered: Vec::new(),
+            reasked: std::collections::BTreeSet::new(),
             acked: 0,
             blocks: 0,
             allocated: 0,
@@ -1157,6 +1178,34 @@ impl Deployment {
         )
     }
 
+    /// The socket lost and opened again, as the deployment's queries start over on it.
+    pub(super) fn reconnect(&mut self) -> Result<(), String> {
+        self.driver.input(
+            value::Time::ZERO,
+            Input::Closed {
+                socket: self.socket,
+                reason: "lost".to_owned(),
+            },
+        );
+        if let Some(now) = self
+            .driver
+            .wake()
+            .and_then(|wake| value::Time::decode(wake.at, wake.at))
+        {
+            self.driver.due(now);
+        }
+        self.socket =
+            connected(&self.driver.effects()).ok_or("the driver did not connect again")?;
+        self.version = (0, 0);
+        self.watching.clear();
+        self.latest.clear();
+        self.input(Input::Connected {
+            socket: self.socket,
+            result: Ok(()),
+        });
+        self.drain()
+    }
+
     pub(super) fn drain(&mut self) -> Result<(), String> {
         loop {
             let effects = self.driver.effects();
@@ -1176,11 +1225,68 @@ impl Deployment {
         }
     }
 
+    /// The pages an open answers and the group that registers them: the entry's first page and
+    /// the pieces its split left.
+    fn group(&self, open: &serde_json::Value) -> (String, String) {
+        let at = open["args"]["n"].as_u64().unwrap_or(0);
+        let at = usize::try_from(at).unwrap_or(0);
+        let count = if self.pieced.contains(&at) {
+            self.pieces
+        } else {
+            0
+        };
+        let ats = (0..=count)
+            .map(|piece| at + 10_000 * piece + self.offset)
+            .collect::<Vec<_>>();
+        (
+            ats.iter()
+                .map(|at| Self::page(None, *at, "h", "x"))
+                .collect::<Vec<_>>()
+                .join(","),
+            format!(
+                r#"{{"pages":[{}]}}"#,
+                ats.iter()
+                    .map(|at| format!(r#"{{"at":{at}}}"#))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        )
+    }
+
+    /// The registration a hold answers: each page named, one a refusal when `withhold` names it.
+    fn hold(&mut self, request: &serde_json::Value) -> String {
+        let held = request["registration"]["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|group| group["pages"].as_array().into_iter().flatten())
+            .map(|page| {
+                let at = page["at"].as_u64().unwrap_or(0);
+                let id = format!("pg{at}");
+                self.answered.push(id.clone());
+                if self.withhold.as_deref() == Some(id.as_str()) {
+                    self.withhold = None;
+                    return format!(
+                        r#"{{"pageId":"{id}","refused":"gone","code":"EMBEDDED_INVALID_ARGUMENT"}}"#
+                    );
+                }
+                format!(r#"{{"pageId":"{id}"}}"#)
+            })
+            .collect::<Vec<_>>();
+        format!(r#"{{"held":[{}]}}"#, held.join(","))
+    }
+
     /// A re-run counted, and its page whole when re-runs are answered.
     fn rerun(&mut self, request: &serde_json::Value) -> Option<String> {
         self.reruns += 1;
         if !self.rerunning {
             return None;
+        }
+        if let Some(left) = &mut self.stall {
+            if *left == 0 {
+                return None;
+            }
+            *left -= 1;
         }
         let id = request["pageId"].as_str().unwrap_or("");
         let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
@@ -1208,14 +1314,7 @@ impl Deployment {
                                 .as_array()
                                 .into_iter()
                                 .flatten()
-                                .map(|open| {
-                                    let at = open["args"]["n"].as_u64().unwrap_or(0);
-                                    let at = usize::try_from(at).unwrap_or(0);
-                                    (
-                                        Self::page(None, at, "h", "x"),
-                                        format!(r#"{{"pages":[{{"at":{at}}}]}}"#),
-                                    )
-                                })
+                                .map(|open| self.group(open))
                                 .unzip();
                             updates.push((
                                 query,
@@ -1232,7 +1331,11 @@ impl Deployment {
                         }
                         Some("identity") => self.identity = Some(query),
                         Some("rerun") => {
+                            if self.reasked.contains(&query) {
+                                continue;
+                            }
                             if let Some(answer) = self.rerun(request) {
+                                self.reasked.insert(query);
                                 updates.push((query, answer));
                             }
                         }
@@ -1246,17 +1349,15 @@ impl Deployment {
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
-                    Some("hold") => {
-                        let held = request["registration"]["groups"]
+                    Some("hold") => self.hold(request),
+                    Some("close") => {
+                        let closed = request["pageIds"]
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .map(|group| {
-                                let at = group["pages"][0]["at"].as_u64().unwrap_or(0);
-                                format!(r#"{{"pageId":"pg{at}"}}"#)
-                            })
+                            .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
                             .collect::<Vec<_>>();
-                        format!(r#"{{"held":[{}]}}"#, held.join(","))
+                        format!(r#"{{"pages":[{}]}}"#, closed.join(","))
                     }
                     Some("ack") => {
                         let pages = request["pages"].as_array().map_or(&[][..], Vec::as_slice);
@@ -1749,6 +1850,18 @@ pub(super) fn watching(
     n: usize,
     partition: Option<&str>,
 ) -> Result<Deployment, String> {
+    split(dir, name, n, partition, 0..0, 0)
+}
+
+/// `watching`, the entries in `split` each holding `extra` more pages after the first.
+pub(super) fn split(
+    dir: &Path,
+    name: &str,
+    n: usize,
+    partition: Option<&str>,
+    split: std::ops::Range<usize>,
+    extra: usize,
+) -> Result<Deployment, String> {
     let (store, mut entropy) = store(dir, name)?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     if let Some(partition) = partition {
@@ -1806,10 +1919,13 @@ pub(super) fn watching(
         },
     );
     let mut deployment = Deployment::new(driver, reader, socket);
+    let pages = n + extra * split.clone().filter(|at| *at < n).count();
+    deployment.pieced = split;
+    deployment.pieces = extra;
     deployment.drain()?;
-    if deployment.watching.len() != n {
+    if deployment.watching.len() != pages {
         return Err(format!(
-            "{} of {n} pages are watched",
+            "{} of {pages} pages are watched",
             deployment.watching.len()
         ));
     }

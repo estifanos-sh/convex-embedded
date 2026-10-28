@@ -10,7 +10,14 @@
 //! answers unchanged, which writes nothing, so the page is re-run and its result lands under the
 //! key the watch reads.
 //!
+//! `rekeyed`: ten queries held, the single-page 3 and the three-page 5 and 6 repacked, with the
+//! socket lost twice while their re-runs are under way and the page of 3 refused when re-run, so
+//! it opens again. The store keeps one result per query, under the key its watch reads; each
+//! page is re-run once, and the result under a moved key holds the first of its pages at every
+//! step, never a later one without them.
+//!
 //! docs/spec/sync/pages.yaml, Unchanged
+//! docs/spec/sync/pages.yaml, Held
 
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +25,7 @@ use std::sync::Arc;
 use remote::{Command, Input, RemoteScope, RemoteSubscription};
 use storage::{EmbeddedStore, Value};
 
-use super::driver::{connected, open, watching, Deployment};
+use super::driver::{connected, open, split, watching, Deployment};
 
 /// What a reopened store's first run cost: the store's commits and the bytes its files grew by,
 /// and the driver's allocations and bytes allocated.
@@ -176,8 +183,142 @@ fn repacked(dir: &Path) -> Result<(bool, usize), String> {
     Ok((landed, deployment.reruns))
 }
 
+/// The rows of the result at `key`, by row id, none while the store holds no such result.
+fn rows(store: &EmbeddedStore, key: &str) -> Result<Vec<String>, String> {
+    Ok(store
+        .result()
+        .read(key)
+        .map_err(|error| error.to_string())?
+        .map_or_default(|entry| entry.rows.into_iter().map(|row| row.row_id).collect()))
+}
+
+/// Whether the result at `key` holds a leading run of `expected`, every row of it.
+fn leading(store: &EmbeddedStore, key: &str, expected: &[String]) -> Result<bool, String> {
+    let rows = rows(store, key)?;
+    Ok(rows.len() <= expected.len() && rows[..] == expected[..rows.len()])
+}
+
+/// What the rekeyed queries left: the results the store holds of the two keys each query was
+/// ever read under, the pages re-run, and whether the moved results led with their first pages at
+/// every step.
+fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
+    let seeded = split(dir, "rekeyed", 10, None, 5..7, 2)?;
+    let store = Arc::clone(&seeded.store);
+    drop(seeded);
+    let mut entropy = value::Entropy::new([11; 32]);
+    let mut driver = open(
+        Arc::clone(&store),
+        value::Entropy::new(entropy.read()),
+        remote::Operations::default(),
+    )?;
+    let moved = [3, 5, 6];
+    let hold = (0..10)
+        .map(|at| RemoteSubscription {
+            pull_fn: "notes:list".to_owned(),
+            pull_args: Value::Object(
+                std::iter::once(("n".to_owned(), Value::Float64(f64::from(at)))).collect(),
+            ),
+            result_cache_key: if moved.contains(&at) {
+                format!("notes:list:{at}:moved")
+            } else {
+                format!("notes:list:{at}")
+            },
+            cursor: None,
+            end: None,
+        })
+        .collect();
+    for (call, command) in [
+        (
+            1,
+            Command::Scope(RemoteScope {
+                hold,
+                release: Vec::new(),
+            }),
+        ),
+        (
+            2,
+            Command::Pull {
+                local_progress: false,
+            },
+        ),
+    ] {
+        driver.input(value::Time::ZERO, Input::Call { call, command });
+    }
+    let socket = connected(&driver.effects()).ok_or("the reopened driver asked for no socket")?;
+    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket);
+    deployment.rerunning = true;
+    deployment.offset = 50_000;
+    deployment.withhold = Some("pg3".to_owned());
+    let chain = |at: usize| {
+        (0..3)
+            .map(|piece| format!("r{}", at + 10_000 * piece))
+            .collect::<Vec<_>>()
+    };
+    let mut ordered = true;
+    for stall in [Some(1), Some(2), None] {
+        deployment.stall = stall;
+        if deployment.answered.is_empty() {
+            deployment.input(Input::Connected {
+                socket,
+                result: Ok(()),
+            });
+            deployment.drain()?;
+        } else {
+            deployment.reconnect()?;
+        }
+        for at in [5, 6] {
+            ordered &= leading(&store, &format!("notes:list:{at}:moved"), &chain(at))?;
+        }
+    }
+    let mut left = 0;
+    for at in 0..10 {
+        let keys = [format!("notes:list:{at}"), format!("notes:list:{at}:moved")];
+        left += keys
+            .iter()
+            .filter(|key| rows(&store, key).is_ok_and(|rows| !rows.is_empty()))
+            .count();
+    }
+    for at in [5, 6] {
+        ordered &= rows(&store, &format!("notes:list:{at}:moved"))? == chain(at);
+    }
+    Ok((left, deployment.answered, ordered))
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
+    let (left, answered, ordered) = rekeyed(dir)?;
+    let distinct = answered
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "rekeyed: one result per query",
+            &format!(
+                "result keys left of 10 queries ({} re-runs)",
+                answered.len()
+            ),
+            (10, 10),
+            (small(left), small(left)),
+            "= 10",
+            left == 10
+        )
+    );
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "rekeyed: each page held once, in order",
+            &format!("holds of 7 re-runs and 1 open ({distinct} distinct)"),
+            (8, 8),
+            (small(answered.len()), small(answered.len())),
+            "= 8",
+            answered.len() == 8 && distinct == 8 && ordered
+        )
+    );
+    let mut held = left == 10 && answered.len() == 8 && distinct == 8 && ordered;
     let (landed, reruns) = repacked(dir)?;
     println!(
         "{}",
@@ -191,7 +332,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             landed
         )
     );
-    let mut held = landed;
+    held &= landed;
     for (changed, name) in [(0, "rewatch: unchanged"), (1, "rewatch: one changed")] {
         let (small, large) = (
             rewatched(dir, n, changed)?,
@@ -218,4 +359,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         );
     }
     Ok(held)
+}
+
+fn small(count: usize) -> u8 {
+    u8::try_from(count).unwrap_or(u8::MAX)
 }

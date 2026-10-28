@@ -784,7 +784,7 @@ impl RemoteDriver {
     fn reconnected(&mut self, offline: bool, tick: &mut RemoteTick) {
         tick.connected = Some(true);
         tick.reconnected = true;
-        self.rows.reconnected();
+        self.rows.reconnected(&self.pulls.scope);
         if offline {
             self.retry();
         }
