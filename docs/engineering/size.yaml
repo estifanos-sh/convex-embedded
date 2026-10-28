@@ -14,6 +14,16 @@ Profiles:
     them.
   from: [principles.Cost]
 
+Interpreter:
+  rule: >-
+    QuickJS-ng's C is never compiled for size: under a profile built for size (`release-wasm`) the
+    `runtime` build script compiles it at 2, while the crate's Rust keeps the profile's level. At
+    `-Oz` the interpreter ran handler-shaped JavaScript 1.21 times and the TypeScript merge engine
+    1.43 times as long under V8's WebAssembly tiers (1,066 against 874 ms; a head replay 23.5
+    against 16.5 G cycles), and `-O3` was slower than 2 and larger; the cost is 59 KB brotli on
+    the browser module (1.904 to 1.963 MB) and 1 ms more to compile it.
+  from: [principles.Cost]
+
 Browser:
   rule: >-
     The browser module is the `node` crate for `wasm32-wasip1` without threads: one unshared

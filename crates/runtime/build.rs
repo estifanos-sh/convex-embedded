@@ -3,7 +3,9 @@
 //! refused, dynamic import refused, the interrupt counter, continuation data, the await path,
 //! resolving functions' shape, the shape handles `walk.rs` builds and encodes objects through,
 //! each size class keeping its last emptied arena, and an embedder's lazy property) with `JSValue` the 16-byte struct on every
-//! target (`sys.rs` declares that one layout) at the profile's own optimization level. Without the
+//! target (`sys.rs` declares that one layout) at the profile's own optimization level, but never
+//! for size: a profile built for size (the browser module's) compiles it at 2
+//! (docs/engineering/size.yaml, Interpreter). Without the
 //! `compile` feature it is built without its parser: a shipped engine only reads the bytecode the
 //! pack compiler wrote.
 
@@ -22,6 +24,9 @@ fn main() -> Result<(), String> {
         .extra_warnings(false)
         .flag_if_supported("-Wno-implicit-const-int-float-conversion")
         .flag_if_supported("-fvisibility=hidden");
+    if matches!(std::env::var("OPT_LEVEL").as_deref(), Ok("s" | "z")) {
+        build.opt_level(2);
+    }
     if std::env::var_os("CARGO_FEATURE_COMPILE").is_none() {
         build.define("QJS_DISABLE_PARSER", None);
     }
