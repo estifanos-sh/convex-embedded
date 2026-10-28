@@ -145,6 +145,7 @@ const CHECKS = [
   "swapped",
   "stale",
   "large",
+  "hosted-list",
   "unions",
   "plain",
   "structured",

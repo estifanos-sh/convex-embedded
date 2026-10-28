@@ -280,7 +280,10 @@ what the deployment's run spends, as Convex counts it, grows at most 20x; and a 
 writes texts past 16 MiB together before a nested call lands, `bench/nested.ts`), `ceiling` (the
 largest replicated write a device runs, by dry runs, of growing rows and of more rows: the write a
 page under it is applied by the deployment, the write a page over it is refused `limitExceeded` on
-the device, docs/spec/runtime/limits/transactions.yaml, Predicted, `bench/ceiling.ts`), `unions` (a table declared by a union
+the device, docs/spec/runtime/limits/transactions.yaml, Predicted, `bench/ceiling.ts`), `hosted-list` (a
+client's direct call appends 10 items to a list of 1,000, 2,000, 4,000 and 8,182 items, the last
+ending on Convex's 8,192 array items: each append applied within the deployment's limits, its wall
+time reported, docs/spec/fields/hosted.yaml, Write, `bench/hostedlist.ts`), `unions` (a table declared by a union
 of objects: a device's writes of each member, online and offline, replayed by the deployment, a row
 no member holds refused online by the deployment in Convex's words and offline on the device
 `EMBEDDED_INVALID_ARGUMENT`, and the indexes on a member's id and field answering alike,

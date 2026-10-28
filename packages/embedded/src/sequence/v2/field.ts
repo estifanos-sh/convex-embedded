@@ -185,7 +185,8 @@ class Node {
   dirty = true;
   /** Changed since it was last written, and so every container above it. */
   unsaved = true;
-  root: Uint8Array = new Uint8Array(32);
+  /** Its root as last read; none for a restored node, whose root is read when first asked. */
+  root: Uint8Array | undefined = new Uint8Array(32);
   /** What it renders, kept once read; never kept for one that holds a list. */
   shown: Value | undefined;
   /** Whether its directory entry holds its pages (`Inline`). */
@@ -253,7 +254,8 @@ interface Lazy {
 interface Restored {
   readonly body: Container;
   readonly inline: boolean;
-  readonly root: Uint8Array;
+  /** Its root, read when first asked in a field opened in part. */
+  readonly root: Uint8Array | undefined;
   readonly next: number;
 }
 
@@ -717,7 +719,11 @@ export class Field implements Base {
 
   #rooted(handle: number, hashes: Hashes): Uint8Array {
     const held = this.#held(handle);
-    if (!held.dirty) return held.root;
+    if (!held.dirty) {
+      // A clean node changes nowhere, so its root is the version's for every clone that shares it.
+      held.root ??= Field.#digest(held.kind, held.body, new Map(), hashes);
+      return held.root;
+    }
     const slots = new Map<string, Uint8Array>();
     const body = held.body;
     if (body.kind === "list")
@@ -1617,10 +1623,7 @@ export class Field implements Base {
     return {
       body,
       inline: inline !== undefined,
-      root:
-        lazy === undefined
-          ? new Uint8Array(32)
-          : Field.#digest(kind, body, new Map(), new Hashes()),
+      root: lazy === undefined ? new Uint8Array(32) : undefined,
       next: cursor.next,
     };
   }

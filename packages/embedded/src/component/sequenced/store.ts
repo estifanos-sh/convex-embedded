@@ -24,6 +24,8 @@ export class Missing extends Error {
 interface Held {
   readonly key: Key;
   readonly page: Page;
+  /** The row's bytes, which a frame carries as read. */
+  readonly data: Uint8Array;
   readonly id: Id<Table>;
   /** Whether the row is the store's own space's, not the space it reads over. */
   readonly own: boolean;
@@ -125,7 +127,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     this.bytes += row.data.byteLength;
     const data = Buffers.of(row.data);
     const page = key.position.tree === "order" ? OrderPage.decode(data) : ViewPage.decode(data);
-    this.#rows.set(key.key, { key, page, id: row._id, own });
+    this.#rows.set(key.key, { key, page, data, id: row._id, own });
     return page;
   }
 
@@ -179,9 +181,9 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     return keys.filter((key, at) => at === 0 || keys[at - 1]?.key !== key.key);
   }
 
-  /** Every row read, with its key. */
-  fetched(): (readonly [Key, Page])[] {
-    return [...this.#rows.values()].map(({ key, page }) => [key, page]);
+  /** Every row read, with its key: its bytes as read. */
+  fetched(): (readonly [Key, Uint8Array])[] {
+    return [...this.#rows.values()].map(({ key, data }) => [key, data]);
   }
 
   read(key: Key): Page {

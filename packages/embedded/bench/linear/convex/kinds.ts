@@ -76,6 +76,28 @@ export const bound = replicated.mutation({
   },
 });
 
+/**
+ * Appends `count` items to the run's nested list, as an application's handler appends to a list it
+ * read: the `hosted-list` check calls it as a client's direct call, a hosted write.
+ */
+export const grow = replicated.mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) throw new Error(`no kinds row for ${run}`);
+    const list = row.nested.list ?? [];
+    const added = Array.from({ length: count }, (_, at) => ({
+      n: list.length + at,
+      v: (list.length + at) % 250,
+    }));
+    await ctx.db.patch(row._id, { nested: { ...row.nested, list: [...list, ...added] } });
+    return list.length + count;
+  },
+});
+
 /** The run's row, whole: what a device holds and what its checks compare. */
 export const get = replicated.query({
   args: { run: v.string() },

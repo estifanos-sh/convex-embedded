@@ -48,6 +48,7 @@ import type * as sequenced_head from "../sequenced/head.js";
 import type * as sequenced_held from "../sequenced/held.js";
 import type * as sequenced_hosted from "../sequenced/hosted.js";
 import type * as sequenced_ids from "../sequenced/ids.js";
+import type * as sequenced_kept from "../sequenced/kept.js";
 import type * as sequenced_kinds from "../sequenced/kinds.js";
 import type * as sequenced_lineage from "../sequenced/lineage.js";
 import type * as sequenced_log from "../sequenced/log.js";
@@ -130,6 +131,7 @@ const fullApi: ApiFromModules<{
   "sequenced/held": typeof sequenced_held;
   "sequenced/hosted": typeof sequenced_hosted;
   "sequenced/ids": typeof sequenced_ids;
+  "sequenced/kept": typeof sequenced_kept;
   "sequenced/kinds": typeof sequenced_kinds;
   "sequenced/lineage": typeof sequenced_lineage;
   "sequenced/log": typeof sequenced_log;

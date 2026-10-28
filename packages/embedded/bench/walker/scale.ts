@@ -1,14 +1,16 @@
 /**
  * The quadratics audit's gates on the TypeScript side: each runs one shape at `n` and `10n` and is
  * flat when what it counts at `10n` is at most twice what it counts at `n`. The overrides gate
- * reads the traces `crates/bench/src/merge/parity.rs scale <dir>` writes into `dir`. Each gate
- * is one `gate` line, its JSON as `run.ts --race scale` reads it.
+ * reads the traces `crates/bench/src/merge/parity.rs scale <dir>` writes into `dir`; the hosted
+ * append's (C9) are `walker/hosted.ts`'s. Each gate is one `gate` line, its JSON as
+ * `run.ts --race scale` reads it.
  */
 import { Simulation } from "./component";
 import { type Cost, CompositeCost } from "./composites";
 import type { HeadReads } from "./composite";
 import { FilesCost } from "./files";
 import { HeadCost } from "./heads";
+import { type Appended, HostedCost } from "./hosted";
 import { ListCost } from "./lists";
 import { MarkRead } from "./markread";
 import { NamesCost } from "./names";
@@ -283,6 +285,38 @@ export class Scale {
         n: 200,
         small: count(few),
         large: count(many),
+      });
+    const [hostedFew, hostedMany] = [await HostedCost.append(800), await HostedCost.append(8_000)];
+    for (const [name, unit, count] of [
+      [
+        "hosted append restores",
+        "item containers restored per 1000 items of the list",
+        (cost: Appended, n: number) => Math.round((cost.restores * 1_000) / n),
+      ],
+      ["hosted append hashes", "digests taken", (cost: Appended) => cost.hashes],
+      [
+        "hosted append bytes",
+        "bytes allocated per item of the list",
+        (cost: Appended) => cost.bytes,
+      ],
+      [
+        "hosted append documents",
+        "documents read per 1000 items of the list",
+        (cost: Appended, n: number) => Math.round((cost.documents * 1_000) / n),
+      ],
+      [
+        "hosted append read",
+        "bytes read per item of the list",
+        (cost: Appended, n: number) => Math.round(cost.read / n),
+      ],
+    ] as const)
+      gates.push({
+        item: "C9",
+        name,
+        unit,
+        n: 800,
+        small: count(hostedFew, 800),
+        large: count(hostedMany, 8_000),
       });
     const [headFew, headMany] = [await CompositeCost.head(200), await CompositeCost.head(2_000)];
     const [textFew, textMany] = [await MarkRead.head(100), await MarkRead.head(1_000)];

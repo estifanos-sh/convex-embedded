@@ -364,7 +364,10 @@ export class Capture implements HostedWriter, Reader {
       if (synced !== undefined) this.#syncs.set(key, synced);
       const held: Record<string, ConvexValue> = {};
       for (const { field, value } of synced?.fields ?? [])
-        if (value !== undefined) held[field] = await this.lineages.hosted(table, field, value);
+        // A copy: the run's handler may change what it read in place, and the `B` it came from
+        // is what the run's writes compile against.
+        if (value !== undefined)
+          held[field] = await this.lineages.hosted(table, field, Value.clone(value));
       this.overlays.set(key, held);
     }
     return rows.map((row) => {

@@ -29,6 +29,7 @@ import { TiesCheck } from "./ties";
 import { WatchCheck } from "./watch";
 import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
+import { HostedListCheck } from "./hostedlist";
 import { UnionsCheck } from "./unions";
 import { PlainCheck } from "./plain";
 import { StructuredCheck } from "./structured";
@@ -137,6 +138,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `ceiling`: {@link Predicted}: the largest replicated write a device runs, its
  *   replay's spend predicted, is applied by the deployment, and the next larger is refused on the
  *   device `limitExceeded` (`ceiling.ts`).
+ * - `hosted-list`: a client's direct call appends to a list of 1,000 to 8,192 items, each append
+ *   applied within the deployment's limits, its wall time reported (`hostedlist.ts`).
  * - `parts`: a list field whose value crosses a Convex document's bytes while its JSON stays
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
  * - `unread`: a field held empty at seq 0 that a hosted write starts and no page reads leaves the
@@ -388,6 +391,7 @@ const SPECS: Record<string, Spec> = {
   swapped: { devices: 1, notes: 0, into: one },
   stale: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
+  "hosted-list": { devices: 0, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
   plain: { devices: 2, notes: 0, into: one },
   structured: { devices: 4, notes: 0, into: one },
@@ -688,6 +692,8 @@ if (workload === "search") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "large") {
   await new LargeCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "hosted-list") {
+  await new HostedListCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unions") {
   await new UnionsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "plain") {

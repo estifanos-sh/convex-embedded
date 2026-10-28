@@ -249,7 +249,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       return { tops: copy.persist(overlay, new Hashes()), lists: copy.lists() };
     });
     return Composite.#framed(version, tops, lists, [
-      ...overlay.written(),
+      ...Composite.#encoded(overlay),
       ...(whole ? reach.store.fetched() : []),
     ]);
   }
@@ -258,7 +258,11 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   static empty(this: void, field: Field): Uint8Array {
     const overlay = new Overlay();
     const tops = field.persist(overlay, new Hashes());
-    return Composite.#framed(0, tops, field.lists(), overlay.written());
+    return Composite.#framed(0, tops, field.lists(), Composite.#encoded(overlay));
+  }
+
+  static #encoded(this: void, overlay: Overlay): (readonly [Key, Uint8Array])[] {
+    return overlay.written().map(([key, page]) => [key, page.encode()]);
   }
 
   static #framed(
@@ -266,7 +270,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     version: number,
     tops: Uint8Array,
     lists: Uint8Array,
-    written: readonly (readonly [Key, Page])[],
+    written: readonly (readonly [Key, Uint8Array])[],
   ): Uint8Array {
     return Bytes2.encode((out) => {
       out.count(version);
@@ -275,7 +279,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       out.count(written.length);
       for (const [key, page] of written) {
         key.write(out);
-        out.bytes(page.encode());
+        out.bytes(page);
       }
     });
   }

@@ -675,9 +675,10 @@ export class View {
    * after its tag and its two scalars (`v2/marks.ts`); no other tree's leaf covers any.
    */
   static extent(this: void, tree: Tree, leaf: Leaf): number {
+    if (tree !== "marks") return 0;
     const bytes = leaf.bytes;
     const at = 1 + 2 * ID;
-    if (tree !== "marks" || bytes.length < at + 8) return 0;
+    if (bytes.length < at + 8) return 0;
     return Number(new DataView(bytes.buffer, bytes.byteOffset + at, 8).getBigUint64(0));
   }
 

@@ -153,7 +153,7 @@ export class Hosted {
     const write = { field: this.field, kind: this.kind, base: read, written };
     const mint = new Mint(this.writer, clock);
     // The placement takes the pages the compile opened, every one the head's version holds.
-    const { edits, pages } = await Compile.field(ctx.db, write, this.writer, mint);
+    const { edits, pages } = await Compile.field(ctx.db, write, this.writer, mint, read.value);
     const changes = resolvedBytes(edits);
     Compile.logged(false, edits, changes);
     if (edits.length === 0) return false;

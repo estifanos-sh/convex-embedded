@@ -23,6 +23,7 @@ import type { Unsealed } from "./base";
 import { Composite } from "./composite";
 import type { Page } from "../../sequence/v2/store";
 import { Frame } from "./frame";
+import { Kept } from "./kept";
 import { Bytes } from "./bytes";
 import { type Name, Named } from "./named";
 import type { Rich } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -247,7 +248,8 @@ export class Compile {
    * value diffed against `B`'s field by the write law, its positions resolved to ids on the field
    * the token's frame names under the record's writer, minting from `mint`. `B` folds `folded` of
    * the writer's records, which the record stands after. Beside the edits, the pages the frame
-   * carried, by key.
+   * carried, by key. `shown`, the value a hosted `B` renders as its read handed it over, tells which
+   * kept items the write leaves as they render (`Kept`).
    */
   static async field(
     this: void,
@@ -255,6 +257,7 @@ export class Compile {
     write: Written,
     writer: Writer,
     mint: Mint,
+    shown?: Value,
   ): Promise<Resolved & { readonly pages: ReadonlyMap<string, Page> }> {
     const { state, folded, base } = write.base;
     if (write.kind === undefined || state === undefined)
@@ -274,7 +277,12 @@ export class Compile {
     const resolve = async (to: Mint): Promise<Edit2[]> => {
       try {
         const changes = await reach.read((field) =>
-          Diff.edits(field, write.written, to.writer, to.clock),
+          Diff.edits(
+            shown === undefined ? field : new Kept(field, shown),
+            write.written,
+            to.writer,
+            to.clock,
+          ),
         );
         // A run cut by a load runs again on the field as it stood, the mint's walk with it.
         const start = to.clock;

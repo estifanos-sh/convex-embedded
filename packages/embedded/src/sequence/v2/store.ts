@@ -146,7 +146,9 @@ export class Pages {
   static children(this: void, page: Page): Key[] {
     if (page.tree === "order")
       return page.body.kind === "branch" ? page.body.children.map((child) => child.key) : [];
-    return page.items.flatMap((item) => (item.node.kind === "page" ? [item.node.key] : []));
+    const out: Key[] = [];
+    for (const item of page.items) if (item.node.kind === "page") out.push(item.node.key);
+    return out;
   }
 
   /**
