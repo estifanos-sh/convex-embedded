@@ -9,6 +9,8 @@ pub(crate) fn at<'v>(document: &'v Object, path: &str) -> Option<&'v Value> {
     FieldPath::decode(path).ok()?.within(document)
 }
 
+#[cold]
+#[inline(never)]
 fn invalid(message: impl Into<String>) -> StorageError {
     StorageError::Convex(message.into())
 }
