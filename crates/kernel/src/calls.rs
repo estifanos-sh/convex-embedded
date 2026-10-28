@@ -112,7 +112,7 @@ pub(crate) struct Calls {
     /// How many times the store has moved to another partition.
     moves: u32,
     /// How many times what decides whether a call may run, a gate or the partition, has changed.
-    epoch: u32,
+    changes: u32,
     gates: BTreeMap<u32, Gate>,
     /// Calls whose provider's identity is not admitted yet.
     blocked: Blocked,
@@ -140,7 +140,7 @@ impl Calls {
         Self {
             stands,
             moves: 0,
-            epoch: 0,
+            changes: 0,
             gates: BTreeMap::new(),
             blocked: Blocked::default(),
             ready: Vec::new(),
@@ -334,8 +334,8 @@ impl Calls {
         self.moves
     }
 
-    pub(crate) const fn epoch(&self) -> u32 {
-        self.epoch
+    pub(crate) const fn changes(&self) -> u32 {
+        self.changes
     }
 
     pub(crate) const fn standing(&self) -> &Standing {
@@ -353,7 +353,7 @@ impl Calls {
         if moved {
             self.moves = self.moves.wrapping_add(1);
         }
-        self.epoch = self.epoch.wrapping_add(1);
+        self.changes = self.changes.wrapping_add(1);
         self.stands = stands;
         moved
     }
@@ -362,7 +362,7 @@ impl Calls {
     /// be refused.
     pub(crate) fn gate(&mut self, provider: u32, gate: Gate, outbox: &mut Outbox) {
         self.gates.insert(provider, gate);
-        self.epoch = self.epoch.wrapping_add(1);
+        self.changes = self.changes.wrapping_add(1);
         if gate == Gate::Waiting {
             return;
         }
@@ -374,7 +374,7 @@ impl Calls {
     /// `provider` is gone: what waited on it is judged again, and is left.
     pub(crate) fn forget(&mut self, provider: u32, outbox: &mut Outbox) {
         self.gates.remove(&provider);
-        self.epoch = self.epoch.wrapping_add(1);
+        self.changes = self.changes.wrapping_add(1);
         for waiting in self.blocked.take(provider) {
             self.arrive(waiting, outbox);
         }

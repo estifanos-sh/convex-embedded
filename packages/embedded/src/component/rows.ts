@@ -24,18 +24,18 @@ const pageDocument = v.object({
 });
 
 /**
- * The pages named, each `null` when the scope does not hold it, and the deployment's epoch, which a
+ * The pages named, each `null` when the scope does not hold it, and the deployment's era, which a
  * caller whose scope names another answers instead (`rotate`).
  */
 export const read = query({
   args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
-  returns: v.object({ epoch: v.number(), pages: v.array(v.union(pageDocument, v.null())) }),
+  returns: v.object({ era: v.number(), pages: v.array(v.union(pageDocument, v.null())) }),
   handler: async (ctx, { pageIds, ...scope }) => {
     await new Stamp(ctx.db).ensure();
     if (pageIds.length > MAX_PAGES)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page read names too many pages.");
     const pages = new Pages(ctx);
-    return { epoch: await pages.epoch(), pages: await pages.read(scope, pageIds) };
+    return { era: await pages.era(), pages: await pages.read(scope, pageIds) };
   },
 });
 
@@ -77,47 +77,47 @@ export const sign = query({
 });
 
 /**
- * The deployment's epoch alone: a span reads nothing a replica or a writer of a page writes, so
+ * The deployment's era alone: a span reads nothing a replica or a writer of a page writes, so
  * no device's call runs it again.
  */
-export const epoch = query({
+export const era = query({
   args: {},
   returns: v.number(),
-  handler: async (ctx) => await new Pages(ctx).epoch(),
+  handler: async (ctx) => await new Pages(ctx).era(),
 });
 
 /**
- * Whether the deployment has a key, before which no read's registration is granted, and the epoch
+ * Whether the deployment has a key, before which no read's registration is granted, and the era
  * every page belongs to: what an open reads before it runs a page, in one call.
  */
 export const opening = query({
   args: {},
-  returns: v.object({ keyed: v.boolean(), epoch: v.number() }),
+  returns: v.object({ keyed: v.boolean(), era: v.number() }),
   handler: async (ctx) => {
-    const [keyed, epoch] = await Promise.all([new Grants(ctx).keyed(), new Pages(ctx).epoch()]);
-    return { keyed, epoch };
+    const [keyed, era] = await Promise.all([new Grants(ctx).keyed(), new Pages(ctx).era()]);
+    return { keyed, era };
   },
 });
 
 /**
  * Whether each `grant` is the deployment's grant of its `digest` under the scope; a hold that
- * finds no key makes it, so the registrations read after it are granted. A scope of another epoch
- * than the deployment's is answered the epoch, and nothing is granted or written.
+ * finds no key makes it, so the registrations read after it are granted. A scope of another era
+ * than the deployment's is answered the era, and nothing is granted or written.
  */
 export const redeem = mutation({
   args: {
     ...scopeValidator,
     digests: v.array(v.object({ digest: v.string(), grant: v.string() })),
   },
-  returns: v.object({ epoch: v.number(), granted: v.array(v.boolean()) }),
+  returns: v.object({ era: v.number(), granted: v.array(v.boolean()) }),
   handler: async (ctx, { digests, ...scope }) => {
     await Stamp.admit(ctx);
-    const epoch = await new Pages(ctx).epoch();
-    if (epoch !== scope.epoch) return { epoch, granted: [] };
+    const era = await new Pages(ctx).era();
+    if (era !== scope.era) return { era, granted: [] };
     const grants = new Grants(ctx);
     const granted = await grants.verify(scope, digests);
     await grants.open();
-    return { epoch, granted };
+    return { era, granted };
   },
 });
 
@@ -125,7 +125,7 @@ export const redeem = mutation({
  * Applies what a replica took up of its pages' answers, in order, while the transaction holds back
  * as much as the largest one applied spent past a step's reserve, as a read tiles a page: the
  * first always, so each call moves on. How many it applied, the replica sending the rest again,
- * beside the deployment's epoch: none under a scope of another.
+ * beside the deployment's era: none under a scope of another.
  */
 export const acknowledge = mutation({
   args: {
@@ -140,12 +140,12 @@ export const acknowledge = mutation({
       }),
     ),
   },
-  returns: v.object({ epoch: v.number(), acknowledged: v.number() }),
+  returns: v.object({ era: v.number(), acknowledged: v.number() }),
   handler: async (ctx, { pages, ...scope }) => {
     await Stamp.admit(ctx);
     const held = new Pages(ctx);
-    const epoch = await held.epoch();
-    if (epoch !== scope.epoch) return { epoch, acknowledged: 0 };
+    const era = await held.era();
+    if (era !== scope.era) return { era, acknowledged: 0 };
     const meter = new Meter(ctx);
     let most: Partial<Usage> = {};
     let acknowledged = 0;
@@ -156,22 +156,22 @@ export const acknowledge = mutation({
       most = Meter.most(most, before, await meter.used());
       acknowledged += 1;
     }
-    return { epoch, acknowledged };
+    return { era, acknowledged };
   },
 });
 
 /**
  * Closes `pageIds` in order, as many as the transaction holds room for, and answers those beside
- * the deployment's epoch: none under a scope of another.
+ * the deployment's era: none under a scope of another.
  */
 export const close = mutation({
   args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
-  returns: v.object({ epoch: v.number(), closed: v.array(v.id("pages")) }),
+  returns: v.object({ era: v.number(), closed: v.array(v.id("pages")) }),
   handler: async (ctx, { pageIds, ...scope }) => {
     await Stamp.admit(ctx);
     const held = new Pages(ctx);
-    const epoch = await held.epoch();
-    if (epoch !== scope.epoch) return { epoch, closed: [] };
+    const era = await held.era();
+    if (era !== scope.era) return { era, closed: [] };
     const meter = new Meter(ctx);
     let most: Partial<Usage> = {};
     const closed: Id<"pages">[] = [];
@@ -182,7 +182,7 @@ export const close = mutation({
       most = Meter.most(most, before, await meter.used());
       closed.push(pageId);
     }
-    return { epoch, closed };
+    return { era, closed };
   },
 });
 
@@ -207,8 +207,8 @@ export const pass = internalMutation({
 });
 
 /**
- * An operator's action after a deployment restore: every replica is answered the new epoch
- * and opens its pages again at the new epoch, and the old epoch's pages are collected in slices.
+ * An operator's action after a deployment restore: every replica is answered the new era
+ * and opens its pages again at the new era, and the old era's pages are collected in slices.
  */
 export const rotate = mutation({
   args: {},
@@ -216,7 +216,7 @@ export const rotate = mutation({
   handler: async (ctx) => {
     await Stamp.admit(ctx);
     const { from, to } = await new Pages(ctx).rotate();
-    await new Pass(ctx).start({ pass: "release", selection: { epoch: from } });
+    await new Pass(ctx).start({ pass: "release", selection: { era: from } });
     return to;
   },
 });

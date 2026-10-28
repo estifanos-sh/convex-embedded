@@ -23,7 +23,7 @@ import {
   Page,
   openValidator,
   readValidator,
-  epochValidator,
+  eraValidator,
   rerunValidator,
   rowsAnsweredValidator,
   rowsRequestValidator,
@@ -100,7 +100,7 @@ const pullReturnsValidator = v.union(
       class: v.string(),
     }),
   }),
-  epochValidator,
+  eraValidator,
   v.object({
     entries: v.array(v.bytes()),
     heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),

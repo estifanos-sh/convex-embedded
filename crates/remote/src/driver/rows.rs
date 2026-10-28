@@ -413,12 +413,12 @@ struct Batch {
 }
 
 impl Batch {
-    fn open(session: &Session, epoch: i64) -> RemoteResult<Self> {
+    fn open(session: &Session, era: i64) -> RemoteResult<Self> {
         let replica = session.replica()?;
         let frame = PageRequest::Open { opens: Vec::new() }.args(
             &session.config.runtime,
             replica.as_str(),
-            epoch,
+            era,
         )?;
         Ok(Self {
             opens: Vec::new(),
@@ -520,7 +520,7 @@ pub(crate) struct RowsLane {
     pub pages: BTreeMap<String, HeldPage>,
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
     entries: BTreeMap<String, String>,
-    pub epoch: i64,
+    pub era: i64,
     restored: bool,
     /// The pages whose rows the store holds: restored, or written since.
     landed: BTreeSet<String>,
@@ -629,7 +629,7 @@ pub(crate) struct RowsLane {
     /// Pages to release on the deployment: dropped because the store could not hold what they
     /// answered, or whose entry left the scope.
     closing: BTreeSet<String>,
-    /// The store subscriptions of pages held at an epoch the deployment has left, dropped for
+    /// The store subscriptions of pages held at an era the deployment has left, dropped for
     /// history that went stale, or closed. Their rows stay until every scope entry holds a page
     /// again, whose writes are staged ahead of the release, so neither a rebase, a restart nor a
     /// query swapped for another in one scope write takes a row out from under the page that
@@ -1095,13 +1095,13 @@ impl RowsLane {
             Ok((remote.held().list()?, remote.subscription().list()?))
         })?;
         if let Some(first) = held.first() {
-            self.epoch = first.epoch;
+            self.era = first.era;
         }
         for page in held {
             let Some(page_id) = Self::page_id(&page.subscription) else {
                 continue;
             };
-            if page.epoch != self.epoch {
+            if page.era != self.era {
                 self.superseding.push(page.subscription.clone());
                 self.superseded.push(page.subscription);
                 continue;
@@ -1480,10 +1480,10 @@ impl RowsLane {
             && !self.unobserved(session)
     }
 
-    /// The deployment holds pages at `epoch`, and none of this replica's: every page held is
+    /// The deployment holds pages at `era`, and none of this replica's: every page held is
     /// superseded, and each scope entry opens a page again there.
-    fn rebase(&mut self, session: &mut Session, epoch: i64) {
-        self.epoch = epoch;
+    fn rebase(&mut self, session: &mut Session, era: i64) {
+        self.era = era;
         let pages = std::mem::take(&mut self.pages);
         let keys = pages
             .values()
@@ -1611,7 +1611,7 @@ impl RowsLane {
                     let replica = session.replica()?;
                     if self.retiring.as_deref() != Some(replica.as_str()) && self.retiring.is_some()
                     {
-                        self.rebase(session, self.epoch);
+                        self.rebase(session, self.era);
                     }
                     self.pass = Pass::Reconcile(Stage::Retire(replica));
                 }
@@ -1754,7 +1754,7 @@ impl RowsLane {
     ) -> RemoteResult<bool> {
         if opening.late.is_none() {
             opening.ready.extend(self.unblocked.drain(..));
-            let mut batch = Batch::open(session, self.epoch)?;
+            let mut batch = Batch::open(session, self.era)?;
             while let Some(key) = opening.ready.pop_front() {
                 if self.front.holds(&key) {
                     self.opening.insert(key);
@@ -1792,7 +1792,7 @@ impl RowsLane {
         // re-anchors in place (docs/spec/queries/pagination.yaml, Provisional): holding it back would
         // cost a round trip for each page of a chain.
         let late = opening.late.get_or_insert_with(VecDeque::new);
-        let mut batch = Batch::open(session, self.epoch)?;
+        let mut batch = Batch::open(session, self.era)?;
         while let Some(key) = late.pop_front() {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
@@ -1827,7 +1827,7 @@ impl RowsLane {
         if !self.front.waits() || self.retiring.as_deref() != Some(session.replica()?.as_str()) {
             return Ok(false);
         }
-        let mut batch = Batch::open(session, self.epoch)?;
+        let mut batch = Batch::open(session, self.era)?;
         while let Some(key) = self.front.next(free) {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
@@ -1936,7 +1936,7 @@ impl RowsLane {
         let frame = PageRequest::Ack { pages: Vec::new() }.args(
             &session.config.runtime,
             replica.as_str(),
-            self.epoch,
+            self.era,
         )?;
         let room = Limits::FUNCTION_ARGUMENT_BYTES
             .saturating_sub(Value::Array(vec![Value::Object(frame)]).size());
@@ -2010,7 +2010,7 @@ impl RowsLane {
         let frame = PageRequest::Close {
             page_ids: Vec::new(),
         }
-        .args(&session.config.runtime, replica.as_str(), self.epoch)?;
+        .args(&session.config.runtime, replica.as_str(), self.era)?;
         let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(Value::Object(frame).size());
         let mut used = 0;
         let mut page_ids = Vec::new();
@@ -2040,7 +2040,7 @@ impl RowsLane {
         then: Then,
     ) -> RemoteResult<()> {
         let replica = session.replica()?;
-        let args = request.args(&session.config.runtime, replica.as_str(), self.epoch)?;
+        let args = request.args(&session.config.runtime, replica.as_str(), self.era)?;
         let step = if request.reads() {
             session.query(Waiter::Page, protocol::pull_function()?, args)?;
             Asked::Read
@@ -2100,7 +2100,7 @@ impl RowsLane {
                             *groups = read.groups()?;
                         }
                         let hold =
-                            read.hold(&session.config.runtime, replica.as_str(), self.epoch)?;
+                            read.hold(&session.config.runtime, replica.as_str(), self.era)?;
                         session.mutation(Waiter::Page, protocol::page_function()?, hold)?;
                         self.asking = Some(Asking {
                             replica,
@@ -2114,8 +2114,8 @@ impl RowsLane {
                         });
                         return Ok(tick);
                     }
-                    Answered::Rebase(epoch) => {
-                        self.rebase(session, epoch);
+                    Answered::Rebase(era) => {
+                        self.rebase(session, era);
                         Vec::new()
                     }
                 }
@@ -2154,7 +2154,7 @@ impl RowsLane {
                                 *acknowledged = count;
                                 Answered::Pages(Vec::new())
                             }
-                            Answered::Rebase(epoch) => Answered::Rebase(epoch),
+                            Answered::Rebase(era) => Answered::Rebase(era),
                         }
                     }
                     (None, _) => PageAnswer::decode(value)?,
@@ -2166,8 +2166,8 @@ impl RowsLane {
                         };
                         answers
                     }
-                    Answered::Rebase(epoch) => {
-                        self.rebase(session, epoch);
+                    Answered::Rebase(era) => {
+                        self.rebase(session, era);
                         Vec::new()
                     }
                 }
@@ -2604,12 +2604,7 @@ impl RowsLane {
         }
         let replica = session.replica()?;
         while let Some(page_id) = self.unwatched.first() {
-            let args = Watch::args(
-                &session.config.runtime,
-                replica.as_str(),
-                self.epoch,
-                page_id,
-            )?;
+            let args = Watch::args(&session.config.runtime, replica.as_str(), self.era, page_id)?;
             let subscriber_id = session
                 .base
                 .subscribe(protocol::pull_function()?.into_udf_path(), args);
@@ -2630,7 +2625,7 @@ impl RowsLane {
     }
 
     /// The answers held pages' watches gave since this lane last took them up: a page to re-run
-    /// when its watch split, and a rebase when the deployment left the epoch. A page's answer is
+    /// when its watch split, and a rebase when the deployment left the era. A page's answer is
     /// returned with the stamp of the result it came from, whose value is moved into it and
     /// which counts as taken up once `took` records it. A page whose answer is refused is
     /// reported after the answers of the others are applied. It looks through the
@@ -2669,8 +2664,8 @@ impl RowsLane {
         for subscriber_id in settled {
             session.base.settle(subscriber_id);
         }
-        if let Some(epoch) = rebase {
-            self.rebase(session, epoch);
+        if let Some(era) = rebase {
+            self.rebase(session, era);
             return ((Vec::new(), Vec::new()), None);
         }
         (answers, fault)
@@ -2746,7 +2741,7 @@ impl RowsLane {
             return Ok(());
         };
         match Watch::decode(value)? {
-            Watched::Rebase(epoch) => *rebase = Some(epoch),
+            Watched::Rebase(era) => *rebase = Some(era),
             Watched::Split => self.backlog.push_back(page_id.to_owned()),
             Watched::Page(answer) => {
                 if answer.page_id() != page_id {
@@ -3196,7 +3191,7 @@ impl RowsLane {
             answered: held.answered,
             cursor: held.end.as_ref().map(|end| end.cursor.clone()),
             last: held.end.as_ref().and_then(|end| end.last.clone()),
-            epoch: self.epoch,
+            era: self.era,
             result_key: held.result_key.clone(),
             base: held.base,
         }

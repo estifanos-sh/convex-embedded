@@ -7,6 +7,7 @@ import {
 import { v } from "convex/values";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
+import type { Declared } from "../../../../../docs/spec/sync/reset.md";
 import type { Rest } from "../../../../../docs/spec/search/versions.yaml";
 
 // The component's sequencer as the product checks read it: a field's counts and floor, the tables
@@ -120,4 +121,29 @@ export const begin = mutationGeneric({
 export const standing = queryGeneric({
   args: {},
   handler: (ctx) => ctx.runQuery(components.embedded.contracts.read, {}),
+});
+
+/**
+ * Begin the reset with `declared` as a release's schema would declare them ({@link Declared}), and
+ * this app's search handles: the `reset` check's release that drops a field and changes a kind.
+ * Answers the standing the call found.
+ */
+export const reset = mutationGeneric({
+  args: {
+    declared: v.array(
+      v.object({ table: v.string(), field: v.string(), kind: v.any(), searched: v.boolean() }),
+    ),
+  },
+  handler: async (ctx, { declared }) => {
+    const [version, retire] = await Promise.all([
+      createFunctionHandle(makeFunctionReference<"mutation">("embedded:version")),
+      createFunctionHandle(makeFunctionReference<"mutation">("embedded:retire")),
+    ]);
+    const found = await ctx.runQuery(components.embedded.contracts.read, {});
+    await ctx.runMutation(components.embedded.contracts.reset, {
+      handles: { version, retire },
+      declared,
+    });
+    return found;
+  },
 });

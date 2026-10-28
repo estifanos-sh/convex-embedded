@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { Reset } from "./reset";
+import { declaredValidator } from "./schema";
 import { Owed } from "./sequenced/owed";
 import { handlesValidator } from "./sequenced/search";
 import { Stamp } from "./stamp";
@@ -37,11 +38,11 @@ export const epoch = query({
  * identity read answers `resetting` calls it, and waits for that read to answer again.
  */
 export const reset = mutation({
-  args: { handles: v.optional(handlesValidator) },
+  args: { handles: v.optional(handlesValidator), declared: declaredValidator },
   returns: v.null(),
-  handler: async (ctx, { handles }) => {
-    await Stamp.begin(ctx, handles);
-    await Reset.revive(ctx, handles);
+  handler: async (ctx, { handles, declared }) => {
+    await Stamp.begin(ctx, handles, declared);
+    await Reset.revive(ctx, handles, declared);
     await new Owed(ctx, handles).check();
     return null;
   },

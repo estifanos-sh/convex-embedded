@@ -318,7 +318,7 @@ class Traffic {
     if (!record(value)) return "";
     if (value.split === true) return "split";
     if (value.closed === true) return "closed";
-    if (value.kind === "epoch") return "epoch";
+    if (value.kind === "era") return "era";
     if (Array.isArray(value.held)) {
       const closed = value.held.filter((slot) => record(slot) && slot.closed === true).length;
       return `held ${value.held.length - closed} closed ${closed}`;

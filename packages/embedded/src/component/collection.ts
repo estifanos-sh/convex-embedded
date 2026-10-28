@@ -24,20 +24,20 @@ export class Collection {
     for (;;) {
       if (await this.#meter.spent()) return true;
       const page = await this.#next(selection);
-      if (page === null) return "epoch" in selection && (await this.#redemptions(selection.epoch));
+      if (page === null) return "era" in selection && (await this.#redemptions(selection.era));
       if (await new Pages(this.ctx).forget(this.#meter, page._id)) return true;
       if (await this.#meter.spent()) return true;
       await this.ctx.db.delete("pages", page._id);
     }
   }
 
-  /** Deletes a slice of a retired epoch's redemptions; whether any remain. */
-  async #redemptions(epoch: number): Promise<boolean> {
+  /** Deletes a slice of a retired era's redemptions; whether any remain. */
+  async #redemptions(era: number): Promise<boolean> {
     for (;;) {
       if (await this.#meter.spent()) return true;
       const redemption = await this.ctx.db
         .query("redemptions")
-        .withIndex("by_epoch", (q) => q.eq("epoch", epoch))
+        .withIndex("by_era", (q) => q.eq("era", era))
         .first();
       if (redemption === null) return false;
       await this.ctx.db.delete("redemptions", redemption._id);
@@ -46,10 +46,10 @@ export class Collection {
 
   /** A selected page. */
   async #next(selection: Selection): Promise<Doc<"pages"> | null> {
-    return "epoch" in selection
+    return "era" in selection
       ? await this.ctx.db
           .query("pages")
-          .withIndex("by_epoch", (q) => q.eq("epoch", selection.epoch))
+          .withIndex("by_era", (q) => q.eq("era", selection.era))
           .first()
       : await this.ctx.db
           .query("pages")

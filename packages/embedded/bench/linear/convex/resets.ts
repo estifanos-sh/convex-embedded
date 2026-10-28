@@ -1,6 +1,8 @@
 import { v } from "convex/values";
 
-import { replicated } from "./_embedded/resets";
+import { replicated, revisions } from "./_embedded/resets";
+
+const history = revisions("kinds");
 
 // The `reset` product check (`bench/reset.ts`): rows of every kind a reset clears the state of, and
 // a device's and the deployment's reads of them.
@@ -17,25 +19,42 @@ const strip = (value: unknown): unknown =>
         )
       : value;
 
-/** Row `n` of `run`: `text` as its text, a count, a set, a map, a list and a tree of two nodes. */
+/**
+ * Row `n` of `run`: `text` as its text, a count, a set, a map, a list of `items` items (two when
+ * absent) and a tree of two nodes.
+ */
 export const seed = replicated.mutation({
-  args: { run: v.string(), n: v.number(), text: v.string() },
-  handler: async (ctx, { run, n, text }) => {
+  args: { run: v.string(), n: v.number(), text: v.string(), items: v.optional(v.number()) },
+  handler: async (ctx, { run, n, text, items = 2 }) => {
     await ctx.db.insert("kinds", {
       run,
       text,
-      rich: { text: "", marks: [] },
+      rich: { text, marks: [] },
       count: n,
       set: [n],
       map: { a: n },
       nested: {
-        list: [
-          { n, v: 1 },
-          { n, v: 2 },
-        ],
+        list: Array.from({ length: items }, (_, at) => ({ n, v: at + 1 })),
         tree: [{ v: n, children: [{ v: n + 1, children: [] }] }],
       },
       page: {},
+    });
+    return null;
+  },
+});
+
+/** Marks the first scalar of row `n`'s rich text bold. */
+export const mark = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const rows = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const row = rows[n];
+    if (row === undefined) throw new Error(`no kinds row ${n} for ${run}`);
+    await ctx.db.patch(row._id, {
+      rich: { text: row.rich.text, marks: [{ from: 0, to: 1, key: "bold", value: true }] },
     });
     return null;
   },
@@ -66,11 +85,161 @@ export const rows = replicated.query({
     return rows.map((row) => ({
       run: row.run,
       text: row.text,
+      rich: row.rich,
       count: row.count,
       set: row.set,
       map: row.map,
       list: (row.nested.list ?? []).map(({ n, v }) => ({ n, v })),
       tree: strip(row.nested.tree ?? []),
     }));
+  },
+});
+
+/**
+ * Appends `count` blocks to the page of row `n` of `run`, numbered from `from`: an odd one's text
+ * `b`, an even one's empty.
+ */
+export const blocks = replicated.mutation({
+  args: { run: v.string(), n: v.number(), from: v.number(), count: v.number() },
+  handler: async (ctx, { run, n, from, count }) => {
+    const rows = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const row = rows[n];
+    if (row === undefined) throw new Error(`no kinds row ${n} for ${run}`);
+    const added = Array.from({ length: count }, (_, at) => ({
+      type: `p${from + at}`,
+      content: { text: (from + at) % 2 === 1 ? "b" : "", marks: [] },
+      children: [],
+    }));
+    await ctx.db.patch(row._id, {
+      page: { ...row.page, blocks: [...(row.page.blocks ?? []), ...added] },
+    });
+    return null;
+  },
+});
+
+/** Makes the set of row `n` of `run` `set`. */
+export const put = replicated.mutation({
+  args: { run: v.string(), n: v.number(), set: v.array(v.number()) },
+  handler: async (ctx, { run, n, set }) => {
+    const rows = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const row = rows[n];
+    if (row === undefined) throw new Error(`no kinds row ${n} for ${run}`);
+    await ctx.db.patch(row._id, { set });
+    return null;
+  },
+});
+
+/** Deletes row `n` of `run`. */
+export const remove = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const rows = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const row = rows[n];
+    if (row === undefined) throw new Error(`no kinds row ${n} for ${run}`);
+    await ctx.db.delete(row._id);
+    return null;
+  },
+});
+
+/** Appends `text` to the text of row `n` of `run`. */
+export const append = replicated.mutation({
+  args: { run: v.string(), n: v.number(), text: v.string() },
+  handler: async (ctx, { run, n, text }) => {
+    const rows = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const row = rows[n];
+    if (row === undefined) throw new Error(`no kinds row ${n} for ${run}`);
+    await ctx.db.patch(row._id, { text: `${row.text}${text}` });
+    return null;
+  },
+});
+
+/** Sets `v` of the list item `item` of `run`'s first row, which it must hold. */
+export const touch = replicated.mutation({
+  args: { run: v.string(), item: v.string() },
+  handler: async (ctx, { run, item }) => {
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) throw new Error(`no kinds row for ${run}`);
+    const list = row.nested.list ?? [];
+    if (!list.some((held) => held._id === item)) throw new Error(`no list item ${item}`);
+    await ctx.db.patch(row._id, {
+      nested: {
+        ...row.nested,
+        list: list.map((held) => (held._id === item ? { ...held, v: 99 } : held)),
+      },
+    });
+    return null;
+  },
+});
+
+/** The list items of `run`'s first row, with their `_id`s. */
+export const items = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    return row?.nested.list ?? [];
+  },
+});
+
+/**
+ * Each row of `run`: its id, its text's length and ends, its list's length, its count and set, and
+ * its nested document and page as values, no item or node `_id`.
+ */
+export const sizes = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return rows.map((row) => ({
+      id: row._id,
+      text: row.text.length,
+      ends: `${row.text.slice(0, 8)}${row.text.slice(-8)}`,
+      list: (row.nested.list ?? []).length,
+      count: row.count,
+      set: row.set,
+      nested: strip(row.nested),
+      page: strip(row.page),
+    }));
+  },
+});
+
+/** The origin and code of each rejected revision of `run`'s first row, as the device keeps it. */
+export const rejected = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) return [];
+    const out: { origin: string; code: string | null }[] = [];
+    for (let cursor: string | null = null, done = false; !done;) {
+      const listed = await history.list(ctx, row._id, { numItems: 256, cursor });
+      for (const revision of listed.page)
+        if (revision.origin === "rejected")
+          out.push({ origin: revision.origin, code: revision.code ?? null });
+      cursor = listed.continueCursor;
+      done = listed.isDone;
+    }
+    return out;
   },
 });

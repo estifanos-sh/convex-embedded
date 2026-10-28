@@ -51,7 +51,7 @@ import type {
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
-const scope = { replicaId: v.string(), epoch: v.number(), runtime: runtimeRequestValidator };
+const scope = { replicaId: v.string(), era: v.number(), runtime: runtimeRequestValidator };
 
 /** One query's first page, or a later page of it, that an open reads. */
 const openingValidator = v.object({
@@ -110,7 +110,7 @@ const registrationValidator = v.object({
   scope: v.object({
     identity: v.optional(v.string()),
     replicaId: v.string(),
-    epoch: v.number(),
+    era: v.number(),
   }),
   /**
    * One group an open or a re-run: closed, refused by the read itself, or its pages with the
@@ -166,10 +166,10 @@ const pageRequestValidator = v.union(
 );
 
 /**
- * A replica whose epoch is not the deployment's holds no page there: it is answered the epoch, and
+ * A replica whose era is not the deployment's holds no page there: it is answered the era, and
  * opens its pages again at it.
  */
-export const epochValidator = v.object({ kind: v.literal("epoch"), epoch: v.number() });
+export const eraValidator = v.object({ kind: v.literal("era"), era: v.number() });
 
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
@@ -236,7 +236,7 @@ export const watchedValidator = v.union(
   closedValidator,
   refusedValidator,
   v.object({ pageId: v.string(), split: v.literal(true), base: v.number() }),
-  epochValidator,
+  eraValidator,
 );
 
 const {
@@ -248,10 +248,10 @@ const {
 } = pageInputValidator.fields;
 
 /**
- * Everything a page's span names of it, as its record does, beside the runtime and the epoch: no
+ * Everything a page's span names of it, as its record does, beside the runtime and the era: no
  * replica, so every device holding the page at the same span holds one key ({@link SpanRule}).
  */
-const spanFields = { runtime: runtimeRequestValidator, epoch: v.number(), ...pageSpanFields };
+const spanFields = { runtime: runtimeRequestValidator, era: v.number(), ...pageSpanFields };
 
 export const spanRequestValidator = v.object({ kind: v.literal("span"), ...spanFields });
 
@@ -288,7 +288,7 @@ export const spannedValidator = v.union(
   v.object(spannedFields),
   splitValidator,
   spanRefusedValidator,
-  epochValidator,
+  eraValidator,
 );
 
 const rowsFields = { ...spannedFields, ...pageRowsValidator.fields };
@@ -298,7 +298,7 @@ export const rowsAnsweredValidator = v.union(
   v.object(rowsFields),
   splitValidator,
   spanRefusedValidator,
-  epochValidator,
+  eraValidator,
 );
 
 type WatchRequest = Infer<typeof watchRequestValidator>;
@@ -344,12 +344,12 @@ export const readValidator = v.object({
 });
 
 type Held = Infer<typeof heldValidator>;
-type Snapshot = Infer<typeof readValidator> | Infer<typeof epochValidator>;
+type Snapshot = Infer<typeof readValidator> | Infer<typeof eraValidator>;
 type Answered =
   | { pages: PageResult[] }
   | { held: Held[] }
   | { acknowledged: number }
-  | Infer<typeof epochValidator>;
+  | Infer<typeof eraValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 type HeldPage = { _id: string; members: Member[] } & PageInput;
@@ -357,7 +357,7 @@ type SpanCovered = Pick<
   PageInput,
   "query" | "args" | "cursor" | "endCursor" | "order" | "lo" | "hi" | "edge" | "boundary" | "built"
 >;
-type Scope = { identity?: string; replicaId: string; epoch: number };
+type Scope = { identity?: string; replicaId: string; era: number };
 type Order = "asc" | "desc";
 type Member = { table: string; id: string; hash: string };
 
@@ -456,7 +456,7 @@ export class Page {
         v.object({ pages: v.array(pageResultValidator) }),
         v.object({ held: v.array(heldValidator) }),
         v.object({ acknowledged: v.number() }),
-        epochValidator,
+        eraValidator,
       ),
       handler: async (ctx, { request }) => await this.serve(ctx, request),
     });
@@ -465,7 +465,7 @@ export class Page {
   /** The replica a request names, under the caller's identity, its runtime checked current. */
   private static async scope(
     ctx: Reader,
-    request: { replicaId: string; epoch: number; runtime: PageRequest["runtime"] },
+    request: { replicaId: string; era: number; runtime: PageRequest["runtime"] },
   ): Promise<Scope> {
     if (ReplicaId.decode(request.replicaId) === undefined) {
       throw hostedError(
@@ -478,7 +478,7 @@ export class Page {
     return {
       ...(identity === undefined ? {} : { identity }),
       replicaId: request.replicaId,
-      epoch: request.epoch,
+      era: request.era,
     };
   }
 
@@ -486,7 +486,7 @@ export class Page {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
     if (request.kind === "remove") {
-      const { epoch: _any, ...replica } = scope;
+      const { era: _any, ...replica } = scope;
       await ctx.runMutation(rows.remove, {
         ...replica,
         ...(await this.installation.search.handed()),
@@ -494,23 +494,23 @@ export class Page {
       return { pages: [] };
     }
     if (request.kind === "close") {
-      const { epoch, closed } = await ctx.runMutation(rows.close, {
+      const { era, closed } = await ctx.runMutation(rows.close, {
         ...scope,
         pageIds: request.pageIds,
       });
-      if (epoch !== request.epoch) return { kind: "epoch", epoch };
+      if (era !== request.era) return { kind: "era", era };
       return { pages: closed.map((pageId) => ({ pageId, closed: true as const })) };
     }
     if (request.kind === "ack") {
-      const { epoch, acknowledged } = await ctx.runMutation(rows.acknowledge, {
+      const { era, acknowledged } = await ctx.runMutation(rows.acknowledge, {
         ...scope,
         pages: request.pages,
       });
-      if (epoch !== request.epoch) return { kind: "epoch", epoch };
+      if (era !== request.era) return { kind: "era", era };
       return { acknowledged };
     }
     const held = await this.hold(ctx, scope, request.registration);
-    return "epoch" in held ? { kind: "epoch", epoch: held.epoch } : { held };
+    return "era" in held ? { kind: "era", era: held.era } : { held };
   }
 
   /**
@@ -629,7 +629,7 @@ export class Page {
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
-    const { keyed, epoch } = await ctx.runQuery(rows.opening, {});
+    const { keyed, era } = await ctx.runQuery(rows.opening, {});
     if (!keyed) {
       // No registration is granted before the deployment has a key, which the hold this answer
       // asks for makes: the read runs no page and answers each closed, and the replica opens it
@@ -642,7 +642,7 @@ export class Page {
     }
     const groups: Unsigned[] = [];
     const pages: PageResult[] = [];
-    if (epoch !== request.epoch) return { kind: "epoch", epoch };
+    if (era !== request.era) return { kind: "era", era };
     if (request.kind === "open") {
       // The opens a read leaves past its transaction's limits, or past the one Convex `paginate`
       // a search spent, are answered by no group: the replica asks for them in its next read,
@@ -759,17 +759,17 @@ export class Page {
   /**
    * Writes the page records a read tiled, holder-less: it reads only the pages it replaces, never
    * a row the read did, so it never races a writer. Answers each piece's page, or that it closed;
-   * or, under a scope of another epoch than the deployment's, that epoch.
+   * or, under a scope of another era than the deployment's, that era.
    */
   private async hold(
     ctx: Ctx,
     scope: Scope,
     registration: Registration,
-  ): Promise<Held[] | { epoch: number }> {
+  ): Promise<Held[] | { era: number }> {
     const read = registration.scope;
     if (
       read.replicaId !== scope.replicaId ||
-      read.epoch !== scope.epoch ||
+      read.era !== scope.era ||
       read.identity !== scope.identity
     ) {
       throw hostedError(
@@ -785,8 +785,8 @@ export class Page {
       return { digest: Page.digest(read, index, unsigned), grant };
     });
     // A hold that finds no key makes it, so the reads after it are granted.
-    const { epoch, granted } = await ctx.runMutation(rows.redeem, { ...scope, digests });
-    if (epoch !== scope.epoch) return { epoch };
+    const { era, granted } = await ctx.runMutation(rows.redeem, { ...scope, digests });
+    if (era !== scope.era) return { era };
     /** The granted groups, written in one call, each with where its pages' answers go. */
     const writes: {
       at: number;
@@ -1076,10 +1076,10 @@ export class Page {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
     const {
-      epoch,
+      era,
       pages: [page],
     } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
-    if (epoch !== request.epoch) return { kind: "epoch", epoch };
+    if (era !== request.era) return { kind: "era", era };
     const pageId = request.pageId;
     if (page === null || page === undefined) return { pageId, closed: true };
     if (page.dirty && page.members.length === 0) return { pageId, split: true, base: page.base };
@@ -1103,7 +1103,7 @@ export class Page {
 
   /**
    * A page's span as it reads now ({@link SpanRule}): its members' fingerprints and its part's
-   * digest, or `split` or its refusal. It reads the epoch and the page's query, never a record a
+   * digest, or `split` or its refusal. It reads the era and the page's query, never a record a
    * device writes, so only a write the page reads runs it again.
    */
   async span(ctx: Reader, request: SpanRequest): Promise<Spanned> {
@@ -1156,8 +1156,8 @@ export class Page {
     | Exclude<Spanned, { fingerprints: ArrayBuffer }>
   > {
     currentRuntime(request.runtime);
-    const epoch = await ctx.runQuery(this.installation.component.rows.epoch, {});
-    if (epoch !== request.epoch) return { kind: "epoch", epoch };
+    const era = await ctx.runQuery(this.installation.component.rows.era, {});
+    if (era !== request.era) return { kind: "era", era };
     const pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { split: true };

@@ -139,9 +139,18 @@ export const embeddedManifest = {
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   resets: {
+    append: { kind: "mutation", placement: "replicated", visibility: "public" },
+    blocks: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
+    items: { kind: "query", placement: "replicated", visibility: "public" },
+    mark: { kind: "mutation", placement: "replicated", visibility: "public" },
+    put: { kind: "mutation", placement: "replicated", visibility: "public" },
+    rejected: { kind: "query", placement: "replicated", visibility: "public" },
+    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     rows: { kind: "query", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sizes: { kind: "query", placement: "replicated", visibility: "public" },
+    touch: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   sequencer: {
     begin: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -149,6 +158,7 @@ export const embeddedManifest = {
     handles: { kind: "query", placement: "remote", visibility: "public" },
     kept: { kind: "query", placement: "remote", visibility: "public" },
     mark: { kind: "mutation", placement: "remote", visibility: "public" },
+    reset: { kind: "mutation", placement: "remote", visibility: "public" },
     standing: { kind: "query", placement: "remote", visibility: "public" },
     stats: { kind: "query", placement: "remote", visibility: "public" },
     unpin: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -245,7 +255,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "b35259be1fc5b39ce22398476e2f36a5b56799c65cfb6b556d940770ebc8eed4";
+export const moduleGraphHash = "d2cefafc5c2cabe7336ae75a6019ab3138640a49baf3ae009458e0bed546f689";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

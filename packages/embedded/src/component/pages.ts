@@ -84,7 +84,7 @@ const pageFields = {
 export const storedPageValidator = v.object({
   identity: v.optional(v.string()),
   replicaId: v.string(),
-  epoch: v.number(),
+  era: v.number(),
   ...pageFields,
   /** How many buckets its members are kept in (`members`), which an ack finds a row's by. */
   buckets: v.number(),
@@ -109,11 +109,11 @@ export const pageInputValidator = v.object({
 export const scopeValidator = {
   identity: v.optional(v.string()),
   replicaId: v.string(),
-  epoch: v.number(),
+  era: v.number(),
 };
 
 export type PageInput = Infer<typeof pageInputValidator>;
-type Scope = { identity?: string; replicaId: string; epoch: number };
+type Scope = { identity?: string; replicaId: string; era: number };
 type Member = Infer<typeof memberValidator>;
 type Page = Doc<"pages"> & { members: Member[] };
 
@@ -135,23 +135,23 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     );
   }
 
-  /** The epoch every page belongs to: 0 until `rotate` first runs. */
-  async epoch(): Promise<number> {
-    return (await this.ctx.db.query("epochs").first())?.epoch ?? 0;
+  /** The era every page belongs to: 0 until `rotate` first runs. */
+  async era(): Promise<number> {
+    return (await this.ctx.db.query("eras").first())?.era ?? 0;
   }
 
   /**
-   * Moves row sync to a fresh epoch and answers the one it left. The epoch is drawn rather than
-   * counted: a restore brings back an older counter, which would issue again an epoch that some
+   * Moves row sync to a fresh era and answers the one it left. The era is drawn rather than
+   * counted: a restore brings back an older counter, which would issue again an era that some
    * replica already holds pages at.
    */
   async rotate(this: Pages<MutationCtx>): Promise<{ from: number; to: number }> {
-    const current = await this.ctx.db.query("epochs").first();
-    const from = current?.epoch ?? 0;
+    const current = await this.ctx.db.query("eras").first();
+    const from = current?.era ?? 0;
     let to = from;
     while (to === from) to = Math.floor(Math.random() * 2 ** 52);
-    if (current === null) await this.ctx.db.insert("epochs", { epoch: to });
-    else await this.ctx.db.patch("epochs", current._id, { epoch: to });
+    if (current === null) await this.ctx.db.insert("eras", { era: to });
+    else await this.ctx.db.patch("eras", current._id, { era: to });
     return { from, to };
   }
 
@@ -220,7 +220,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     return page !== null &&
       page.replicaId === scope.replicaId &&
       page.identity === scope.identity &&
-      page.epoch === scope.epoch
+      page.era === scope.era
       ? page
       : null;
   }
@@ -274,7 +274,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       ids.push(id);
     }
     if (grant !== undefined)
-      await this.ctx.db.insert("redemptions", { grant, epoch: scope.epoch, pages: ids });
+      await this.ctx.db.insert("redemptions", { grant, era: scope.era, pages: ids });
     return ids;
   }
 

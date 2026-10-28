@@ -5,9 +5,35 @@ import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "../../resets.js";
 
-const $transports = Transport.of($app, "resets", ["edit", "rows", "seed"]);
+const $transports = Transport.of($app, "resets", [
+  "append",
+  "blocks",
+  "edit",
+  "items",
+  "mark",
+  "put",
+  "rejected",
+  "remove",
+  "rows",
+  "seed",
+  "sizes",
+  "touch",
+]);
 
-export const { edit, rows, seed } = $transports;
+export const {
+  append,
+  blocks,
+  edit,
+  items,
+  mark,
+  put,
+  rejected,
+  remove,
+  rows,
+  seed,
+  sizes,
+  touch,
+} = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

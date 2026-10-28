@@ -7,7 +7,7 @@
 //!   before it, the store instance that opened it, and whether it waits for a repull;
 //! - held pages: `[RemoteHeldPages][identity][subscription]` → the scope entry a row-sync page
 //!   was opened for, its query and arguments, its position among the entry's pages, its own
-//!   retained result, and the epoch it was opened at;
+//!   retained result, and the era it was opened at;
 //! - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
 //!   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
 //!   every held page has answered at or after `at` without it.
@@ -358,7 +358,7 @@ impl Keys<'_> {
             .flag(page.answered)
             .opt_text(page.cursor.as_deref())
             .opt_text(page.last.as_deref())
-            .int(page.epoch)
+            .int(page.era)
             .text(&page.result_key)
             .opt_int(page.base);
         self.write(key, record.into_bytes());
@@ -421,7 +421,7 @@ impl Keys<'_> {
             answered: values.flag()?,
             cursor: values.opt_text()?,
             last: values.opt_text()?,
-            epoch: values.int()?,
+            era: values.int()?,
             result_key: values.text()?,
             base: values.opt_int()?,
         })

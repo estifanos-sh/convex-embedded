@@ -29,6 +29,15 @@ import type { Protocol } from "../../../../docs/spec/storage/component/tables.md
 import type { Ids, Pages } from "../../../../docs/spec/storage/component/versions.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Pairs } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Declared, Frozen, Kept as KeptLaw } from "../../../../docs/spec/sync/reset.md";
+
+/**
+ * The collaborative fields a release's schema declares ({@link Declared}): each one's table, name
+ * and kind, and whether a search index names it.
+ */
+export const declaredValidator = v.array(
+  v.object({ table: v.string(), field: v.string(), kind: v.any(), searched: v.boolean() }),
+);
 
 /**
  * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies ({@link Copy}),
@@ -36,7 +45,8 @@ import type { Pairs } from "../../../../docs/spec/sync/reclaim.yaml";
  * {@link Expiry}), each writer's admission and receipts ({@link Admission}, {@link Resend}), the
  * rows replicas inserted offline ({@link Carried}), a text's fold cursors ({@link Cursor}) and
  * reclaim ancestry ({@link Pairs}); `searchMarks` holds {@link Mark}, `owed` what {@link Refused}
- * records.
+ * records, `kept` a reset's values ({@link KeptLaw}), in the layout a release hands the next
+ * ({@link Frozen}).
  */
 export default defineSchema({
   /**
@@ -474,7 +484,7 @@ export default defineSchema({
    */
   pages: defineTable(storedPageValidator.fields)
     .index("by_replicaid_and_identity", ["replicaId", "identity"])
-    .index("by_epoch", ["epoch"]),
+    .index("by_era", ["era"]),
 
   /**
    * A page's members in buckets (`Pages`): each row it holds and the hash of the body the replica
@@ -537,22 +547,22 @@ export default defineSchema({
 
   /**
    * Each granted registration group a hold spent, and the pages it wrote, kept apart from the
-   * pages so closing one never makes its grant spendable again; collected with its epoch, whose
+   * pages so closing one never makes its grant spendable again; collected with its era, whose
    * rotation invalidates every grant read under it.
    */
   redemptions: defineTable({
     grant: v.string(),
-    epoch: v.number(),
+    era: v.number(),
     pages: v.array(v.id("pages")),
   })
     .index("by_grant", ["grant"])
-    .index("by_epoch", ["epoch"]),
+    .index("by_era", ["era"]),
 
   /**
-   * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page
-   * belongs to one, and a replica at another is answered the epoch.
+   * The row-sync era, one document once `rows.rotate` first runs (era 0 before): every page
+   * belongs to one, and a replica at another is answered the era.
    */
-  epochs: defineTable({ epoch: v.number() }),
+  eras: defineTable({ era: v.number() }),
 
   /**
    * One document for each reset begun (`Stamp.begin`), the latest of which names the state's
@@ -570,7 +580,54 @@ export default defineSchema({
     wire: v.string(),
     resetting: v.boolean(),
     job: v.optional(v.id("_scheduled_functions")),
+    /** The contract whose code places the kept values again, once nothing is left to clear. */
+    restoring: v.optional(v.string()),
+    /** While resetting: the collaborative fields the latest `reset` call's release declares. */
+    declared: v.optional(declaredValidator),
+    /** While resetting: how many slices failed, each halving what every later one spends. */
+    halved: v.optional(v.number()),
   }),
+
+  /**
+   * A reset's kept values ({@link KeptLaw}), in the layout a release hands the next
+   * ({@link Frozen}): a header (`part` 0) naming the field's row and name, then its Convex JSON in
+   * parts.
+   */
+  kept: defineTable({
+    ref: v.string(),
+    part: v.number(),
+    /** A part's Convex JSON; the header's is empty. */
+    json: v.string(),
+    table: v.optional(v.string()),
+    rowId: v.optional(v.string()),
+    name: v.optional(v.string()),
+    /** The header's: the value's JSON, in UTF-8 bytes. */
+    bytes: v.optional(v.number()),
+    /** The header's: the clock the field's hosted writer had reached, past which its restore mints. */
+    clock: v.optional(v.number()),
+    /**
+     * The header's: the restore that refused it (`Kept.attempt`), for a value no write places;
+     * empty while none has.
+     */
+    tried: v.optional(v.string()),
+    /** The header's, beside `tried`: the lexicon code refusing it, and why. */
+    refused: v.optional(v.string()),
+    message: v.optional(v.string()),
+  })
+    .index("by_ref_and_part", ["ref", "part"])
+    .index("by_part_and_tried", ["part", "tried"]),
+
+  /**
+   * The writes placing a kept value again (`Plan`), as the restoring release authored them: its
+   * hosted writer's record changes, the clock they mint from and how many they mint, in order.
+   */
+  plans: defineTable({
+    ref: v.string(),
+    write: v.number(),
+    changes: v.bytes(),
+    clock: v.number(),
+    minted: v.number(),
+  }).index("by_ref_and_write", ["ref", "write"]),
 
   /**
    * A replica's upload of one file it stored (`Uploads`): reserved by its local id, digest and

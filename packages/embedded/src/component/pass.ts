@@ -8,9 +8,9 @@ import type { MutationCtx } from "./server";
 // a replica runs the modules that start a pass in the browser.
 const RUN = Reference.make<typeof internal.rows.pass>("rows:pass");
 
-/** What a collection pass removes: every page of a retired epoch, or of a removed replica. */
+/** What a collection pass removes: every page of a retired era, or of a removed replica. */
 export const collectionValidator = v.union(
-  v.object({ epoch: v.number() }),
+  v.object({ era: v.number() }),
   v.object({ identity: v.optional(v.string()), replicaId: v.string() }),
 );
 
@@ -72,8 +72,8 @@ export class Pass {
       case "prune":
         return `${work.pass}:${work.pageId}`;
       case "release":
-        return "epoch" in work.selection
-          ? `release:epoch:${work.selection.epoch}`
+        return "era" in work.selection
+          ? `release:era:${work.selection.era}`
           : `release:replica:${JSON.stringify([work.selection.identity ?? null, work.selection.replicaId])}`;
       case "sweep":
         return `sweep:${work.join}`;

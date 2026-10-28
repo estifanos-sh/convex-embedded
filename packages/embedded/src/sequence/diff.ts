@@ -341,7 +341,7 @@ const plainKey = (item: Kind | undefined, key: string): boolean =>
   (item === undefined || Schema.field(item, key) === undefined);
 
 /** An item's plain fields: its value but `_id`, `children` and the keys its kind declares nested. */
-function plain(item: Kind | undefined, value: Value): Value {
+export function plain(item: Kind | undefined, value: Value): Value {
   const fields = Values.object(value);
   const out: { [key: string]: Value } = {};
   if (fields === undefined) return out;

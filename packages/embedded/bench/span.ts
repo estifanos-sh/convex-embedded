@@ -27,8 +27,8 @@ const QUIET_MS = 2000;
 const COHORTS = 10;
 
 type Answer = {
-  kind?: "epoch";
-  epoch?: number;
+  kind?: "era";
+  era?: number;
   fingerprints?: ArrayBuffer;
   resultHash?: string;
   continueCursor?: string | null;
@@ -71,21 +71,21 @@ class Holder {
   }
 
   async open(base: Record<string, Value>, count: number): Promise<void> {
-    let epoch = 0;
+    let era = 0;
     let first: Answer;
     for (;;) {
       first = (await this.client.query(pull, {
-        request: { kind: "span", ...base, epoch, endCursor: null, rows: count },
+        request: { kind: "span", ...base, era, endCursor: null, rows: count },
       })) as Answer;
-      if (first.kind !== "epoch") break;
-      epoch = first.epoch ?? 0;
+      if (first.kind !== "era") break;
+      era = first.era ?? 0;
     }
     if (first.fingerprints === undefined || typeof first.continueCursor !== "string")
       throw new Error(`the span's open answered ${JSON.stringify(convexToJson(first as Value))}`);
     this.request = {
       kind: "span",
       ...base,
-      epoch,
+      era,
       endCursor: first.continueCursor,
       ...(first.order === undefined ? {} : { order: first.order }),
       ...(first.lo === undefined ? {} : { lo: first.lo }),

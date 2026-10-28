@@ -38,14 +38,15 @@ type Held =
   | "orderPages"
   | "viewPages"
   | "rendered"
-  | "admissions";
+  | "admissions"
+  | "kept";
 
 /**
  * The fields of deleted rows ({@link Collected}; {@link Order}): the
  * mutation that deletes a row detaches each of its collaborative fields, and
  * a pass deletes what the field holds (a searched text's versions and marks, then its head, floor
  * and sweep, log, versions, standing tracks, fold cursors, id index and pages, placements and
- * rendered rope, and its hosted writer's admission) in bounded slices, each scheduling the next.
+ * rendered rope, its hosted writer's admission, and a value a reset kept unplaced) in bounded slices, each scheduling the next.
  * The pass waits while a pin or a snapshot hold of the field stands, a record of it is queued or a
  * settlement of its search versions may still run, with nothing scheduled, until the event that
  * ends the last of them wakes it: a pin released, a hold closed, a batch placed, a `retire` run. A
@@ -150,7 +151,7 @@ export class Detached {
    */
   async #start(field: string, waiting: boolean): Promise<void> {
     if ((await this.#marker(field)) !== null) return;
-    const [head, rendered] = await Promise.all([
+    const [head, rendered, kept] = await Promise.all([
       this.ctx.db
         .query("heads")
         .withIndex("by_field", (q) => q.eq("field", field))
@@ -159,8 +160,12 @@ export class Detached {
         .query("rendered")
         .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
         .first(),
+      this.ctx.db
+        .query("kept")
+        .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
+        .first(),
     ]);
-    if (head === null && rendered === null) return;
+    if (head === null && rendered === null && kept === null) return;
     await this.ctx.db.insert(
       "detached",
       waiting
@@ -330,6 +335,14 @@ export class Detached {
           db
             .query("admissions")
             .withIndex("by_writer", (q) => q.eq("writer", hosted))
+            .take(take),
+      ],
+      [
+        "kept",
+        (take) =>
+          db
+            .query("kept")
+            .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
             .take(take),
       ],
     ];

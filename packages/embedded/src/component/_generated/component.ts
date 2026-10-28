@@ -35,7 +35,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       reset: FunctionReference<
         "mutation",
         "internal",
-        { handles?: { retire: string; version: string } },
+        {
+          declared: Array<{
+            field: string;
+            kind: any;
+            searched: boolean;
+            table: string;
+          }>;
+          handles?: { retire: string; version: string };
+        },
         null,
         Name
       >;
@@ -484,7 +492,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          epoch: number;
+          era: number;
           identity?: string;
           pages: Array<{
             base: number;
@@ -495,40 +503,40 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           replicaId: string;
         },
-        { acknowledged: number; epoch: number },
+        { acknowledged: number; era: number },
         Name
       >;
       close: FunctionReference<
         "mutation",
         "internal",
         {
-          epoch: number;
+          era: number;
           identity?: string;
           pageIds: Array<string>;
           replicaId: string;
         },
-        { closed: Array<string>; epoch: number },
+        { closed: Array<string>; era: number },
         Name
       >;
-      epoch: FunctionReference<"query", "internal", {}, number, Name>;
+      era: FunctionReference<"query", "internal", {}, number, Name>;
       opening: FunctionReference<
         "query",
         "internal",
         {},
-        { epoch: number; keyed: boolean },
+        { era: number; keyed: boolean },
         Name
       >;
       read: FunctionReference<
         "query",
         "internal",
         {
-          epoch: number;
+          era: number;
           identity?: string;
           pageIds: Array<string>;
           replicaId: string;
         },
         {
-          epoch: number;
+          era: number;
           pages: Array<{
             _creationTime: number;
             _id: string;
@@ -546,7 +554,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             dirty: boolean;
             edge?: ArrayBuffer | null;
             endCursor: string | null;
-            epoch: number;
+            era: number;
             hi?: ArrayBuffer;
             identity?: string;
             lo?: ArrayBuffer;
@@ -571,11 +579,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           digests: Array<{ digest: string; grant: string }>;
-          epoch: number;
+          era: number;
           identity?: string;
           replicaId: string;
         },
-        { epoch: number; granted: Array<boolean> },
+        { era: number; granted: Array<boolean> },
         Name
       >;
       remove: FunctionReference<
@@ -595,7 +603,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           digests: Array<string>;
-          epoch: number;
+          era: number;
           identity?: string;
           replicaId: string;
         },
@@ -606,7 +614,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          epoch: number;
+          era: number;
           groups: Array<{
             grant?: string;
             pages: Array<{

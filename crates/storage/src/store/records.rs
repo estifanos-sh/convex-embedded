@@ -932,7 +932,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         answered: full,
                         cursor: text(full, "cursor"),
                         last: text(full, "last"),
-                        epoch: 3,
+                        era: 3,
                         result_key: "result".to_owned(),
                         base: full.then_some(3),
                     },

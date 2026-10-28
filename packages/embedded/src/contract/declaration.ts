@@ -26,7 +26,7 @@ export const WIRE_DECLARATION = {
         optional: ["cap"],
       },
       watch: {
-        fields: ["epoch", "kind", "pageId", "replicaId", "runtime"],
+        fields: ["era", "kind", "pageId", "replicaId", "runtime"],
       },
       open: {
         fields: [
@@ -34,7 +34,7 @@ export const WIRE_DECLARATION = {
           "args",
           "boundary",
           "end",
-          "epoch",
+          "era",
           "functionName",
           "kind",
           "replicaId",
@@ -43,7 +43,7 @@ export const WIRE_DECLARATION = {
         optional: ["after", "boundary", "end"],
       },
       rerun: {
-        fields: ["base", "epoch", "kind", "pageId", "replicaId", "runtime"],
+        fields: ["base", "era", "kind", "pageId", "replicaId", "runtime"],
       },
     },
     push: {

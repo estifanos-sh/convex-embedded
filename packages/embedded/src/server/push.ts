@@ -188,10 +188,17 @@ export class Push {
             return await this.close(ctx, request);
           case "reset":
             currentRuntime(request.runtime);
-            await ctx.runMutation(
-              this.installation.component.contracts.reset,
-              await this.installation.search.handed(),
-            );
+            await ctx.runMutation(this.installation.component.contracts.reset, {
+              ...(await this.installation.search.handed()),
+              declared: [...this.installation.kinds].flatMap(([table, fields]) =>
+                [...fields].map(([field, kind]) => ({
+                  table,
+                  field,
+                  kind,
+                  searched: this.installation.searched.get(table)?.has(field) === true,
+                })),
+              ),
+            });
             return null;
         }
       },

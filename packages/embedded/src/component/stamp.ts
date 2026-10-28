@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
-import { Reset } from "./reset";
+import { type Declared, Reset } from "./reset";
 import type { Handles } from "./sequenced/search";
 import type { MutationCtx, QueryCtx } from "./server";
 import type { Epoch, Stamp as StampLaw } from "../../../../docs/spec/sync/reset.md";
@@ -57,13 +57,18 @@ export class Stamp {
    * component holding no such state is stamped at once, with nothing to clear. A reset begins a
    * new epoch.
    */
-  static async begin(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
+  static async begin(
+    this: void,
+    ctx: MutationCtx,
+    handles: Handles | undefined,
+    declared: Declared,
+  ): Promise<void> {
     const standing = await new Stamp(ctx.db).read();
     if (standing === "resetting") return;
     await Stamp.#stamp(ctx, standing === "stale");
     if (standing !== "stale") return;
     await ctx.db.insert("resets", {});
-    await Reset.start(ctx, handles);
+    await Reset.start(ctx, handles, declared);
   }
 
   /** Writes the stamp naming this contract, unless it does with the same `resetting`. */

@@ -24,7 +24,7 @@ Watch:
 Span:
   rule: >-
     A page's span (`embedded:pull` `span`) is keyed by what its run reads (query, arguments, cursor,
-    bounds, order, built fields, runtime, epoch), never by a replica, and reads the caller's identity
+    bounds, order, built fields, runtime, era), never by a replica, and reads the caller's identity
     only where the handler does, so one run answers every caller Convex would answer alike.
   from: [principles.Cost, principles.Authorization]
 
@@ -181,7 +181,7 @@ CatchUp:
 
 Collected:
   rule: >-
-    A page's stale generations and a retired epoch's or replica's pages are collected in metered
+    A page's stale generations and a retired era's or replica's pages are collected in metered
     slices, their members with them.
   from: [principles.Cost]
 

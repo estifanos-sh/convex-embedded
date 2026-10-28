@@ -10,6 +10,19 @@ export const { replicated, revisions } = new Module({
   component: components.embedded,
   schema,
   manifest: {
-    resets: { edit: "mutation", rows: "query", seed: "mutation" },
+    resets: {
+      append: "mutation",
+      blocks: "mutation",
+      edit: "mutation",
+      items: "query",
+      mark: "mutation",
+      put: "mutation",
+      rejected: "query",
+      remove: "mutation",
+      rows: "query",
+      seed: "mutation",
+      sizes: "query",
+      touch: "mutation",
+    },
   },
 });

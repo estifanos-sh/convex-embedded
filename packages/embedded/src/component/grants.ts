@@ -2,7 +2,7 @@ import { Hasher, Hex } from "../lib/digest";
 import { Keyed } from "../lib/domain";
 import type { MutationCtx, QueryCtx } from "./server";
 
-type Scope = { identity?: string; replicaId: string; epoch: number };
+type Scope = { identity?: string; replicaId: string; era: number };
 
 /** Bytes of the deployment's grant key. */
 const KEY_BYTES = 32;
@@ -11,7 +11,7 @@ const KEY_BYTES = 32;
  * The deployment's grants of page registrations. A watching replica's read is a query, which
  * cannot write, so it cannot store what it registers; it hands the replica the registration with
  * a grant, an HMAC-SHA256 keyed by a secret only the component holds, over the registration and the
- * scope (identity, replica, epoch) it was read under, one grant a registration group at its place.
+ * scope (identity, replica, era) it was read under, one grant a registration group at its place.
  * A hold writes only what a grant covers, and each group once (`Pages.write`'s grant), so a replica can neither forge a page nor
  * register one twice by replaying it.
  */
@@ -58,7 +58,7 @@ export class Grants<Ctx extends QueryCtx = QueryCtx> {
   }
 
   static #seal(this: void, secret: ArrayBuffer, scope: Scope, digest: string): string {
-    const message = JSON.stringify([scope.identity ?? null, scope.replicaId, scope.epoch, digest]);
+    const message = JSON.stringify([scope.identity ?? null, scope.replicaId, scope.era, digest]);
     return Hex.encode(Hasher.keyed(Keyed.GRANT, new Uint8Array(secret)).text(message).finish());
   }
 }

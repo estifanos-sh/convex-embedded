@@ -15,7 +15,7 @@ import { Bytes } from "./bytes";
 import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
 import { Branch } from "./branch";
-import { Fields, type Head } from "./fields";
+import { Fields, type Head, type Placing } from "./fields";
 import type { Handles } from "./search";
 import { Ids } from "./ids";
 import { Store } from "./store";
@@ -160,19 +160,43 @@ export class Hosted {
     await this.#admit(ctx.db, admission, counter, mint.clock);
     await new Batch(ctx, handles).hosted(
       doc,
-      {
-        field: this.field,
-        writer: Bytes.buffer(this.writer.bytes),
-        hex: this.writer.hex,
-        counter,
-        base: read.base,
-        clock,
-        merged: true,
-        changes: Bytes.buffer(changes),
-        pin: read.base,
-      },
+      this.#record(counter, read.base, clock, changes),
       pages,
     );
     return true;
+  }
+
+  /**
+   * Place a record this writer authored as edits of its own (`changes`, minting `minted` ids from
+   * `clock`) at the head `doc`: a restore's write, sized to fit when it was planned (`Plan`).
+   */
+  async place(
+    ctx: MutationCtx,
+    doc: Head,
+    changes: Uint8Array,
+    clock: number,
+    minted: number,
+    handles: Handles | undefined,
+  ): Promise<void> {
+    const admission = await this.#admission(ctx.db);
+    if (admission !== null && admission.clock !== clock)
+      throw new EmbeddedInvariantError("sequencer: a planned write off its writer's clock");
+    const counter = (admission?.readyThrough ?? -1) + 1;
+    await this.#admit(ctx.db, admission, counter, clock + minted);
+    await new Batch(ctx, handles).hosted(doc, this.#record(counter, doc.seq, clock, changes));
+  }
+
+  #record(counter: number, base: number, clock: number, changes: Uint8Array): Placing {
+    return {
+      field: this.field,
+      writer: Bytes.buffer(this.writer.bytes),
+      hex: this.writer.hex,
+      counter,
+      base,
+      clock,
+      merged: true,
+      changes: Bytes.buffer(changes),
+      pin: base,
+    };
   }
 }

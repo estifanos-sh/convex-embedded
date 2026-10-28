@@ -401,7 +401,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
             answered: false,
             cursor: None,
             last: None,
-            epoch: 0,
+            era: 0,
             result_key: "notes:list".to_owned(),
             base: None,
         };

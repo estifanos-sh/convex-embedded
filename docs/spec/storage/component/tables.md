@@ -19,5 +19,6 @@ or abandoned open pins collection no further than the newest.
 
 ## Contract
 
-The component's state is one wire contract's: a rotation clears all of it but each row's lineage
-(sync/reset.md), so no state one contract wrote is read by another's code.
+The component's state is one wire contract's: a rotation clears all of it but each row's lineage and
+each field's value, which it places again (sync/reset.md, Kept, Restored), so no other state one
+contract wrote is read by another's code.

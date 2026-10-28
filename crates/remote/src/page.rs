@@ -13,8 +13,8 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult,
 };
 
-/// What a page read or a page request answered: its pages, or the epoch the deployment holds
-/// pages at when the replica is at another (`{ kind: "epoch" }`).
+/// What a page read or a page request answered: its pages, or the era the deployment holds
+/// pages at when the replica is at another (`{ kind: "era" }`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answered<T> {
     Pages(T),
@@ -22,18 +22,18 @@ pub enum Answered<T> {
 }
 
 impl<T> Answered<T> {
-    /// The epoch an epoch answer names, when `fields` are one.
+    /// The era an era answer names, when `fields` are one.
     fn rebase(fields: &Fields) -> RemoteResult<Option<Self>> {
-        if !matches!(fields.peek("kind"), Some(Value::String(kind)) if kind == "epoch") {
+        if !matches!(fields.peek("kind"), Some(Value::String(kind)) if kind == "era") {
             return Ok(None);
         }
-        let epoch = match fields.peek("epoch") {
-            Some(Value::Float64(epoch)) => Number::decode(*epoch),
+        let era = match fields.peek("era") {
+            Some(Value::Float64(era)) => Number::decode(*era),
             _ => None,
         };
-        fields.only(&["kind", "epoch"])?;
-        let epoch = epoch.ok_or_else(|| RemoteError::protocol("an epoch answer names no epoch"))?;
-        Ok(Some(Self::Rebase(epoch)))
+        fields.only(&["kind", "era"])?;
+        let era = era.ok_or_else(|| RemoteError::protocol("an era answer names no era"))?;
+        Ok(Some(Self::Rebase(era)))
     }
 }
 
@@ -180,7 +180,7 @@ impl PageRequest {
         &self,
         runtime: &RuntimeWireIdentity,
         replica_id: &str,
-        epoch: i64,
+        era: i64,
     ) -> RemoteResult<ConvexArgs> {
         let mut request = Object::default();
         let mut replica_id = replica_id;
@@ -223,7 +223,7 @@ impl PageRequest {
         Ok(request
             .text("kind", kind)
             .text("replicaId", replica_id)
-            .number("epoch", epoch)
+            .number("era", era)
             .value("runtime", runtime.value())
             .request())
     }
@@ -240,8 +240,8 @@ pub struct PageRead {
 impl PageRead {
     pub fn decode(value: Value) -> RemoteResult<Answered<Self>> {
         let mut fields = Fields::open(value, "embedded:pull page read")?;
-        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
-            return Ok(Answered::Rebase(epoch));
+        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(era));
         }
         let pages = fields.array("pages")?;
         let registration = fields.required("registration")?;
@@ -282,12 +282,12 @@ impl PageRead {
         &self,
         runtime: &RuntimeWireIdentity,
         replica_id: &str,
-        epoch: i64,
+        era: i64,
     ) -> RemoteResult<ConvexArgs> {
         PageRequest::Hold {
             registration: self.registered()?,
         }
-        .args(runtime, replica_id, epoch)
+        .args(runtime, replica_id, era)
     }
 
     /// The registration with each page's members, which the read leaves out: rebuilt from the
@@ -332,8 +332,8 @@ impl PageRead {
     /// Each page this read answered, named by the registration `held` answered.
     pub fn answers(self, held: Value) -> RemoteResult<Answered<Vec<PageAnswer>>> {
         let mut fields = Fields::open(held, "embedded:page registration")?;
-        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
-            return Ok(Answered::Rebase(epoch));
+        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(era));
         }
         let slots = fields.array("held")?;
         if !fields.is_empty() || slots.len() != self.pages.len() {
@@ -421,7 +421,7 @@ fn members(answer: &Value) -> RemoteResult<Value> {
 pub struct Watch;
 
 /// What a watch answered: the page as it reads now, that it no longer fits one page and is to be
-/// re-run, or the epoch the deployment holds pages at.
+/// re-run, or the era the deployment holds pages at.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Watched {
     Page(Box<PageAnswer>),
@@ -434,22 +434,22 @@ impl Watch {
     pub fn args(
         runtime: &RuntimeWireIdentity,
         replica_id: &str,
-        epoch: i64,
+        era: i64,
         page_id: &str,
     ) -> RemoteResult<ConvexArgs> {
         PageRequest::Watch {
             page_id: page_id.to_owned(),
         }
-        .args(runtime, replica_id, epoch)
+        .args(runtime, replica_id, era)
     }
 
     /// The watch's answer, read from the result the subscription held.
     pub fn decode(value: Value) -> RemoteResult<Watched> {
-        let rebase = matches!(value.get("kind"), Some(Value::String(kind)) if kind == "epoch");
+        let rebase = matches!(value.get("kind"), Some(Value::String(kind)) if kind == "era");
         if rebase || matches!(value.get("split"), Some(Value::Boolean(true))) {
             let fields = Fields::open(value, "embedded:pull watch")?;
-            if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
-                return Ok(Watched::Rebase(epoch));
+            if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
+                return Ok(Watched::Rebase(era));
             }
             fields.only(&["split", "pageId", "base"])?;
             return Ok(Watched::Split);
@@ -567,8 +567,8 @@ impl PageAnswer {
     /// How many of an `ack`'s pages the deployment applied, in order (`{ acknowledged }`).
     pub fn acknowledged(value: Value) -> RemoteResult<Answered<usize>> {
         let mut fields = Fields::open(value, "embedded:page ack result")?;
-        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
-            return Ok(Answered::Rebase(epoch));
+        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(era));
         }
         let acknowledged = fields.index("acknowledged")?;
         fields.only(&[])?;
@@ -578,8 +578,8 @@ impl PageAnswer {
     /// Every page an `embedded:page` result answers, in order.
     pub fn decode(value: Value) -> RemoteResult<Answered<Vec<Self>>> {
         let mut fields = Fields::open(value, "embedded:page result")?;
-        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
-            return Ok(Answered::Rebase(epoch));
+        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(era));
         }
         let pages = fields.array("pages")?;
         fields.only(&[])?;

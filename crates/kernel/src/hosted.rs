@@ -142,7 +142,7 @@ pub(crate) struct Hosted {
     /// action waits on was mapped or dropped, the session they wait for may have started or
     /// ended, or the deployment or the store's close changed what they wait for.
     stirred: bool,
-    /// The calls' epoch the unsent watches were last judged at: a gate or the identity the store
+    /// The calls' changes the unsent watches were last judged at: a gate or the identity the store
     /// stands in moving since may let one go.
     judged: u32,
     /// The waiting entries `send_hosted` has examined, which the scale gates count.
@@ -198,8 +198,8 @@ impl Hosted {
 
     /// Whether `send_hosted` has work the last turn's events left it: a stir or a gate moved
     /// after it ran.
-    pub(crate) const fn owes(&self, epoch: u32) -> bool {
-        self.stirred || self.judged != epoch
+    pub(crate) const fn owes(&self, changes: u32) -> bool {
+        self.stirred || self.judged != changes
     }
 
     /// The row `id` of `table` was mapped, or dropped: what waits on it is sent again.
@@ -425,8 +425,8 @@ impl Core {
             return;
         }
         let stirred = std::mem::take(&mut self.hosted.stirred);
-        let moved =
-            std::mem::replace(&mut self.hosted.judged, self.calls.epoch()) != self.calls.epoch();
+        let moved = std::mem::replace(&mut self.hosted.judged, self.calls.changes())
+            != self.calls.changes();
         if !stirred && !moved {
             return;
         }

@@ -75,14 +75,29 @@ const ENTRY = 8 + WRITER + 8 + (1 + WRITER + 8) + (1 + 32) + 1;
 
 const encoder = new TextEncoder();
 
-/** The bytes a length prefix of `len` takes. */
-function prefix(len: number): number {
-  let out = 1;
-  for (let rest = Math.floor(len / 128); rest > 0; rest = Math.floor(rest / 128)) out += 1;
-  return out;
-}
-
 export class Logged {
+  /** The bytes a length prefix of `len` takes. */
+  static prefix(this: void, len: number): number {
+    let out = 1;
+    for (let rest = Math.floor(len / 128); rest > 0; rest = Math.floor(rest / 128)) out += 1;
+    return out;
+  }
+
+  /**
+   * What the log row of a record's write of one field takes, on a page of its own: `written`, its
+   * edits' bytes, and `kept`, those bytes but what the entry alone holds.
+   */
+  static row(this: void, written: number, kept: number): number {
+    return PAGE + ROW + ENTRY + written + kept;
+  }
+
+  /** The bytes of `edit` a text's (`text`) row leaves to the entry: an insert's text but one. */
+  static spared(this: void, text: boolean, edit: Edit): number {
+    if (!text || edit.form.kind !== "text" || edit.form.edit.kind !== "insert") return 0;
+    const len = encoder.encode(edit.form.edit.text).length;
+    return Logged.prefix(len) + len - 1;
+  }
+
   /**
    * Refuses `edits`, a record's write of one field of a text (`text`) or another kind, whose log
    * row could pass `documentBytes`: `limitExceeded`, naming the bound. `changes` is their
@@ -91,13 +106,8 @@ export class Logged {
   static check(this: void, text: boolean, edits: readonly Edit[], changes: Uint8Array): void {
     const written = changes.length;
     let kept = written;
-    if (text)
-      for (const edit of edits)
-        if (edit.form.kind === "text" && edit.form.edit.kind === "insert") {
-          const len = encoder.encode(edit.form.edit.text).length;
-          kept -= prefix(len) + len - 1;
-        }
-    if (PAGE + ROW + ENTRY + written + kept > LIMITS.documentBytes)
+    for (const edit of edits) kept -= Logged.spared(text, edit);
+    if (Logged.row(written, kept) > LIMITS.documentBytes)
       throw new EmbeddedInadmissibleError("limitExceeded", {
         message: `a record's write of a field is more than ${LIMITS.documentBytes} bytes as the log keeps it`,
       });
