@@ -1,9 +1,16 @@
+const fs = require("node:fs");
 const path = require("node:path");
+const { parseEnv } = require("node:util");
 
 const { withConvexEmbedded } = require("@estifanos-sh/convex-embedded/metro");
 const { getDefaultConfig } = require("expo/metro-config");
 
 const workspaceRoot = path.resolve(__dirname, "../../..");
+// Every notes demo (web, Swift, Kotlin, React Native) reads its deployment from the root
+// `.env.local`, so all of them sync through one backend.
+const rootEnv = path.join(workspaceRoot, ".env.local");
+if (fs.existsSync(rootEnv))
+  process.env.EXPO_PUBLIC_CONVEX_URL ??= parseEnv(fs.readFileSync(rootEnv, "utf8")).VITE_CONVEX_URL;
 // The memory diagnostics' build (`node packages/embedded/bench/native/diagnose.ts`) bundles the
 // bench's application under its own entry (`packages/embedded/bench/native/index.tsx`), so the
 // device runs the bench's workloads.
