@@ -51,6 +51,37 @@ impl Id<'_> {
         }
     }
 
+    /// Files each lineage pair a feed entry or snapshot introduced (docs/spec/storage/ids.md,
+    /// Named): the hosted id of a row another replica minted, so a value naming it renders that
+    /// id whether or not the store holds the row. A lineage this replica minted names the row it
+    /// holds under it (docs/spec/fields/lineage.yaml, Pair), so its pair is never filed.
+    pub fn name(&self, named: &[crate::types::RemoteIdMapping]) -> Result<(), StorageError> {
+        if named.is_empty() {
+            return Ok(());
+        }
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                for pair in named {
+                    let (table, hosted, lineage) = (
+                        pair.table.as_str(),
+                        pair.server_document_id.as_str(),
+                        pair.local_document_id.as_str(),
+                    );
+                    txn.store().validate_id_mapping_table(table)?;
+                    if txn.id_read(table, lineage)?.is_some()
+                        || txn.lineage_read(table, hosted)?.as_deref() == Some(lineage)
+                    {
+                        continue;
+                    }
+                    let identity = txn.identity_key.read();
+                    txn.driver
+                        .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
+                }
+                Ok(())
+            })
+        })
+    }
+
     /// The id every replica names `table`'s row `id` by, its lineage id: the id another replica
     /// minted for a row it inserted offline, which the store files under its hosted id, else the
     /// id the store holds it under (docs/spec/fields/lineage.yaml, Row).

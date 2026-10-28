@@ -107,6 +107,28 @@ pub struct Capability {
     pub cap: String,
 }
 
+/// The lineage pairs a feed answer or an opened snapshot names (docs/spec/storage/ids.md, Named):
+/// each a hosted id and the id another replica minted for its row.
+pub(crate) fn named(values: Vec<Value>) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
+    each(values, |pair| {
+        let mut pair = Fields::exact(pair, "named row", &["table", "id", "lineage"])?;
+        let named = storage::RemoteIdMapping {
+            table: pair.string("table")?,
+            server_document_id: pair.string("id")?,
+            local_document_id: pair.string("lineage")?,
+        };
+        if value::Minted::decode(&named.local_document_id)
+            .is_none_or(|minted| minted.table != named.table)
+            || value::Hosted::decode(&named.server_document_id).is_none()
+        {
+            return Err(RemoteError::protocol(
+                "a named row pairs no minted lineage with a hosted id",
+            ));
+        }
+        Ok(named)
+    })
+}
+
 impl Capability {
     pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::exact(value, "capability", &["seq", "cap"])?;

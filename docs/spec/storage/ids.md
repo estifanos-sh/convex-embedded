@@ -90,6 +90,19 @@ missing row.
 An argument naming a hosted id the device holds no row of reads as missing; online, a refusal that
 follows is the deployment's.
 
+## Named
+
+A feed answer and an opened snapshot carry, beside their bytes, the hosted id of each row their
+values name under a lineage another replica minted (docs/spec/fields/lineage.yaml, Row): a feed the
+ids its entries place, assign, add or mark, a snapshot every id its value holds, each kept where the
+field's validator types `v.id` and looked up as a replay inserted it. A pair thus crosses once, with
+what introduced its id, costing the entry's ids, never the field's. The device files each pair
+before the entries or snapshot land, so a value renders the hosted id whether or not the device
+holds the row; a lineage it minted names the row it holds under it, and one no replay inserted names
+a missing row. Values hold lineage ids, so a value written before its rows settled resolves alike.
+A pair is a fact that never changes, kept until its partition's generation ends: one per id the
+device received in a row, an entry or a snapshot.
+
 ## Cost
 
 Localizing a row costs the references it holds, never a table's size.

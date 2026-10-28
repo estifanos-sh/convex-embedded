@@ -39,12 +39,12 @@ import { Kinds } from "./sequenced/kinds";
 import { Floors } from "./sequenced/floors";
 import { Folds } from "./sequenced/folds";
 import { Hosted } from "./sequenced/hosted";
-import { Insertions, Lineage } from "./sequenced/lineage";
+import { Insertions, Lineage, namedValidator } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
 import { Rows } from "./sequenced/rows";
 import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
-import { placeValidator, Rendered } from "./sequenced/rendered";
+import { type Place, placeValidator, Rendered } from "./sequenced/rendered";
 import { Reads } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
@@ -949,6 +949,8 @@ export const feed = query({
     seq: v.number(),
     capability: capabilityValidator,
     kept: v.number(),
+    named: v.array(namedValidator),
+    place: v.optional(placeValidator),
   }),
   handler: async (ctx, { field, identity, after, limit, seq, cap }) => {
     await new Stamp(ctx.db).ensure();
@@ -984,6 +986,10 @@ export const feed = query({
       seq: reached,
       capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
       kept: doc === null ? 0 : await Retention.kept(ctx.db, doc, floor),
+      named: await new Lineage(ctx.db).pairs(
+        rows.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))),
+      ),
+      ...placed(doc),
     };
   },
 });
@@ -1032,6 +1038,23 @@ async function snapshotPage(
   };
 }
 
+/** Where the field `doc` heads sits, which the deployment's walk of its table reads. */
+function placed(doc: Doc<"heads"> | null): { place?: Place } {
+  const { table, rowId, name } = doc ?? {};
+  return table === undefined || rowId === undefined || name === undefined
+    ? {}
+    : { place: { table, rowId, field: name } };
+}
+
+/** The pairs the field's value at its head names: the snapshot an open pins is that value. */
+async function shownNamed(db: QueryCtx["db"], doc: Doc<"heads">) {
+  const { table, rowId, name } = doc;
+  if (table === undefined || rowId === undefined || name === undefined) return [];
+  const shown = await new Rendered(db).shown(table, rowId, name);
+  if (shown === undefined || shown.seq !== doc.seq) return [];
+  return await new Lineage(db).pairs([shown.value]);
+}
+
 const snapshotPageValidator = v.object({
   pages: v.array(v.bytes()),
   next: v.bytes(),
@@ -1071,6 +1094,8 @@ export const open = mutation({
         held: v.array(runValidator),
         capability: capabilityValidator,
         page: snapshotPageValidator,
+        named: v.array(namedValidator),
+        place: v.optional(placeValidator),
       }),
       Fieldwise.refusedValidator,
     ),
@@ -1109,6 +1134,8 @@ export const open = mutation({
         held,
         capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
         page: await snapshotPage(ctx.db, pinned, new Uint8Array()),
+        named: await shownNamed(ctx.db, doc),
+        ...placed(doc),
       };
     });
   },

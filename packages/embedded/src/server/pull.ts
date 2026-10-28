@@ -8,6 +8,7 @@ import {
 
 import { capabilityValidator } from "../component/sequenced/capabilities";
 import { Fieldwise } from "../component/sequenced/fieldwise";
+import { namedValidator } from "../component/sequenced/lineage";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -16,6 +17,7 @@ import {
 } from "../contract/wire";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
+import { Lineages } from "./lineage";
 import type { Installation } from "./installation";
 import {
   Page,
@@ -105,6 +107,7 @@ const pullReturnsValidator = v.union(
     seq: v.number(),
     capability: capabilityValidator,
     kept: v.number(),
+    named: v.array(namedValidator),
   }),
   v.object({
     snapshots: v.array(
@@ -181,8 +184,8 @@ export class Pull {
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);
     const identity = await Identities.of(ctx);
-    if (args.kind === "feed")
-      return await ctx.runQuery(component.sequencer.feed, {
+    if (args.kind === "feed") {
+      const { named, place, ...feed } = await ctx.runQuery(component.sequencer.feed, {
         field: args.field,
         after: args.after,
         limit: args.limit,
@@ -190,6 +193,8 @@ export class Pull {
         ...(args.cap === undefined ? {} : { cap: args.cap }),
         ...(identity === undefined ? {} : { identity }),
       });
+      return { ...feed, named: Lineages.named(this.installation, place, named) };
+    }
     const snapshots = await ctx.runQuery(component.sequencer.read, {
       reads: args.reads,
       ...(identity === undefined ? {} : { identity }),

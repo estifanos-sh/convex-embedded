@@ -27,6 +27,8 @@ pub(crate) struct FeedPage {
     pub seq: u64,
     pub capability: Capability,
     pub kept: u64,
+    /// The lineage pairs the entries introduce (docs/spec/storage/ids.md, Named).
+    pub named: Vec<storage::RemoteIdMapping>,
 }
 
 impl FeedPage {
@@ -56,7 +58,7 @@ impl FeedPage {
         let mut fields = Fields::exact(
             value,
             "feed page",
-            &["entries", "heads", "seq", "capability", "kept"],
+            &["entries", "heads", "seq", "capability", "kept", "named"],
         )?;
         let entries: Vec<Entry> = fields
             .array("entries")?
@@ -91,6 +93,7 @@ impl FeedPage {
             seq: fields.count("seq")?,
             capability: Capability::decode(fields.required("capability")?)?,
             kept: fields.count("kept")?,
+            named: crate::pull::named(fields.array("named")?)?,
         })
     }
 }

@@ -1,0 +1,289 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+import type { Named } from "../../../docs/spec/storage/ids.md";
+
+const create = makeFunctionReference<"mutation">("papers:create");
+const insert = makeFunctionReference<"mutation">("papers:insert");
+const outline = makeFunctionReference<"query">("papers:outline");
+const page = makeFunctionReference<"query">("papers:page");
+
+type Page = { page: { _id: string }[]; isDone: boolean };
+
+/** Whether `id` is an id a replica minted (`<table>|<hex>`), which no deployment row is filed under. */
+const minted = (id: string) => id.includes("|");
+
+/**
+ * The `minted` product check: {@link Named} for a burst of inserts, each writing the new row's id
+ * into a collaborative list of a parent (`linear/convex/papers.ts`, the notes demo's
+ * `blocks:insert`). Two devices on the addon in this process against the private backend `run.ts
+ * --venue backend` deployed the bench's application to.
+ *
+ * Device A holds the outlines of two papers the deployment created as watches, as the demos'
+ * editors do, and inserts 40 blocks into each, each after the last, never waiting for the
+ * deployment: online into the first, offline into the second. Once A reads `online`
+ * and `idle`, a fresh device B, holding nothing, reads each paper's outline by a query call and a
+ * watch of the outline alone, holding no page of its blocks: every answer B gives, every answer the
+ * deployment gives and A's own read must name each block by the hosted id the deployment files it
+ * under, no id a replica minted, in the order A wrote. Then, while B's watch of the first paper
+ * stands, A inserts 10 blocks one at a time, 360 more, and 10 more one at a time: every later
+ * answer B gives names no minted id, the last is the deployment's outline, and the pairs B receives
+ * per change (the `named` text of its feed answers and snapshots) at 400 ids stay within twice
+ * those at 40, each crossing once with the entry that introduced its id. It writes
+ * `PREFIX.backend.SCALE.minted.json` and exits 1 when red.
+ */
+export class MintedCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    const blocks = 40;
+    let stage = "open";
+    const guard = setTimeout(() => {
+      console.error(`minted: stalled past its guard at ${stage}`);
+      process.exit(1);
+    }, guardMs);
+    const failures: string[] = [];
+    const started = performance.now();
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = new ConvexHttpClient(url);
+    const a = new Replica(join(stores, `minted-${run}`, "a.db"), url);
+    // The pairs device B receives (docs/spec/storage/ids.md, Named): each `named` array a feed
+    // answer or an opened snapshot carries, counted as the JSON text that crossed.
+    const received = { pairs: 0, bytes: 0 };
+    const tally = (held: unknown): void => {
+      if (Array.isArray(held)) for (const item of held) tally(item);
+      else if (held !== null && typeof held === "object")
+        for (const [key, item] of Object.entries(held)) {
+          if (key === "named" && Array.isArray(item)) {
+            received.pairs += item.length;
+            received.bytes += JSON.stringify(item).length;
+          } else tally(item);
+        }
+    };
+    const b = new Replica(join(stores, `minted-${run}`, "b.db"), url, {
+      taps: { received: (text) => tally(JSON.parse(text)) },
+    });
+
+    const bounded = async <T>(what: string, waited: Promise<T>): Promise<T | undefined> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), settleMs);
+      });
+      const landed = await Promise.race([waited, late]);
+      clearTimeout(timer);
+      if (landed === undefined)
+        failures.push(`${stage}: ${what} within ${settleMs} ms (${a.fault ?? b.fault ?? ""})`);
+      return landed;
+    };
+    await a.open(true);
+    await bounded(
+      "device A to come online",
+      a.idle().then(() => true),
+    );
+
+    stage = "burst";
+    const papers = [
+      String(await hosted.mutation(create, { run })),
+      String(await hosted.mutation(create, { run })),
+    ];
+    for (const paper of papers) a.watch(outline, { paper }, () => {});
+    await Promise.all(papers.map((paper) => a.until(outline, { paper }, () => true)));
+    let writes = 0;
+    for (const [index, paper] of papers.entries()) {
+      if (index === 1) a.network.cut();
+      let after: string | null = null;
+      for (let at = 0; at < blocks; at++) {
+        after = String(await a.mutation(insert, { paper, after, text: `b${at}` }));
+        writes += 1;
+      }
+      if (index === 1) a.network.raise();
+    }
+    await bounded(
+      "device A to read online and idle",
+      a.idle().then(() => true),
+    );
+
+    stage = "read";
+    const there = await Promise.all(
+      papers.map(async (paper) => (await hosted.query(outline, { paper })) as string[]),
+    );
+    const rows = await Promise.all(
+      papers.map(async (paper) => {
+        const answer = (await hosted.query(page, {
+          paper,
+          paginationOpts: { numItems: 100, cursor: null },
+        })) as Page;
+        return new Set(answer.page.map((row) => row._id));
+      }),
+    );
+    const report: Record<string, unknown>[] = [];
+    const watched = papers.map((): string[][] => []);
+    await b.open(true);
+    await bounded(
+      "device B to come online",
+      b.idle().then(() => true),
+    );
+    for (const [index, paper] of papers.entries()) {
+      const deployment = there[index] ?? [];
+      const filed = rows[index] ?? new Set<string>();
+      const answers = watched[index] ?? [];
+      b.watch(outline, { paper }, (order: string[]) => answers.push(order));
+      const called = (await b.query(outline, { paper })) as string[];
+      await bounded(
+        "device B to read online and idle",
+        b.idle().then(() => true),
+      );
+      const deviceA = (await a.query(outline, { paper })) as string[];
+      const sides: [string, readonly string[]][] = [
+        ["the deployment", deployment],
+        ["device A", deviceA],
+        ["device B's call", called],
+        ...answers.map((answer, at): [string, string[]] => [
+          `device B's watch answer ${at}`,
+          answer,
+        ]),
+      ];
+      const counts = Object.fromEntries(
+        sides.map(([side, ids]) => [
+          side,
+          {
+            ids: ids.length,
+            minted: ids.filter(minted).length,
+            unfiled: ids.filter((id) => !filed.has(id)).length,
+          },
+        ]),
+      );
+      if (deployment.length !== blocks || deployment.some((id) => !filed.has(id)))
+        failures.push(
+          `paper ${index}: the deployment's outline names ${deployment.length} ids, ${deployment.filter((id) => !filed.has(id)).length} filed under no row of its ${filed.size}`,
+        );
+      for (const [side, ids] of sides.slice(1))
+        if (JSON.stringify(ids) !== JSON.stringify(deployment))
+          failures.push(
+            `paper ${index}: ${side} names ${ids.filter(minted).length} minted and ${ids.filter((id) => !filed.has(id)).length} unfiled ids of ${ids.length}, not the deployment's ${deployment.length}`,
+          );
+      if (answers.length === 0) failures.push(`paper ${index}: device B's watch never answered`);
+      report.push({ paper: index, counts, watchAnswers: answers.length });
+    }
+
+    stage = "more";
+    const [first] = papers;
+    const held = watched[0] ?? [];
+    const before = held.length;
+    let after = (there[0] ?? []).at(-1) ?? null;
+    let length = blocks;
+    const shown = (ids: number) =>
+      bounded(
+        `device B's watch to answer ${ids} ids`,
+        new Promise<true>((resolve) => {
+          const check = () => {
+            if ((held.at(-1)?.length ?? 0) >= ids) resolve(true);
+            else setTimeout(check, 10);
+          };
+          check();
+        }),
+      );
+    /** Ten inserts one at a time, each shown on B before the next: the pairs B received per change. */
+    const counted = async (label: string) => {
+      const from = { ...received };
+      for (let at = 0; at < 10; at++) {
+        after = String(await a.mutation(insert, { paper: first, after, text: `${label}${at}` }));
+        writes += 1;
+        length += 1;
+        await shown(length);
+      }
+      return {
+        ids: length - 10,
+        pairsPerChange: (received.pairs - from.pairs) / 10,
+        bytesPerChange: (received.bytes - from.bytes) / 10,
+      };
+    };
+    const atN = await counted("n");
+    for (let burst = 0; burst < 9; burst++) {
+      for (let at = 0; at < blocks; at++) {
+        after = String(await a.mutation(insert, { paper: first, after, text: `grow${at}` }));
+        writes += 1;
+        length += 1;
+      }
+      await bounded(
+        "device A to read online and idle",
+        a.idle().then(() => true),
+      );
+    }
+    await shown(length);
+    const at10N = await counted("m");
+    await bounded(
+      "device A to read online and idle",
+      a.idle().then(() => true),
+    );
+    const grown = (await hosted.query(outline, { paper: first })) as string[];
+    await bounded(
+      "device B's watch to answer the deployment's outline",
+      new Promise<true>((resolve) => {
+        const check = () => {
+          if (JSON.stringify(held.at(-1)) === JSON.stringify(grown)) resolve(true);
+          else setTimeout(check, 10);
+        };
+        check();
+      }),
+    );
+    const later = held.slice(before);
+    const stood = later.filter((answer) => answer.some(minted)).length;
+    if (grown.length !== length || grown.some(minted))
+      failures.push(
+        `${stage}: the deployment's outline names ${grown.length} ids of ${length}, ${grown.filter(minted).length} minted`,
+      );
+    if (stood > 0)
+      failures.push(
+        `${stage}: ${stood} of device B's ${later.length} later answers name a minted id`,
+      );
+    if (at10N.bytesPerChange > 2 * Math.max(atN.bytesPerChange, 1))
+      failures.push(
+        `${stage}: B receives ${at10N.bytesPerChange} bytes of pairs per change at ${at10N.ids} ids, ${atN.bytesPerChange} at ${atN.ids}`,
+      );
+    report.push({
+      paper: 0,
+      laterAnswers: later.length,
+      mintedAnswers: stood,
+      pairs: { atN, at10N, total: received },
+    });
+    clearTimeout(guard);
+    await Promise.all([a.destroy(), b.destroy()]);
+
+    for (const failure of failures) console.error(`minted: ${failure}`);
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "minted",
+      phase: "once",
+      ops: writes,
+      ms: performance.now() - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const result = {
+      browser: "node",
+      rows: [row],
+      scale,
+      blocks,
+      papers: report,
+      check: { pass: failures.length === 0, failures },
+    };
+    if (out !== undefined) {
+      const path = `${out}.backend.${scale}.minted.json`;
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(result, null, 2));
+    }
+    console.log(JSON.stringify(report));
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+}

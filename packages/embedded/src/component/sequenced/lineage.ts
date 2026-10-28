@@ -1,3 +1,5 @@
+import { type Infer, v } from "convex/values";
+
 import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { hostedError } from "../../lib/error";
@@ -5,7 +7,9 @@ import { LIMITS } from "../../lib/limits";
 import { Minted } from "../../lib/minted";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Rendered } from "./rendered";
+import { decodeEntry } from "../../sequence/op";
 import type { Row } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md";
 
 /**
  * A minted id's parts (`Minted`): its table, random prefix and counter, or `undefined` for text no
@@ -134,7 +138,50 @@ export class Lineage {
     );
     return rows.map((row) => found.get(key(row)) ?? null);
   }
+  /**
+   * The pairs of the minted ids `values` hold anywhere, each a lineage some replay inserted
+   * ({@link NamedLaw}): the deployment's walk keeps those its field's validator types `v.id`.
+   */
+  async pairs(values: readonly unknown[]): Promise<Named[]> {
+    const rows = new Map<string, { table: string; lineage: string }>();
+    const visit = (held: unknown): void => {
+      if (typeof held === "string") {
+        const table = Minted.owner(held);
+        if (table !== undefined) rows.set(held, { table, lineage: held });
+      } else if (Array.isArray(held)) for (const item of held) visit(item);
+      else if (held !== null && typeof held === "object" && !(held instanceof ArrayBuffer))
+        for (const item of Object.values(held)) visit(item);
+    };
+    for (const value of values) visit(value);
+    if (rows.size === 0) return [];
+    const listed = [...rows.values()];
+    const hosted = await this.hosted(listed);
+    return listed.flatMap(({ table, lineage }, at) => {
+      const id = hosted[at];
+      return typeof id === "string" ? [{ table, id, lineage }] : [];
+    });
+  }
+
+  /** The values an entry's ops place, assign, add or mark: every value it introduces. */
+  static introduced(this: void, entry: Uint8Array): unknown[] {
+    return decodeEntry(entry).resolved.flatMap(({ form }): unknown[] => {
+      switch (form.kind) {
+        case "mark":
+          return form.op.value === undefined ? [] : [form.op.value];
+        case "list":
+          return form.op.kind === "place" ? form.op.items.map(([, content]) => content.value) : [];
+        case "keyed":
+          return "value" in form.op && typeof form.op.value !== "number" ? [form.op.value] : [];
+        default:
+          return [];
+      }
+    });
+  }
 }
+
+/** A pair a feed answer or an opened snapshot names: a hosted id and its row's minted lineage. */
+export const namedValidator = v.object({ table: v.string(), id: v.string(), lineage: v.string() });
+export type Named = Infer<typeof namedValidator>;
 
 /** Row lineage as a replay's inserts write it. */
 export class Insertions extends Lineage {

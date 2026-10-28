@@ -117,6 +117,22 @@ export class Walk {
     }
   }
 
+  /** Every table an id anywhere in the field `name` of a document this walk compiles may name. */
+  tables(name: string): ReadonlySet<string> {
+    const found = new Set<string>();
+    const seen = new Set<Walk>();
+    const visit = (walk: Walk | undefined): void => {
+      if (walk === undefined || seen.has(walk)) return;
+      seen.add(walk);
+      for (const table of walk.#tables) found.add(table);
+      for (const child of walk.#fields.values()) visit(child);
+      visit(walk.#items);
+      visit(walk.#values);
+    };
+    visit(this.#fields.get(name));
+    return found;
+  }
+
   /** Whether the field `name` of a document this walk compiles may hold an id. */
   declares(name: string): boolean {
     return this.#fields.has(name);

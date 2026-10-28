@@ -821,11 +821,15 @@ impl Feeds {
         session: &mut Session,
         tick: &mut RemoteTick,
         reference: &str,
-        page: FeedPage,
+        mut page: FeedPage,
     ) -> RemoteResult<()> {
         let Some(feed) = self.held.get_mut(reference) else {
             return Ok(());
         };
+        let named = std::mem::take(&mut page.named);
+        session
+            .store
+            .write(move |store| Ok(store.id().name(&named)?))?;
         let reaches = page.capability.seq;
         if feed
             .capability
@@ -1216,7 +1220,10 @@ impl Feeds {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
             }
         };
-        let (opened, page) = Opened::decode(opened, &install.pending)?;
+        let (opened, page, named) = Opened::decode(opened, &install.pending)?;
+        session
+            .store
+            .write(move |store| Ok(store.id().name(&named)?))?;
         tick.merge(self.read(session, install, opened, &[], FunctionResult::Value(page))?);
         Ok(tick)
     }

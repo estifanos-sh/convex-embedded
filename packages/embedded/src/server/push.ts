@@ -11,6 +11,7 @@ import { Meter } from "../component/meter";
 import { type Answered, type Read, type Refused, stood } from "../component/sequenced/answers";
 import { capabilityValidator } from "../component/sequenced/capabilities";
 import { Fieldwise } from "../component/sequenced/fieldwise";
+import { namedValidator } from "../component/sequenced/lineage";
 import { runValidator } from "../component/sequenced/held";
 import type { PinAnswer } from "../component/sequenced/pins";
 import { WIRE_REASON_CHARS } from "../contract/generated";
@@ -39,6 +40,7 @@ import {
 } from "./batch";
 import { Heads } from "./heads";
 import { Identities } from "./identities";
+import { Lineages } from "./lineage";
 import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
@@ -114,6 +116,7 @@ const openedValidator = v.object({
   capability: capabilityValidator,
   /** The snapshot's first answer page, as `embedded:pull` `snapshot` reads the next. */
   page: v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
+  named: v.array(namedValidator),
 });
 
 const openedAnswerValidator = v.object({
@@ -707,7 +710,13 @@ export class Push {
       ...(identity === undefined ? {} : { identity }),
       ...(await this.installation.search.handed()),
     });
-    return { opened };
+    return {
+      opened: opened.map((field) => {
+        if ("refused" in field) return field;
+        const { named, place, ...rest } = field;
+        return { ...rest, named: Lineages.named(this.installation, place, named) };
+      }),
+    };
   }
 
   /** Closes each snapshot once its device installed it. */

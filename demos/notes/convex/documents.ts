@@ -26,7 +26,7 @@ const textSpliceValidator = v.object({
   insert: v.string(),
 });
 
-/** The largest page of documents a list asks for. */
+/** The most documents a page of a list holds; a larger ask reads this many and continues. */
 const MAX_DOCUMENTS = 64;
 
 function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
@@ -108,14 +108,7 @@ export const search = replicated.query({
 });
 
 function pageOptions(options: PaginationOptions): PaginationOptions {
-  if (
-    !Number.isSafeInteger(options.numItems) ||
-    options.numItems < 1 ||
-    options.numItems > MAX_DOCUMENTS
-  ) {
-    throw new Error(`A page holds 1 to ${MAX_DOCUMENTS} documents.`);
-  }
-  return options;
+  return { ...options, numItems: Math.min(options.numItems, MAX_DOCUMENTS) };
 }
 
 function summary(document: {

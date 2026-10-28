@@ -52,6 +52,7 @@ import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
 import { SpreadCheck } from "./spread";
 import { BlocksCheck } from "./blocks";
+import { MintedCheck } from "./minted";
 import { EpochsCheck } from "./epochs";
 import { SettledCheck } from "./settled";
 import { HandshakeCheck } from "./handshake";
@@ -79,7 +80,7 @@ import type {
   Handoff as HandoffRule,
 } from "../../../docs/spec/runtime/tabs.yaml";
 import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Bound } from "../../../docs/spec/storage/ids.md";
+import type { Bound, Named } from "../../../docs/spec/storage/ids.md";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
@@ -150,6 +151,11 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `refs`: {@link Bound}: an id a device minted offline, held in an
  *   argument validated `v.string()` and stored as a string, reaches the deployment as the row's
  *   hosted id, whether its row settled before the write naming it or queued with it (`refs.ts`).
+ * - `minted`: {@link Named}: a burst of inserts, each writing its new row's id into a parent's
+ *   collaborative list, online and offline, reads on a fresh device, on the deployment and on the
+ *   writer as the rows' hosted ids, with no minted id in any answer, before and after more inserts
+ *   while the fresh device watches, each pair crossing once with its entry: the bytes of pairs per
+ *   change at 400 ids within twice those at 40 (`minted.ts`).
  * - `spread`: {@link Plain}: a document field reads exactly its declared object on a device and
  *   the deployment, so a write that spreads it back as read lands, online, offline, on a fresh
  *   store and a reopened one (`spread.ts`).
@@ -360,6 +366,7 @@ const SPECS: Record<string, Spec> = {
   refs: { devices: 1, notes: 0, into: one },
   spread: { devices: 2, notes: 0, into: one },
   blocks: { devices: 2, notes: 0, into: one },
+  minted: { devices: 2, notes: 0, into: one },
   epochs: { devices: 3, notes: 0, into: one },
   settled: { devices: 1, notes: 0, into: one },
   handshake: { devices: 1, notes: 0, into: one },
@@ -614,6 +621,8 @@ if (workload === "search") {
   await new SpreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "blocks") {
   await new BlocksCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "minted") {
+  await new MintedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "epochs") {
   await new EpochsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "settled") {

@@ -190,7 +190,7 @@ impl Played {
                         let zero = "A".repeat(43);
                         let seq = self.seq;
                         format!(
-                            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{zero}="}},"tops":{{"$bytes":""}},"count":0,"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[],"next":{{"$bytes":""}},"done":true}}}}]}}"#
+                            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{zero}="}},"tops":{{"$bytes":""}},"count":0,"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#
                         )
                     }
                     Some("close") if request.get("holds").is_some() => {

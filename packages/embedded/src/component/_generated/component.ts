@@ -906,6 +906,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           entries: Array<ArrayBuffer>;
           heads: Array<{ own: ArrayBuffer; seq: number }>;
           kept: number;
+          named: Array<{ id: string; lineage: string; table: string }>;
+          place?: { field: string; rowId: string; table: string };
           seq: number;
         },
         Name
@@ -1021,11 +1023,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               count: number;
               held: Array<{ high: number; low: number }>;
               hold: string;
+              named: Array<{ id: string; lineage: string; table: string }>;
               page: {
                 done: boolean;
                 next: ArrayBuffer;
                 pages: Array<ArrayBuffer>;
               };
+              place?: { field: string; rowId: string; table: string };
               root: ArrayBuffer;
               seq: number;
               tops: ArrayBuffer;

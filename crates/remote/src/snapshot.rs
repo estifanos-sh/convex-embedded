@@ -152,8 +152,12 @@ impl Snapshot<'_> {
 
 impl Opened {
     /// The answer to an `open` that named `pending`, ascending: `held` is those of them the
-    /// answer's runs hold; and the snapshot's first answer page, which the open read.
-    pub(crate) fn decode(value: Value, pending: &[u64]) -> RemoteResult<(Self, Value)> {
+    /// answer's runs hold; the snapshot's first answer page, which the open read; and the lineage
+    /// pairs the snapshot's value names (docs/spec/storage/ids.md, Named).
+    pub(crate) fn decode(
+        value: Value,
+        pending: &[u64],
+    ) -> RemoteResult<(Self, Value, Vec<storage::RemoteIdMapping>)> {
         let mut fields = Fields::exact(
             value,
             "opened snapshot",
@@ -166,6 +170,7 @@ impl Opened {
                 "held",
                 "capability",
                 "page",
+                "named",
             ],
         )?;
         let page = fields.required("page")?;
@@ -188,7 +193,8 @@ impl Opened {
             held,
             capability: Capability::decode(fields.required("capability")?)?,
         };
-        Ok((opened, page))
+        let named = crate::pull::named(fields.array("named")?)?;
+        Ok((opened, page, named))
     }
 
     /// Runs of counters, each `{ low, high }`, ascending and disjoint.
