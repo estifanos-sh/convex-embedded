@@ -261,6 +261,7 @@ export class QueryWatch {
   private subscription: Promise<StopOnUpdate> | undefined;
   private detached = false;
   private generation = 0;
+  private direct = 0;
   readonly name: string;
 
   constructor(
@@ -360,18 +361,20 @@ export class QueryWatch {
   /**
    * Lands the result in the query set at its transition's end, where every query the transition
    * reached takes its own before any listener hears ({@link TransitionLaw}): until then a read
-   * answers the result before it, though a later transition's answer arrived meanwhile.
+   * answers the result before it, though a later transition's answer arrived meanwhile. A result
+   * handed with no transition, the store's end, supersedes what is still staged.
    */
   private publish(value: unknown, error: unknown, transition: Transition | undefined): void {
     if (this.subscription === undefined) return;
     if (transition === undefined) {
+      this.direct += 1;
       this.value = value;
       this.error = error;
       return this.landed(undefined);
     }
-    const { generation } = this;
+    const { generation, direct } = this;
     transition.stage(() => {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || direct !== this.direct) return;
       this.value = value;
       this.error = error;
     });

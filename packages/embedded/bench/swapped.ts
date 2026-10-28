@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 
 import { makeFunctionReference } from "convex/server";
 
+import { Queries, type QuerySource } from "../src/client/queries";
+import { Transition as Turn } from "../src/lib/transition";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -32,6 +34,10 @@ function numbered(answer: unknown): number[] | undefined {
  * either watch is handed reads both: one where they number different rows (`mixed`) is red, and
  * so is a `watches` message from the store's thread that carries one query's answer without the
  * other's, a turn split across two messages.
+ *
+ * Last, the store ends (an error handed with no transition) while a value of the turn before is
+ * staged behind a decode, as the host hands it: a read after the turn lands must answer the error
+ * (`revived`), never the value the end superseded.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.swapped.json` and exits 1 when red.
@@ -105,6 +111,7 @@ export class SwappedCheck {
     const crossed = await device.crossings(false);
     stop();
     await device.close();
+    const revived = SwappedCheck.ended();
     clearTimeout(guard);
 
     const split = 2 * crossed.watches - crossed.answers;
@@ -116,8 +123,18 @@ export class SwappedCheck {
       failures.push(
         `${split} of ${crossed.watches} watches messages carried one query's answer without the other's`,
       );
+    if (revived.reads > 0)
+      failures.push(
+        `${revived.reads} of ${revived.rounds} reads answered the value a store's end superseded`,
+      );
     for (const failure of failures) console.error(`swapped: ${failure}`);
-    const report = { ...counts, watches: crossed.watches, answers: crossed.answers, split };
+    const report = {
+      ...counts,
+      revived,
+      watches: crossed.watches,
+      answers: crossed.answers,
+      split,
+    };
     console.log(`swapped: ${JSON.stringify(report)}`);
     const row: Row = {
       browser: "node",
@@ -150,5 +167,32 @@ export class SwappedCheck {
       );
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  private static ended(): { rounds: number; reads: number } {
+    const published: Array<(value: unknown, error: unknown, turn: Turn | undefined) => void> = [];
+    const source: QuerySource = {
+      subscribe: (_watch, _query, _args, publish) => {
+        published.push(publish);
+        return Promise.resolve(() => undefined);
+      },
+    };
+    const rounds = 4;
+    let reads = 0;
+    for (let round = 0; round < rounds; round++) {
+      const queries = new Queries(source);
+      const watch = queries.watch(urls, { run: String(round) });
+      watch.onUpdate(() => undefined);
+      const publish = published[round];
+      const turn = new Turn();
+      publish?.(round, undefined, turn);
+      publish?.(undefined, new Error("the store ended"), undefined);
+      turn.end(undefined);
+      try {
+        watch.localQueryResult();
+        reads += 1;
+      } catch {}
+    }
+    return { rounds, reads };
   }
 }

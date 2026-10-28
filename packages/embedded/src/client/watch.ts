@@ -48,7 +48,7 @@ class Publication {
 
   release(): void {
     this.holders -= 1;
-    if (this.holders === 0) this.lease?.release();
+    if (this.holders === 0) callSafely(() => this.lease?.release());
   }
 }
 
@@ -202,7 +202,7 @@ export class Watch {
       );
     if (decoded.spots.length === 0) return shown(decoded.value);
     return this.answers.swapped(decoded, lease).then(shown, (error: unknown) => {
-      lease.release();
+      callSafely(() => lease.release());
       return failed(error);
     });
   }
