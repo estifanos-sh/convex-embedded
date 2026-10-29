@@ -18,7 +18,11 @@
  */
 import type { Value } from "convex/values";
 
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
+import {
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+  EmbeddedUnloadedError,
+} from "../../lib/error";
 import { Hasher } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { Digest, Grammar } from "../digest";
@@ -40,7 +44,7 @@ import { Run } from "./run";
 import { Slots } from "./slots";
 import { Sorted } from "../sorted";
 import { Starts } from "../starts";
-import { type Key, type Locator, type Nodes, type Page, Pages, type Position } from "./store";
+import { type Key, type Locator, Need, type Nodes, type Page, Pages, type Position } from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import type { Lists, Placed, Placing, Roots } from "./text";
@@ -51,6 +55,7 @@ import type {
 } from "../../../../../docs/spec/fields/drops.yaml";
 import type { Resolved } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Fix, Placements, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Paged } from "../../../../../docs/spec/storage/component/trees.md";
 
 /** Where a moved item stood at the head before its move: its list and the item before it there. */
 export type Left = readonly [Id | undefined, Id | undefined] | undefined;
@@ -84,6 +89,50 @@ interface Live {
 type Arrival =
   | { readonly kind: "values"; readonly values: readonly Value[] }
   | { readonly kind: "item"; readonly item: Id; readonly value: Value | undefined };
+
+/**
+ * What a paged tree reads from its field's directory before a step can go on ({@link Paged}): the
+ * sibling list under `parent`, the run of keys filing placement `key`, or every sibling list and
+ * run, for a walk over all of them. Tree `container` names it.
+ */
+export class Miss {
+  private constructor(
+    readonly container: number,
+    readonly kind: "list" | "placement" | "every",
+    readonly parent: Id | undefined,
+    readonly key: Id | undefined,
+    /** What the tree's stale items read too, read with it so the work runs again once for them. */
+    readonly also: readonly Miss[] = [],
+  ) {}
+
+  static list(this: void, container: number, parent: Id | undefined): Miss {
+    return new Miss(container, "list", parent, undefined);
+  }
+
+  static placement(this: void, container: number, key: Id): Miss {
+    return new Miss(container, "placement", undefined, key);
+  }
+
+  static every(this: void, container: number): Miss {
+    return new Miss(container, "every", undefined, undefined);
+  }
+
+  /** This miss, read with `also`. */
+  with(also: readonly Miss[]): Miss {
+    return new Miss(this.container, this.kind, this.parent, this.key, also);
+  }
+
+  /** The miss a tree's `EmbeddedUnloadedError` carries, or `undefined` for any other error. */
+  static decode(this: void, error: unknown): Miss | undefined {
+    return error instanceof EmbeddedUnloadedError && error.need instanceof Miss
+      ? error.need
+      : undefined;
+  }
+
+  get name(): string {
+    return `${this.kind} ${this.container}:${(this.parent ?? this.key)?.key ?? ""}`;
+  }
+}
 
 /** A run of placement keys: its first, its length and the list holding it. */
 export interface Keyed {
@@ -204,6 +253,16 @@ export class List {
   #owner: object = {};
   /** The field's reclaims, which every sibling list's order reads its authors through. */
   #aliases = Aliases.empty;
+  /**
+   * Opened in part (`Field.lazy`): a sibling list or a run of keys it does not hold is read from the
+   * directory, where `#absent` and `#unheld` name those it found it holds none of ({@link Paged}).
+   */
+  #paged = false;
+  #absent = new Sorted<Id | undefined>(lists);
+  #unheld = new Sorted<Id>(lists);
+  /** The placements a purge took out since the open, which no run files any more. */
+  #purged = new Slots<Keyed>();
+  #gone = new Ids();
 
   constructor(
     readonly container: number,
@@ -237,6 +296,11 @@ export class List {
     out.#unsaved = this.#unsaved.clone();
     out.#containers = this.#containers.clone();
     out.#aliases = this.#aliases;
+    out.#paged = this.#paged;
+    out.#absent = this.#absent.clone();
+    out.#unheld = this.#unheld.clone();
+    out.#purged = this.#purged.clone();
+    out.#gone = this.#gone.clone();
     this.#owner = {};
     return out;
   }
@@ -251,9 +315,69 @@ export class List {
    */
   #holding(key: Id): Keyed | undefined {
     if (!this.tree) return { first: key, len: 1, parent: undefined };
+    const held = this.#run(key);
+    if (held === undefined && this.#unread(key)) this.#miss(Miss.placement(this.container, key));
+    return held;
+  }
+
+  /** Whether a paged tree has yet to read which run files placement `key`, holding none. */
+  #unread(key: Id): boolean {
+    if (!this.#paged || this.#unheld.has(key)) return false;
+    const at = this.#gone.floor(key);
+    const gone = at === undefined ? undefined : this.#purged.get(at);
+    return gone === undefined || key.clock >= gone.first.clock + gone.len;
+  }
+
+  /** The run of keys the list holds read that files placement `key`: none read. */
+  #run(key: Id): Keyed | undefined {
     const at = this.#keyed.floor(key);
     const held = at === undefined ? undefined : this.#keys.get(at);
-    return held !== undefined && key.clock < held.first.clock + held.len ? held : undefined;
+    return held !== undefined &&
+      held.first.writer.equals(key.writer) &&
+      key.clock < held.first.clock + held.len
+      ? held
+      : undefined;
+  }
+
+  /**
+   * Signal `miss`, with what a root over the stale items reads too: each one's sibling list, its
+   * run of keys and the sibling list holding it, so the work runs again once for all of them, not
+   * once each.
+   */
+  #miss(miss: Miss): never {
+    const also = new Map<string, Miss>();
+    const want = (held: Miss): void => {
+      if (held.name !== miss.name) also.set(held.name, held);
+    };
+    for (const item of this.#stale.values()) {
+      if (this.#found(item) === undefined && !this.#absent.has(item))
+        want(Miss.list(this.container, item));
+      const run = this.#run(item);
+      if (run === undefined) {
+        if (this.#unread(item)) want(Miss.placement(this.container, item));
+      } else if (
+        run.parent !== undefined &&
+        this.#found(run.parent) === undefined &&
+        !this.#absent.has(run.parent)
+      )
+        want(Miss.list(this.container, run.parent));
+    }
+    throw new EmbeddedUnloadedError(miss.with([...also.values()]));
+  }
+
+  /** An item minted after the version a paged tree opened: no sibling list there stands under it. */
+  #fresh(item: Id): void {
+    if (this.#paged) this.#absent.add(item);
+  }
+
+  /** Whether the list holds read what `miss` asks for. */
+  answered(miss: Miss): boolean {
+    if (!this.#paged) return true;
+    if (miss.kind === "list")
+      return this.#found(miss.parent) !== undefined || this.#absent.has(miss.parent);
+    if (miss.kind === "placement" && miss.key !== undefined)
+      return this.#run(miss.key) !== undefined || !this.#unread(miss.key);
+    return false;
   }
 
   /** The list holding placement `key`. */
@@ -265,9 +389,51 @@ export class List {
   }
 
   #slot(parent: Id | undefined): number | undefined {
+    const at = this.#found(parent);
+    if (at === undefined && this.#paged && !this.#absent.has(parent))
+      this.#miss(Miss.list(this.container, parent));
+    return at;
+  }
+
+  /** The slot of the sibling list under `parent` the list holds restored: none read. */
+  #found(parent: Id | undefined): number | undefined {
     if (parent === undefined) return 0;
     const at = this.#siblings.floor(parent);
     return at !== undefined && same(this.#lists.get(at).parent, parent) ? at : undefined;
+  }
+
+  /** The sibling list under `parent` when the list holds it restored: none read. */
+  restored(parent: Id | undefined): Sibling | undefined {
+    const at = this.#found(parent);
+    return at === undefined ? undefined : this.#lists.get(at);
+  }
+
+  get paged(): boolean {
+    return this.#paged;
+  }
+
+  /** Read the sibling lists and runs from the directory where a lookup steps (`Field.lazy`). */
+  page(): void {
+    this.#paged = true;
+  }
+
+  /** Every sibling list and run was read from the directory: none is looked up there again. */
+  unpage(): void {
+    this.#paged = false;
+  }
+
+  /** The directory holds no sibling list under `parent`. */
+  missing(parent: Id | undefined): void {
+    this.#absent.add(parent);
+  }
+
+  /**
+   * The run of keys the directory files at or before placement `key` (`Miss.placement`), held from
+   * now on, or with none covering it the placement known held by no list.
+   */
+  found(key: Id, run: Keyed | undefined): void {
+    if (run !== undefined) this.keyed(run.first, run.len, run.parent);
+    if (this.#run(key) === undefined) this.#unheld.add(key);
   }
 
   /** Sibling list `slot`, this list's own to change. */
@@ -397,6 +563,7 @@ export class List {
    */
   #unindex(first: Id, len: number): void {
     if (!this.tree) return;
+    if (this.#paged) this.#gone.set(first, this.#purged.push({ first, len, parent: undefined }));
     const end = first.clock + len;
     let at = first;
     while (at.clock < end) {
@@ -632,6 +799,7 @@ export class List {
       placed = [];
       content.values.forEach((value, offset) => {
         const item = first.add(offset);
+        this.#fresh(item);
         items.push(item);
         placed.push([item, { kind: "value", value }]);
       });
@@ -1065,7 +1233,10 @@ export class List {
           placed.push(item);
           const held = (items[at + offset] as readonly [Id, Content])[1];
           values.push(held.kind === "value" ? held.value : undefined);
-          if (held.kind === "value") fresh.push([item, held.value]);
+          if (held.kind === "value") {
+            fresh.push([item, held.value]);
+            this.#fresh(item);
+          }
         }
         this.#show(parent, rank, placed, values);
       }
@@ -1109,6 +1280,32 @@ export class List {
   }
 
   /**
+   * Signal for every view page `root` reads unloaded on the way to a stale item's leaf and to each
+   * of its parents' that renders, together, so a lazy version is not run again once a page.
+   */
+  #unloaded(): void {
+    const leaves = new Map<number, number[]>();
+    const seen = new Set<string>();
+    for (const stale of this.#stale.values())
+      for (let item: Id | undefined = stale; item !== undefined && !seen.has(item.key);) {
+        seen.add(item.key);
+        if (!this.holds(item)) break;
+        const [parent, spot] = this.#tail(item);
+        if (!spot.run.visible) break;
+        const slot = this.#slot(parent);
+        if (slot === undefined) break;
+        const held = leaves.get(slot);
+        if (held === undefined) leaves.set(slot, [spot.visible]);
+        else held.push(spot.visible);
+        item = this.tree ? parent : undefined;
+      }
+    const keys: Key[] = [];
+    for (const [slot, at] of leaves) keys.push(...this.#lists.get(slot).view.unloadedAt(at));
+    const [first, ...also] = keys;
+    if (first !== undefined) throw new EmbeddedUnloadedError(Need.page(first, also));
+  }
+
+  /**
    * Rebuild every stale leaf from its slot (`slots`: each item's slot bytes by its key, `0x00 ‖
    * val(v)` or `0x01 ‖ kind ‖ root`), a tree's deepest first, each node's leaf over its children's
    * tree; then the list's root, `H(root, tag ‖ tree(L))`.
@@ -1116,6 +1313,7 @@ export class List {
   root(slots: ReadonlyMap<string, Uint8Array>, hashes: Hashes): Uint8Array {
     const tag = this.tree ? 0x04 : 0x03;
     const heap = new Heap<readonly [number, Id]>((a, b) => a[0] - b[0] || Id.compare(a[1], b[1]));
+    this.#unloaded();
     for (const item of this.#stale.values()) heap.push([this.tree ? this.#depth(item) : 0, item]);
     this.#stale = new Sorted<Id>(lists);
     const done = new Set<string>();
@@ -1174,11 +1372,15 @@ export class List {
   }
 
   /**
-   * The sibling lists that may hold a tombstone, a dropped run, an override or a mark: every other
-   * one holds none.
+   * The sibling lists that may hold a tombstone, a dropped run, an override or a mark, by parent:
+   * every other one holds none. A slot is the order a version restored or made its list in, which
+   * a paged tree's reads decide, so it never orders what a sweep returns.
    */
   history(): Sibling[] {
-    return this.#history.keys().map((slot) => this.#lists.get(slot));
+    return this.#history
+      .keys()
+      .map((slot) => this.#lists.get(slot))
+      .sort((a, b) => lists(a.parent, b.parent));
   }
 
   /**
@@ -1349,7 +1551,7 @@ export class List {
       container = next.next;
       next.next += 1;
     }
-    const lazy = this.tree || inline !== undefined ? undefined : lists;
+    const lazy = inline !== undefined ? undefined : lists;
     const order = Order.open(container, roots.order, lazy === undefined ? undefined : locator);
     if (parent === undefined) this.#aliases = roots.aliases;
     order.aliases = this.#aliases;
@@ -1376,7 +1578,7 @@ export class List {
     sibling.marks = marks;
     sibling.inline = inline !== undefined;
     this.#unsaved.delete(parent);
-    let slot = this.#slot(parent);
+    let slot = this.#found(parent);
     if (slot !== undefined) {
       const old = this.#lists.get(slot).order.container;
       if (old !== UNWRITTEN) this.#containers.unfile(old, old);
@@ -1414,8 +1616,14 @@ export class List {
     return slot === undefined ? undefined : this.#lists.get(slot);
   }
 
+  /** A walk that visits every node of a paged tree reads every sibling list first. */
+  #whole(): void {
+    if (this.#paged) this.#miss(Miss.every(this.container));
+  }
+
   /** Visit the values plain list `parent` renders, in order, as its leaves hold them. */
   values(parent: Id | undefined, visit: (value: Value) => void): void {
+    this.#whole();
     this.list(parent)?.view.each((leaf) =>
       visit(leaf.data === undefined ? null : Values.decode(leaf.data)),
     );
@@ -1423,6 +1631,7 @@ export class List {
 
   /** Visit the items list `parent` renders, in order, building nothing. */
   each(parent: Id | undefined, visit: (item: Id) => void): void {
+    this.#whole();
     this.list(parent)?.view.each((leaf) => {
       const id = Id.decode(leaf.key);
       if (id !== undefined) visit(id);
@@ -1431,6 +1640,7 @@ export class List {
 
   /** The items list `parent` renders, in order. */
   items(parent: Id | undefined): Id[] {
+    this.#whole();
     const held = this.list(parent);
     if (held === undefined) return [];
     const out: Id[] = [];

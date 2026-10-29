@@ -31,9 +31,22 @@ missing page a signal its caller reads before retrying the step, and an unloaded
 `ids`. A batch reads the directory pages to the containers its records' edits name before it places
 them, a level a round, so a placement is not run again for each of those pages.
 
+## Paged
+
+A tree is read in part: a sibling list is restored off its directory entry (`path ‖ 0x02 ‖
+opt(parent)`) when a step first reaches it, and the sibling list holding a placement key found off
+the run entry the directory files for it (`path ‖ 0x03 ‖ first`). A list or run a step needs and the
+tree has not read is a signal its caller reads, with every other the step reached, before retrying
+the step, never an empty list: a holder lookup, a move's cycle check up the parents, a placement
+under a node and a locate each signal, and a walk of every item (a render, a reset, a reclaim) reads
+the rest of the tree first. A list the tree made since it was read, and a key a purge took, signal
+nothing. A version's lists name each sibling list holding history by its directory key, so a pass
+over history restores only those, its overrides and marks theirs rather than its order's; a sweep
+returns them by path and parent, never in the order the tree read them.
+
 ## Whole
 
-A tree's lists, a rich text's trees and a plain list's view are read whole.
+A rich text's trees and a plain list's view are read whole.
 
 ## History
 
@@ -43,8 +56,10 @@ override or a mark): a settled one is left out, so a write restores none its las
 
 ## Cost
 
-A batch changing `t` containers of a `P`-page field reads the directory path to each entry, each tree's
-path to its change and each container's above it: O(t · log P) documents and decoded pages.
+A write reads its own path, never the field: a batch changing `t` containers of a `P`-page field
+reads the directory path to each entry, each tree's path to its change (the sibling lists and runs
+its steps reach, and the pages of each above it) and each container's above it: O(t · log P)
+documents and decoded pages. A walk of every item reads what it walks.
 
 ## Reclaim
 

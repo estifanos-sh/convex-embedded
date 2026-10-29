@@ -7,7 +7,10 @@
  * pages of a larger page. Counted for the second write are the digests it takes (`Hasher.finish`)
  * and the bytes V8 allocates while it runs, each per document it writes, the times it runs work on
  * the field (`Reach`), and the documents and bytes it reads. A write that runs its work again for
- * each page it reads takes more runs, and more digests a page written, the more pages it reads.
+ * each page it reads takes more runs, and more digests a page written, the more pages it reads. A
+ * write reads the path of its write (`docs/spec/storage/component/trees.md`, Cost): the pages it
+ * rewrites and those above them, so what it reads a document it writes holds at `10n`, where a
+ * read of a whole tree grows with the page.
  */
 import { getHeapStatistics } from "node:v8";
 

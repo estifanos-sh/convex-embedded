@@ -95,18 +95,20 @@ export const BUDGET = 24 * 1024;
 
 /**
  * What a read of a tree a version opened lazily must load before it can go on: the page at an exact
- * key, or the order leaf a `Locator` placed an id in, which the tree does not reach yet (load the
- * head's row there and each `parent` above it up to a position the text `knows`, top down).
+ * key, with the others its step reads at the same depth (`also`), or the order leaf a `Locator`
+ * placed an id in, which the tree does not reach yet (load the head's row there and each `parent`
+ * above it up to a position the text `knows`, top down).
  */
 export class Need {
   private constructor(
     readonly kind: "page" | "leaf",
     readonly position: Position,
     readonly key: Key | undefined,
+    readonly also: readonly Key[] = [],
   ) {}
 
-  static page(this: void, key: Key): Need {
-    return new Need("page", key.position, key);
+  static page(this: void, key: Key, also: readonly Key[] = []): Need {
+    return new Need("page", key.position, key, also);
   }
 
   static leaf(this: void, position: Position): Need {

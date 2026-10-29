@@ -14,6 +14,9 @@
  *   component's path (`Base`, `Compile`, `Composite`) over an in-memory deployment, devices on the
  *   v2 `Field`; every device must end on the head (`walker/composite.ts`); with `EMBEDDED_RECLAIM=n`
  *   a device takes a fresh writer under its root after every `n`-th of its pushes;
+ * - `v2 paged <kind> <writers> <steps> <every> <seed>...` types as `kinds3` does, every field the
+ *   component opens in part paired with the same version opened whole and every call made on both,
+ *   which must answer alike (`walker/paged.ts`); `EMBEDDED_RECLAIM` and `EMBEDDED_DIVERGE` as there;
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/bench/src/scale/chains.rs` does (G9,
  *   `walker/chains.ts`);
@@ -52,6 +55,7 @@ import { FailoverCost } from "./walker/failover";
 import { IngressCost } from "./walker/ingress";
 import { OpenCost } from "./walker/opens";
 import { Scale } from "./walker/scale";
+import { PagedParity } from "./walker/paged";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
@@ -64,6 +68,27 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
     process.stdout.write(
       `${JSON.stringify(await Kinds3.run(kind ?? "", Number(writers), Number(steps), Number(every), Number(seed), Number(process.env.EMBEDDED_DIVERGE ?? 0), Number(process.env.EMBEDDED_RECLAIM ?? 0)))}\n`,
     );
+} else if (command === "v2" && rest[0] === "paged" && rest.length > 5) {
+  const [, kind, writers, steps, every, ...seeds] = rest;
+  for (const seed of seeds) {
+    const run = await PagedParity.run(
+      kind ?? "",
+      Number(writers),
+      Number(steps),
+      Number(every),
+      Number(seed),
+      Number(process.env.EMBEDDED_DIVERGE ?? 0),
+      Number(process.env.EMBEDDED_RECLAIM ?? 0),
+    );
+    process.stdout.write(`${JSON.stringify(run)}\n`);
+    if (
+      run.thrown !== null ||
+      run.agreed !== true ||
+      !Array.isArray(run.mismatches) ||
+      run.mismatches.length > 0
+    )
+      process.exitCode = 1;
+  }
 } else if (command === "v2" && rest[0] === "handed") {
   process.stdout.write(`${JSON.stringify(await Simulation.handed())}\n`);
 } else if (command === "v2" && rest[0] === "chains") {

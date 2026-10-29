@@ -1,6 +1,7 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Path } from "../../sequence/op";
 import type { Field } from "../../sequence/v2/field";
+import { Miss } from "../../sequence/v2/list";
 import { type Key, Need, Pages, type Page, type Position } from "../../sequence/v2/store";
 import type { QueryCtx } from "../server";
 import { type Ids, Lookup } from "./ids";
@@ -14,7 +15,8 @@ import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
  * never the whole field. A page an open in part lacks is a `Need`: the page at its key, or the
  * order leaf `ids` placed an id in and each parent above it up to one the field holds; an id no
  * loaded leaf holds is a `Lookup`, read from `ids`; a page a whole read reaches is `Missing`, read
- * with every page below it, a level at a time.
+ * with every page below it, a level at a time; a paged tree's sibling list or run of keys is a
+ * `Miss`, read off the directory (`Field.page`).
  */
 export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /** The last read signalled, so work asking for one twice breaks rather than spins. */
@@ -113,29 +115,75 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
   async #signalled(error: unknown): Promise<boolean> {
     const lookup = Lookup.decode(error);
     const need = Need.decode(error);
+    const miss = Miss.decode(error);
     const missing = error instanceof Missing ? error.key : undefined;
     const named =
       lookup !== undefined
         ? `id ${lookup.id.writer.hex}:${lookup.id.clock}`
         : need !== undefined
           ? `${need.kind} ${need.key?.key ?? need.position.key}`
-          : missing === undefined
-            ? undefined
-            : `whole ${missing.key}`;
+          : miss !== undefined
+            ? miss.name
+            : missing === undefined
+              ? undefined
+              : `whole ${missing.key}`;
     if (named === undefined) return false;
-    if (named === this.#last)
+    if (named === this.#last) {
       throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
+    }
     this.#last = named;
     if (lookup !== undefined) await this.ids.fetch(lookup.id);
     else if (need !== undefined) await this.#load(need);
+    else if (miss !== undefined) await this.#page(miss);
     else if (missing !== undefined) await this.#whole(missing);
     return true;
+  }
+
+  /**
+   * Read what `miss` names off the directory, and what it reads too (`Miss.also`): the directory
+   * pages they step into first, together a level a round, then each, any page one still lacks read
+   * before it is read again.
+   */
+  async #page(miss: Miss): Promise<void> {
+    const misses = [miss, ...miss.also];
+    for (let keys = this.field.unread(misses); keys.length > 0;) {
+      const pages = await Promise.all(
+        keys.map(async (key) => [key, await this.store.fetch(key)] as const),
+      );
+      for (const [key, page] of pages) this.field.load(page, key);
+      const next = this.field.unread(misses);
+      if (next.some((key) => keys.some((held) => held.key === key.key)))
+        throw new EmbeddedInvariantError("sequencer: a directory page read again");
+      keys = next;
+    }
+    for (const each of misses) {
+      let last: string | undefined;
+      for (;;) {
+        try {
+          this.field.page(each);
+          break;
+        } catch (error) {
+          const need = Need.decode(error);
+          const missing = error instanceof Missing ? error.key : undefined;
+          const named = need?.key?.key ?? need?.position.key ?? missing?.key;
+          if (named === undefined) throw error;
+          if (named === last)
+            throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
+          last = named;
+          if (need !== undefined) await this.#load(need);
+          else if (missing !== undefined) await this.#whole(missing);
+        }
+      }
+    }
   }
 
   /** Load the page `need` names, or the version's leaf at its position and its parents unloaded. */
   async #load(need: Need): Promise<void> {
     if (need.key !== undefined) {
-      this.field.load(await this.store.fetch(need.key), need.key);
+      const pages = await Promise.all(
+        [need.key, ...need.also].map(async (key) => [key, await this.store.fetch(key)] as const),
+      );
+      for (const [key, page] of pages) this.field.load(page, key);
       return;
     }
     const chain: (readonly [Page, Key])[] = [];

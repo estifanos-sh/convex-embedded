@@ -2047,12 +2047,17 @@ impl List {
         (0..self.lists.len()).map(|slot| &self.lists[slot])
     }
 
-    /// The sibling lists that may hold a tombstone, a dropped run, an override or a mark: every
-    /// other one holds none.
+    /// The sibling lists that may hold a tombstone, a dropped run, an override or a mark, by
+    /// parent: every other one holds none. A slot is the order a version restored or made its
+    /// list in, which a paged tree's reads decide, so it never orders what a sweep returns.
     pub fn history(&self) -> impl Iterator<Item = &Sibling> {
-        self.history
+        let mut held: Vec<&Sibling> = self
+            .history
             .all()
             .map(|entry| &self.lists[entry.0 as usize])
+            .collect();
+        held.sort_unstable_by_key(|sibling| sibling.parent);
+        held.into_iter()
     }
 
     /// Whether no sibling list holds a tombstone, dropped run, override or mark, as the last

@@ -337,6 +337,16 @@ export class Scale {
       ["planned write hashes", "digests a document written", (cost: Placed) => cost.hashes],
       ["planned write bytes", "bytes allocated a document written", (cost: Placed) => cost.bytes],
       ["planned write runs", "runs of work on the field", (cost: Placed) => cost.runs],
+      [
+        "planned write documents",
+        "documents read per 100 documents written",
+        (cost: Placed) => Math.round((cost.documents * 100) / Math.max(cost.written, 1)),
+      ],
+      [
+        "planned write read",
+        "bytes read a document written",
+        (cost: Placed) => Math.round(cost.read / Math.max(cost.written, 1)),
+      ],
     ] as const)
       gates.push({
         item: "C10",

@@ -29,7 +29,7 @@ import { Inline } from "./inline";
 import { find, Mapping, Members, whole } from "./keyed";
 import { FOLD } from "./integrate";
 import { Lane } from "./lane";
-import { type Keyed, List, Settle, UNWRITTEN, written } from "./list";
+import { type Keyed, List, Miss, Settle, type Sibling, UNWRITTEN, written } from "./list";
 import type { Mint } from "./mint";
 import type { Run } from "./run";
 import { Edit, type EditForm, type KeyedEdit, Op } from "./ops";
@@ -54,7 +54,7 @@ import type { Nesting } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Claimed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Json } from "../../../../../docs/spec/storage/component/rendered.md";
-import type { History } from "../../../../../docs/spec/storage/component/trees.md";
+import type { History, Paged } from "../../../../../docs/spec/storage/component/trees.md";
 
 /** A container's content. */
 export type Container =
@@ -234,6 +234,16 @@ interface Lazy {
   /** The version's directory top page, when its tops name one. */
   readonly directory: PageKey | undefined;
   readonly listed: ReadonlyMap<string, ReadonlyMap<number, Lists>>;
+  /** The parents of each tree's sibling lists `listed` names, by the tree's directory key. */
+  readonly siblings: ReadonlyMap<string, readonly (Id | undefined)[]>;
+  /** Each paged tree's path, by its page container ({@link Paged}). */
+  readonly trees: Map<number, Path>;
+  /**
+   * Each sibling list a paged tree read from the directory after its open, as the version holds
+   * it, by its directory key; `null` for one the directory holds none of. What `edits` reads the
+   * version's list from where the version's copy of the tree never read it.
+   */
+  readonly versioned: Map<string, Sibling | null>;
   /**
    * Each container as the version holds it, by its directory key, made once for every clone, so a
    * clone a load signal cut short leaves what it read for the next one (`Restored`).
@@ -836,7 +846,8 @@ export class Field implements Base {
   /**
    * The drops {@link Drop} allows at the head, one op a sequence container: every scalar
    * or placement taken out (deleted, or retracted) at or below both `floor` and `low` (the oldest
-   * base a queued record stands on), in a run no placement past the floor names.
+   * base a queued record stands on), in a run no placement past the floor names; by path, for a
+   * handle is the order a version restored or made its container in.
    */
   drops(floor: number, low: number): Op[] {
     this.#indexed();
@@ -868,7 +879,25 @@ export class Field implements Base {
         }
       if (runs.length > 0) out.push(new Op(this.#held(handle).path, { kind: "drop", runs }));
     }
-    return out;
+    return out.sort((a, b) => Field.#compare(a.path, b.path));
+  }
+
+  /** Paths as Rust orders `Vec<Step>`: step by step, a key before an item. */
+  static #compare(this: void, a: Path, b: Path): number {
+    for (let at = 0; at < Math.min(a.length, b.length); at++) {
+      const [left, right] = [a[at], b[at]];
+      if (left === undefined || right === undefined) break;
+      const order =
+        "key" in left
+          ? "key" in right
+            ? Values.compare(left.key, right.key)
+            : -1
+          : "key" in right
+            ? 1
+            : Id.compare(left.item, right.item);
+      if (order !== 0) return order;
+    }
+    return a.length - b.length;
   }
 
   /**
@@ -963,6 +992,10 @@ export class Field implements Base {
   reclaim(from: Writer, to: Writer): void {
     if (this.#reclaims.of(from).equals(this.#reclaims.of(to))) return;
     this.#every();
+    for (let handle = 0; handle < this.#nodes.length; handle++) {
+      const body = this.#held(handle).body;
+      if (body.kind === "list" && body.list.paged) this.page(Miss.every(body.list.container));
+    }
     for (let handle = 0; handle < this.#nodes.length; handle++) {
       const kind = this.#held(handle).body.kind;
       if (kind !== "text" && kind !== "list") continue;
@@ -1297,13 +1330,20 @@ export class Field implements Base {
       field.#directory.load(Pages.view(page), key),
     );
     const listed = new Map<string, Map<number, Lists>>();
+    const siblings = new Map<string, (Id | undefined)[]>();
     const read = new Reader(lists);
     field.#reclaims = Aliases.read(read);
     for (let count = read.count(); count > 0; count--) {
-      const key = named(read.bytes());
+      const bytes = read.bytes();
+      const key = new Reader(bytes);
+      const path = Field.#unkeyed(key);
+      if (!key.done && key.byte() === SIBLING) {
+        const tree = named(Bytes.encode((out) => Field.#entry(out, path)));
+        siblings.set(tree, [...(siblings.get(tree) ?? []), Codec.readOptId(key)]);
+      }
       const held = new Map<number, Lists>();
       for (let each = read.count(); each > 0; each--) held.set(read.u32(), Text.readLists(read));
-      listed.set(key, held);
+      listed.set(named(bytes), held);
     }
     read.finish();
     field.#lazy = {
@@ -1311,6 +1351,9 @@ export class Field implements Base {
       locator,
       directory,
       listed,
+      siblings,
+      trees: new Map(),
+      versioned: new Map(),
       restored: new Map(),
       opened: new Map(),
       next,
@@ -1326,20 +1369,28 @@ export class Field implements Base {
    */
   lists(): Uint8Array {
     this.#indexed();
-    const handles = this.#history.keys().filter((handle) => !this.#settled(handle));
+    const entries: (readonly [Uint8Array, readonly Sibling[] | Text])[] = [];
+    for (const handle of this.#history.keys()) {
+      if (this.#settled(handle)) continue;
+      const node = this.#held(handle);
+      const body = node.body;
+      const key = Bytes.encode((out) => Field.#entry(out, node.path));
+      if (body.kind === "text") entries.push([key, body.text]);
+      else if (body.kind === "list" && body.list.tree)
+        for (const sibling of body.list.history())
+          entries.push([Field.#sibling(node.path, sibling.parent), [sibling]]);
+      else if (body.kind === "list") entries.push([key, body.list.siblings()]);
+    }
     return Bytes.encode((out) => {
       this.#reclaims.write(out);
-      out.count(handles.length);
-      for (const handle of handles) {
-        const node = this.#held(handle);
-        out.bytes(Bytes.encode((key) => Field.#entry(key, node.path)));
-        const body = node.body;
-        const held =
-          body.kind === "text" ? [body.text] : body.kind === "list" ? body.list.siblings() : [];
-        out.count(held.length);
-        for (const each of held) {
-          out.u32(each.order.container);
-          Text.writeLists(out, [[...each.overrides], [...each.marks]]);
+      out.count(entries.length);
+      for (const [key, held] of entries) {
+        out.bytes(key);
+        const each = held instanceof Text ? [held] : held;
+        out.count(each.length);
+        for (const sequence of each) {
+          out.u32(sequence.order.container);
+          Text.writeLists(out, [[...sequence.overrides], [...sequence.marks]]);
         }
       }
     });
@@ -1398,6 +1449,104 @@ export class Field implements Base {
     for (const name of lazy.listed.keys())
       this.#handle(Field.#unkeyed(new Reader(Uint8Array.from(name, (at) => at.charCodeAt(0)))));
     this.#listed = true;
+  }
+
+  /**
+   * Restore paged tree `list`'s sibling list under `parent` off its directory entry at `path`, with
+   * the overrides and marks `lists` names for it, or know the directory holds none: what it
+   * restored, as the version holds it.
+   */
+  #sibled(
+    nodes: Nodes,
+    list: List,
+    path: Path,
+    parent: Id | undefined,
+    cursor: { next: number },
+  ): Sibling | null {
+    const lazy = this.#lazy;
+    if (lazy === undefined) return invariant("a paged tree in a field read whole");
+    const key = Field.#sibling(path, parent);
+    const data = this.#filed(key);
+    if (data === undefined) {
+      list.missing(parent);
+      return null;
+    }
+    const reader = new Reader(key);
+    Field.#unkeyed(reader);
+    const [, roots, held] = Field.#entryTops(reader, data);
+    const lists = lazy.listed.get(named(key))?.get(written(roots) ?? UNWRITTEN) ?? UNLISTED;
+    list.restore(parent, nodes, [roots, held], cursor, lists, lazy.locator);
+    return list.restored(parent) ?? invariant("a sibling list its restore did not hold");
+  }
+
+  /**
+   * Read what `miss` names into its paged tree from the directory ({@link Paged}): the sibling list
+   * under a node, restored at its tops; the run of keys filed at or before a placement; or every
+   * sibling list and run, which leaves the tree read whole. A directory page it lacks is a load
+   * signal, and what it read before one stays read.
+   */
+  page(miss: Miss): void {
+    const lazy = this.#lazy;
+    const path = lazy?.trees.get(miss.container);
+    if (lazy === undefined || path === undefined) return invariant("a miss of no paged tree");
+    const node = this.#node(this.#handle(path));
+    const body = node.body;
+    if (body.kind !== "list") return invariant("a paged tree that is no list");
+    const list = body.list;
+    if (list.answered(miss)) return;
+    const cursor = { next: Math.max(this.#next, lazy.next) };
+    const restore = (parent: Id | undefined): void => {
+      const name = named(Field.#sibling(path, parent));
+      const made = this.#sibled(lazy.nodes, list, path, parent, cursor);
+      if (made !== null) lazy.opened.set(made.order.container, body);
+      if (!lazy.versioned.has(name)) lazy.versioned.set(name, made?.copy(PRISTINE) ?? null);
+    };
+    if (miss.kind === "list") restore(miss.parent);
+    else if (miss.kind === "placement" && miss.key !== undefined) {
+      const prefix = Bytes.encode((out) => {
+        Field.#entry(out, path);
+        out.byte(RUN);
+      });
+      const [at, held] = find(this.#directory, Field.#run(path, miss.key), whole);
+      const leaves: Leaf[] = [];
+      const index = held ? at : at - 1;
+      if (index >= 0) this.#directory.span(index, index + 1, leaves);
+      const leaf = leaves[0];
+      let run: Keyed | undefined;
+      if (leaf !== undefined && prefix.every((byte, offset) => leaf.key[offset] === byte)) {
+        const reader = new Reader(leaf.key);
+        Field.#unkeyed(reader);
+        run = Field.#runOf(reader, leaf.data ?? invariant("a directory entry with no tops"));
+      }
+      list.found(miss.key, run);
+    } else if (miss.kind === "every") {
+      for (const [parent] of this.#siblings(path, true))
+        if (list.restored(parent) === undefined) restore(parent);
+      for (const run of this.#runs(path)) list.keyed(run.first, run.len, run.parent);
+      list.unpage();
+    }
+    this.#next = Math.max(this.#next, cursor.next);
+    lazy.next = Math.max(lazy.next, cursor.next);
+  }
+
+  /**
+   * The directory pages the reads `misses` name step into unloaded, so a reader loads them
+   * together, a level a round, before `page` reads each.
+   */
+  unread(misses: readonly Miss[]): PageKey[] {
+    const lazy = this.#lazy;
+    if (lazy === undefined) return [];
+    const keys: Uint8Array[] = [];
+    for (const miss of misses) {
+      const path = lazy.trees.get(miss.container);
+      if (path === undefined) continue;
+      if (miss.kind === "list") keys.push(Field.#sibling(path, miss.parent));
+      else if (miss.kind === "placement" && miss.key !== undefined)
+        keys.push(Field.#run(path, miss.key));
+    }
+    return this.#directory.unloaded(
+      keys.map((sought) => (key: Uint8Array) => Values.bytes(key, sought) < 0),
+    );
   }
 
   /** Restore every container the directory names, its pages read whole first. */
@@ -1620,18 +1769,22 @@ export class Field implements Base {
       case "tree": {
         const tree = kind.kind === "tree";
         const list = new List(fresh(), tree, kind.kind === "list" && kind.item.kind === "value");
-        if (lazy !== undefined) {
+        if (lazy !== undefined && tree) {
+          list.page();
+          lazy.trees.set(list.container, path);
+          const name = named(Bytes.encode((out) => Field.#entry(out, path)));
+          for (const parent of [undefined, ...(lazy.siblings.get(name) ?? [])])
+            this.#sibled(nodes, list, path, parent, cursor);
+        } else if (lazy !== undefined)
           for (const [parent, roots, held] of this.#siblings(path, tree))
             list.restore(
               parent,
               nodes,
               [roots, held],
               cursor,
-              tree ? undefined : (listed?.get(written(roots) ?? UNWRITTEN) ?? UNLISTED),
+              listed?.get(written(roots) ?? UNWRITTEN) ?? UNLISTED,
               lazy.locator,
             );
-          if (tree) for (const run of this.#runs(path)) list.keyed(run.first, run.len, run.parent);
-        }
         body = { kind: "list", list };
         break;
       }
@@ -2017,7 +2170,7 @@ export class Field implements Base {
     if (body.kind !== "list" || was?.kind !== "list") return invariant("a list that is not one");
     const list = body.list;
     const now = list.list(parent)?.view ?? new View(list.container);
-    const then = was.list.list(parent)?.view ?? new View(list.container);
+    const then = this.#then(handle, was.list, parent)?.view ?? new View(list.container);
     for (const change of now.changes(then)) {
       if (change.kind === "region") {
         out.push({
@@ -2046,6 +2199,19 @@ export class Field implements Base {
       if (list.tree && this.#held(at).body.kind === "map")
         this.#listEdits(handle, item, [...held, this.#size(at, true) + 1], depth + 2, out);
     }
+  }
+
+  /**
+   * The sibling list under `parent` of list `handle` as the version held it (`was`): a paged tree's
+   * copy as the field opened it holds only those it restored then, the rest as `page` read them.
+   */
+  #then(handle: number, was: List, parent: Id | undefined): Sibling | undefined {
+    if (!was.paged) return was.list(parent);
+    const held = was.restored(parent);
+    if (held !== undefined) return held;
+    const name = named(Field.#sibling(this.#held(handle).path, parent));
+    // One `page` never read stands under an item minted since: the version holds none.
+    return this.#lazy?.versioned.get(name) ?? undefined;
   }
 
   /** Whether a container of `kind` holds a list, whose render is never kept. */

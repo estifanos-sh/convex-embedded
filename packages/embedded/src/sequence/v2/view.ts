@@ -701,6 +701,33 @@ export class View {
   }
 
   /**
+   * The stored pages a descent to each leaf of `leaves` steps into unloaded, each once: what
+   * `replace` at those leaves reads first, so a reader loads them together, a level a round.
+   */
+  unloadedAt(leaves: readonly number[]): Key[] {
+    const out = new Map<string, Key>();
+    for (const leaf of leaves)
+      for (let slot = this.#top, start = 0; slot !== undefined;) {
+        const held = slot.held;
+        if (!(held instanceof Block)) break;
+        const key = held.need?.key;
+        if (key !== undefined) {
+          out.set(key.key, key);
+          break;
+        }
+        const items = held.slots;
+        let next: Slot | undefined;
+        for (let index = 0; index < items.length; index++) {
+          next = items[index];
+          if (next === undefined || leaf < start + next.leaves) break;
+          if (index + 1 < items.length) start += next.leaves;
+        }
+        slot = next;
+      }
+    return [...out.values()];
+  }
+
+  /**
    * The scalars a leaf covers past where it starts: a mark view's leaf's stretch's length, `u64(len)`
    * after its tag and its two scalars (`v2/marks.ts`); no other tree's leaf covers any.
    */

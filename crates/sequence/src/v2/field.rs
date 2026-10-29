@@ -809,7 +809,8 @@ impl Field {
 
     /// The drops collection allows at the head, one op a sequence container: every scalar or
     /// placement taken out (deleted, or retracted) at or below both `floor` and `low` (the
-    /// oldest base a queued record stands on), in a run no placement past the floor names.
+    /// oldest base a queued record stands on), in a run no placement past the floor names; by
+    /// path, for a handle is the order a version restored or made its container in.
     #[cfg(feature = "bench")]
     pub fn drops(&self, floor: u64, low: u64) -> Result<Vec<Op>, Error> {
         let mut out = Vec::new();
@@ -853,6 +854,7 @@ impl Field {
                 });
             }
         }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
     }
 
