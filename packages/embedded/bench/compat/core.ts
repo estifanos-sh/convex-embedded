@@ -11,6 +11,7 @@ import { convexToJson } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 import { runnerImport } from "vite-plus";
 
+import type { StoreSchema } from "../../src/storage/types.ts";
 import type { Answer, Paths, Row } from "./gate.ts";
 
 const load = async <T>(file: string, root: string): Promise<T> =>
@@ -20,6 +21,39 @@ const load = async <T>(file: string, root: string): Promise<T> =>
       logLevel: "silent",
     })
   ).module;
+
+/** The gate application's store schema, and the bytes a pack carries it as. */
+export const storeSchema = async (
+  paths: Paths,
+): Promise<{ schema: StoreSchema; encoded: Uint8Array }> => {
+  const { root } = paths;
+  const { EmbeddedSchema } = await load<typeof import("../../src/schema/define.ts")>(
+    "schema/define.ts",
+    root,
+  );
+  const { RuntimeSchema } = await load<typeof import("../../src/schema/runtime.ts")>(
+    "schema/runtime.ts",
+    root,
+  );
+  const { encodeSchema } = await load<typeof import("../../src/storage/shape.ts")>(
+    "storage/shape.ts",
+    root,
+  );
+  const { writeSchema } = await load<typeof import("../../src/storage/call.ts")>(
+    "storage/call.ts",
+    root,
+  );
+  const { Writer } = await load<typeof import("../../src/lib/writer.ts")>("lib/writer.ts", root);
+  const application: { default: { tables: Record<string, never> } } = await import(
+    pathToFileURL(join(paths.app ?? join(root, "crates/runtime/gate/convex"), "schema.ts")).href
+  );
+  const schema = RuntimeSchema.join(
+    new EmbeddedSchema(application.default.tables, undefined, "replicated").analysis.storeSchema,
+  );
+  const out = new Writer();
+  writeSchema(out, encodeSchema(schema));
+  return { schema, encoded: out.finish() };
+};
 
 export const core = async (
   paths: Paths,
@@ -42,22 +76,8 @@ export const core = async (
   hold.port1.onmessage = () => {};
   const store = await host.open(path);
   try {
-    const { EmbeddedSchema } = await load<typeof import("../../src/schema/define.ts")>(
-      "schema/define.ts",
-      root,
-    );
-    const application: { default: { tables: Record<string, never> } } = await import(
-      pathToFileURL(join(paths.app ?? join(root, "crates/runtime/gate/convex"), "schema.ts")).href
-    );
-    const { RuntimeSchema } = await load<typeof import("../../src/schema/runtime.ts")>(
-      "schema/runtime.ts",
-      root,
-    );
-    const schema = RuntimeSchema.join(
-      new EmbeddedSchema(application.default.tables, undefined, "replicated").analysis.storeSchema,
-    );
-    const runner = await CoreRunner.open(store, schema, {
-      pack: { root: packed, files: [] },
+    const runner = await CoreRunner.open(store, (await storeSchema(paths)).schema, {
+      pack: { root: packed, files: [], icu: join(paths.target, "runtime/gate/icu.dat") },
       remote: false,
     });
     const answers = new Map<string, Answer>();

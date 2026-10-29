@@ -147,9 +147,10 @@ export const compile = (
   paths: Pick<Paths, "pack" | "target">,
   js: string,
   packed: string,
+  schema: Uint8Array = new Uint8Array(),
 ): string => {
   const store = `${packed}.schema`;
-  writeFileSync(store, "");
+  writeFileSync(store, schema);
   const none = "0".repeat(64);
   execFileSync(paths.pack, [packed, "entry.js", js, icu(paths), none, none, store], {
     stdio: "inherit",
@@ -158,7 +159,11 @@ export const compile = (
 };
 
 /** The device pack of the gate application, built by the bundler's device output and `pack`. */
-export const pack = async (paths: Paths, sources: Record<string, string>): Promise<string> => {
+export const pack = async (
+  paths: Paths,
+  sources: Record<string, string>,
+  schema?: Uint8Array,
+): Promise<string> => {
   const out = join(paths.target, "runtime/gate");
   const js = output(paths);
   mkdirSync(out, { recursive: true });
@@ -167,7 +172,7 @@ export const pack = async (paths: Paths, sources: Record<string, string>): Promi
     paths.app ?? join(paths.root, GATE),
     sources,
   ).write(js);
-  return compile(paths, js, join(out, "gate.pack"));
+  return compile(paths, js, join(out, "gate.pack"), schema);
 };
 
 /** The gate application's pack opened in the engine and one query run, no deployment. */
@@ -406,7 +411,12 @@ export const gate = async (paths: Paths, only: string[] = []): Promise<Row[]> =>
 /** The gate application's rows against Convex's runtime. */
 const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
   const sources = modules(paths.app ?? join(paths.root, GATE));
-  const packed = await pack(paths, sources);
+  const { storeSchema } = await import("./core.ts");
+  const packed = await pack(
+    paths,
+    sources,
+    paths.core === true ? (await storeSchema(paths)).encoded : undefined,
+  );
   const listed = (await rows(sources, output(paths))).filter(
     (row) =>
       !DEPLOYMENT_ONLY.test(row.name) &&

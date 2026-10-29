@@ -840,8 +840,8 @@ impl Session<'_, '_> {
         reason = "one pass from cursor to answer, its steps in Convex's order"
     )]
     pub(super) fn page(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
-        if self.state.paged {
-            return Err(invalid("This query or mutation function ran multiple paginated queries. Convex only supports a single paginated query in each function."));
+        if self.state.paged && !self.state.mutation {
+            return Err(invalid("This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function."));
         }
         let query = argument
             .get("query")

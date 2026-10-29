@@ -209,6 +209,21 @@ export const pages = mutationGeneric({
   },
 });
 
+export const pagesTwice = queryGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const page = () =>
+      ctx.db.query("items").withIndex("by_n").paginate({ numItems: 2, cursor: null });
+    await page();
+    try {
+      await page();
+    } catch (error) {
+      return answer(reported(error));
+    }
+    return answer("paged twice");
+  },
+});
+
 export const search = mutationGeneric({
   args: {},
   handler: async (ctx) => {

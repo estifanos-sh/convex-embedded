@@ -285,7 +285,7 @@ export class Capture implements HostedWriter, Reader {
     if (this.#paged)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        "This query or mutation function ran multiple paginated queries. Convex only supports a single paginated query in each function.",
+        "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
       );
     this.#paged = true;
   }
