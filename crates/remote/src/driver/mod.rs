@@ -110,11 +110,12 @@ pub struct RemoteCursor {
 
 /// A change to the hosted query subscriptions a host publishes: the subscriptions it took on and
 /// those it let go since its last write. A new driver holds none, so its first write holds every
-/// subscription; a subscription held again replaces the one held under its key.
+/// subscription; a subscription held again replaces the one held under its key. The driver keeps
+/// the host's `Arc` of each subscription it holds, never a copy.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteScope {
-    pub hold: Vec<RemoteSubscription>,
-    pub release: Vec<RemoteSubscription>,
+    pub hold: Vec<Arc<RemoteSubscription>>,
+    pub release: Vec<Arc<RemoteSubscription>>,
 }
 
 /// A subscription's identity: the digest of its function, arguments and cursor, whose binary

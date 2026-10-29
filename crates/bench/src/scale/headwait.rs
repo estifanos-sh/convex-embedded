@@ -52,14 +52,14 @@ fn field() -> Field<'static> {
     Field::new(FieldAt::new("notes", ROW, "body"), HELD.as_bytes(), &TEXT)
 }
 
-fn subscription(function: &str) -> RemoteSubscription {
-    RemoteSubscription {
+fn subscription(function: &str) -> Arc<RemoteSubscription> {
+    Arc::new(RemoteSubscription {
         pull_fn: function.to_owned(),
         pull_args: Value::Object(Object::new()),
         result_cache_key: function.to_owned(),
         cursor: None,
         end: None,
-    }
+    })
 }
 
 fn scope(hold: &[&str], release: &[&str]) -> Command {

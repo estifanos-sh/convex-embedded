@@ -170,7 +170,7 @@ impl Scope {
                     {
                         continue;
                     }
-                    scope.hold.push(RemoteSubscription::clone(subscription));
+                    scope.hold.push(Arc::clone(subscription));
                     *self
                         .sending
                         .entry(subscription.result_cache_key.clone())
@@ -185,9 +185,7 @@ impl Scope {
                 None => {
                     if let Some((_, sent)) = self.sent.remove(&pull) {
                         Self::unsend(&mut self.sending, &mut self.landed, &sent);
-                        scope
-                            .release
-                            .push(Arc::try_unwrap(sent).unwrap_or_else(|sent| (*sent).clone()));
+                        scope.release.push(sent);
                     }
                 }
             }

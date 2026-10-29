@@ -210,6 +210,7 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
             cursor: None,
             end: None,
         })
+        .map(Arc::new)
         .collect();
     driver.input(
         value::Time::ZERO,
@@ -1897,6 +1898,7 @@ pub(super) fn split(
             cursor: None,
             end: None,
         })
+        .map(Arc::new)
         .collect();
     driver.input(
         value::Time::ZERO,

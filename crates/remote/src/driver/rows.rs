@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
+use std::sync::Arc;
 
 use super::{
     backlog::Backlog,
@@ -2094,7 +2095,7 @@ impl RowsLane {
                     }
                     start => start,
                 };
-                let open = Self::begin(&key, subscription, start);
+                let open = Self::begin(&key, &subscription, start);
                 if let Err(key) = batch.add(open) {
                     opening.ready.push_front(key);
                     break;
@@ -2124,7 +2125,7 @@ impl RowsLane {
             match self.start(&subscription) {
                 Start::Orphan => self.abandoned(session, pulls, &key),
                 start => {
-                    let open = Self::begin(&key, subscription, start);
+                    let open = Self::begin(&key, &subscription, start);
                     if let Err(key) = batch.add(open) {
                         late.push_front(key);
                         break;
@@ -2157,7 +2158,7 @@ impl RowsLane {
             if !matches!(self.start(&subscription), Start::First) {
                 continue;
             }
-            let open = Self::begin(&key, subscription, Start::First);
+            let open = Self::begin(&key, &subscription, Start::First);
             if let Err(key) = batch.add(open) {
                 self.front.again(&key);
                 break;
@@ -2190,19 +2191,19 @@ impl RowsLane {
 
     /// `key`'s first page, opened where `start` puts it: after the page it continues or past its
     /// boundary.
-    fn begin(key: &str, subscription: RemoteSubscription, start: Start) -> Opened {
-        let pin = Self::pin(&subscription);
+    fn begin(key: &str, subscription: &RemoteSubscription, start: Start) -> Opened {
+        let pin = Self::pin(subscription);
         let (after, args, boundary) = match start {
-            Start::First | Start::Orphan => (None, subscription.pull_args, None),
+            Start::First | Start::Orphan => (None, subscription.pull_args.clone(), None),
             Start::After { page_id, args } => (Some(page_id), args, None),
             Start::Lone { args, boundary, .. } => (None, args, boundary),
         };
         let held = HeldPage {
-            function: subscription.pull_fn,
+            function: subscription.pull_fn.clone(),
             args,
             scope: key.to_owned(),
             position: String::new(),
-            result_key: subscription.result_cache_key,
+            result_key: subscription.result_cache_key.clone(),
             answered: false,
             end: None,
             base: None,
@@ -2213,7 +2214,7 @@ impl RowsLane {
             args: held.args.clone(),
             after,
             boundary,
-            end: subscription.end,
+            end: subscription.end.clone(),
         }
         .value();
         (held, open, pin)
@@ -3442,7 +3443,7 @@ impl RowsLane {
     /// The scope entry `key` names, when it holds no page, no open on the wire names it, and it
     /// may open one. An entry an open pass listed can be withheld before the pass reaches it, by
     /// an interactive open's answer.
-    fn openable(&self, pulls: &PullLane, key: &str) -> Option<RemoteSubscription> {
+    fn openable(&self, pulls: &PullLane, key: &str) -> Option<Arc<RemoteSubscription>> {
         let subscription = pulls.scope.get(key)?;
         (self.entry_pages(key).next().is_none()
             && !self.opens(key)
@@ -3450,7 +3451,7 @@ impl RowsLane {
                 .standings
                 .get(key)
                 .is_some_and(|standing| standing.opens()))
-        .then(|| subscription.clone())
+        .then(|| Arc::clone(subscription))
     }
 
     /// Marks a later page whose cursor names nothing it could start from as orphaned, refused on
@@ -3649,7 +3650,7 @@ impl RowsLane {
         let restored;
         let descriptor = match pulls.scope.get(&held.scope) {
             _ if carried.is_empty() => None,
-            Some(descriptor) => Some(descriptor),
+            Some(descriptor) => Some(descriptor.as_ref()),
             None if held.result_key.is_empty() => None,
             None => {
                 let first = self

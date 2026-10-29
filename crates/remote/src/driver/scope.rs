@@ -2,6 +2,7 @@
 //! result.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::RemoteSubscription;
 
@@ -12,14 +13,14 @@ use super::RemoteSubscription;
 /// read it is swept once that entry leaves or reads another key.
 #[derive(Default)]
 pub(crate) struct Scope {
-    entries: BTreeMap<String, RemoteSubscription>,
+    entries: BTreeMap<String, Arc<RemoteSubscription>>,
     readers: BTreeMap<String, usize>,
     unread: BTreeSet<String>,
 }
 
 impl Scope {
     #[must_use]
-    pub(crate) fn get(&self, key: &str) -> Option<&RemoteSubscription> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Arc<RemoteSubscription>> {
         self.entries.get(key)
     }
 
@@ -34,7 +35,7 @@ impl Scope {
         self.readers.contains_key(key)
     }
 
-    pub(crate) fn insert(&mut self, key: String, subscription: RemoteSubscription) {
+    pub(crate) fn insert(&mut self, key: String, subscription: Arc<RemoteSubscription>) {
         *self
             .readers
             .entry(subscription.result_cache_key.clone())

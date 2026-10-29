@@ -18,8 +18,11 @@
 //! `moved`: the list holds the row, its field a manifest, and the store moves to another
 //! partition under the session, as the core moves it on a sign-in it already knows: the session's
 //! next store job finds it moved and ends, closed, with no failure for the watches to read as the
-//! deployment out of reach (`docs/spec/sync/auth/switch.yaml`, `Ends`). Each count prints one `gate`
-//! line.
+//! deployment out of reach (`docs/spec/sync/auth/switch.yaml`, `Ends`).
+//!
+//! `resident`: the bytes the driver keeps for each held subscription once its page is open and
+//! watched, at n and 10n entries; the host's `Arc` of each subscription is shared, not counted.
+//! Each count prints one `gate` line.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -37,14 +40,14 @@ const CAP: &str = "00112233445566778899aabbccddeeff";
 static TEXT: sequence::Kind = sequence::Kind::Text;
 
 /// The list and the note, each one page of the one row, the list reading no field of it.
-fn subscription(function: &str) -> RemoteSubscription {
-    RemoteSubscription {
+fn subscription(function: &str) -> Arc<RemoteSubscription> {
+    Arc::new(RemoteSubscription {
         pull_fn: function.to_owned(),
         pull_args: Value::Object(Object::new()),
         result_cache_key: function.to_owned(),
         cursor: None,
         end: None,
-    }
+    })
 }
 
 const fn pull() -> Command {
@@ -412,7 +415,61 @@ fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
     Ok((played.ended, manifest))
 }
 
+/// The bytes the driver keeps for each of `n` held subscriptions shaped as a note's, once each
+/// has its page open and watched: the host keeps its own `Arc` of each, as the core does.
+fn resident(dir: &Path, n: usize) -> Result<i64, String> {
+    let (mut played, _store) = Played::open(dir, &format!("resident-{n}"), 0, false, &[])?;
+    let held = (0..n)
+        .map(|at| {
+            let note = format!("k{at:031}");
+            Arc::new(RemoteSubscription {
+                pull_fn: "notes:get".to_owned(),
+                pull_args: Value::Object(Object::from_iter([(
+                    "noteId".to_owned(),
+                    Value::String(note.clone()),
+                )])),
+                result_cache_key: value::Hex::encode(&value::Domain::VALUE.hash(note.as_bytes())),
+                cursor: None,
+                end: None,
+            })
+        })
+        .collect::<Vec<_>>();
+    let before = crate::HEAP.thread().live;
+    played.call(
+        3,
+        Command::Scope(RemoteScope {
+            hold: held.iter().map(Arc::clone).collect(),
+            release: Vec::new(),
+        }),
+    );
+    played.call(4, pull());
+    played.drain()?;
+    let live = crate::HEAP.thread().live - before;
+    Ok(live / i64::try_from(n).unwrap_or(i64::MAX))
+}
+
+/// The resident gate at 50 and 500 held entries; prints its line.
+fn residents(dir: &Path) -> Result<bool, String> {
+    let n = 50;
+    let (small, large) = (resident(dir, n)?, resident(dir, 10 * n)?);
+    let held = large <= 2 * small.max(1);
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "held subscriptions: resident",
+            "live bytes an entry",
+            (n as u64, 10 * n as u64),
+            (small, large),
+            "<= 2x",
+            held
+        )
+    );
+    Ok(held)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
+    let resident = residents(dir)?;
     let ([opened, closed, reopened], named) = reopen(dir)?;
     let mut held = true;
     for (name, answer, expected) in [
@@ -508,5 +565,5 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         );
         held &= pass;
     }
-    Ok(held && named)
+    Ok(held && named && resident)
 }

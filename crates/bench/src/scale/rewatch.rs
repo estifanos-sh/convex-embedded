@@ -130,13 +130,13 @@ fn repacked(dir: &Path) -> Result<(bool, usize), String> {
         value::Entropy::new(entropy.read()),
         remote::Operations::default(),
     )?;
-    let hold = vec![RemoteSubscription {
+    let hold = vec![Arc::new(RemoteSubscription {
         pull_fn: "notes:list".to_owned(),
         pull_args: Value::Object(std::iter::once(("n".to_owned(), Value::Float64(0.0))).collect()),
         result_cache_key: moved.to_owned(),
         cursor: None,
         end: None,
-    }];
+    })];
     for (call, command) in [
         (
             1,
@@ -229,6 +229,7 @@ fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
             cursor: None,
             end: None,
         })
+        .map(Arc::new)
         .collect();
     for (call, command) in [
         (
@@ -309,23 +310,25 @@ fn held(store: &EmbeddedStore, keys: &[&str]) -> Result<usize, String> {
 fn unread(dir: &Path) -> Result<usize, String> {
     let mut deployment = watching(dir, "unread", 3, None)?;
     let store = Arc::clone(&deployment.store);
-    let entry = |at: u32, key: &str| RemoteSubscription {
-        pull_fn: "notes:list".to_owned(),
-        pull_args: Value::Object(
-            std::iter::once(("n".to_owned(), Value::Float64(f64::from(at)))).collect(),
-        ),
-        result_cache_key: key.to_owned(),
-        cursor: None,
-        end: Some(Value::Object(
-            std::iter::once((
-                "boundary".to_owned(),
-                Value::Object(
-                    std::iter::once(("rowId".to_owned(), Value::String("past".to_owned())))
-                        .collect(),
-                ),
-            ))
-            .collect(),
-        )),
+    let entry = |at: u32, key: &str| {
+        Arc::new(RemoteSubscription {
+            pull_fn: "notes:list".to_owned(),
+            pull_args: Value::Object(
+                std::iter::once(("n".to_owned(), Value::Float64(f64::from(at)))).collect(),
+            ),
+            result_cache_key: key.to_owned(),
+            cursor: None,
+            end: Some(Value::Object(
+                std::iter::once((
+                    "boundary".to_owned(),
+                    Value::Object(
+                        std::iter::once(("rowId".to_owned(), Value::String("past".to_owned())))
+                            .collect(),
+                    ),
+                ))
+                .collect(),
+            )),
+        })
     };
     deployment.offset = 100;
     deployment.withhold = Some("pg100".to_owned());
