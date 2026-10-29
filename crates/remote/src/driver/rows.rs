@@ -582,8 +582,8 @@ pub(crate) struct RowsLane {
     fresh: BTreeSet<String>,
     /// Entries whose page the store refused, read whole again since and not yet landed.
     rereading: BTreeSet<String>,
-    /// How many held pages file their result under each key, and the keys a page left or went
-    /// from since a sweep: a retained result nothing reads is deleted (`sweep`).
+    /// How many held pages file their result under each key, and the keys a page or a scope
+    /// entry left or went from since a sweep: a retained result nothing reads is deleted (`sweep`).
     filed: BTreeMap<String, usize>,
     unread: BTreeSet<String>,
     /// Entries whose open the deployment did not grant, opened again since and not yet landed.
@@ -681,6 +681,9 @@ pub(crate) struct RowsLane {
     naming: BTreeMap<String, Vec<(String, String)>>,
     /// The holds of staged reads a store reopened before they answered, to be sent again.
     resend: Vec<storage::RemoteHold>,
+    /// Staged pages whose write the store took nothing of: a staged page is re-run only once its
+    /// hold names it, so each joins the backlog then.
+    unlanded: BTreeSet<String>,
 }
 
 impl RowsLane {
@@ -784,6 +787,7 @@ impl RowsLane {
     fn forget(&mut self, page_id: &str) -> bool {
         self.untold(page_id);
         self.landed.remove(page_id);
+        self.unlanded.remove(page_id);
         if let Some(Some(at)) = self.fences.remove(page_id) {
             self.fenced.remove(&(at, page_id.to_owned()));
         }
@@ -888,9 +892,10 @@ impl RowsLane {
         &mut self,
         released: &BTreeSet<String>,
         held: &BTreeSet<String>,
-        scope: &Scope,
+        scope: &mut Scope,
     ) {
         self.scoped = true;
+        self.unread.append(&mut scope.unread());
         for key in released {
             let standing = self.standings.remove(key);
             self.count(standing, None);
@@ -922,6 +927,7 @@ impl RowsLane {
                 self.entry_pages(key)
                     .filter(|(_, page_id)| {
                         !PageRead::staged(page_id)
+                            && !self.asks(page_id)
                             && self.pages.get(*page_id).is_some_and(|page| {
                                 page.result_key != subscription.result_cache_key
                             })
@@ -1399,7 +1405,8 @@ impl RowsLane {
     }
 
     /// Holds the page staged as `staged` under the id its hold named, `page_id`, as it stands: its
-    /// landing, its answer's time, a close owed, and a re-run its entry's moved result key owes.
+    /// landing, its answer's time, its refusal, a close owed, and a re-run owed by a write the
+    /// store took nothing of or by its entry's moved result key.
     fn name(&mut self, pulls: &PullLane, staged: &str, page_id: &str) {
         let Some(page) = self.pages.remove(staged) else {
             return;
@@ -1414,16 +1421,20 @@ impl RowsLane {
             self.answered.insert(page_id.to_owned(), at);
             self.answered_order.insert((at, page_id.to_owned()));
         }
+        if let Some(base) = self.refusing.remove(staged) {
+            self.refusing.insert(page_id.to_owned(), base);
+        }
         let closing = self.closing.remove(staged);
-        let rekeyed = pulls
-            .scope
-            .get(&page.scope)
-            .is_some_and(|entry| entry.result_cache_key != page.result_key);
+        let rerun = self.unlanded.remove(staged)
+            || pulls
+                .scope
+                .get(&page.scope)
+                .is_some_and(|entry| entry.result_cache_key != page.result_key);
         self.hold(page_id, page);
         if closing {
             self.closing.insert(page_id.to_owned());
         }
-        if rekeyed {
+        if rerun {
             self.backlog.push_back(page_id.to_owned());
         }
         self.renamed.insert(staged.to_owned(), page_id.to_owned());
@@ -1597,7 +1608,11 @@ impl RowsLane {
         };
         let page_id = &self.current(page_id);
         self.untold(page_id);
-        if self.pages.contains_key(page_id) {
+        if PageRead::staged(page_id) {
+            if self.pages.contains_key(page_id) {
+                self.unlanded.insert(page_id.to_owned());
+            }
+        } else if self.pages.contains_key(page_id) {
             self.backlog.push_back(page_id.to_owned());
         }
     }
@@ -1694,7 +1709,11 @@ impl RowsLane {
     /// page the store refused is read whole once more.
     pub(crate) fn reconnected(&mut self, scope: &Scope) {
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
-            self.backlog.push_back(page_id);
+            if PageRead::staged(&page_id) {
+                self.unlanded.insert(page_id);
+            } else {
+                self.backlog.push_back(page_id);
+            }
         }
         let mut rekeying = self
             .pages
@@ -1795,6 +1814,7 @@ impl RowsLane {
         self.fresh.clear();
         self.pendings.clear();
         self.landed.clear();
+        self.unlanded.clear();
         self.orphans.clear();
         self.rereading.clear();
         self.regranting.clear();

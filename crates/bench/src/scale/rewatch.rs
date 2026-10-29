@@ -16,6 +16,9 @@
 //! page is re-run once, and the result under a moved key holds the first of its pages at every
 //! step, never a later one without them.
 //!
+//! `unread`: a retained result whose last page left while its entry still read it is deleted
+//! once the entry is released or reads another key, as one a page left is.
+//!
 //! docs/spec/sync/pages.yaml, Unchanged
 //! docs/spec/sync/pages.yaml, Held
 
@@ -284,6 +287,84 @@ fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
     Ok((left, deployment.answered, ordered))
 }
 
+/// The results the store holds of `keys`.
+fn held(store: &EmbeddedStore, keys: &[&str]) -> Result<usize, String> {
+    let mut held = 0;
+    for key in keys {
+        held += usize::from(
+            store
+                .result()
+                .read(key)
+                .map_err(|error| error.to_string())?
+                .is_some(),
+        );
+    }
+    Ok(held)
+}
+
+/// Three queries held, two of whose pages leave on a moved pin while their results are still
+/// read. The first's page opens again refused, so it holds none while it is read under another
+/// key twice; the second's opens again and is released. Of the five keys the three were read
+/// under, only the third's keeps a result.
+fn unread(dir: &Path) -> Result<usize, String> {
+    let mut deployment = watching(dir, "unread", 3, None)?;
+    let store = Arc::clone(&deployment.store);
+    let entry = |at: u32, key: &str| RemoteSubscription {
+        pull_fn: "notes:list".to_owned(),
+        pull_args: Value::Object(
+            std::iter::once(("n".to_owned(), Value::Float64(f64::from(at)))).collect(),
+        ),
+        result_cache_key: key.to_owned(),
+        cursor: None,
+        end: Some(Value::Object(
+            std::iter::once((
+                "boundary".to_owned(),
+                Value::Object(
+                    std::iter::once(("rowId".to_owned(), Value::String("past".to_owned())))
+                        .collect(),
+                ),
+            ))
+            .collect(),
+        )),
+    };
+    deployment.offset = 100;
+    deployment.withhold = Some("pg100".to_owned());
+    let writes = [
+        (
+            vec![entry(0, "notes:list:0"), entry(1, "notes:list:1")],
+            Vec::new(),
+        ),
+        (
+            vec![entry(0, "notes:list:0:a")],
+            vec![entry(1, "notes:list:1")],
+        ),
+        (vec![entry(0, "notes:list:0:b")], Vec::new()),
+    ];
+    for (call, (hold, release)) in (3..).step_by(2).zip(writes) {
+        deployment.input(Input::Call {
+            call,
+            command: Command::Scope(RemoteScope { hold, release }),
+        });
+        deployment.input(Input::Call {
+            call: call + 1,
+            command: Command::Pull {
+                local_progress: false,
+            },
+        });
+        deployment.drain()?;
+    }
+    held(
+        &store,
+        &[
+            "notes:list:0",
+            "notes:list:0:a",
+            "notes:list:0:b",
+            "notes:list:1",
+            "notes:list:2",
+        ],
+    )
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let (left, answered, ordered) = rekeyed(dir)?;
@@ -333,6 +414,20 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         )
     );
     held &= landed;
+    let left = unread(dir)?;
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "unread: a result nothing reads leaves",
+            "results left of 5 keys read (a release, a double rekey, an absent page)",
+            (1, 1),
+            (small(left), small(left)),
+            "= 1",
+            left == 1
+        )
+    );
+    held &= left == 1;
     for (changed, name) in [(0, "rewatch: unchanged"), (1, "rewatch: one changed")] {
         let (small, large) = (
             rewatched(dir, n, changed)?,

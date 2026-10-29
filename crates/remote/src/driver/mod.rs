@@ -1482,7 +1482,7 @@ impl RemoteDriver {
             held.insert(key);
         }
         self.scope_written = true;
-        self.rows.rescope(&released, &held, &self.pulls.scope);
+        self.rows.rescope(&released, &held, &mut self.pulls.scope);
     }
 }
 

@@ -83,7 +83,7 @@ Signed:
 Staged:
   rule: >-
     An open's pages land when its read answers, each record keeping the grant it carries; the page
-    is watched, acknowledged or closed only once its hold names its id, and has not answered for
+    is watched, acknowledged, re-run or closed only once its hold names its id, and has not answered for
     Applied until then, after which it has answered at its read's time. A store reopened before the
     hold answered sends it again, which the grant's redemption answers alike.
   from:
