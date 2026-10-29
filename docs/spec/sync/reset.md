@@ -29,7 +29,9 @@ been canceled or gone, rerunning as that job's state moves.
 On its identity read's first such answer, and on each `stalled` one after, a device sends
 `embedded:push` `reset`, which begins the reset or reschedules its slice, and keeps its identity
 read subscribed until it answers otherwise, when the last slice moves the stamp: a `resetting`
-answer after a `stalled` one is the slice its own call scheduled running.
+answer after a `stalled` one is the slice its own call scheduled running. A `reset` the deployment
+refused wrote nothing, so no answer of the read follows from it: the device sends it again on the
+read's next answer, whatever it says, or on its next connect, whichever comes first.
 
 ## Unreached
 

@@ -167,8 +167,12 @@ impl Scope {
                         continue;
                     }
                     scope.hold.push(RemoteSubscription::clone(subscription));
-                    self.sent
-                        .insert(pull, (canonical, Arc::clone(subscription)));
+                    if let Some((_, replaced)) = self
+                        .sent
+                        .insert(pull, (canonical, Arc::clone(subscription)))
+                    {
+                        self.landed.remove(&replaced.result_cache_key);
+                    }
                 }
                 None => {
                     if let Some((_, sent)) = self.sent.remove(&pull) {

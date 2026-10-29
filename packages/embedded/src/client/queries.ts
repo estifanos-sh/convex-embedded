@@ -121,9 +121,14 @@ export class Queries {
   /**
    * Tells the listeners of the query `key` names that its result landed: at once without a
    * transition, else at its end with every other query it reached, the updates run once for all.
+   * A result with no transition, the store's end, supersedes what a transition still landing
+   * staged for the query, whose end then tells it nothing more.
    */
   private landed(key: string, transition: Transition | undefined): void {
-    if (transition === undefined) return this.tell([key]);
+    if (transition === undefined) {
+      for (const keys of this.landing.values()) keys.delete(key);
+      return this.tell([key]);
+    }
     const reached = this.landing.get(transition);
     if (reached !== undefined) {
       reached.add(key);

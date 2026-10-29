@@ -348,6 +348,10 @@ pub struct RemoteDriver {
     /// answers their round trips receive are `held`, in order.
     authenticating: bool,
     held: Vec<(Waiter, FunctionResult, Option<f64>)>,
+    /// The deployment refused the reset this session sent, which nothing it wrote can answer:
+    /// it is sent again on the identity read's next answer or the next connect
+    /// (docs/spec/sync/reset.md, Begin).
+    reset_refused: bool,
     /// Whether rows applied settlements wrote may still wait to leave the device: set by every
     /// settlement, and from the start, since a store reopened may hold some.
     settled_waiting: bool,
@@ -386,6 +390,7 @@ impl RemoteDriver {
             fenced: false,
             authenticating: false,
             held: Vec::new(),
+            reset_refused: false,
             settled_waiting: true,
             scope_written: false,
             ended: None,
@@ -634,7 +639,7 @@ impl RemoteDriver {
                 }
                 let offline = !self.session.ops.reconnect.online();
                 match self.session.connected(socket, result) {
-                    Some(true) => self.reconnected(offline, tick),
+                    Some(true) => self.reconnected(offline, tick)?,
                     Some(false) => tick.connected = Some(false),
                     None => {}
                 }
@@ -781,13 +786,17 @@ impl RemoteDriver {
 
     /// A socket opened: every query runs again, and, after the network was down, every
     /// `Retrying` wait ends.
-    fn reconnected(&mut self, offline: bool, tick: &mut RemoteTick) {
+    fn reconnected(&mut self, offline: bool, tick: &mut RemoteTick) -> RemoteResult<()> {
         tick.connected = Some(true);
         tick.reconnected = true;
         self.rows.reconnected(&self.pulls.scope);
         if offline {
             self.retry();
         }
+        if std::mem::take(&mut self.reset_refused) && self.session.ops.reading() {
+            self.session.reset()?;
+        }
+        Ok(())
     }
 
     /// The reconnect clock fired or the network came up: every `Retrying` wait ends.
@@ -993,7 +1002,8 @@ impl RemoteDriver {
             {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
                 self.session.ops.park(subscriber, waiter, stamp);
-                if !parked || Session::stalled(results.get(&subscriber)) {
+                let refused = std::mem::take(&mut self.reset_refused);
+                if !parked || refused || Session::stalled(results.get(&subscriber)) {
                     self.session.reset()?;
                 }
                 continue;
@@ -1062,7 +1072,7 @@ impl RemoteDriver {
             Waiter::Mutation { call } => {
                 self.answer(call, Ok(Answered::Mutation(ActionEnd::Answered(result))));
             }
-            Waiter::Reset => {}
+            Waiter::Reset => self.reset_refused = !matches!(result, FunctionResult::Value(_)),
             // While the session authenticates in place, the host's identity read is outstanding
             // and sends the held round trips once it answers which partition they belong to.
             Waiter::Stamp if self.authenticating => {}
