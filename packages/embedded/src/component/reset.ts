@@ -299,7 +299,8 @@ export class Reset {
 
   /**
    * Whether the slice may delete `doc`, its versions gone first when it is a head or a settlement
-   * naming a searched copy: a mark left once both are gone names a version already deleted.
+   * naming a searched copy, as many a call as the meter holds: a mark left once both are gone
+   * names a version already deleted.
    */
   static async #searched(
     this: void,
@@ -309,9 +310,11 @@ export class Reset {
   ): Promise<boolean> {
     if (await meter.spent()) return false;
     if (!("search" in doc) || doc.search === undefined || !("field" in doc)) return true;
-    if (!(await meter.reserve(Meter.CALL))) return false;
-    await search.clear(doc.field, doc.search);
-    return true;
+    for (;;) {
+      const count = await meter.count(Search.MARK, Meter.plus(Meter.STEP, Search.CLEAR));
+      if (count === 0) return false;
+      if (await search.clear(doc.field, doc.search, count)) return true;
+    }
   }
 
   /**

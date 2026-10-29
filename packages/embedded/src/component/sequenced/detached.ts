@@ -6,7 +6,7 @@ import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Hosted } from "./hosted";
 import { Lineage } from "./lineage";
 import { Owed } from "./owed";
-import { type Handles, Search, searchValidator } from "./search";
+import { type Handles, Search, type Searched, searchValidator } from "./search";
 import type { Collected } from "../../../../../docs/spec/mutations/delete.yaml";
 import type { Order } from "../../../../../docs/spec/fields/detached.yaml";
 
@@ -103,9 +103,10 @@ export class Detached {
       .query("heads")
       .withIndex("by_field", (q) => q.eq("field", field))
       .unique();
-    let collected: boolean;
+    const meter = new Meter(this.ctx);
+    let collected: boolean | "spent";
     try {
-      collected = await new Search(this.ctx, this.handles).collect(field, head?.search);
+      collected = await this.#collect(field, head?.search, meter);
     } catch (error) {
       // What the collection settled before the refused call stands: each settlement is whole.
       if (!Search.moved(error)) throw error;
@@ -116,7 +117,10 @@ export class Detached {
       await this.ctx.db.patch(marker._id, { running: false });
       return;
     }
-    const meter = new Meter(this.ctx);
+    if (collected === "spent") {
+      await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
+      return;
+    }
     for (const [, range] of Detached.#held(this.ctx.db, field))
       for (;;) {
         const room = await meter.room(Number.POSITIVE_INFINITY);
@@ -129,6 +133,26 @@ export class Detached {
         if (held.length < room) break;
       }
     await this.ctx.db.delete(marker._id);
+  }
+
+  /**
+   * `field`'s settlements run (`Search.collect`), then the versions its marks still name deleted
+   * through `search`, the head's, as many a call as the transaction holds: false while a
+   * settlement's job may still run, `"spent"` once the transaction holds no more.
+   */
+  async #collect(
+    field: string,
+    search: Searched | undefined,
+    meter: Meter,
+  ): Promise<boolean | "spent"> {
+    const versions = new Search(this.ctx, this.handles);
+    if (!(await versions.collect(field))) return false;
+    if (search === undefined) return true;
+    for (;;) {
+      const count = await meter.count(Search.MARK, Meter.plus(Meter.STEP, Search.CLEAR));
+      if (count === 0) return "spent";
+      if (await versions.clear(field, search, count)) return true;
+    }
   }
 
   /** The tables still holding a document of `field`, its marker among them while it is detached. */

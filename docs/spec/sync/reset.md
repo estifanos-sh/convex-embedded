@@ -144,7 +144,9 @@ only while the slice holds back, past `Meter.STEP` and under the line at which C
 transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), what it spends:
 a keep the most a step before it of the slice spent, and what its kept rows write; a plan the kept
 value's bytes read and its writes' bytes written; a write the most a step before it spent, and for a
-searched text a nested call's load (`Meter.CALL`); a delete a whole document read and written. A
+searched text a nested call's load (`Meter.CALL`); a delete a whole document read and written; a
+searched text's versions, each with its mark a whole document read and deleted twice over, as many a
+call as the slice holds beside the call's range and load. A
 write costs what it places and the pages it reaches (fields/cost.yaml, Linear), so the meter bounds a
 slice by what Convex counts alone, no clock and no rate of its own, and its steps after the first
 cross none of Convex's limits; no slice runs again smaller. A first step past a limit alone fails each time it is scheduled, and the reset stays

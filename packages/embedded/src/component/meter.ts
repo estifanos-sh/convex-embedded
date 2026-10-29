@@ -29,9 +29,9 @@ const WARNING = 0.8;
 /**
  * How convex-backend words a nested run past the `transactionLimits` its caller set, which carries
  * no "This is a Convex limit": "Too many documents read in a single function
- * execution (limit: 48)".
+ * execution (limit: 48)", and of bytes "(limit: 9227468 bytes)".
  */
-const NESTED = /in a single function execution \(limit: \d+\)/;
+const NESTED = /in a single function execution \(limit: \d+( bytes)?\)/;
 
 /**
  * What one transaction may still spend, as Convex itself counts it
@@ -263,6 +263,17 @@ export class Meter {
         Math.floor(left.bytesWritten / LIMITS.documentBytes),
       ),
     );
+  }
+
+  /** How many parts each spending `each` the transaction holds past `reserve`. */
+  async count(each: Partial<Usage>, reserve: Partial<Usage>): Promise<number> {
+    const left = Meter.#left(await this.ctx.meta.getTransactionMetrics(), reserve);
+    let count = Number.POSITIVE_INFINITY;
+    for (const metric of Limit.METRICS) {
+      const part = each[metric] ?? 0;
+      if (part > 0) count = Math.min(count, Math.floor(Math.max(0, left[metric]) / part));
+    }
+    return count;
   }
 
   /** Whether a step that reads and writes a whole document may no longer start. */

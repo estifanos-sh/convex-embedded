@@ -2,8 +2,11 @@ import type { FunctionHandle } from "convex/server";
 import { type CommitTsPlaceholder, ConvexError, type Infer, v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
+import type { Usage } from "../../lib/limit";
+import { LIMITS } from "../../lib/limits";
 import { record } from "../../lib/record";
 import { internal } from "../_generated/api";
+import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
 import type { Kept } from "../../../../../docs/spec/search/handles.yaml";
@@ -131,15 +134,35 @@ export class Search {
   }
 
   /**
-   * Every version of `field` the marks name deleted, with the marks: a reset leaves the field
-   * empty, which no version holds, and deletes its settlements itself.
+   * What deleting one of a field's versions spends with its mark: each read and deleted, either as
+   * large as a document may be.
    */
-  async clear(field: string, search: Searched): Promise<void> {
+  static readonly MARK: Partial<Usage> = {
+    databaseQueries: 2,
+    documentsRead: 2,
+    documentsWritten: 2,
+    bytesRead: 2 * LIMITS.documentBytes,
+    bytesWritten: 2 * LIMITS.documentBytes,
+  };
+
+  /**
+   * What a call of {@link clear} spends beside its marks: the range it reads them by, and the
+   * nested call deleting their versions.
+   */
+  static readonly CLEAR: Partial<Usage> = Meter.plus({ databaseQueries: 1 }, Meter.CALL);
+
+  /**
+   * The first `count` versions of `field` the marks name deleted, with the marks, and whether none
+   * is left: a reset leaves the field empty, which no version holds, and deletes its settlements
+   * itself. One call deletes at most as many as an argument's array holds.
+   */
+  async clear(field: string, search: Searched, count: number): Promise<boolean> {
     const db = this.ctx.db;
+    const take = Math.min(count, LIMITS.arrayItems);
     const marks = await db
       .query("searchMarks")
       .withIndex("by_field_and_ts", (q) => q.eq("field", field))
-      .collect();
+      .take(take);
     // The versions go before their marks: a refused handle (`moved`) then leaves both standing.
     if (marks.length > 0)
       await this.#retire(
@@ -147,6 +170,7 @@ export class Search {
         marks.map(({ version }) => version),
       );
     for (const mark of marks) await db.delete("searchMarks", mark._id);
+    return marks.length < take;
   }
 
   /**
@@ -187,14 +211,13 @@ export class Search {
   }
 
   /**
-   * A deleted row's searched text `field` collected ({@link Collect}): each
-   * settlement it owes run, adopted once its job ended, then every version its marks still name
-   * deleted with them, through `search`, the head's. It reads what it settles in its own
-   * transaction, as the pass's slices do. Answers false, collecting no more, while a settlement's
-   * job may still run, marking it `waited`: that job's `retire` reads its duty, so it wakes the
-   * pass, or meets this write.
+   * A deleted row's searched text `field` settled ({@link Collect}): each settlement it owes run,
+   * adopted once its job ended, before the pass clears every version its marks still name. It
+   * reads what it settles in its own transaction, as the pass's slices do. Answers false, settling
+   * no more, while a settlement's job may still run, marking it `waited`: that job's `retire`
+   * reads its duty, so it wakes the pass, or meets this write.
    */
-  async collect(field: string, search: Searched | undefined): Promise<boolean> {
+  async collect(field: string): Promise<boolean> {
     const db = this.ctx.db;
     const snap = this.ctx.meta.getSnapshotTs();
     for await (const duty of db
@@ -208,7 +231,6 @@ export class Search {
       await this.#apply(duty.search, await Search.settlement(db, snap, { field, ts }));
       await db.delete("searchDuties", duty._id);
     }
-    if (search !== undefined) await this.clear(field, search);
     return true;
   }
 

@@ -100,8 +100,8 @@ Collect:
   rule: >-
     A deleted row's pass begins once its `retire` ended, waits for any settlement job still able to
     run, woken by that job's end, adopts the ended ones, then deletes every version and mark the
-    field's marks name before its first slice deletes the head; adopters serialize on the head or
-    the pass's marker.
+    field's marks name, as many a slice as its meter holds, before a slice deletes the head;
+    adopters serialize on the head or the pass's marker.
   from: [Adoption, principles.Events]
   checked: [search]
 
