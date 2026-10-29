@@ -152,15 +152,13 @@ export default defineConfig(async ({ mode }) => {
       watchEmbeddedWorkspaceBuild(),
       react(),
       // Each feature is one the app or a dependency uses: context (convex/react, Base UI),
-      // portal (Base UI's popups), lazy and suspense (the editor pane), memo and forwardRef (the
-      // app's components), classComponents (DemoErrorBoundary).
+      // portal (Base UI's popups), memo and forwardRef (the app's components), classComponents
+      // (DemoErrorBoundary).
       redact({
         preset: "nano",
         features: {
           context: true,
           portal: true,
-          lazy: true,
-          suspense: true,
           memo: true,
           forwardRef: true,
           classComponents: true,

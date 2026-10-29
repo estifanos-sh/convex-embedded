@@ -242,7 +242,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   deployment after each (`session.ts`).
  * - `editor` (browsers): the notes demo's block editor typed into fast and slow, splits, indents
  *   and caret moves held while an intent is in flight: both paces leave the blocks each case
- *   wants, and a reload shows them again (`editor.ts`).
+ *   wants, and a reload shows them again; before them, documents reopened, made past the list's
+ *   first page and after one deleted through the page each open and take a keystroke
+ *   (`editor.ts`).
  * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding
  *   every kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list
  *   of row ids, and a page of blocks, each edit written by a nested mutation after a caught one

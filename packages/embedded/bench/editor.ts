@@ -32,19 +32,29 @@ interface Run {
   readonly ms: number;
 }
 
+/**
+ * A walk through the demo's documents on the device, each the shape of a bug the demo had:
+ * `reopen` opens a document with text, an empty one, the first again and the empty one again;
+ * `crowd` makes two documents once the deployment holds more than a page of the list; `delete`
+ * makes a document, deletes it through the page once it settled, and makes another.
+ */
+interface Flow {
+  readonly name: "reopen" | "crowd" | "delete";
+  /** What the walk read: each document it opened, as `title:texts` or its blocks' texts. */
+  readonly want: readonly string[];
+}
+
 const LIST = makeFunctionReference<
   "query",
   { paginationOpts: { cursor: string | null; numItems: number } },
   { page: { _id: string }[] }
 >("documents:list");
-const DELETE = makeFunctionReference<"mutation", { id: string }, null>("documents:del");
+const WRITE = makeFunctionReference<"mutation", Record<string, never>, { _id: string }>(
+  "documents:write",
+);
 
-/**
- * Clicks on a new document's "Start writing" before its first block shows: the demo loses a
- * click made as the document opens, which this check does not test, and the page settles after
- * each before the next.
- */
-const STARTS = 3;
+/** The documents a crowded deployment holds before `crowd` makes its own: more than the list's 32-row page. */
+const CROWD = 40;
 /** Rounds of each case, fast and slow alike. */
 const ROUNDS = 5;
 /** Drawn cases: each a sequence of `DRAWN_KEYS` keys from `ALPHABET`. */
@@ -53,7 +63,14 @@ const DRAWN_KEYS = 12;
 const ALPHABET = ["x", "y", "z", "Enter", "Tab", "Shift+Tab", "Backspace", "ArrowUp", "Home"];
 const MANY = Array.from({ length: 70 }, () => ["a", "Enter"]).flat();
 
+const FLOWS: readonly Flow[] = [
+  { name: "reopen", want: ["A:a", "B:", "A:a", "B:"] },
+  { name: "crowd", want: ["a", "b"] },
+  { name: "delete", want: ["a", "deleted", "b"] },
+];
+
 const CASES: readonly Case[] = [
+  { name: "start", keys: ["a"], want: ["a"] },
   { name: "indent", keys: ["a", "Enter", "b", "Tab", "c"], want: ["a", "bc"] },
   {
     name: "outdent",
@@ -138,12 +155,16 @@ const CASES: readonly Case[] = [
  * once the page settled from the one before (`slow`). A key pressed while a split or an indent is
  * in flight is held and plays where that intent leaves the caret, so both paces must leave the
  * blocks the same, each case's wanted texts, and a drawn case's fast run what its slow run shows;
- * a case that reloads must show them again after the reload. Each case runs `ROUNDS` times at each
- * pace, each run a new document on a fresh profile and user of its own. The page settles on events: its sync badge reads
- * `Synced` (no keystroke, intent or mutation in flight) and every block shows its hosted id, the
- * device online and idle. Nothing may be thrown or logged as an error on the page. Each run's
- * milliseconds are reported, never bounded; each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
- * as a hang guard. It writes `PREFIX.backend.SCALE.editor.json` and exits 1 when red.
+ * a case that reloads must show them again after the reload. Before them each {@link Flow} walks
+ * the device's documents, at both paces, and must read what it wants. Each case and flow runs
+ * `ROUNDS` times at each pace on a fresh profile and user of its own, each run a new document
+ * made by one click on the page's create button and one on its "Start writing", and the
+ * deployment keeps every document, so the list grows past its first page. The page settles on
+ * events: its sync badge reads `Synced` (no keystroke, intent or mutation in flight) and every
+ * block shows its hosted id, the device online and idle. Nothing may be thrown or logged as an
+ * error on the page. Each run's milliseconds are reported, never bounded; each wait is bounded by
+ * `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes `PREFIX.backend.SCALE.editor.json` and
+ * exits 1 when red.
  */
 export class EditorCheck {
   private readonly tag = crypto.randomUUID().replaceAll("-", "").slice(0, 8);
@@ -174,20 +195,23 @@ export class EditorCheck {
     this.gate.raise();
     const failures: string[] = [];
     const reports: { name: string; keys: readonly string[]; wrong: number; runs: Run[] }[] = [];
-    const cases = [...CASES, ...this.drawn()];
+    const cases: readonly (Case | Flow)[] = [...FLOWS, ...CASES, ...this.drawn()];
     for (const each of cases) {
       stage = each.name;
       const runs: Run[] = [];
       let wrong = 0;
-      for (let round = 0; round < ROUNDS; round += 1) {
-        const slow = await this.typed(each, "slow", round, failures);
-        const fast = await this.typed(each, "fast", round, failures);
+      const device = await this.device(each.name, failures);
+      for (let round = 0; round < ROUNDS && device !== undefined; round += 1) {
+        const slow = await this.typed(device, each, "slow", round, failures);
+        const fast = await this.typed(device, each, "fast", round, failures);
+        const ran = [slow, fast].filter((run) => run !== undefined);
+        wrong += 2 - ran.length;
+        runs.push(...ran);
         if (slow === undefined || fast === undefined) continue;
-        runs.push(slow, fast);
         const want =
           each.want === undefined
             ? slow.got
-            : each.reload === true
+            : "reload" in each && each.reload === true
               ? [...each.want, "reloaded", ...each.want]
               : each.want;
         for (const run of each.want === undefined ? [fast] : [slow, fast]) {
@@ -198,7 +222,9 @@ export class EditorCheck {
           );
         }
       }
-      reports.push({ name: each.name, keys: each.keys, wrong, runs });
+      await device?.destroy();
+      const keys = "keys" in each ? each.keys : [];
+      reports.push({ name: each.name, keys, wrong, runs });
       const ms = runs.map((run) => Math.round(run.ms));
       console.log(
         `editor ${this.browser} ${each.name}: wrong ${wrong}/${each.want === undefined ? ROUNDS : 2 * ROUNDS}, ${runs.length} runs, ms ${ms.join(" ")}`,
@@ -255,83 +281,89 @@ export class EditorCheck {
     }));
   }
 
-  private async signIn(page: Page, user: string): Promise<void> {
-    const { settleMs } = this.setting;
-    const name = page.getByLabel("Your name");
-    await name.fill(user, { timeout: settleMs });
-    await name.press("Enter");
-    await page.locator('[data-auth="accepted"]').waitFor({ timeout: settleMs });
-  }
-
-  /**
-   * {@link EditorCheck.type} on a device of its own, a fresh profile signed in as a user of its
-   * own; a failure, or anything the page threw, is recorded naming the case, pace and round, the
-   * page's screenshot beside the report. The deployment's documents are deleted after it, so each
-   * run's document is the only one: the demo leaves the editor of a new document loading once the
-   * deployment holds 32, which this check does not test.
-   */
-  private async typed(
-    each: Case,
-    pace: Run["pace"],
-    round: number,
-    failures: string[],
-  ): Promise<Run | undefined> {
-    const { out, stores } = this.setting;
-    const name = `editor-${this.tag}-${each.name}-${pace}-${round}`;
+  /** A device on a fresh profile, signed in as a user of its own; `undefined`, recorded, when it fails. */
+  private async device(name: string, failures: string[]): Promise<BrowserReplica | undefined> {
+    const { stores, settleMs } = this.setting;
+    const user = `editor-${this.tag}-${name}`;
     const device = new BrowserReplica(
       this.browser,
-      join(stores, name),
+      join(stores, user),
       this.demo.built,
       `http://127.0.0.1:${this.demo.port}`,
       1,
       "",
       true,
     );
-    let run: Run | undefined;
     try {
       await device.open(true);
-      await this.signIn(device.page, name);
-      run = await this.type(device, each, pace);
+      const field = device.page.getByLabel("Your name");
+      await field.fill(user, { timeout: settleMs });
+      await field.press("Enter");
+      await device.page.locator('[data-auth="accepted"]').waitFor({ timeout: settleMs });
+      return device;
+    } catch (error) {
+      failures.push(`${name}: the device did not open: ${Verdict.message(error)}`);
+      await device.destroy();
+      return undefined;
+    }
+  }
+
+  /**
+   * {@link EditorCheck.type} or {@link EditorCheck.walk} on `device`; a failure, or anything the
+   * page threw meanwhile, is recorded naming the case, pace and round, the page's screenshot
+   * beside the report, and the page loads again for the next run.
+   */
+  private async typed(
+    device: BrowserReplica,
+    each: Case | Flow,
+    pace: Run["pace"],
+    round: number,
+    failures: string[],
+  ): Promise<Run | undefined> {
+    const { out, settleMs } = this.setting;
+    const before = device.thrown.length;
+    let run: Run | undefined;
+    try {
+      run =
+        "keys" in each ? await this.type(device, each, pace) : await this.walk(device, each, pace);
     } catch (error) {
       if (out !== undefined)
         await device.page
           .screenshot({ path: `${out}.editor.${each.name}.${pace}.png` })
           .catch(() => undefined);
       failures.push(`${each.name} ${pace} round ${round}: ${Verdict.message(error)}`);
+      await device.page.reload().catch(() => undefined);
+      await device.page
+        .getByLabel("Create document")
+        .waitFor({ timeout: settleMs })
+        .catch(() => undefined);
     }
-    const thrown = device.thrown.filter((line) => !EXPECTED.test(line));
+    const thrown = device.thrown.slice(before).filter((line) => !EXPECTED.test(line));
     if (thrown.length > 0)
       failures.push(
         `${each.name} ${pace} round ${round}: the page threw or logged: ${thrown.join(" | ")}`,
       );
-    await device.destroy();
-    await this.empty();
     return run;
   }
 
-  /** Deletes every document the deployment holds, through its own `documents:del`. */
-  private async empty(): Promise<void> {
-    for (;;) {
-      const listed = await this.hosted.query(LIST, {
-        paginationOpts: { cursor: null, numItems: 64 },
-      });
-      if (listed.page.length === 0) return;
-      for (const document of listed.page) await this.hosted.mutation(DELETE, { id: document._id });
-    }
+  /**
+   * Makes a new document with one click on the page's create button, and its first block with one
+   * click on its "Start writing", and puts the caret in that block.
+   */
+  private async create(page: Page): Promise<void> {
+    const { settleMs } = this.setting;
+    const blocks = page.locator("[data-block] [contenteditable]");
+    await page.getByLabel("Create document").click({ timeout: settleMs });
+    await page.getByText("Start writing").click({ timeout: settleMs });
+    await blocks.first().waitFor({ timeout: settleMs });
+    await blocks.first().click({ timeout: settleMs });
   }
 
   /** Types `each` into a new document at `pace`, and reads its blocks once the page settled. */
   private async type(device: BrowserReplica, each: Case, pace: Run["pace"]): Promise<Run> {
     const { page } = device;
     const { settleMs } = this.setting;
-    await page.getByLabel("Create document").click({ timeout: settleMs });
-    const input = page.locator("[data-block] [contenteditable]").first();
-    for (let click = 0; (await input.count()) === 0; click += 1) {
-      if (click === STARTS) throw new Error(`no block after ${STARTS} clicks on "Start writing"`);
-      await page.getByText("Start writing").click({ timeout: settleMs });
-      await this.settled(device);
-    }
-    await input.click({ timeout: settleMs });
+    await this.create(page);
     const from = performance.now();
     for (const key of each.keys) {
       await press(page, key);
@@ -352,6 +384,66 @@ export class EditorCheck {
       got.push("reloaded", ...(await texts(page)));
     }
     return { pace, got, ms };
+  }
+
+  /** Walks `flow` at `pace`, the page settling after each step when slow, and what it read. */
+  private async walk(device: BrowserReplica, flow: Flow, pace: Run["pace"]): Promise<Run> {
+    const { page } = device;
+    const { settleMs } = this.setting;
+    const step = async (): Promise<void> => {
+      if (pace === "slow") await this.settled(device);
+    };
+    const from = performance.now();
+    const got: string[] = [];
+    if (flow.name === "reopen") {
+      const titles = { A: `${this.tag} ${pace} A ${crypto.randomUUID()}`, B: "" };
+      titles.B = titles.A.replace(" A ", " B ");
+      await this.create(page);
+      await press(page, "a");
+      await page.getByLabel("Document title").fill(titles.A);
+      await step();
+      await page.getByLabel("Create document").click({ timeout: settleMs });
+      await page.getByText("Start writing").waitFor({ timeout: settleMs });
+      await page.getByLabel("Document title").fill(titles.B);
+      await step();
+      for (const name of ["A", "B", "A", "B"] as const) {
+        await page
+          .locator(`.documentRowSelect[title="${titles[name]}"]`)
+          .click({ timeout: settleMs });
+        await page.getByLabel("Write at the end").waitFor({ timeout: settleMs });
+        await step();
+        got.push(`${name}:${(await texts(page)).join(",")}`);
+      }
+    } else if (flow.name === "crowd") {
+      const held = await this.hosted.query(LIST, {
+        paginationOpts: { cursor: null, numItems: CROWD },
+      });
+      for (let at = held.page.length; at < CROWD; at += 1) await this.hosted.mutation(WRITE, {});
+      for (const key of ["a", "b"]) {
+        await this.create(page);
+        await press(page, key);
+        await step();
+        await this.settled(device);
+        got.push(...(await texts(page)));
+      }
+    } else {
+      await this.create(page);
+      await press(page, "a");
+      await step();
+      await this.settled(device);
+      got.push(...(await texts(page)));
+      await page.locator('button[aria-label="Delete document"]').click({ timeout: settleMs });
+      await page.locator(".deleteDialog .dangerButton").click({ timeout: settleMs });
+      await page.locator(".deleteDialog").waitFor({ state: "detached", timeout: settleMs });
+      got.push("deleted");
+      await step();
+      await this.create(page);
+      await press(page, "b");
+      await this.settled(device);
+      got.push(...(await texts(page)));
+    }
+    await this.settled(device);
+    return { pace, got, ms: performance.now() - from };
   }
 
   /**

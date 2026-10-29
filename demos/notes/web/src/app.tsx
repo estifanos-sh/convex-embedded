@@ -1,7 +1,5 @@
 import {
-  lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -40,7 +38,10 @@ import { api } from "~convex/_generated/api";
 import type { DocumentSummary } from "~convex/documents";
 import type { Id } from "~convex/_generated/dataModel";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
-import type { EditorPaneHandle } from "./editor-pane";
+// Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
+// parent in the same flush as its own update drops that update, so the pane stayed on its loading
+// state though its body had loaded.
+import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/body";
 import { Signal, useSignal } from "./lib/signal";
@@ -61,12 +62,10 @@ const reselectGraceMs = 1_500;
 const noSubscription = () => {};
 /** Rows per page of the list; the deployment serves at most 64 documents a page. */
 const pageSize = 32;
-const EditorPane = lazy(async () => await import("./editor-pane"));
 
 export function App(): ReactElement {
-  const [selectedDocumentId, setSelectedDocumentId] = useState<Id<"documents"> | null>(null);
-  const selectedDocumentIdRef = useRef(selectedDocumentId);
-  selectedDocumentIdRef.current = selectedDocumentId;
+  const [selection, setSelection] = useState<Selection>(none);
+  const selectedDocumentId = selection.kind === "chosen" ? selection.id : null;
   const [appError, setAppError] = useState<string | null>(null);
   const reportError = useCallback((message: string) => setAppError(message), []);
   const reportCaught = useCallback((error: unknown) => setAppError(errorMessage(error)), []);
@@ -114,10 +113,9 @@ export function App(): ReactElement {
   }, []);
   const selectDocument = useCallback((documentId: Id<"documents">) => {
     if (uploadNoticeRef.current?.phase === "queued") return;
-    setSelectedDocumentId(documentId);
+    setSelection({ kind: "chosen", id: documentId });
     setMobilePane("document");
   }, []);
-  const [createdFallback, setCreatedFallback] = useState<DocumentSummary | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -173,13 +171,11 @@ export function App(): ReactElement {
     [writeUploadNotice],
   );
 
-  const selectedQueryDocument = selectedDocumentRows?.[0] ?? null;
-  const selectedDocument =
-    selectedQueryDocument?._id === selectedDocumentId
-      ? selectedQueryDocument
-      : createdFallback?._id === selectedDocumentId
-        ? createdFallback
-        : null;
+  // The read answers the row under the id it is filed under now: a document this device made
+  // answers its minted id until its insert settles, then its hosted id
+  // (`docs/spec/storage/ids.md, Settled`), which the selection follows.
+  const selectedDocument = selectedDocumentRows?.[0] ?? null;
+  const selectedId = selectedDocument?._id ?? selectedDocumentId;
   // A document's revisions are read on the device while the panel is open, so it lists refused
   // writes and savepoints offline too, the ones only this device holds among them.
   const revisionsPage = useQuery(
@@ -192,37 +188,28 @@ export function App(): ReactElement {
   const sections = useMemo(() => revisionSections(revisions), [revisions]);
   const preview = revisions.find((revision) => revision.revId === selectedHistoryRevId) ?? null;
 
-  useEffect(() => {
-    if (createdFallback && documents.some((item) => item._id === createdFallback._id)) {
-      setCreatedFallback(null);
-    }
-  }, [createdFallback, documents]);
-
   // A push rebases the local rows against the server's answer, and a read taken inside that
   // window omits rows that are about to come back. Re-selecting on such a snapshot moves the user
   // onto another document and discards the title they were typing, so an absence only counts as a
   // deletion once it outlives the window. The list holds only the pages loaded so far, so the
   // selected document's own read is what says it is gone.
-  const selectedMissing =
-    selectedDocumentRows !== undefined &&
-    selectedDocumentRows.length === 0 &&
-    createdFallback?._id !== selectedDocumentId;
+  const selectedMissing = selectedDocumentRows !== undefined && selectedDocumentRows.length === 0;
   useEffect(() => {
-    if (selectedDocumentId === null) {
+    if (selection.kind === "none") {
       const first = documents[0]?._id;
-      if (first !== undefined) setSelectedDocumentId(first);
+      if (first !== undefined) setSelection({ kind: "chosen", id: first });
       return;
     }
     if (!selectedMissing) return;
     const reselect = window.setTimeout(() => {
-      setSelectedDocumentId((current) =>
-        current === selectedDocumentId
-          ? (documents.find((item) => item._id !== current)?._id ?? null)
-          : current,
-      );
+      setSelection((current) => {
+        if (current !== selection) return current;
+        const next = documents.find((item) => item._id !== selectedId)?._id;
+        return next === undefined ? none : { kind: "chosen", id: next };
+      });
     }, reselectGraceMs);
     return () => window.clearTimeout(reselect);
-  }, [documents, selectedDocumentId, selectedMissing]);
+  }, [documents, selection, selectedId, selectedMissing]);
 
   // One binding per document, kept across switches, so a document switched back to while its
   // saves drain is still edited through the binding that holds them. The seed is read only when
@@ -275,8 +262,7 @@ export function App(): ReactElement {
     if (signedInAs.current === partition) return;
     signedInAs.current = partition;
     titlesRef.current.clear();
-    setCreatedFallback(null);
-    setSelectedDocumentId(null);
+    setSelection(none);
   }, [partition]);
 
   const settleTitle = useCallback(async () => {
@@ -305,13 +291,14 @@ export function App(): ReactElement {
   const createDocument = useCallback(async () => {
     if (documentsQuery !== "ready") return;
     setAppError(null);
+    setSelection(creating);
     try {
       const created = await client.mutation(api.documents.write, {});
-      setCreatedFallback(created);
-      setSelectedDocumentId(created._id);
+      setSelection({ kind: "chosen", id: created._id });
       setMobilePane("document");
       setSearchQuery("");
     } catch (error) {
+      setSelection(none);
       setAppError(errorMessage(error));
     }
   }, [documentsQuery]);
@@ -332,9 +319,8 @@ export function App(): ReactElement {
       await settleTitle();
       await closeBody();
       await client.mutation(api.documents.del, { id: selectedDocument._id });
-      setSelectedDocumentId(nextDocument?._id ?? null);
+      setSelection(nextDocument === null ? none : { kind: "chosen", id: nextDocument._id });
       setMobilePane(nextDocument ? "document" : "documents");
-      if (createdFallback?._id === selectedDocument._id) setCreatedFallback(null);
       setHistoryOpen(false);
       setDeleteOpen(false);
     } catch (error) {
@@ -342,7 +328,7 @@ export function App(): ReactElement {
     } finally {
       setDeleteBusy(false);
     }
-  }, [closeBody, createdFallback, documents, selectedDocument, settleTitle]);
+  }, [closeBody, documents, selectedDocument, settleTitle]);
 
   const flushBody = useCallback(async () => await editorPaneRef.current?.flush(), []);
   const focusBody = useCallback(() => editorPaneRef.current?.focus(), []);
@@ -414,7 +400,7 @@ export function App(): ReactElement {
                 filteredDocuments.map((document) => (
                   <DocumentRow
                     key={document._id}
-                    active={document._id === selectedDocumentId}
+                    active={document._id === selectedId}
                     document={document}
                     pinned={pinnedIds.has(document._id)}
                     onSelect={selectDocument}
@@ -471,20 +457,21 @@ export function App(): ReactElement {
 
             <div className="documentViewport">
               {selectedDocumentId === null ? (
-                <EmptyDocumentState query={documentsQuery} onCreate={createDocumentFromEmpty} />
+                <EmptyDocumentState
+                  query={selection.kind === "creating" ? "loading" : documentsQuery}
+                  onCreate={createDocumentFromEmpty}
+                />
               ) : (
-                <Suspense fallback={loadingDocumentEmpty}>
-                  <EditorPane
-                    ref={editorPaneRef}
-                    key={selectedDocumentId}
-                    documentId={selectedDocumentId}
-                    empty={loadingDocumentEmpty}
-                    reopenNonce={bodyReopenNonce}
-                    reportError={reportError}
-                    status={bodyStatus}
-                    onUpload={writeUploadNotice}
-                  />
-                </Suspense>
+                <EditorPane
+                  ref={editorPaneRef}
+                  key={selectedDocumentId}
+                  documentId={selectedDocumentId}
+                  empty={loadingDocumentEmpty}
+                  reopenNonce={bodyReopenNonce}
+                  reportError={reportError}
+                  status={bodyStatus}
+                  onUpload={writeUploadNotice}
+                />
               )}
             </div>
           </section>
@@ -857,6 +844,16 @@ function DeleteDialog(props: {
     </AlertDialog.Root>
   );
 }
+
+/**
+ * The document the pane shows: none yet, one being created, which nothing else may select before
+ * its mutation answers (the list can show it first, under its minted or its hosted id, and a pane
+ * opened on that id would be swapped under the person's first click), or one chosen.
+ */
+type Selection = { kind: "none" } | { kind: "creating" } | { kind: "chosen"; id: Id<"documents"> };
+
+const none: Selection = { kind: "none" };
+const creating: Selection = { kind: "creating" };
 
 /** Whether the list's first page has landed. */
 type ListQuery = "loading" | "ready";

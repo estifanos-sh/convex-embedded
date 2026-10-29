@@ -343,7 +343,10 @@ write stands once, the device equals the deployment once idle, `connectionState(
 connected exactly when the hop carries a connection, every watch and the page's list answer and
 nothing is thrown or logged on the page, with each step's milliseconds, dials and events
 reported (docs/spec/runtime/shell.yaml, Cold, docs/spec/storage/opfs.md, docs/spec/runtime/tabs.yaml, Handoff, `bench/session.ts`). Beside it, `editor` types into the
-same build's block editor as a person types, each run a new document on a fresh profile and user, the deployment's documents deleted after it: splits,
+same build's block editor as a person types, each case on a fresh profile and user and each run a new document made by one click on
+create and one on "Start writing", the deployment keeping every document so the list grows past its first page: first three walks
+through the documents (reopening a document with text and an empty one twice each, two new documents once the deployment holds
+more than a page of the list, and a new one after one deleted through the page once it settled), then splits,
 indents, outdents and caret moves (arrows, Home, End) pressed with no pause (`fast`) and each once
 the page settled (`slow`), a key pressed while an intent is in flight held and played where the
 intent leaves the caret; at rest, settled on the page's own events (its sync badge `Synced`, every
