@@ -1636,7 +1636,7 @@ fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
             "null"
         };
         let answer = format!(
-            r#"{{"contractId":"{}","identityKey":"{key}","identity":{named},"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+            r#"{{"contractId":"{}","identityKey":"{key}","identity":{named},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
             storage::CURRENT_WIRE_CONTRACT_ID
         );
         deployment.transition(query_set, &[(identity, answer)]);
@@ -1731,7 +1731,7 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
         ("", "null")
     };
     let text = format!(
-        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"{key}","identity":{named},"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}]}}"#,
+        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"{key}","identity":{named},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}]}}"#,
         timestamp(0),
         timestamp(1),
         storage::CURRENT_WIRE_CONTRACT_ID

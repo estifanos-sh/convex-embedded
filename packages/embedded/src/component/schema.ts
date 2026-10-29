@@ -565,11 +565,12 @@ export default defineSchema({
   eras: defineTable({ era: v.number() }),
 
   /**
-   * One document for each reset begun (`Stamp.begin`), the latest of which names the state's
-   * epoch: no reset clears it, as none clears lineage or revisions, so a device holding an
-   * earlier epoch's state finds it moved.
+   * One document for the state's first stamp and each reset begun (`Stamp`), the latest of which
+   * names the state's epoch by its `_id`, random to the deployment: no reset clears it, as none
+   * clears lineage or revisions, so a device holding an earlier epoch's state, or another
+   * deployment's, finds it moved.
    */
-  resets: defineTable({}),
+  epochs: defineTable({}),
 
   /**
    * The wire contract the component's state was written under, one document (`Stamp`): while

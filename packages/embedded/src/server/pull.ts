@@ -92,8 +92,11 @@ const pullReturnsValidator = v.union(
      * reset's slice ended without scheduling the next.
      */
     resetting: v.optional(v.union(v.literal(true), v.literal("stalled"))),
-    /** The component state's epoch, absent before any reset. */
-    epoch: v.optional(v.string()),
+    /**
+     * The component state's epoch, `first` while no reset began one; `null` before its first stamp
+     * and while a reset runs.
+     */
+    epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
     deployment: v.object({
       name: v.string(),
       region: v.union(v.string(), v.null()),
@@ -174,7 +177,7 @@ export class Pull {
         ...(identity ? { identityKey: Identities.key(identity.tokenIdentifier) } : {}),
         contractId,
         ...(standing === "current" ? {} : { resetting: standing === "stalled" ? "stalled" : true }),
-        ...(epoch === null ? {} : { epoch }),
+        epoch,
         deployment: { name, region, class: deploymentClass },
       };
     }

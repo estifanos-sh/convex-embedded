@@ -112,8 +112,8 @@ export class Kept {
    * planned again by a later reset, or by a release rotating the contract.
    */
   static async attempt(this: void, db: QueryCtx["db"]): Promise<string> {
-    const reset = await db.query("resets").order("desc").first();
-    return `${CURRENT_WIRE_CONTRACT_ID}/${reset?._id ?? ""}`;
+    const epoch = await db.query("epochs").order("desc").first();
+    return `${CURRENT_WIRE_CONTRACT_ID}/${epoch?._id ?? ""}`;
   }
 
   /** A header the restore under way has not refused, if any. */

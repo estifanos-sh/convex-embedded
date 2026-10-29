@@ -57,7 +57,7 @@ impl Deployment<'_> {
 }
 
 /// The epoch of the deployment's state an identity read named (docs/spec/sync/reset.md, Epoch):
-/// the one before any reset, or the reset that began it.
+/// the one before the state's first stamp, or the stamp or reset that began it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Epoch {
     Before,

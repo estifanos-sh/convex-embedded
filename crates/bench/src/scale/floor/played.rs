@@ -261,7 +261,7 @@ impl Played {
                     let request = &change["args"][0]["request"];
                     let value = match request["kind"].as_str() {
                         Some("identity") => format!(
-                            r#"{{"contractId":"{}","identityKey":"","identity":null,"deployment":{{"name":"played","class":"s16","region":null}}}}"#,
+                            r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"played","class":"s16","region":null}}}}"#,
                             request["contractIds"][0].as_str().unwrap_or("")
                         ),
                         Some("watch") => {

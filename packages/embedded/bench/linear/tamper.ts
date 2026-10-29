@@ -201,12 +201,14 @@ export class Tamper {
     const named = new RegExp(`contractId(\\\\?"):\\1${CURRENT_WIRE_CONTRACT_ID}\\1`, "g");
     if (!named.test(text)) return text;
     this.tampered += 1;
-    return text.replace(named, (_, quote: string) =>
-      [
-        `contractId${quote}:${quote}${FOREIGN}${quote}`,
-        `${quote}epoch${quote}:${quote}rotated${quote}`,
-      ].join(","),
-    );
+    const epoch = /epoch(\\?"):(null|\{[^}]*\})/g;
+    return text
+      .replace(named, (_, quote: string) => `contractId${quote}:${quote}${FOREIGN}${quote}`)
+      .replace(
+        epoch,
+        (_, quote: string) =>
+          `epoch${quote}:{${quote}id${quote}:${quote}rotated${quote},${quote}first${quote}:false}`,
+      );
   }
 
   /** `text` with each identity answer it carries the refusal a deployment of `FOREIGN` answers. */

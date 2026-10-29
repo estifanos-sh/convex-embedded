@@ -28,7 +28,7 @@ export const read = query({
 /** The state's epoch (`Stamp.epoch`), which an identity read answers beside the standing. */
 export const epoch = query({
   args: {},
-  returns: v.union(v.string(), v.null()),
+  returns: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
   handler: async (ctx) => await new Stamp(ctx.db).epoch(),
 });
 

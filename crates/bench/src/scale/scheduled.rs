@@ -145,7 +145,7 @@ impl Played {
                 }
                 if add["type"] == "Add" && request["kind"] == "identity" {
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"contractId":{},"identityKey":"","identity":null,"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"contractId":{},"identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
                         request["contractIds"][0]
                     ));

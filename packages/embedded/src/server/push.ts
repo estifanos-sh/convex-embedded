@@ -46,7 +46,7 @@ import { assertReplicated } from "./query";
 import { Transport } from "./transport";
 import type { Install } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
+import type { Adopted, Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -756,13 +756,16 @@ export class Push {
   }
 
   /**
-   * Refuses a push naming another epoch than the deployment's state is at ({@link Pushed}). Read
-   * in the push's own transaction, never on the read-ahead's stale snapshot: Convex may run that
-   * query on an older snapshot whose reads do not conflict at commit, so a reset that ended before
-   * the push's snapshot would pass it and every `Stamp.admit` after.
+   * Refuses a push naming another epoch than the deployment's state is at ({@link Pushed}); one
+   * naming none is of a store that read the state before its first stamp, which the first epoch
+   * continues and a reset ends ({@link Adopted}). Read in the push's own transaction, never on the
+   * read-ahead's stale snapshot: Convex may run that query on an older snapshot whose reads do not
+   * conflict at commit, so a reset that ended before the push's snapshot would pass it and every
+   * `Stamp.admit` after.
    */
   async #epoch(ctx: Ctx, epoch: Infer<typeof epochValidator>): Promise<void> {
-    if (epoch !== (await ctx.runQuery(this.installation.component.contracts.epoch, {})))
+    const current = await ctx.runQuery(this.installation.component.contracts.epoch, {});
+    if (epoch === null ? current?.first === false : epoch !== current?.id)
       throw Push.#epochRefused();
   }
 

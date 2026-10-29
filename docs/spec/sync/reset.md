@@ -57,7 +57,7 @@ every pass's marker; and the joins.
 ## Kept
 
 It keeps each row's lineage (`insertions`, `mints`, `minters`, `rendered`'s lineage rows), the
-revisions, the deployment's secret, the row-sync era, the resets begun (`resets`, Epoch) and the
+revisions, the deployment's secret, the row-sync era, the epochs begun (`epochs`, Epoch) and the
 driver's row; and, in the slice deleting a field's head, the value the head renders (`kept`), as a
 hosted read renders it in Convex JSON, read through the release's own reader (Reader), for every field
 started whose row's deletion is not collecting it, beside the clock its hosted writer reached: one
@@ -200,13 +200,33 @@ answer.
 
 ## Epoch
 
-Each reset begun is the state's next epoch, kept apart from what a reset clears, and an identity
-read that says no reset runs names it, or names none before any reset: an epoch of its own, apart
-from a store that never read one. A store holding what one epoch replicated meets another (the
-reset ran while it stood open, closed or offline) as a release's store meets a rotated contract:
-the core ends the instance, empties it, and opens it afresh, its outbox carrying every write it had
-not sent (storage/outbox.md, Frozen), so no record, page, pin or field seq of the earlier epoch
-reaches the new one. A store that never read an epoch takes the one named.
+The state's first stamp begins its first epoch, and each reset begun its next, each named by an id
+the deployment draws at random (a row's `_id` in `epochs`), kept apart from what a reset clears, so
+no two deployments' states, nor a wiped deployment's state and its state before, share one. An
+identity read that says no reset runs names it, or names none (`null`) before the first stamp: an
+epoch of its own, apart from a store that never read one. A store holding what one epoch replicated
+meets another (a reset ran while it stood open, closed or offline, or the store is opened against
+another deployment) as a release's store meets a rotated contract: the core ends the instance,
+empties it, and opens it afresh, its outbox carrying every write it had not sent (storage/outbox.md,
+Frozen), so no record, page, pin, capability or field seq of the earlier epoch reaches the new one.
+A store that never read an epoch takes the one named.
+
+## Forgotten
+
+A push answered as if the deployment admitted none of the records it answered before (the first
+counter the store holds unsettled past the next it admits) meets state that is not the one the store
+replicated, of no epoch the store can tell apart (Adopted): it is met as another epoch, never as a
+failure the session connects again for, since every connection would send the same push and read
+the same answer.
+
+## Adopted
+
+A store that read the epoch before the first stamp takes the epoch the first stamp began without
+emptying: what it replicated before the stamp is what the stamped state holds, so the devices of a
+fresh deployment do not empty when their first write or hold stamps it. The identity answer says
+whether its epoch is that first one (`first`); one a reset began is met as another epoch, so a
+store that read none before a stamp and a reset after it empties. A push naming no epoch is such a
+store's, which the first epoch takes and a reset's refuses (Pushed).
 
 ## Accepted
 

@@ -108,14 +108,14 @@ export class PinsCheck {
     // A push names the epoch of the deployment's embedded state it replicates, as identity answers it.
     const { epoch } = (await hosted.query(pull, {
       request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
-    })) as { epoch?: string };
+    })) as { epoch: { id: string } | null };
     const pin = async (pins: unknown[]): Promise<Answer[]> =>
       (
         (await hosted.mutation(push, {
           request: {
             kind: "batch",
             deployment: url,
-            epoch: epoch ?? null,
+            epoch: epoch?.id ?? null,
             replicaId,
             replicaRoot: replicaId,
             runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },

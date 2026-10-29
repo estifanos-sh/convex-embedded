@@ -727,9 +727,11 @@ impl Session {
     }
 
     /// Whether an identity read that says no reset runs names another epoch than the store
-    /// replicated: a reset ran under it (docs/spec/sync/reset.md, Epoch). Only an answer of a
-    /// contract this build speaks names an epoch of its state: one of another contract leaves the
-    /// store whole for its mismatch to be reported. A store that never read one takes the one named.
+    /// replicated: a reset ran under it, or the store replicated another deployment
+    /// (docs/spec/sync/reset.md, Epoch). Only an answer of a contract this build speaks names an
+    /// epoch of its state: one of another contract leaves the store whole for its mismatch to be
+    /// reported. A store that never read one takes the one named, and one that read the one
+    /// before the first stamp takes the first stamp's.
     pub(crate) fn epoch_moved(&self, result: Option<&FunctionResult>) -> RemoteResult<bool> {
         let Some(FunctionResult::Value(value)) = result else {
             return Ok(false);
@@ -737,19 +739,24 @@ impl Session {
         if value.get("contractId").and_then(Value::as_str) != Some(CURRENT_WIRE_CONTRACT_ID) {
             return Ok(false);
         }
-        let named = match value.get("epoch") {
-            None => Epoch::Before,
-            Some(Value::String(id)) => Epoch::Named(id.clone()),
-            Some(_) => {
-                return Err(RemoteError::protocol(
-                    "embedded:pull identity epoch is not text",
-                ))
-            }
+        let (named, first) = match value.get("epoch") {
+            Some(Value::Null) => (Epoch::Before, false),
+            Some(Value::Object(epoch)) => match (epoch.get("id"), epoch.get("first")) {
+                (Some(Value::String(id)), Some(Value::Boolean(first))) => {
+                    (Epoch::Named(id.clone()), *first)
+                }
+                _ => return Err(epoch_unread()),
+            },
+            _ => return Err(epoch_unread()),
         };
         self.store.write(move |store| {
             let deployment = store.deployment();
-            if let Some(held) = deployment.epoch()? {
-                return Ok(held != named);
+            match deployment.epoch()? {
+                Some(held) if held == named => return Ok(false),
+                Some(Epoch::Named(_)) => return Ok(true),
+                // docs/spec/sync/reset.md, Adopted
+                Some(Epoch::Before) if !first => return Ok(true),
+                Some(Epoch::Before) | None => {}
             }
             deployment.epoch_write(&named)?;
             Ok(false)
@@ -916,4 +923,10 @@ fn convex_error_code(data: &Value) -> Option<&str> {
         },
         _ => None,
     }
+}
+
+#[cold]
+#[inline(never)]
+fn epoch_unread() -> RemoteError {
+    RemoteError::protocol("embedded:pull identity epoch is neither an epoch nor null")
 }

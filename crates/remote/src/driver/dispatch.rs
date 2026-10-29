@@ -324,18 +324,16 @@ impl PushLane {
             };
             let wire = sent.counter.saturating_sub(base);
             let written = match answer.outcome {
-                // A counter past the next the deployment admits, at the front of a call, is one
-                // the device never sent: it holds a record for every counter, so none can fill
-                // the gap.
+                // A counter past the next the deployment admits, at the front of a call: the
+                // device holds a record for every counter and sends the first it holds unsettled,
+                // so the deployment holds no admission of records it answered, and its state is
+                // not the one the store replicated (docs/spec/sync/reset.md, Forgotten).
                 Outcome::OutOfOrder
                     if first
                         && i64::try_from(wire)
                             .is_ok_and(|counter| counter > answer.ready_through + 1) =>
                 {
-                    return Err(RemoteError::Protocol(format!(
-                        "embedded:push admits counters through {} and the replica's next is {wire}",
-                        answer.ready_through
-                    )));
+                    return Err(RemoteError::Epoch);
                 }
                 // The deployment admits nothing past a counter it did not admit: every later
                 // answer of the call is the same, and the device sends them all again.

@@ -118,6 +118,7 @@ const CHECKS = [
   "blocks",
   "minted",
   "epochs",
+  "foreign",
   "settled",
   "handshake",
   "reads",
@@ -744,6 +745,37 @@ const demoVenue = async (): Promise<{
   }
 };
 
+/**
+ * What the `foreign` check meets: a second private backend of the bench's application, whose
+ * state is its own, as another deployment a device's store was not synced with.
+ */
+const foreignVenue = async (): Promise<{
+  env: Record<string, string>;
+  close: () => Promise<void>;
+}> => {
+  const backend = await Backend.open(
+    `foreign-${process.pid}`,
+    workspace.bin("convex"),
+    workspace.package,
+  );
+  let project: string | undefined;
+  try {
+    project = await deploy(backend);
+    const made = project;
+    return {
+      env: { EMBEDDED_BENCH_FOREIGN_URL: backend.url },
+      close: async () => {
+        rmSync(made, { recursive: true, force: true });
+        await backend.close();
+      },
+    };
+  } catch (error) {
+    if (project !== undefined) rmSync(project, { recursive: true, force: true });
+    await backend.close();
+    throw error;
+  }
+};
+
 /** A workload's timed part in epoch seconds, else its whole process (`ran`). */
 /** The wall clock in nanoseconds since the epoch, as the backend stamps a commit. */
 const nanoseconds = (): bigint => BigInt(Date.now()) * 1_000_000n;
@@ -806,6 +838,7 @@ const backendRace = async (
     browsers !== undefined && (names.includes("session") || names.includes("editor"))
       ? await demoVenue()
       : undefined;
+  const foreign = names.includes("foreign") ? await foreignVenue() : undefined;
   try {
     project = await deploy(backend);
     const log = openSync(functions, "w");
@@ -829,6 +862,7 @@ const backendRace = async (
         EMBEDDED_BENCH_PROJECT: project,
         EMBEDDED_BENCH_CONVEX: workspace.bin("convex"),
         ...demo?.env,
+        ...foreign?.env,
       });
       // The check `restart` asks for the backend's restart over its channel, and is answered
       // once the backend answers again.
@@ -892,6 +926,7 @@ const backendRace = async (
   } finally {
     if (project !== undefined) rmSync(project, { recursive: true, force: true });
     await demo?.close();
+    await foreign?.close();
     await backend.stop();
     try {
       counted = revisions(backend.database, spans);

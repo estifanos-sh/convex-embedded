@@ -4,7 +4,7 @@ import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contrac
 import { type Declared, Reset } from "./reset";
 import type { Handles } from "./sequenced/search";
 import type { MutationCtx, QueryCtx } from "./server";
-import type { Epoch, Stamp as StampLaw } from "../../../../docs/spec/sync/reset.md";
+import type { Adopted, Epoch, Stamp as StampLaw } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * Where the component's state stands against the wire contract this build speaks
@@ -45,11 +45,16 @@ export class Stamp {
   }
 
   /**
-   * The state's epoch: the latest reset begun, so a device holding what an earlier epoch
-   * replicated knows its store outlived that state ({@link Epoch}). `null` before any reset.
+   * The state's epoch, begun by its first stamp or the latest reset, so a device holding what
+   * another epoch replicated, of this deployment or another, knows its store is not of this state
+   * ({@link Epoch}); `first` while no reset began one ({@link Adopted}). `null` before the first
+   * stamp.
    */
-  async epoch(): Promise<string | null> {
-    return (await this.db.query("resets").order("desc").first())?._id ?? null;
+  async epoch(): Promise<{ id: string; first: boolean } | null> {
+    const latest = await this.db.query("epochs").order("desc").first();
+    if (latest === null) return null;
+    const first = await this.db.query("epochs").order("asc").first();
+    return { id: latest._id, first: first?._id === latest._id };
   }
 
   /**
@@ -67,12 +72,17 @@ export class Stamp {
     if (standing === "resetting") return;
     await Stamp.#stamp(ctx, standing === "stale");
     if (standing !== "stale") return;
-    await ctx.db.insert("resets", {});
+    await ctx.db.insert("epochs", {});
     await Reset.start(ctx, handles, declared);
   }
 
-  /** Writes the stamp naming this contract, unless it does with the same `resetting`. */
+  /**
+   * Writes the stamp naming this contract, unless it does with the same `resetting`; a stamp
+   * saying no reset runs on state with no epoch begins its first.
+   */
   static async #stamp(this: void, ctx: MutationCtx, resetting: boolean): Promise<void> {
+    if (!resetting && (await ctx.db.query("epochs").first()) === null)
+      await ctx.db.insert("epochs", {});
     const row = await ctx.db.query("contracts").first();
     if (row?.wire === CURRENT_WIRE_CONTRACT_ID && row.resetting === resetting) return;
     const stamp = { wire: CURRENT_WIRE_CONTRACT_ID, resetting };
