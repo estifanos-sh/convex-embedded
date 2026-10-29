@@ -513,7 +513,15 @@ fn edited(
     match store.id().resolve(table, row)? {
         Filing::Unbound { .. } => Ok(matches!(row, value::RowId::Minted { .. })),
         Filing::Minted { hosted: None, .. } => Ok(true),
-        filing => store.remote().doc().changed(table, filing.id()),
+        filing => {
+            if store.remote().doc().changed(table, filing.id())? {
+                return Ok(true);
+            }
+            // docs/spec/sync/pages.yaml, Applied
+            filing.hosted().map_or(Ok(false), |hosted| {
+                store.remote().settled().holds(table, &hosted)
+            })
+        }
     }
 }
 

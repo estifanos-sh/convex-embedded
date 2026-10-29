@@ -1,14 +1,18 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { Hop } from "./reload";
+import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Settled } from "../../../docs/spec/queries/watches.yaml";
+import type { Staged } from "../../../docs/spec/sync/pages.yaml";
 import type { Scope } from "../../../docs/spec/sync/status.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
@@ -17,6 +21,8 @@ const window = makeFunctionReference<"query">("watch:window");
 /** The rows the device's one write inserts: its push takes the deployment a while to run. */
 const ROWS = 2000;
 const BODY = 16;
+/** What the `staged` hop delays each frame the deployment sends by, so a hold's answer is cut. */
+const LAG = 50;
 
 /**
  * The `reread` product check: {@link Settled} (no answer older than the device's settled
@@ -27,7 +33,9 @@ const BODY = 16;
  * open's hold is answered and the hold before the page's close: the device's network is cut as
  * that close is sent, so the page the store holds is never closed. Every later call must answer
  * the row: offline, in the store reopened offline, and once it is online again. Then a watch
- * held from before a second such write must never drop the row once it showed it.
+ * held from before a second such write must never drop the row once it showed it. Then `staged`:
+ * a store closed after its open's read answered and before its hold did shows the rows offline
+ * and sends the hold again, once, with no second read and no row body twice.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.reread.json` and exits 1 when red.
@@ -147,6 +155,13 @@ export class RereadCheck {
       failures.push(
         `released: replication read online and idle ${released.early} times while the released page's close was unanswered`,
       );
+
+    stage = "staged";
+    const staged = await this.staged(join(stores, `reread-${run}-staged`, "store.db"), {
+      run: `${run}-staged`,
+      bounded,
+    });
+    failures.push(...staged.failures);
     clearTimeout(guard);
 
     for (const failure of failures) console.error(`reread: ${failure}`);
@@ -168,6 +183,7 @@ export class RereadCheck {
       answers,
       order,
       released,
+      staged,
       check: { pass: failures.length === 0, failures },
     };
     console.log(`reread: ${JSON.stringify(answers)}`);
@@ -177,6 +193,133 @@ export class RereadCheck {
       writeFileSync(at, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /**
+   * {@link Staged}: an open's rows land when its read answers, and a store closed before its hold
+   * answered sends that hold again. The device replicates through a hop that delays what the
+   * deployment sends `LAG` ms, so the hold reaches the deployment and its answer does not: the hop
+   * is cut as the hold goes, the store closes, and reopens offline, where the query answers the row
+   * its read staged. Online again it must send the hold once, read nothing again and receive no
+   * row body, and answer the row. Counted: the holds, reads and row bodies after the reopen.
+   */
+  private async staged(
+    path: string,
+    {
+      run,
+      bounded,
+    }: {
+      run: string;
+      bounded: <T>(waited: Promise<T>, what: string) => Promise<T | undefined>;
+    },
+  ): Promise<{
+    cut: boolean;
+    answeredBeforeCut: boolean;
+    offline: number;
+    online: number;
+    holds: number;
+    reads: number;
+    bodies: number;
+    failures: string[];
+  }> {
+    const { url } = this.setting;
+    const failures: string[] = [];
+    const args = { run, lo: 0, hi: 1 };
+    await new ConvexHttpClient(url).mutation(seed, { run, count: 1, bytes: BODY });
+    const hop = new Hop(new URL(url), LAG, 0);
+    const via = await hop.open();
+    const holds = new Set<number>();
+    const counts = { cut: false, answeredBeforeCut: false, holds: 0, reads: 0, bodies: 0 };
+    const device = new Replica(path, via, {
+      taps: {
+        sent: (text) => {
+          const frame: unknown = JSON.parse(text);
+          if (!record(frame) || frame.type !== "Mutation" || !text.includes('"kind":"hold"'))
+            return;
+          if (typeof frame.requestId === "number") holds.add(frame.requestId);
+          if (counts.cut) return;
+          counts.cut = true;
+          hop.cut();
+        },
+        received: (text) => {
+          const frame: unknown = JSON.parse(text);
+          if (
+            record(frame) &&
+            frame.type === "MutationResponse" &&
+            holds.has(Number(frame.requestId))
+          )
+            counts.answeredBeforeCut = true;
+        },
+      },
+    });
+    await device.open(true);
+    const shown = await bounded(
+      device.until<unknown[]>(window, args, (answer) => answer.length === 1),
+      "staged: the read's row",
+    );
+    await bounded(
+      device.replication(({ status }) => status !== "online"),
+      "staged: the network down",
+    );
+    await device.close();
+    hop.close();
+
+    const reopened = new Replica(path, url, {
+      down: true,
+      taps: {
+        sent: (text) => {
+          if (text.includes('"kind":"hold"')) counts.holds += 1;
+          if (text.includes('"ModifyQuerySet"') && text.includes('"kind":"open"'))
+            counts.reads += 1;
+        },
+        received: (text) => {
+          const frame: unknown = JSON.parse(text);
+          if (record(frame) && frame.type === "Transition")
+            counts.bodies += RereadCheck.bodies(frame);
+        },
+      },
+    });
+    await reopened.open(true);
+    // One watch held throughout, so the query's page is never released and opened again.
+    let latest: unknown;
+    const stop = reopened.watch<unknown[]>(window, args, (answer) => (latest = answer));
+    const offline = await bounded(
+      reopened.until<unknown[]>(window, args, () => true),
+      "staged: the reopened store",
+    );
+    reopened.network.raise();
+    await bounded(reopened.idle(), "staged: the hold sent again");
+    const online = latest;
+    stop();
+    await reopened.close();
+    const rows = (answer: unknown): number => (Array.isArray(answer) ? answer.length : -1);
+    if (shown === undefined) failures.push("staged: the read's row never showed");
+    if (!counts.cut) failures.push("staged: no hold went out");
+    if (counts.answeredBeforeCut) failures.push("staged: the hold answered before the cut");
+    if (rows(offline) !== 1)
+      failures.push(`staged: the reopened store answered ${rows(offline)} rows offline, not 1`);
+    if (rows(online) !== 1)
+      failures.push(`staged: the reopened store answered ${rows(online)} rows online, not 1`);
+    if (counts.holds !== 1)
+      failures.push(`staged: the reopened store sent ${counts.holds} holds, not 1`);
+    if (counts.reads !== 0)
+      failures.push(`staged: the reopened store read its page ${counts.reads} times again`);
+    if (counts.bodies !== 0)
+      failures.push(`staged: the reopened store received ${counts.bodies} row bodies again`);
+    const report = { ...counts, offline: rows(offline), online: rows(online), failures };
+    console.log(`reread staged: ${JSON.stringify(report)}`);
+    return report;
+  }
+
+  /** The row bodies a transition carries: each `changes` entry of every page answer in it. */
+  private static bodies(value: unknown): number {
+    if (Array.isArray(value))
+      return value.reduce<number>((sum, item) => sum + RereadCheck.bodies(item), 0);
+    if (!record(value)) return 0;
+    let sum = Array.isArray(value.changes) ? value.changes.length : 0;
+    for (const [key, item] of Object.entries(value))
+      if (key !== "changes") sum += RereadCheck.bodies(item);
+    return sum;
   }
 
   /**

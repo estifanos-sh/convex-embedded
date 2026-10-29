@@ -67,7 +67,7 @@ pub use types::{
     MigrationStep, MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, Overlay,
     OverlayRow, Page, PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer, Queued,
     QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile, RemoteFileState, RemoteHeldPage,
-    RemoteIdMapping, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    RemoteHold, RemoteIdMapping, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
     RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping,
     RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, ResultField, ResultRow, ResultSince,

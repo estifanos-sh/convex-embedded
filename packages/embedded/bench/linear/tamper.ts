@@ -7,10 +7,11 @@ import { record } from "../../src/lib/record";
  *   failure ("remote pull contains a duplicate authoritative projection", `validate_remote_pull`
  *   in `crates/storage/src/store/remote.rs`). Members are left whole: the device sends them back
  *   when it holds the page.
- * - `members`: its first member named twice, which the device sends back in the `embedded:page`
- *   hold of what it read, so the registration matches no grant the deployment signed.
- * - `{ members }`: `members`, only in the page answers that carry the text `members` names, so one
- *   open of a read that names several is refused and the others are not.
+ * - `grant`: each registration group's grant has its first character changed, which the device
+ *   sends back in the `embedded:page` hold of what it read, so the registration matches no grant
+ *   the deployment signed, while its pages stand whole for the store to land.
+ * - `{ grant }`: `grant`, only in the groups that carry the text `grant` names, so one open of a
+ *   read that names several is refused and the others are not.
  * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
  *   with does: the device's session sends it again on its next connection (the `epochs` check).
  * - `unnamed`: nothing is broken; each `embedded:push` that writes and names no epoch is counted
@@ -25,11 +26,11 @@ import { record } from "../../src/lib/record";
  */
 export type Breaks =
   | "rows"
-  | "members"
+  | "grant"
   | "pushes"
   | "unnamed"
   | "answer"
-  | { members: string }
+  | { grant: string }
   | { mutation: string };
 
 /**
@@ -252,8 +253,8 @@ export class Tamper {
     return JSON.stringify(frame);
   }
 
-  /** Breaks each page answer `value` holds; whether it held one. */
-  private alter(value: unknown, breaks: "rows" | "members" | { members: string }): boolean {
+  /** Breaks each page answer or registration group `value` holds; whether it held one. */
+  private alter(value: unknown, breaks: "rows" | "grant" | { grant: string }): boolean {
     if (Array.isArray(value)) {
       let found = false;
       for (const item of value) found = this.alter(item, breaks) || found;
@@ -261,11 +262,19 @@ export class Tamper {
     }
     const fields = record(value);
     if (fields === undefined) return false;
-    const listed = fields[breaks === "rows" ? "changes" : "members"];
-    const named = typeof breaks === "string" || JSON.stringify(fields).includes(breaks.members);
-    if ("pageId" in fields && Array.isArray(listed) && listed.length > 0 && named) {
-      listed.push(listed[0]);
-      return true;
+    if (breaks === "rows") {
+      const listed = fields.changes;
+      if ("pageId" in fields && Array.isArray(listed) && listed.length > 0) {
+        listed.push(listed[0]);
+        return true;
+      }
+    } else {
+      const grant = fields.grant;
+      const named = typeof breaks === "string" || JSON.stringify(fields).includes(breaks.grant);
+      if (typeof grant === "string" && grant !== "" && Array.isArray(fields.pages) && named) {
+        fields.grant = (grant.startsWith("0") ? "1" : "0") + grant.slice(1);
+        return true;
+      }
     }
     let found = false;
     for (const field of Object.values(fields)) found = this.alter(field, breaks) || found;

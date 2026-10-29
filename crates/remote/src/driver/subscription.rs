@@ -53,6 +53,14 @@ pub(crate) enum RemoteWrite {
     Supersede {
         subscription: String,
     },
+    /// A staged read's hold, kept until its answer names the pages the read staged.
+    Hold(storage::RemoteHold),
+    /// The pages a staged read's hold named, each moved from the subscription it was staged under
+    /// to its page's, and the hold `token` forgotten (docs/spec/sync/pages.yaml, Staged).
+    Name {
+        token: String,
+        named: Vec<(String, String)>,
+    },
 }
 
 /// A row-sync page's write, and the record a restarted replica knows the page by.
@@ -357,6 +365,12 @@ impl PullLane {
             RemoteWrite::Supersede { subscription } => session
                 .store
                 .apply(move |store| store.remote().held().supersede(&subscription)),
+            RemoteWrite::Hold(hold) => session
+                .store
+                .apply(move |store| store.remote().hold().write(&hold)),
+            RemoteWrite::Name { token, named } => session
+                .store
+                .apply(move |store| store.remote().held().name(&token, &named)),
         };
         Some(Applied {
             result,

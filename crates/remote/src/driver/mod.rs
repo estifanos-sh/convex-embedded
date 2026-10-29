@@ -1433,6 +1433,9 @@ impl RemoteDriver {
             self.downloads.owe();
         }
         if committed {
+            for (from, to) in self.rows.moved(&subscription) {
+                self.pulls.feeds.named(&from, &to);
+            }
             self.rows.landed(&subscription, read_at, generation);
             self.rows_fence_release();
         } else if stale {

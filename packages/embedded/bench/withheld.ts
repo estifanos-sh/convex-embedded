@@ -8,7 +8,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Alone, Cut, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type { Alone, Cut, Staged, Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
@@ -20,20 +20,21 @@ type Counts = { connects: number; reads: number; holds: number };
 /**
  * The `withheld` product check: {@link Withheld} (a hold the deployment refuses), Principles 3,
  * 5 and 8 on one device. No registration a device rebuilds honestly fails its grant, so the
- * bench's tamper (`linear/tamper.ts`, `members`) names each page answer's first member twice
- * while armed; the device sends the members back in its `embedded:page` hold, which the
- * deployment refuses as a registration its grant does not sign.
+ * bench's tamper (`linear/tamper.ts`, `grant`) changes each registration group's grant while
+ * armed; the device sends the grant back in its `embedded:page` hold, which the deployment
+ * refuses as a registration its grant does not sign.
  *
- * 1. `refusal`: armed, the device opens a query: the hold's refusal reaches the watch once, typed,
- *    after one read and one hold on one connection, and the watch answers nothing.
+ * 1. `refusal`: armed, the device opens a query: the watch answers every row its read answered,
+ *    then the hold's refusal once, typed, after one read and one hold on one connection
+ *    ({@link Staged}), and answers nothing after it.
  * 2. `idle`: the device writes `operations` rows of its own, each settled: no read, hold or
  *    connection goes out, for no event reopens the refused query.
  * 3. `fixed`: disarmed, the network drops and returns: the reconnect, the refused query's event,
  *    reads and holds it once, and it answers every row.
  * 4. `batched`: armed for one query's page answers alone, the device opens it beside two others
  *    at once: one read and one hold carry all three, the deployment refuses that query's group
- *    alone, its watch reports the refusal once, typed, and the other two answer every row and
- *    no error, as Convex fails one query of many alone ({@link Alone}).
+ *    alone, its watch answers its rows and then reports the refusal once, typed, and the other two
+ *    answer every row and no error, as Convex fails one query of many alone ({@link Alone}).
  * 5. `heavy`: the device opens 15 queries of one 1 MB row each and a last of two, whose run is
  *    heavier than any before it and than the transaction has left once they are read: the read
  *    drops that open with no group, no query is refused, and the last answers both rows from the
@@ -97,7 +98,7 @@ export class WithheldCheck {
 
     taken();
     phase = "refusal";
-    await device.tamper("members");
+    await device.tamper("grant");
     let refused = (): void => {};
     const refusal = new Promise<void>((resolve) => (refused = resolve));
     const stop = device.watch<Row[]>(
@@ -113,6 +114,7 @@ export class WithheldCheck {
     await refusal;
     const atRefusal = taken();
     const answersAtRefusal = answers.length;
+    const rowsAtRefusal = answers.at(-1)?.length ?? 0;
 
     phase = "idle";
     const side = `${run}:side`;
@@ -122,6 +124,7 @@ export class WithheldCheck {
     }
     const whileIdle = taken();
     const errorsWhileIdle = errors.length;
+    const answersWhileIdle = answers.length;
 
     phase = "fixed";
     const tampered = await device.tamper(null);
@@ -135,8 +138,8 @@ export class WithheldCheck {
     const [lone, ...others] = ["x", "y", "z"].map((name) => `${run}-${name}`);
     for (const batched of [lone, ...others])
       await hosted.mutation(seed, { run: batched, count: 3 });
-    await device.tamper({ members: lone });
-    const batchedErrors: { run: string; code: string | undefined }[] = [];
+    await device.tamper({ grant: lone });
+    const batchedErrors: { run: string; code: string | undefined; after: number }[] = [];
     const answered = new Map<string, number>();
     let settled = (): void => {};
     const done = new Promise<void>((resolve) => (settled = resolve));
@@ -155,6 +158,7 @@ export class WithheldCheck {
           batchedErrors.push({
             run: name,
             code: error instanceof EmbeddedError ? error.code : undefined,
+            after: answered.get(name) ?? 0,
           });
           check();
         },
@@ -216,7 +220,14 @@ export class WithheldCheck {
       ...(atRefusal.reads === 1 && atRefusal.holds === 1 && atRefusal.connects === 0
         ? []
         : [`the refusal took ${JSON.stringify(atRefusal)}, not one read and one hold`]),
-      ...(answersAtRefusal === 0 ? [] : [`the refused query answered ${answersAtRefusal} times`]),
+      ...(answersAtRefusal > 0 && rowsAtRefusal === scale
+        ? []
+        : [
+            `the refused query answered ${answersAtRefusal} times before its refusal, ${rowsAtRefusal} rows of ${scale}`,
+          ]),
+      ...(answersWhileIdle === answersAtRefusal
+        ? []
+        : [`the refused query answered ${answersWhileIdle - answersAtRefusal} times after it`]),
       ...(whileIdle.reads + whileIdle.holds + whileIdle.connects === 0
         ? []
         : [`the refused query went out with no event: ${JSON.stringify(whileIdle)}`]),
@@ -226,10 +237,10 @@ export class WithheldCheck {
       ...(fixed.length === scale ? [] : [`the fixed query answered ${fixed.length} rows`]),
       ...(batchedErrors.length === 1 &&
       batchedErrors[0]?.run === lone &&
-      batchedErrors[0]?.code === "EMBEDDED_INVALID_ARGUMENT"
+      batchedErrors[0]?.code === "EMBEDDED_INVALID_ARGUMENT" &&
+      batchedErrors[0]?.after === 3
         ? []
         : [`the batch reported ${JSON.stringify(batchedErrors)}, not the one refused query's`]),
-      ...(answered.has(lone) ? [`the refused query of the batch answered`] : []),
       ...(atBatch.reads === 1 && atBatch.holds === 1
         ? []
         : [`the batch took ${JSON.stringify(atBatch)}, not one read and one hold`]),
@@ -248,6 +259,8 @@ export class WithheldCheck {
       tampered,
       atRefusal,
       answersAtRefusal,
+      rowsAtRefusal,
+      answersWhileIdle,
       idleWrites: operations,
       whileIdle,
       afterFix,

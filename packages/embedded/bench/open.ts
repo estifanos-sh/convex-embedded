@@ -10,7 +10,7 @@ import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Snapshot } from "../../../docs/spec/fields/feeds.yaml";
-import type { Order } from "../../../docs/spec/sync/pages.yaml";
+import type { Order, Staged } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
@@ -31,9 +31,14 @@ type Opening = {
   overtook: boolean;
   /** Whether the snapshot's `open` went before the page's hold answered. */
   beside: boolean;
-  /** The open's sequential round trips before its rows, and before its body. */
+  /**
+   * The open's sequential round trips before its rows show (the note's plain text, a field at seq
+   * 0 its row carries, read by a second query opened beside the body's), and before its body.
+   */
   rows: number;
   body: number;
+  /** When the rows showed and the body did, from the open. */
+  rowsMs: number | undefined;
   ms: number;
 };
 
@@ -42,9 +47,10 @@ type Opening = {
  * collaborative text, while the close of the note it held before is on the wire, over a hop that
  * delays each frame `LAG` ms each way. Each of `ROUNDS` opens counts its critical path off the wire
  * order: the read goes before the close answers ({@link Order}), the snapshot's `open` goes in the
- * flush that holds the page ({@link Snapshot}), and the body shows after two round trips, a read
- * and the hold beside the snapshot's open. A round trip is a request on the path sent only once
- * an answer to an earlier one arrived.
+ * flush that holds the page ({@link Snapshot}), the rows show once the read answers, before its
+ * hold does ({@link Staged}), and the body after two round trips, a read and the hold beside the
+ * snapshot's open. A round trip is a request on the path sent only once an answer to an earlier
+ * one arrived; rows that show count the round trips of the requests answered before they did.
  *
  * It writes `PREFIX.backend.SCALE.open.json` and exits 1 when red.
  */
@@ -76,7 +82,10 @@ export class OpenCheck {
     const [first] = ids;
     // A fresh deployment grants no read before its first hold makes its key: the first note is
     // held before any open is counted.
-    let stop = device.watch<string | null>(text, { id: first ?? "" }, () => {});
+    let stops = [device.watch<string | null>(text, { id: first ?? "" }, () => {})];
+    const stop = (): void => {
+      for (const halt of stops.splice(0)) halt();
+    };
     await device.until<string | null>(text, { id: first ?? "" }, (body) => body === expected);
     await device.idle();
 
@@ -91,16 +100,25 @@ export class OpenCheck {
       const started = performance.now();
       let shown = (): void => {};
       const showing = new Promise<void>((resolve) => (shown = resolve));
-      stop = device.watch<string | null>(text, { id }, (body) => {
-        if (body === expected) shown();
-      });
+      let rowsAt: number | undefined;
+      let rowsMs: number | undefined;
+      stops = [
+        device.watch<string | null>(text, { id }, (body) => {
+          if (body === expected) shown();
+        }),
+        device.watch<string | null>(text, { id, plain: true }, (plain) => {
+          if (plain === null || rowsAt !== undefined) return;
+          rowsAt = wire.mark();
+          rowsMs = Math.round(performance.now() - started);
+        }),
+      ];
       const late = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs));
       if (!(await Promise.race([showing.then(() => true), late]))) {
         failures.push(`${phase}: the body did not show within ${settleMs} ms`);
         break;
       }
       const ms = Math.round(performance.now() - started);
-      opens.push({ ...wire.opening(asked), ms });
+      opens.push({ ...wire.opening(asked, rowsAt), rowsMs, ms });
       phase = `idle ${opens.length}`;
       await device.idle();
     }
@@ -117,10 +135,13 @@ export class OpenCheck {
       if (!opening.overtook) failures.push(`open ${index}: its read waited for the close's answer`);
       if (!opening.beside)
         failures.push(`open ${index}: the snapshot's open waited for the page's hold`);
+      if (opening.rows !== 1)
+        failures.push(`open ${index}: the rows showed after ${opening.rows} round trips, not 1`);
       if (opening.body !== 2)
         failures.push(`open ${index}: the body showed after ${opening.body} round trips, not 2`);
     }
     const sorted = opens.map((opening) => opening.ms).sort((a, b) => a - b);
+    const rowsSorted = opens.map((opening) => opening.rowsMs ?? Infinity).sort((a, b) => a - b);
     const report = {
       browser: "node",
       rows: [],
@@ -128,6 +149,7 @@ export class OpenCheck {
       lag: LAG,
       opens,
       medianMs: sorted[Math.floor(sorted.length / 2)],
+      medianRowsMs: rowsSorted[Math.floor(rowsSorted.length / 2)],
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {
@@ -213,9 +235,10 @@ class Trace {
 
   /**
    * The open asked at `at`: its read, hold, snapshot open and snapshot pages, each request's round
-   * trip one past the answers of the path that arrived before it went.
+   * trip one past the answers of the path that arrived before it went, and its rows, shown at
+   * `rows`, after the deepest round trip answered before then (0 when they never showed).
    */
-  opening(at: number): Omit<Opening, "ms"> {
+  opening(at: number, rows: number | undefined): Omit<Opening, "rowsMs" | "ms"> {
     const close = this.asked.findLast((asked) => asked.kind === "close" && asked.sent < at);
     const path = this.asked.filter((asked) => asked.sent > at && asked.kind !== "close");
     const read = path.find((asked) => asked.kind === "read");
@@ -232,7 +255,14 @@ class Trace {
       overtook: read !== undefined && close?.answered !== undefined && read.sent < close.answered,
       beside:
         snapshot !== undefined && (hold?.answered === undefined || snapshot.sent < hold.answered),
-      rows: trip(hold),
+      rows: Math.max(
+        0,
+        ...path
+          .filter(
+            (asked) => asked.answered !== undefined && rows !== undefined && asked.answered < rows,
+          )
+          .map(trip),
+      ),
       body: Math.max(trip(hold), trip(snapshot), ...pages.map(trip)),
     };
   }

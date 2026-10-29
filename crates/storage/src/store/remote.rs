@@ -1390,6 +1390,16 @@ impl Txn<'_> {
         Ok((projection, remaining))
     }
 
+    pub(super) fn remote_settled_holds(
+        &self,
+        table: &str,
+        hosted: &str,
+    ) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.settled_holds(&identity, table, hosted))
+    }
+
     pub(super) fn membership_projection_delete(
         &self,
         member: &RemoteMember,

@@ -8,9 +8,13 @@
 //! - held pages: `[RemoteHeldPages][identity][subscription]` → the scope entry a row-sync page
 //!   was opened for, its query and arguments, its position among the entry's pages, its own
 //!   retained result, and the era it was opened at;
+//! - holds: `[RemoteHolds][identity][token]` → the era and the registration of a staged read's
+//!   hold, until its answer names the pages the read staged under `token`;
 //! - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
 //!   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
-//!   every held page has answered at or after `at` without it.
+//!   every held page has answered at or after `at` without it;
+//! - settled rows by row: `[RemoteSettledRows][identity][table][hosted id]` → the newest `at` the
+//!   row waits under in `RemoteSettled`, so the device's own write is found by its row.
 
 use super::counts::Count;
 use super::fronts::Queue;
@@ -19,7 +23,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::{RemoteHeldPage, RemotePageAttempt};
+use crate::types::{RemoteHeldPage, RemoteHold, RemotePageAttempt};
 
 /// One watermark row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,6 +431,95 @@ impl Keys<'_> {
         })
     }
 
+    fn remote_hold_key(&self, identity: &str, token: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::RemoteHolds, identity, &[token])
+    }
+
+    pub(crate) fn remote_hold_write(
+        &mut self,
+        identity: &str,
+        hold: &RemoteHold,
+    ) -> Result<(), StorageError> {
+        let key = self.remote_hold_key(identity, &hold.token)?.into_bytes();
+        let record = Record::default().int(hold.era).value(&hold.registration);
+        self.write(key, record.into_bytes());
+        Ok(())
+    }
+
+    pub(crate) fn remote_hold_delete(
+        &mut self,
+        identity: &str,
+        token: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.remote_hold_key(identity, token)?.into_bytes();
+        self.delete(key);
+        Ok(())
+    }
+
+    /// Every hold the identity has yet to see answered, by token.
+    pub(crate) fn remote_holds(&mut self, identity: &str) -> Result<Vec<RemoteHold>, StorageError> {
+        let prefix = self.scoped(Table::RemoteHolds, identity)?;
+        let mut out = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let token = fields.text()?;
+                let mut values = Values::new(value);
+                out.push(RemoteHold {
+                    token,
+                    era: values.int()?,
+                    registration: values.value()?,
+                });
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// Moves what the page staged under `from` holds to the subscription `to`: its record, rows,
+    /// files, receipt and attempt. A page the store does not hold under `from` moves nothing.
+    pub(crate) fn held_page_rename(
+        &mut self,
+        identity: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), StorageError> {
+        let Some(page) = self.held_page_read(identity, from)? else {
+            return Ok(());
+        };
+        self.held_page_delete(identity, from)?;
+        self.held_page_write(
+            identity,
+            &RemoteHeldPage {
+                subscription: to.to_owned(),
+                ..page
+            },
+        )?;
+        self.membership_rename(identity, from, to)?;
+        for (member, file) in self.file_holdings(identity, from)? {
+            self.file_holder_delete(identity, from, &member, &file)?;
+            self.file_holder_write(identity, to, &member, &file)?;
+        }
+        if let Some(receipt) = self.page_receipt_read(identity, from)? {
+            self.page_receipt_delete(identity, from)?;
+            self.page_receipt_write(identity, to, &receipt)?;
+        }
+        if let Some(attempt) = self.page_attempt_read(identity, from)? {
+            self.page_attempt_delete(identity, from)?;
+            self.page_attempt_write(
+                identity,
+                &RemotePageAttempt {
+                    subscription: to.to_owned(),
+                    ..attempt
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     fn settled(&self, identity: &str) -> Result<Queue, StorageError> {
         Ok(self.queue(self.scoped(Table::RemoteSettled, identity)?))
     }
@@ -442,6 +535,16 @@ impl Keys<'_> {
         Ok(self.table_named(key, table)?.packed(hosted))
     }
 
+    fn settled_row_key(
+        &self,
+        identity: &str,
+        table: &str,
+        hosted: &str,
+    ) -> Result<Key, StorageError> {
+        let key = self.scoped(Table::RemoteSettledRows, identity)?;
+        Ok(self.table_named(key, table)?.packed(hosted))
+    }
+
     pub(crate) fn settled_write(
         &mut self,
         identity: &str,
@@ -449,6 +552,10 @@ impl Keys<'_> {
         table: &str,
         hosted: &str,
     ) -> Result<(), StorageError> {
+        let row = self.settled_row_key(identity, table, hosted)?.into_bytes();
+        if self.settled_row(&row)?.is_none_or(|newest| newest <= at) {
+            self.write(row, Record::default().int(at).into_bytes());
+        }
         let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
         let queue = self.settled(identity)?;
         self.queue_write(&queue, key, Vec::new())
@@ -461,9 +568,30 @@ impl Keys<'_> {
         table: &str,
         hosted: &str,
     ) -> Result<(), StorageError> {
+        let row = self.settled_row_key(identity, table, hosted)?.into_bytes();
+        if self.settled_row(&row)? == Some(at) {
+            self.delete(row);
+        }
         let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
         let queue = self.settled(identity)?;
         self.queue_delete(&queue, key)
+    }
+
+    fn settled_row(&mut self, row: &[u8]) -> Result<Option<i64>, StorageError> {
+        self.read(row)?
+            .map(|value| Values::new(&value).int())
+            .transpose()
+    }
+
+    /// Whether an applied settlement's write of the row `hosted` waits to be released.
+    pub(crate) fn settled_holds(
+        &mut self,
+        identity: &str,
+        table: &str,
+        hosted: &str,
+    ) -> Result<bool, StorageError> {
+        let row = self.settled_row_key(identity, table, hosted)?.into_bytes();
+        Ok(self.settled_row(&row)?.is_some())
     }
 
     /// The settled rows written strictly before `through`, oldest first, at most `limit` of them.

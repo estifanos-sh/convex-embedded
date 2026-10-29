@@ -272,6 +272,24 @@ impl Feeds {
         !self.due.is_empty()
     }
 
+    /// The page whose store subscription was `from` is held under `to`: its hold named the page
+    /// its read staged (docs/spec/sync/pages.yaml, Staged).
+    pub(crate) fn named(&mut self, from: &str, to: &str) {
+        if let Some(rows) = self.pages.remove(from) {
+            for reference in rows.values().flatten() {
+                if let Some(feed) = self.held.get_mut(reference) {
+                    if feed.holders.remove(from) {
+                        feed.holders.insert(to.to_owned());
+                    }
+                }
+            }
+            self.pages.insert(to.to_owned(), rows);
+        }
+        if self.stale.remove(from) {
+            self.stale.insert(to.to_owned());
+        }
+    }
+
     /// The pages whose fields' feeds were refused since the last call, by store subscription.
     pub(crate) fn stale(&mut self) -> BTreeSet<String> {
         std::mem::take(&mut self.stale)

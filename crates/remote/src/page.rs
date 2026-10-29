@@ -4,6 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// What a staged page's id begins with until its hold names it: no id the deployment issues does.
+const STAGED: &str = "~";
+
 use crate::{
     codec::{Number, Object},
     fields::Fields,
@@ -303,6 +306,84 @@ impl PageRead {
         .args(runtime, replica_id, era)
     }
 
+    /// Whether the deployment granted every group of pages the read registers: a read made before
+    /// it had a key carries no grant, and its pages land only once its hold answers.
+    #[must_use]
+    pub fn granted(&self) -> bool {
+        matches!(self.registration.get("groups"), Some(Value::Array(groups)) if groups.iter().all(|group| {
+            group.get("closed").is_none()
+                && (group.get("refused").is_some()
+                    || matches!(group.get("grant"), Some(Value::String(grant)) if !grant.is_empty()))
+        }))
+    }
+
+    /// The page the read answered `index`th, as it is staged under `token` until its hold names
+    /// its id (docs/spec/sync/pages.yaml, Staged).
+    #[must_use]
+    pub fn slot(token: &str, index: usize) -> String {
+        format!("{}{index}", Self::slots(token))
+    }
+
+    /// What every page staged under `token` begins with.
+    #[must_use]
+    pub fn slots(token: &str) -> String {
+        format!("{STAGED}{token}.")
+    }
+
+    /// Whether `page_id` names a staged page rather than one the deployment holds.
+    #[must_use]
+    pub fn staged(page_id: &str) -> bool {
+        page_id.starts_with(STAGED)
+    }
+
+    /// The token a staged page is staged under, or `None` for a page the deployment holds.
+    #[must_use]
+    pub fn token(page_id: &str) -> Option<&str> {
+        page_id
+            .strip_prefix(STAGED)?
+            .rsplit_once('.')
+            .map(|(token, _)| token)
+    }
+
+    /// Each page this read answered, named by its slot under `token`, and the registration its
+    /// hold sends; a group the read itself refused answers its refusal.
+    pub fn stage(self, token: &str) -> RemoteResult<(Vec<PageAnswer>, Value)> {
+        let registration = self.registered()?;
+        let Some(Value::Array(groups)) = self.registration.get("groups") else {
+            return Err(RemoteError::protocol(
+                "embedded:pull registration names no groups",
+            ));
+        };
+        let mut answers = Vec::with_capacity(self.pages.len());
+        let mut pages = self.pages.into_iter().enumerate();
+        for group in groups {
+            if let Value::Object(fields) = group {
+                if fields.contains_key("refused") {
+                    pages.next();
+                    let mut slot = fields.clone();
+                    slot.insert("pageId".to_owned(), Value::String(String::new()));
+                    answers.push(PageAnswer::withheld(Value::Object(slot))?);
+                    continue;
+                }
+            }
+            let Some(Value::Array(named)) = group.get("pages") else {
+                return Err(RemoteError::protocol(
+                    "embedded:pull registration group names no pages",
+                ));
+            };
+            for _ in named {
+                let Some((index, Value::Object(mut answer))) = pages.next() else {
+                    return Err(RemoteError::protocol(
+                        "embedded:pull registration does not name the pages read",
+                    ));
+                };
+                answer.insert("pageId".to_owned(), Value::String(Self::slot(token, index)));
+                answers.push(PageAnswer::decode_one(Value::Object(answer), false)?);
+            }
+        }
+        Ok((answers, registration))
+    }
+
     /// The registration with each page's members, which the read leaves out: rebuilt from the
     /// page's answer, each row its `members` names, with the `plainHash` of the body the answer
     /// carried for it, if any. The registration names a closed or refused group's one answer and
@@ -371,6 +452,70 @@ impl PageRead {
                     PageAnswer::decode_one(Value::Object(answer), false)
                 }
                 (_, slot) => PageAnswer::decode_one(slot, false),
+            })
+            .collect::<RemoteResult<_>>()
+            .map(Answered::Pages)
+    }
+}
+
+/// What a staged read's hold answered for each page the read staged, in its order: the id it holds
+/// the page under, that it holds none, or its group's refusal.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Named {
+    Held(String),
+    Closed,
+    Withheld {
+        refused: String,
+        code: String,
+        refusal: Option<String>,
+    },
+}
+
+impl Named {
+    /// Every page a staged read's hold answers (`{ held }`), or the era the deployment holds pages
+    /// at.
+    pub fn decode(value: Value) -> RemoteResult<Answered<Vec<Self>>> {
+        let mut fields = Fields::open(value, "embedded:page registration")?;
+        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(era));
+        }
+        let slots = fields.array("held")?;
+        fields.only(&[])?;
+        slots
+            .into_iter()
+            .map(|slot| match &slot {
+                Value::Object(fields) if fields.contains_key("refused") => {
+                    match PageAnswer::withheld(slot)? {
+                        PageAnswer::Withheld {
+                            refused,
+                            code,
+                            refusal,
+                            ..
+                        } => Ok(Self::Withheld {
+                            refused,
+                            code,
+                            refusal,
+                        }),
+                        _ => Err(RemoteError::protocol(
+                            "embedded:page refused group names no refusal",
+                        )),
+                    }
+                }
+                Value::Object(fields) => {
+                    let Some(Value::String(page_id)) = fields.get("pageId") else {
+                        return Err(RemoteError::protocol(
+                            "embedded:page registration names no page",
+                        ));
+                    };
+                    Ok(if fields.contains_key("closed") {
+                        Self::Closed
+                    } else {
+                        Self::Held(page_id.clone())
+                    })
+                }
+                _ => Err(RemoteError::protocol(
+                    "embedded:page registration names no page",
+                )),
             })
             .collect::<RemoteResult<_>>()
             .map(Answered::Pages)

@@ -17,7 +17,7 @@ use super::{
 use value::Limits;
 
 use crate::{
-    page::{Answered, Open, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched},
+    page::{Answered, Named, Open, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched},
     protocol, pull,
     push::ReplicaId,
     sync::{ConvexError, FunctionResult, QueryId, SubscriberId, Timestamp, Value},
@@ -36,6 +36,10 @@ const SUPERSEDE_KEY: &str = "supersede:";
 pub(crate) const FENCE: &str = PAGE_KEY;
 /// The write that clears an orphaned entry's retained result, keyed apart from every page.
 const ORPHAN_KEY: &str = "orphan:";
+/// The write queue's keys for a staged read's hold, by its token, and for the naming of the pages
+/// it staged once the hold answers, apart from every page's.
+const HOLD_KEY: &str = "hold:";
+const NAME_KEY: &str = "name:";
 /// One segment of a page's position among its entry's pages.
 const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
@@ -355,6 +359,11 @@ enum Then {
     Rerun {
         page_id: String,
     },
+    /// The hold of a read whose pages were staged under `token` as it answered: each takes the id
+    /// the hold names it by (docs/spec/sync/pages.yaml, Staged).
+    Hold {
+        token: String,
+    },
     /// Watch answers' rows are acknowledged, every page the lane owes in one request: each page
     /// the deployment applied (the first `acknowledged`) has its watch taken up again once the
     /// results reach the acknowledgement's commit, and the rest stay owed.
@@ -665,6 +674,13 @@ pub(crate) struct RowsLane {
     repinning: BTreeSet<String>,
     /// The entries whose first page an application waits on, opened ahead of the hold's traffic.
     front: Front,
+    /// Each staged page its hold has named, by the id it was staged under, until the write that
+    /// moves it lands: a write staged for it before lands under that id.
+    renamed: BTreeMap<String, String>,
+    /// The pages each staged read's naming moves, by the read's token, until that write lands.
+    naming: BTreeMap<String, Vec<(String, String)>>,
+    /// The holds of staged reads a store reopened before they answered, to be sent again.
+    resend: Vec<storage::RemoteHold>,
 }
 
 impl RowsLane {
@@ -723,7 +739,8 @@ impl RowsLane {
                 self.lasts.insert((last, page_id.to_owned()));
             }
         }
-        if !self.watches.contains_key(page_id) {
+        // docs/spec/sync/pages.yaml, Staged
+        if !self.watches.contains_key(page_id) && !PageRead::staged(page_id) {
             self.unwatched.insert(page_id.to_owned());
         }
         self.unheld.remove(page_id);
@@ -901,15 +918,16 @@ impl RowsLane {
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
             }
-            let rekeyed: Vec<String> = self
-                .entry_pages(key)
-                .filter(|(_, page_id)| {
-                    self.pages
-                        .get(*page_id)
-                        .is_some_and(|page| page.result_key != subscription.result_cache_key)
-                })
-                .map(|(_, page_id)| page_id.clone())
-                .collect();
+            let rekeyed: Vec<String> =
+                self.entry_pages(key)
+                    .filter(|(_, page_id)| {
+                        !PageRead::staged(page_id)
+                            && self.pages.get(*page_id).is_some_and(|page| {
+                                page.result_key != subscription.result_cache_key
+                            })
+                    })
+                    .map(|(_, page_id)| page_id.clone())
+                    .collect();
             for page_id in rekeyed {
                 self.backlog.push_back(page_id);
             }
@@ -997,6 +1015,7 @@ impl RowsLane {
         let asked = |page_id: &String| {
             self.pages
                 .get(page_id)
+                .filter(|_| !PageRead::staged(page_id))
                 .filter(|page| page.asks(function, &subscription.pull_args))
                 .and_then(|page| Some((page_id.clone(), page.end()?.0)))
         };
@@ -1106,9 +1125,13 @@ impl RowsLane {
         if self.restored {
             return Ok(());
         }
-        let (held, keys) = session.store.read(|store| {
+        let (held, keys, holds) = session.store.read(|store| {
             let remote = store.remote();
-            Ok((remote.held().list()?, remote.subscription().list()?))
+            Ok((
+                remote.held().list()?,
+                remote.subscription().list()?,
+                remote.hold().list()?,
+            ))
         })?;
         if let Some(first) = held.first() {
             self.era = first.era;
@@ -1142,6 +1165,30 @@ impl RowsLane {
                 fresh: None,
             };
             self.hold(&page_id, held);
+        }
+        // A hold a store closed before it answered is sent again; a page staged under one the
+        // store no longer holds is let go of as a superseded page is (docs/spec/sync/pages.yaml,
+        // Staged).
+        for hold in holds {
+            if hold.era == self.era && self.staged(&hold.token).next().is_some() {
+                self.resend.push(hold);
+            } else {
+                self.unhold(pulls, &hold.token, Vec::new());
+            }
+        }
+        let unheld = self
+            .pages
+            .keys()
+            .filter(|page_id| {
+                PageRead::token(page_id)
+                    .is_some_and(|token| !self.resend.iter().any(|hold| hold.token == token))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for page_id in unheld {
+            self.forget(&page_id);
+            self.superseding.push(Self::key(&page_id));
+            self.superseded.push(Self::key(&page_id));
         }
         let superseded = self
             .superseded
@@ -1194,6 +1241,7 @@ impl RowsLane {
         generation: u64,
         error: RemoteError,
     ) -> RemoteResult<()> {
+        let page_id = &self.current(page_id);
         let Some(held) = self.pages.get(page_id) else {
             return Ok(());
         };
@@ -1239,18 +1287,225 @@ impl RowsLane {
     }
 
     /// The deployment refused the hold of what an open or re-run read. An open's entry is
-    /// withheld; a re-run's pages, which the deployment still holds at the base the device does,
-    /// are dropped, so their entries read them whole and hold them again as an open.
-    fn withheld(&mut self, pulls: &mut PullLane, then: Then, why: &Refused) {
+    /// withheld, the pages it staged let go of; a re-run's pages, which the deployment still holds
+    /// at the base the device does, are dropped, so their entries read them whole and hold them
+    /// again as an open.
+    fn withheld(&mut self, session: &Session, pulls: &mut PullLane, then: Then, why: &Refused) {
         match then {
             Then::Open { opens, .. } => {
                 for held in opens {
                     self.withhold(held.scope, why.clone());
                 }
             }
+            Then::Hold { token } => self.unstaged(session, pulls, &token, Some(why)),
             Then::Rerun { page_id } => self.discard(pulls, &page_id),
             Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
         }
+    }
+
+    /// The pages staged under `token`, by id.
+    fn staged(&self, token: &str) -> impl Iterator<Item = &String> {
+        let prefix = PageRead::slots(token);
+        self.pages
+            .range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
+            .map(|(page_id, _)| page_id)
+            .take_while(move |page_id| page_id.starts_with(&prefix))
+    }
+
+    /// The id a page staged as `page_id` is held under once its hold named it, else `page_id`.
+    fn current(&self, page_id: &str) -> String {
+        self.renamed
+            .get(page_id)
+            .map_or_else(|| page_id.to_owned(), Clone::clone)
+    }
+
+    /// Sends again the hold of a read a store closed before it answered, which the grant's
+    /// redemption answers with the ids it named before, if it did (docs/spec/sync/pages.yaml,
+    /// Staged). One read under another replica than `replica`, or at an era the lane has left,
+    /// holds nothing it may name: its pages are let go of.
+    fn again(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        hold: storage::RemoteHold,
+        replica: &ReplicaId,
+    ) -> RemoteResult<()> {
+        let storage::RemoteHold {
+            token,
+            registration,
+            era,
+        } = hold;
+        let read = registration
+            .get("scope")
+            .and_then(|scope| scope.get("replicaId"))
+            .and_then(Value::as_str);
+        if era != self.era || read != Some(replica.as_str()) {
+            self.unstaged(session, pulls, &token, None);
+            return Ok(());
+        }
+        self.request(
+            session,
+            &PageRequest::Hold { registration },
+            Then::Hold { token },
+        )
+    }
+
+    /// Takes up what the hold of the read staged under `token` answered: each page it named is held
+    /// under that id from here on, and moved to it in the store behind the writes staged for it;
+    /// a page whose group it refused is let go of and its entry withheld (Withheld); and an id it
+    /// names for a page let go of since is closed (docs/spec/sync/pages.yaml, Staged).
+    fn named_by(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        token: &str,
+        value: Value,
+    ) -> RemoteResult<()> {
+        let slots = match Named::decode(value)? {
+            Answered::Pages(slots) => slots,
+            Answered::Rebase(era) => {
+                self.rebase(session, era);
+                self.unhold(pulls, token, Vec::new());
+                return Ok(());
+            }
+        };
+        let mut named = Vec::new();
+        for (index, slot) in slots.into_iter().enumerate() {
+            let staged = PageRead::slot(token, index);
+            match slot {
+                Named::Held(page_id) if self.pages.contains_key(&staged) => {
+                    self.name(pulls, &staged, &page_id);
+                    named.push((staged, page_id));
+                }
+                Named::Held(page_id) => {
+                    if !page_id.is_empty() {
+                        self.closing.insert(page_id);
+                    }
+                }
+                Named::Closed => self.unstage(session, pulls, &staged, None),
+                Named::Withheld {
+                    refused,
+                    code,
+                    refusal,
+                } => {
+                    let why = Refused::answered(&refused, Some(code), refusal, None);
+                    self.unstage(session, pulls, &staged, Some(&why));
+                }
+            }
+        }
+        self.owed = true;
+        self.unhold(pulls, token, named);
+        Ok(())
+    }
+
+    /// Holds the page staged as `staged` under the id its hold named, `page_id`, as it stands: its
+    /// landing, its answer's time, a close owed, and a re-run its entry's moved result key owes.
+    fn name(&mut self, pulls: &PullLane, staged: &str, page_id: &str) {
+        let Some(page) = self.pages.remove(staged) else {
+            return;
+        };
+        self.unmark(staged, &page);
+        self.unfile(&page.result_key);
+        if self.landed.remove(staged) {
+            self.landed.insert(page_id.to_owned());
+        }
+        if let Some(at) = self.answered.remove(staged) {
+            self.answered_order.remove(&(at, staged.to_owned()));
+            self.answered.insert(page_id.to_owned(), at);
+            self.answered_order.insert((at, page_id.to_owned()));
+        }
+        let closing = self.closing.remove(staged);
+        let rekeyed = pulls
+            .scope
+            .get(&page.scope)
+            .is_some_and(|entry| entry.result_cache_key != page.result_key);
+        self.hold(page_id, page);
+        if closing {
+            self.closing.insert(page_id.to_owned());
+        }
+        if rekeyed {
+            self.backlog.push_back(page_id.to_owned());
+        }
+        self.renamed.insert(staged.to_owned(), page_id.to_owned());
+    }
+
+    /// Lets go of the page staged as `staged` that its hold holds nothing of, as a dropped query's
+    /// page is: its entry withheld for `why` when the hold refused it, its rows released, and its
+    /// retained result cleared once no page of its entry stands.
+    fn unstage(
+        &mut self,
+        session: &Session,
+        pulls: &mut PullLane,
+        staged: &str,
+        why: Option<&Refused>,
+    ) {
+        let Some(scope) = self.pages.get(staged).map(|page| page.scope.clone()) else {
+            return;
+        };
+        if let Some(why) = why {
+            self.withhold(scope.clone(), why.clone());
+        }
+        if self.forget(staged) {
+            self.superseding.push(Self::key(staged));
+            self.superseded.push(Self::key(staged));
+        }
+        if why.is_some() && self.entry_pages(&scope).next().is_none() {
+            Self::orphan(session, pulls, &scope);
+        }
+    }
+
+    /// Lets go of every page staged under `token`, as `unstage` does, and of its hold.
+    fn unstaged(
+        &mut self,
+        session: &Session,
+        pulls: &mut PullLane,
+        token: &str,
+        why: Option<&Refused>,
+    ) {
+        loop {
+            let Some(page_id) = self.staged(token).next().cloned() else {
+                break;
+            };
+            self.unstage(session, pulls, &page_id, why);
+        }
+        self.unhold(pulls, token, Vec::new());
+    }
+
+    /// Stages the store's naming of the pages a read staged under `token`, each moved from the
+    /// id it was staged under to its page's, and the forgetting of its hold.
+    fn unhold(&mut self, pulls: &mut PullLane, token: &str, named: Vec<(String, String)>) {
+        pulls.writes.stage_last(PendingRemoteWrite {
+            pull_changes: 0,
+            read_at: None,
+            subscription: format!("{NAME_KEY}{token}"),
+            write: RemoteWrite::Name {
+                token: token.to_owned(),
+                named: named
+                    .iter()
+                    .map(|(from, to)| (Self::key(from), Self::key(to)))
+                    .collect(),
+            },
+            fields: None,
+        });
+        self.naming.insert(token.to_owned(), named);
+    }
+
+    /// The pages the naming the write under `key` staged moved, each from the store subscription
+    /// it was staged under to its page's, once it landed.
+    pub(crate) fn moved(&mut self, key: &str) -> Vec<(String, String)> {
+        let Some(named) = key
+            .strip_prefix(NAME_KEY)
+            .and_then(|token| self.naming.remove(token))
+        else {
+            return Vec::new();
+        };
+        named
+            .into_iter()
+            .map(|(from, to)| {
+                self.renamed.remove(&from);
+                (Self::key(&from), Self::key(&to))
+            })
+            .collect()
     }
 
     /// Holds `scope`'s entry back on a refused hold: its refusal reported once, and nothing asked
@@ -1283,6 +1538,7 @@ impl RowsLane {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
+        let page_id = &self.current(page_id);
         self.told(page_id, generation);
         let Some(page) = self.pages.get_mut(page_id) else {
             return;
@@ -1339,6 +1595,7 @@ impl RowsLane {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
+        let page_id = &self.current(page_id);
         self.untold(page_id);
         if self.pages.contains_key(page_id) {
             self.backlog.push_back(page_id.to_owned());
@@ -1361,6 +1618,7 @@ impl RowsLane {
     pub(crate) fn owing(&self, session: &Session) -> usize {
         usize::from(self.asking.is_some())
             + usize::from(self.ahead.is_some())
+            + self.resend.len()
             + self.acks.len()
             + self.closing.len()
             + self.backlog.len()
@@ -1411,7 +1669,12 @@ impl RowsLane {
         self.fenced.clear();
         self.staged.clear();
         self.acks.clear();
-        self.unwatched = self.pages.keys().cloned().collect();
+        self.unwatched = self
+            .pages
+            .keys()
+            .filter(|page_id| !PageRead::staged(page_id))
+            .cloned()
+            .collect();
         self.refusing.clear();
         self.backlog.clear();
         self.fences.clear();
@@ -1441,6 +1704,7 @@ impl RowsLane {
                     .get(&page.scope)
                     .is_some_and(|entry| entry.result_cache_key != page.result_key)
                     && !self.asks(page_id)
+                    && !PageRead::staged(page_id)
             })
             .map(|(page_id, page)| (page.scope.clone(), page.position.clone(), page_id.clone()))
             .collect::<Vec<_>>();
@@ -1460,14 +1724,22 @@ impl RowsLane {
     }
 
     /// The deployment time every held page has answered at or after, or `None` while one has not
-    /// answered since it was opened or restored: `latest` when no page is held, or when every
-    /// held page's watch has its latest answer taken up.
+    /// answered since it was opened or restored, or waits for its hold to name it: `latest` when
+    /// no page is held, or when every held page's watch has its latest answer taken up
+    /// (docs/spec/sync/pages.yaml, Applied).
     #[must_use]
     pub(crate) fn answered_through(&self, latest: f64) -> Option<f64> {
         if self.pages.is_empty() {
             return Some(latest);
         }
-        if self.answered.len() != self.pages.len() {
+        // A staged id sorts after every id the deployment mints, so the last key finds one.
+        if self.answered.len() != self.pages.len()
+            || self
+                .pages
+                .keys()
+                .next_back()
+                .is_some_and(|id| PageRead::staged(id))
+        {
             return None;
         }
         Some(
@@ -1484,6 +1756,7 @@ impl RowsLane {
     pub(crate) fn quiet(&self, session: &Session) -> bool {
         self.idle()
             && self.ahead.is_none()
+            && self.resend.is_empty()
             && !self.owed
             && self.scoped
             && self.waiting == 0
@@ -1701,6 +1974,11 @@ impl RowsLane {
                         return Ok(());
                     }
                     self.retiring = Some(replica.as_str().to_owned());
+                }
+                if let Some(hold) = self.resend.pop() {
+                    self.again(session, pulls, hold, &replica)?;
+                    self.pass = Pass::Reconcile(Stage::Retire(replica));
+                    return Ok(());
                 }
                 let closing = self.plan().into();
                 self.pass = Pass::Reconcile(Stage::Close {
@@ -1992,7 +2270,7 @@ impl RowsLane {
         }
         let mut rerun = None;
         while let Some(page_id) = self.backlog.pop_front() {
-            if self.pages.contains_key(&page_id) {
+            if self.pages.contains_key(&page_id) && !PageRead::staged(&page_id) {
                 rerun = Some(page_id);
                 break;
             }
@@ -2162,7 +2440,7 @@ impl RowsLane {
         // The other slot's answer moved the lane to another era since this request went: what it
         // answers holds nothing there (docs/spec/sync/pages.yaml, Order).
         if era != self.era && !matches!(then, Then::Remove { .. }) {
-            self.left(then, ahead);
+            self.left(pulls, then, ahead);
             return Ok(tick);
         }
         let answers = match step {
@@ -2172,22 +2450,13 @@ impl RowsLane {
                 let FunctionResult::Value(value) = result else {
                     return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &result));
                 };
-                match PageRead::decode(value)? {
-                    Answered::Pages(read) => {
-                        let asking = Asking {
-                            replica,
-                            era,
-                            then,
-                            step: Asked::Read,
-                        };
-                        self.register(session, pulls, asking, read, snapshot, ahead)?;
-                        return Ok(tick);
-                    }
-                    Answered::Rebase(era) => {
-                        self.rebase(session, era);
-                        Vec::new()
-                    }
-                }
+                let asking = Asking {
+                    replica,
+                    era,
+                    then,
+                    step: Asked::Read,
+                };
+                return self.register(session, pulls, asking, value, snapshot, ahead);
             }
             Asked::Hold {
                 read,
@@ -2204,18 +2473,24 @@ impl RowsLane {
                 let snapshot = if read.is_none() { at } else { snapshot };
                 let value = match result {
                     FunctionResult::Value(value) => value,
-                    FunctionResult::ConvexError(error) if read.is_some() => {
+                    FunctionResult::ConvexError(error)
+                        if read.is_some() || matches!(then, Then::Hold { .. }) =>
+                    {
                         let Some(why) = Refused::held(&error) else {
                             return Err(function_result_error(
                                 PAGE_ENDPOINT,
                                 &FunctionResult::ConvexError(error),
                             ));
                         };
-                        self.withheld(pulls, then, &why);
+                        self.withheld(session, pulls, then, &why);
                         return Ok(tick);
                     }
                     result => return Err(function_result_error(PAGE_ENDPOINT, &result)),
                 };
+                if let Then::Hold { token } = &then {
+                    self.named_by(session, pulls, token, value)?;
+                    return Ok(tick);
+                }
                 let answered = match (read, &mut then) {
                     (Some(read), _) => read.answers(value)?,
                     (None, Then::Ack { acknowledged, .. }) => {
@@ -2247,21 +2522,35 @@ impl RowsLane {
         Ok(tick)
     }
 
-    /// Holds what `read` answered as of `snapshot`, in the slot `asking` went in, and opens beside
+    /// Holds what the read answered (`read`) as of `snapshot`, in the slot `asking` went in, or
+    /// takes up the era it answered instead, and opens beside
     /// the hold the snapshot of each field it discloses that the device holds nothing of
-    /// (docs/spec/fields/feeds.yaml, Snapshot).
+    /// (docs/spec/fields/feeds.yaml, Snapshot). An open's read the deployment granted that no
+    /// push answered since outdates lands at once (`land`); any other's pages land once the hold
+    /// answers.
     fn register(
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
         asking: Asking,
-        read: PageRead,
+        read: Value,
         snapshot: Option<f64>,
         ahead: bool,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<RemoteTick> {
+        let read = match PageRead::decode(read)? {
+            Answered::Pages(read) => read,
+            Answered::Rebase(era) => {
+                self.rebase(session, era);
+                return self.then(session, pulls, asking.then, Vec::new(), ahead);
+            }
+        };
         let mut asking = asking;
         if let Then::Open { groups, .. } = &mut asking.then {
             *groups = read.groups()?;
+        }
+        // docs/spec/sync/pages.yaml, Staged
+        if matches!(asking.then, Then::Open { .. }) && read.granted() {
+            return self.land(session, pulls, asking, read, snapshot, ahead);
         }
         let hold = read.hold(&session.config.runtime, asking.replica.as_str(), self.era)?;
         session.mutation(Self::waiter(ahead), protocol::page_function()?, hold)?;
@@ -2279,13 +2568,86 @@ impl RowsLane {
                 ..asking
             },
         );
-        Ok(())
+        Ok(RemoteTick::default())
+    }
+
+    /// Lands what an open's `read` answered as of `snapshot`, each page staged under the read's
+    /// token until the hold sent beside it names its id, which the store keeps until then, and
+    /// opens beside the hold the snapshot of each field it discloses that the device holds nothing
+    /// of, staged once the pages' writes hold the disclosure (docs/spec/sync/pages.yaml, Staged).
+    fn land(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        asking: Asking,
+        read: PageRead,
+        snapshot: Option<f64>,
+        ahead: bool,
+    ) -> RemoteResult<RemoteTick> {
+        let Asking {
+            replica,
+            era,
+            then: Then::Open { opens, groups },
+            ..
+        } = asking
+        else {
+            return Err(RemoteError::protocol(
+                "a read that lands at once is an open's",
+            ));
+        };
+        let merges = read.merges()?;
+        let token = value::Hex::encode(&session.entropy.read()[..16]);
+        let (answers, registration) = read.stage(&token)?;
+        pulls.writes.stage_last(PendingRemoteWrite {
+            pull_changes: 0,
+            read_at: None,
+            subscription: format!("{HOLD_KEY}{token}"),
+            write: RemoteWrite::Hold(storage::RemoteHold {
+                token: token.clone(),
+                era,
+                registration: registration.clone(),
+            }),
+            fields: None,
+        });
+        let hold = PageRequest::Hold { registration }.args(
+            &session.config.runtime,
+            replica.as_str(),
+            era,
+        )?;
+        session.mutation(Self::waiter(ahead), protocol::page_function()?, hold)?;
+        self.reads += 1;
+        pulls.feeds.ahead(session, &merges, self.reads)?;
+        self.slot(
+            ahead,
+            Asking {
+                replica,
+                era,
+                then: Then::Hold { token },
+                step: Asked::Hold {
+                    read: None,
+                    snapshot: None,
+                    seen: None,
+                    install: None,
+                },
+            },
+        );
+        let answers = answers
+            .into_iter()
+            .map(|answer| answer.at(snapshot))
+            .collect();
+        let owned = self.opened(opens, &groups, answers, ahead)?;
+        let tick = self.apply(session, pulls, owned)?;
+        pulls.feeds.decided(self.reads);
+        Ok(tick)
     }
 
     /// A request answered from an era the lane has left: the entries an open named open again,
     /// ahead of the hold's traffic when it went there, and anything else it named left with the
     /// era.
-    fn left(&mut self, then: Then, ahead: bool) {
+    fn left(&mut self, pulls: &mut PullLane, then: Then, ahead: bool) {
+        if let Then::Hold { token } = &then {
+            self.unhold(pulls, token, Vec::new());
+        }
         let Then::Open { opens, .. } = then else {
             return;
         };
@@ -2322,7 +2684,7 @@ impl RowsLane {
         match then {
             Then::Rerun { page_id } => self.backlog.push_back(page_id.clone()),
             Then::Open { opens, groups } => self.behind(opens, groups, answers, ahead),
-            Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
+            Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } | Then::Hold { .. } => {}
         }
         None
     }
@@ -2497,6 +2859,7 @@ impl RowsLane {
                 let owned = self.opened(opens, &groups, answers, ahead)?;
                 self.apply(session, pulls, owned)
             }
+            Then::Hold { .. } => Ok(RemoteTick::default()),
             Then::Rerun { page_id } => {
                 if answers
                     .iter()
@@ -2722,9 +3085,18 @@ impl RowsLane {
         }
     }
 
-    /// The pages to release.
+    /// The pages to release. A staged page held is released once its hold names its id; one let
+    /// go of since, by that hold's answer (docs/spec/sync/pages.yaml, Staged).
     fn plan(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.closing).into_iter().collect()
+        let mut closing = Vec::with_capacity(self.closing.len());
+        for page_id in std::mem::take(&mut self.closing) {
+            if !PageRead::staged(&page_id) {
+                closing.push(page_id);
+            } else if self.pages.contains_key(&page_id) {
+                self.closing.insert(page_id);
+            }
+        }
+        closing
     }
 
     /// Watches each page held since and stops watching each page no longer held; whether any

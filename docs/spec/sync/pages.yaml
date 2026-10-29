@@ -80,11 +80,22 @@ Signed:
     held.
   from: [Hold, principles.Authorization, principles.Typed]
 
+Staged:
+  rule: >-
+    An open's pages land when its read answers, each record keeping the grant it carries; the page
+    is watched, acknowledged or closed only once its hold names its id, and has not answered for
+    Applied until then, after which it has answered at its read's time. A store reopened before the
+    hold answered sends it again, which the grant's redemption answers alike.
+  from:
+    [Hold, Signed, Applied, queries/watches.Settled, principles.Deterministic, principles.NoLoss]
+  checked: [open, reread]
+
 Withheld:
   rule: >-
-    A refused hold or group holds nothing of what was refused: its query reports it once and is asked
-    again only on a reconnect or a rebase.
-  from: [Signed, principles.Events]
+    A refused hold or group registers nothing of what was refused. Its query reports the refusal
+    once after the rows its read answered, its pages are released as a dropped query's, and it is
+    asked again only on a reconnect or a rebase.
+  from: [Signed, Staged, principles.Events]
   checked: [withheld]
 
 Order:
@@ -151,7 +162,8 @@ Swap:
 Applied:
   rule: >-
     An applied write's rows, collaborative-only writes included, are released once every held page
-    has answered at or after its commit, the row taking the deployment's last answer.
+    has answered at or after its commit, the row taking the deployment's last answer; until then the
+    write answers over a held result read before its commit, as a pending one does.
   from: [Release]
 
 Rejected:
