@@ -53,6 +53,16 @@ Replay:
     boundary.
   from: [Convex, principles.NoLoss]
 
+Line:
+  rule: >-
+    A push holds every record after its first, a read-ahead after the first record and its fold
+    below the line at which Convex warns of a transaction near any of its limits
+    (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), a refusal's settling cost held back below it: a
+    later record that would cross it ends the call at its boundary and runs first in the next, so a
+    call passes the line only when its first record alone needs more, as that mutation's own Convex
+    run would.
+  from: [Replay, principles.Convex, principles.OnePath]
+
 Execution:
   rule: >-
     A replicated run is held to the 1 s execution limit, counted in QuickJS interrupt polls matched

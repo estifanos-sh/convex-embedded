@@ -1,14 +1,7 @@
-import { Limit, type Metric, type Usage } from "../lib/limit";
+import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Meter } from "./meter";
 import type { Cost } from "../../../../docs/spec/sync/reset.md";
-
-/**
- * Convex's `FUNCTION_LIMIT_WARNING_RATIO` (convex-backend `crates/common/src/knobs.rs`, 0.8 at
- * `1fe3f41997fe0174e78bc6e9faf24854c08d942b`): past it of any limit, Convex writes a warning to the
- * developer's function log (`crates/udf/src/warnings.rs` `approaching_limit_warning`).
- */
-const WARNING = 0.8;
 
 /**
  * What a slice of a reset spends ({@link Cost}): Convex's own counts, held under the line past
@@ -18,18 +11,10 @@ const WARNING = 0.8;
  */
 export class Slice {
   /**
-   * Of each limit, what lies past Convex's warning line, and {@link Meter.STEP} for the writes and
-   * schedule after the slice's last step.
+   * {@link Meter.LINE}, and {@link Meter.STEP} for the writes and schedule after the slice's last
+   * step.
    */
-  static readonly HELD: Partial<Usage> = Meter.plus(
-    Object.fromEntries(
-      Limit.METRICS.map((metric): [Metric, number] => [
-        metric,
-        Limit.OF[metric] - Math.floor(WARNING * Limit.OF[metric]),
-      ]),
-    ),
-    Meter.STEP,
-  );
+  static readonly HELD: Partial<Usage> = Meter.plus(Meter.LINE, Meter.STEP);
 
   #fresh = true;
   #most: Partial<Usage> = {};

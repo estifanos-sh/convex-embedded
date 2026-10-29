@@ -20,6 +20,13 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 
 /**
+ * Convex's `FUNCTION_LIMIT_WARNING_RATIO` (convex-backend `crates/common/src/knobs.rs`, 0.8 at
+ * `1fe3f41997fe0174e78bc6e9faf24854c08d942b`): past it of any limit, Convex writes a warning to the
+ * developer's function log (`crates/udf/src/warnings.rs` `approaching_limit_warning`).
+ */
+const WARNING = 0.8;
+
+/**
  * How convex-backend words a nested run past the `transactionLimits` its caller set, which carries
  * no "This is a Convex limit": "Too many documents read in a single function
  * execution (limit: 48)".
@@ -45,6 +52,18 @@ export class Meter {
     bytesRead: LIMITS.settleBytesRead,
     databaseQueries: LIMITS.settleIndexRanges,
   };
+
+  /**
+   * Of each limit, what lies past the line at which Convex warns of a transaction near it: what a
+   * transaction holds back once one step of work it may split ran, so no later step takes it past
+   * the line by chance and only a step that alone needs more, as its own Convex run would, does.
+   */
+  static readonly LINE: Partial<Usage> = Object.fromEntries(
+    Limit.METRICS.map((metric): [Metric, number] => [
+      metric,
+      Limit.OF[metric] - Math.floor(WARNING * Limit.OF[metric]),
+    ]),
+  );
 
   /**
    * What a component step keeps back for the step it admits and the writes and schedules after

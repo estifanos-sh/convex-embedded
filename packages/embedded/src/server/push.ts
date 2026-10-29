@@ -49,6 +49,7 @@ import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.ya
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
  * What `embedded:push` takes: a batch, an upload and its landing, a snapshot's `open` and `close`
@@ -153,6 +154,12 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
  * opening and closing of a field's snapshot.
  */
 export class Push {
+  /**
+   * What a call holds back once its first record ran: a refusal's reserve below the line at which
+   * Convex warns of a transaction near its limits ({@link Meter.LINE}).
+   */
+  static readonly #LATER: Partial<Usage> = Meter.plus(Meter.SETTLE, Meter.LINE);
+
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
@@ -213,11 +220,13 @@ export class Push {
    * clock-refused counter) and reads ahead the `B` of every field each reads, as it stands once the
    * records before it merged. A handler that throws settles its record rejected, which still spends
    * its counter. Each record runs under what the transaction has left less a refusal's reserve
-   * (`Meter.SETTLE`), and starts only while the transaction holds that reserve and the most its run
-   * can spend before its handler's own reads (`Meter.record`, from the fields it names), as a
-   * segment's read-ahead starts only while it holds a call's load besides; otherwise, or once a
-   * record after the first crosses a Convex limit within it, the call answers the records it ran
-   * and the device sends the rest in the next, so a batch splits at a record boundary. The first
+   * (`Meter.SETTLE`), held below the line at which Convex warns of a transaction near its limits
+   * for every record after the first ({@link Line}), and starts only while the transaction holds
+   * that reserve and the most its run can spend before its handler's own reads (`Meter.record`,
+   * from the fields it names), as a segment's read-ahead starts only while it holds a call's load
+   * besides; otherwise, or once a record after the first crosses that bound within it, the call
+   * answers the records it ran and the device sends the rest in the next, so a batch splits at a
+   * record boundary and only a first record that alone needs more passes the line. The first
    * record of a call that cannot fit, or that crosses a limit, is refused `limitExceeded`, since no
    * fresher transaction would hold it. A record's run starts no nested call past what Convex reads
    * before the call's handler (`Meter.guard`), so every crossing is typed. The replica's pins go
@@ -270,7 +279,8 @@ export class Push {
         at >= prepared.from + prepared.answers.length ||
         (predicted && prepared.reads.length > 0 && at === prepared.from + prepared.reads.length);
       const fields = records[at]?.fields.length ?? 0;
-      const need = Meter.plus(Meter.SETTLE, Meter.record(fields));
+      const reserve = at === 0 ? Meter.SETTLE : Push.#LATER;
+      const need = Meter.plus(reserve, Meter.record(fields));
       if (due) {
         const short = await meter.shortfall(Meter.plus(need, Meter.plus(Meter.CALL, Meter.CALL)));
         if (short !== undefined) {
@@ -290,6 +300,7 @@ export class Push {
           caller,
           at,
           predicted,
+          reserve,
         );
       }
       if (prepared.crossed !== undefined) {
@@ -326,7 +337,7 @@ export class Push {
       const pages = read ? 0 : (prepared.pages[at - prepared.from] ?? 0);
       const limits = await meter.within(
         pages > 0 ? Meter.plus(need, { databaseQueries: pages }) : due ? {} : need,
-        Meter.SETTLE,
+        reserve,
       );
       if (typeof limits === "string") {
         if (at === 0)
@@ -430,13 +441,13 @@ export class Push {
     to: number,
   ): Promise<number> {
     const last = records[to - 1];
-    if (last === undefined || !(await Push.#halves(meter))) return from;
+    if (last === undefined || !(await Push.#halves(meter, Push.#LATER))) return from;
     const handed = records.slice(from, to).map(({ counter, since }) => ({ counter, since }));
     try {
       await ctx.runMutation(
         this.installation.component.sequencer.fold,
         { writer, records: handed },
-        { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
+        { transactionLimits: Push.#half(await meter.residual(Push.#LATER)) },
       );
       return to;
     } catch (error) {
@@ -484,7 +495,7 @@ export class Push {
     meter: Meter,
     caller: { identity?: string },
   ): Promise<PinAnswer[] | undefined> {
-    if (!(await Push.#halves(meter))) return undefined;
+    if (!(await Push.#halves(meter, Meter.SETTLE))) return undefined;
     return await ctx.runMutation(
       this.installation.component.sequencer.begin,
       { writer, pins: request.pins, ...caller, ...(await this.installation.search.handed()) },
@@ -492,9 +503,9 @@ export class Push {
     );
   }
 
-  /** Whether half of what the call has left, less a refusal's reserve, holds a call's load. */
-  static async #halves(this: void, meter: Meter): Promise<boolean> {
-    const load = Meter.plus(Meter.SETTLE, Meter.plus(Meter.CALL, Meter.CALL));
+  /** Whether half of what the call has left, less `reserve`, holds a call's load. */
+  static async #halves(this: void, meter: Meter, reserve: Partial<Usage>): Promise<boolean> {
+    const load = Meter.plus(reserve, Meter.plus(Meter.CALL, Meter.CALL));
     return (await meter.shortfall(load)) === undefined;
   }
 
@@ -538,6 +549,7 @@ export class Push {
     caller: { identity?: string },
     from: number,
     predicted: boolean,
+    reserve: Partial<Usage>,
   ): Promise<Prepared> {
     const { component } = this.installation;
     const records = request.records
@@ -552,7 +564,7 @@ export class Push {
           : [];
         return [{ record: pushed.record, push, rows, bases: pushed.bases }];
       });
-    const half = Push.#half(await meter.residual(Meter.SETTLE));
+    const half = Push.#half(await meter.residual(reserve));
     const snapshot = from === 0 ? { useStaleSnapshot: true } : {};
     try {
       return {
@@ -575,7 +587,7 @@ export class Push {
             ...(await ctx.runQuery(
               component.sequencer.prepare,
               { writer, ...caller, records: admitted },
-              { transactionLimits: await meter.residual(Meter.SETTLE), ...snapshot },
+              { transactionLimits: await meter.residual(reserve), ...snapshot },
             )),
           };
         } catch (error) {
