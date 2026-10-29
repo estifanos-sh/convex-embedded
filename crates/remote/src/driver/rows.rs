@@ -2415,6 +2415,7 @@ impl RowsLane {
                     if !answer.page_id().is_empty() && !matches!(answer, PageAnswer::Closed { .. })
                     {
                         self.closing.insert(answer.page_id().to_owned());
+                        self.owed = true;
                     }
                 }
                 continue;
@@ -2580,6 +2581,13 @@ impl RowsLane {
                     "embedded:page answered a page the replica does not hold",
                 ));
             };
+            // A piece a split registered for an entry a scope write took out while the re-run
+            // was on the wire closes with the page it split from.
+            if answer.page_id() != page_id && !self.standings.contains_key(&page.scope) {
+                self.closing.insert(answer.page_id().to_owned());
+                self.owed = true;
+                continue;
+            }
             owned.push((answer, page));
         }
         self.apply(session, pulls, owned)
