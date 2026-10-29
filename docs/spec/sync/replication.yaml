@@ -30,8 +30,9 @@ Ended:
 
 Terminal:
   rule: >-
-    Only a failure of the transport (a socket's close or error, the silence close) or of a store the
-    core reopens starts the driver again on the reconnect backoff, as Convex's client reconnects
+    Only a failure of the transport (a socket's close or error, the silence close), of a store the
+    core reopens, or of a commit the store withdrew, which a later one may pass, starts the driver
+    again on the reconnect backoff, as Convex's client reconnects
     only for its socket. An answer of the deployment's the device cannot take (a protocol error, a
     refusal no retry changes) or a fault of the driver's own ends replication with its typed code,
     reported once in the status and answered by every answer waiting on the deployment, as a
@@ -39,3 +40,12 @@ Terminal:
     flight. Only the host's next `start` or the network coming back up meets the deployment again.
   from: [Mismatch, Waiting, Ended, principles.Convex, principles.Events, principles.NoLoss]
   checked: [terminal]
+
+Failing:
+  rule: >-
+    The identity read's query failing (its function threw) is neither the transport's failure nor
+    an answer the device cannot take: as Convex's client holds a failed query until its next
+    result, the session stays connected and the read waits for the query to answer again (a write
+    it read, a token, a reconnect), its failure the status's error meanwhile; no session starts
+    again for it.
+  from: [Terminal, principles.Convex, principles.Events, principles.Typed]

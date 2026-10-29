@@ -30,8 +30,9 @@ On its identity read's first such answer, and on each `stalled` one after, a dev
 `embedded:push` `reset`, which begins the reset or reschedules its slice, and keeps its identity
 read subscribed until it answers otherwise, when the last slice moves the stamp: a `resetting`
 answer after a `stalled` one is the slice its own call scheduled running. A `reset` the deployment
-refused wrote nothing, so no answer of the read follows from it: the device sends it again on the
-read's next answer, whatever it says, or on its next connect, whichever comes first.
+refused wrote nothing, so no answer of the read follows from it: its refusal is reported once in the
+status, typed, and the device sends it again on the read's next answer, whatever it says, or on its
+next connect, whichever comes first.
 
 ## Unreached
 
@@ -217,7 +218,9 @@ A push answered as if the deployment admitted none of the records it answered be
 counter the store holds unsettled past the next it admits) meets state that is not the one the store
 replicated, of no epoch the store can tell apart (Adopted): it is met as another epoch, never as a
 failure the session connects again for, since every connection would send the same push and read
-the same answer.
+the same answer. The store it empties replays its outbox under a fresh replica whose first counter
+(0) is the next any deployment admits, so it meets this once; an answer admitting through less than
+-1 is none a deployment gives, a protocol error (sync/replication.yaml, Terminal).
 
 ## Adopted
 

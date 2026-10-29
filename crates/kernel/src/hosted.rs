@@ -493,7 +493,7 @@ impl Core {
                     self.hosted.sessions.push(Asked { args, ..asked });
                 }
                 (_, Deployed::Unreachable) => self.outbox.settle(asked.call, unreachable()),
-                (_, Deployed::Refused) => self.outbox.settle(asked.call, self.mismatch()),
+                (_, Deployed::Refused) => self.outbox.settle(asked.call, self.refusal()),
             }
         }
     }
@@ -707,7 +707,7 @@ impl Core {
                 continue;
             }
             if matches!(deployed, Deployed::Refused) {
-                self.outbox.settle(asked.call, self.mismatch());
+                self.outbox.settle(asked.call, self.refusal());
                 continue;
             }
             let running = matches!(&self.client, ClientState::Active(client) if client.running());
@@ -793,7 +793,7 @@ impl Core {
                 }
                 (_, Deployed::Refused) => {
                     let at = self.watches.at();
-                    self.outbox.publish(watch, at, Some(self.mismatch()));
+                    self.outbox.publish(watch, at, Some(self.refusal()));
                 }
                 _ => {
                     self.hosted.unsent.insert(watch);
@@ -803,8 +803,8 @@ impl Core {
     }
 
     /// What a call or watch that waits on the deployment answers once replication ended for good.
-    fn mismatch(&self) -> CoreAnswer {
-        self.mismatched().map_or_else(unreachable, crate::failed)
+    fn refusal(&self) -> CoreAnswer {
+        self.terminal().map_or_else(unreachable, crate::failed)
     }
 
     /// Whether a deployment is configured, and whether a session to it runs or starts now.
@@ -812,7 +812,7 @@ impl Core {
         if !self.configured() {
             return Deployed::None;
         }
-        if self.mismatched().is_some() {
+        if self.terminal().is_some() {
             return Deployed::Refused;
         }
         let running = matches!(&self.client, ClientState::Active(client) if !client.ended());

@@ -32,7 +32,8 @@ use crate::{
         Answered as Response, FunctionResult, SessionRequestSeqNumber, SyncClient, UdfPath, Value,
     },
     upload::{RemoteUploadReply, RemoteUploadRequest},
-    ConvexArgs, RemoteError, RemoteExit, RemotePending, RemoteResult, RemoteTick,
+    ConvexArgs, RemoteError, RemoteExit, RemoteMutationCause, RemotePending, RemoteResult,
+    RemoteTick,
 };
 
 mod backlog;
@@ -194,6 +195,9 @@ pub enum Command {
 pub enum Answered {
     Tick(RemoteTick),
     Identity(AcceptedIdentity),
+    /// The identity read's query failed: the read holds until the query answers again
+    /// (docs/spec/sync/replication.yaml, Failing), and answers once more then.
+    Failing(RemoteMutationCause),
     Action(ActionEnd),
     Mutation(ActionEnd),
     /// The driver ended before the deployment answered the mutation numbered `request`; `sent`
@@ -1008,6 +1012,14 @@ impl RemoteDriver {
                 }
                 continue;
             }
+            if let Waiter::Identity { call } = waiter {
+                if let Some(cause) = Session::failing(results.get(&subscriber)) {
+                    let stamp = results.stamp(&subscriber).unwrap_or_default();
+                    self.session.ops.park(subscriber, waiter, stamp);
+                    self.answer(call, Ok(Answered::Failing(cause)));
+                    continue;
+                }
+            }
             if matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp)
                 && self.session.epoch_moved(results.get(&subscriber))?
             {
@@ -1072,7 +1084,7 @@ impl RemoteDriver {
             Waiter::Mutation { call } => {
                 self.answer(call, Ok(Answered::Mutation(ActionEnd::Answered(result))));
             }
-            Waiter::Reset => self.reset_refused = !matches!(result, FunctionResult::Value(_)),
+            Waiter::Reset => self.reset_answered(&result, tick),
             // While the session authenticates in place, the host's identity read is outstanding
             // and sends the held round trips once it answers which partition they belong to.
             Waiter::Stamp if self.authenticating => {}
@@ -1131,6 +1143,17 @@ impl RemoteDriver {
             }
         }
         Ok(())
+    }
+
+    /// The deployment answered the reset this session sent: one it refused is reported once and
+    /// sent again (docs/spec/sync/reset.md, Begin).
+    fn reset_answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
+        self.reset_refused = !matches!(result, FunctionResult::Value(_));
+        if self.reset_refused {
+            tick.notice(
+                session::function_result_error(storage::WIRE_ENDPOINT_PUSH, result).cause(),
+            );
+        }
     }
 
     /// The turn every input ends with: settle what arrived, take up the feeds' answers, dispatch,

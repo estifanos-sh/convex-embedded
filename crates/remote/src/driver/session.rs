@@ -786,6 +786,21 @@ impl Session {
         Ok(())
     }
 
+    /// Why an identity read's query failed when its function threw, which the read holds until
+    /// the query answers again, as Convex's client holds a failed query
+    /// (docs/spec/sync/replication.yaml, Failing): nothing for a value, or for a refusal naming a
+    /// build one release apart.
+    pub(crate) fn failing(result: Option<&FunctionResult>) -> Option<RemoteMutationCause> {
+        let result = result?;
+        if matches!(result, FunctionResult::Value(_)) {
+            return None;
+        }
+        match Self::identity_answer(result) {
+            Err(error @ RemoteError::Protocol(_)) => Some(error.cause()),
+            Ok(_) | Err(_) => None,
+        }
+    }
+
     /// What `embedded:pull identity` answered: the identity it accepts and the deployment it names.
     pub(crate) fn identity_answer(
         result: &FunctionResult,

@@ -75,7 +75,37 @@ pub(crate) struct Report {
 pub(crate) struct Negotiation {
     pub(crate) provider: Option<(u32, u32)>,
     pub(crate) authenticated: bool,
-    pub(crate) answer: Result<AcceptedIdentity, RemoteError>,
+    pub(crate) answer: Read,
+}
+
+/// What an identity read answered: the identity the deployment accepts, the failure of its query
+/// the driver holds the read through until it answers again (docs/spec/sync/replication.yaml,
+/// Failing), or how the read ended.
+pub(crate) enum Read {
+    Accepted(AcceptedIdentity),
+    Failing(Failure),
+    Ended(RemoteError),
+}
+
+impl Read {
+    /// The read an answer of the identity call is, or none for an answer no read gives.
+    fn decode(answer: Result<Answered, RemoteError>) -> Option<Self> {
+        match answer {
+            Ok(Answered::Identity(accepted)) => Some(Self::Accepted(accepted)),
+            Ok(Answered::Failing(cause)) => Some(Self::Failing(Failure::coded(
+                cause.code.as_deref().unwrap_or("EMBEDDED_REPLICATION"),
+                cause.message,
+            ))),
+            Ok(
+                Answered::Tick(_)
+                | Answered::Action(_)
+                | Answered::Mutation(_)
+                | Answered::Unanswered { .. }
+                | Answered::Done,
+            ) => None,
+            Err(error) => Some(Self::Ended(error)),
+        }
+    }
 }
 
 /// Where the driver stands: running, asked to stop by the host's call, ended on its own (its calls
@@ -514,16 +544,8 @@ impl Client {
             }
             Effect::Answer { call, .. } if call == NOBODY => return,
             Effect::Answer { call, answer } if call == IDENTITY => {
-                let answer = match answer {
-                    Ok(Answered::Identity(accepted)) => Ok(accepted),
-                    Ok(
-                        Answered::Tick(_)
-                        | Answered::Action(_)
-                        | Answered::Mutation(_)
-                        | Answered::Unanswered { .. }
-                        | Answered::Done,
-                    ) => return,
-                    Err(error) => Err(error),
+                let Some(answer) = Read::decode(answer) else {
+                    return;
                 };
                 self.report.identities.push(Negotiation {
                     provider: self.provider,

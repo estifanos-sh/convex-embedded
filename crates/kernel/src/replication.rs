@@ -14,13 +14,9 @@ use remote::{Ending, RemoteConfig, RemoteError, RemotePending, TickEvent};
 use storage::Queued;
 use value::{Entropy, Time};
 
-use crate::client::{exited, Client, Negotiation, Report, NOBODY};
+use crate::client::{exited, Client, Negotiation, Read, Report, NOBODY};
 use crate::watches::Link;
 use crate::{done, failed, ClientState, Core};
-
-/// The identity read's failure no restart outlives: a deployment this build cannot speak to,
-/// decided once a connection. A driver's own end says what it leaves the next ([`Ending`]).
-const TERMINAL: [&str; 1] = ["EMBEDDED_PROTOCOL_MISMATCH"];
 
 #[derive(Default)]
 pub(crate) struct Replication {
@@ -44,6 +40,9 @@ pub(crate) struct Replication {
     /// Why the last attempt failed, until a session attaches; `failures` counts them in a row.
     fault: Option<Failure>,
     failures: u32,
+    /// Why the identity read's query failed, while the driver holds the read until it answers
+    /// again (docs/spec/sync/replication.yaml, Failing).
+    failing: Option<Failure>,
     terminal: Option<Failure>,
     connections: u32,
     status: Option<Status>,
@@ -77,6 +76,12 @@ impl Replication {
         self.owed = true;
         self.progress = true;
         self.pending = None;
+    }
+
+    /// What holds the session in error while it runs: the latest turn's diagnostic, or the
+    /// failure of the identity read's query.
+    fn held(&self) -> Option<&Failure> {
+        self.diagnostic.as_ref().or(self.failing.as_ref())
     }
 
     fn fail(&mut self, failure: Failure) {
@@ -116,7 +121,7 @@ impl Core {
     }
 
     /// The failure replication ended by, which every answer that waits on the deployment is.
-    pub(crate) const fn mismatched(&self) -> Option<&Failure> {
+    pub(crate) const fn terminal(&self) -> Option<&Failure> {
         self.replication.terminal.as_ref()
     }
 
@@ -311,6 +316,7 @@ impl Core {
         replication.reading = Reading::Idle;
         replication.moves = None;
         replication.diagnostic = None;
+        replication.failing = None;
     }
 
     /// What the client's run reported: its turns go to the host's trace and decide the pull
@@ -399,25 +405,25 @@ impl Core {
 
     /// One answer of the session's identity read, in the order the run reported them: each was
     /// written to the store before it came, so each is negotiated, under the provider it was read
-    /// for.
+    /// for. A failure of the read's query holds the session as Convex holds a failed query, and a
+    /// failure that ends the read ends replication, or, where the next session may pass it, starts
+    /// one on the reconnect backoff.
     fn identified(&mut self, negotiation: Negotiation) {
         let Negotiation {
             provider,
             authenticated,
             answer,
         } = negotiation;
-        let read = if authenticated {
-            Reading::Authenticate
-        } else {
-            Reading::Identity
-        };
-        if self.replication.reading == read {
-            self.replication.reading = Reading::Idle;
-        }
-        match answer {
-            Ok(accepted) => {
+        let error = match answer {
+            Read::Failing(failure) => {
+                self.replication.failing = Some(failure);
+                return;
+            }
+            Read::Accepted(accepted) => {
+                self.read_ended(authenticated);
                 self.negotiated(provider, std::slice::from_ref(&accepted));
                 let replication = &mut self.replication;
+                replication.failing = None;
                 if replication.attach == Attach::Reading {
                     replication.attach = Attach::Attached;
                     replication.fault = None;
@@ -427,31 +433,42 @@ impl Core {
                 // The read binds the session to the partition it moved the store to; a session
                 // authenticated in place ends itself on an identity that moves it.
                 replication.moves = None;
+                return;
             }
+            Read::Ended(error) => error,
+        };
+        self.read_ended(authenticated);
+        if matches!(error, RemoteError::Exited(_) | RemoteError::Closed) {
             // The driver's end answers the read too, and is reported on its own.
-            Err(RemoteError::Exited(_) | RemoteError::Closed) => {}
-            Err(error) => {
-                let failure = Failure::from(error);
-                if self.terminal(&failure) {
-                    self.end(failure);
-                } else if self.replication.attach == Attach::Reading {
-                    self.replication.fail(failure);
-                    self.restart();
-                } else if authenticated {
-                    // A session paused for an identity it could not read starts again, under the
-                    // provider it was asked for; the new session's read counts what fails.
-                    self.restart();
-                }
+            return;
+        }
+        let ending = Ending::of(&error);
+        let failure = Failure::from(error);
+        if ending == Ending::Terminal {
+            if self.replication.terminal.is_none() {
+                self.end(failure);
             }
+        } else if self.replication.attach == Attach::Reading {
+            self.replication.fail(failure);
+            self.restart();
+        } else if authenticated {
+            // A session paused for an identity it could not read starts again, under the
+            // provider it was asked for; the new session's read counts what fails.
+            self.restart();
         }
     }
 
-    fn terminal(&self, failure: &Failure) -> bool {
-        failure
-            .code
-            .as_deref()
-            .is_some_and(|code| TERMINAL.contains(&code))
-            && self.replication.terminal.is_none()
+    /// The identity read the answer was for, an in-place authentication's or not, is not
+    /// outstanding any more.
+    fn read_ended(&mut self, authenticated: bool) {
+        let read = if authenticated {
+            Reading::Authenticate
+        } else {
+            Reading::Identity
+        };
+        if self.replication.reading == read {
+            self.replication.reading = Reading::Idle;
+        }
     }
 
     /// Replication ends by `failure` until the host's next `start`.
@@ -538,8 +555,8 @@ impl Core {
             (ReplicationPhase::Error, Some(terminal))
         } else if !online {
             (ReplicationPhase::Offline, None)
-        } else if let Some(diagnostic) = &replication.diagnostic {
-            (ReplicationPhase::Error, Some(diagnostic))
+        } else if let Some(held) = replication.held() {
+            (ReplicationPhase::Error, Some(held))
         } else if attached && connected {
             (ReplicationPhase::Online, None)
         } else if attached {
@@ -554,7 +571,7 @@ impl Core {
         };
         let link = if closed
             || replication.terminal.is_some()
-            || replication.diagnostic.is_some()
+            || replication.held().is_some()
             || replication.fault.is_some()
         {
             Link::Failed

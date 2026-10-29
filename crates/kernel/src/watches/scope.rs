@@ -70,6 +70,8 @@ pub(super) struct Scope {
     pulls: BTreeMap<Digest, BTreeSet<Digest>>,
     /// The subscription the client holds under each pull key, with its canonical form.
     sent: BTreeMap<Digest, (Digest, Arc<RemoteSubscription>)>,
+    /// How many of `sent` file their result under each key: a page lands for no other.
+    sending: BTreeMap<String, usize>,
     /// The pull keys whose holding moved since the client was last told.
     dirty: BTreeSet<Digest>,
     /// The watches answering into each retained result.
@@ -124,9 +126,10 @@ impl Scope {
         }
     }
 
-    /// The client landed the page of the retained result `key`.
+    /// The client landed the page of the retained result `key`. A page of a subscription it was
+    /// told to let go of, landed before it heard so, is no copy the deployment answers now.
     pub(super) fn land(&mut self, key: &str) {
-        if self.results.contains_key(key) {
+        if self.results.contains_key(key) && self.sending.contains_key(key) {
             self.landed.insert(key.to_owned());
         }
     }
@@ -147,6 +150,7 @@ impl Scope {
     pub(super) fn write(&mut self, whole: bool) -> RemoteScope {
         if whole {
             self.sent.clear();
+            self.sending.clear();
             self.landed.clear();
             self.dirty.extend(self.pulls.keys().copied());
         }
@@ -167,16 +171,20 @@ impl Scope {
                         continue;
                     }
                     scope.hold.push(RemoteSubscription::clone(subscription));
+                    *self
+                        .sending
+                        .entry(subscription.result_cache_key.clone())
+                        .or_default() += 1;
                     if let Some((_, replaced)) = self
                         .sent
                         .insert(pull, (canonical, Arc::clone(subscription)))
                     {
-                        self.landed.remove(&replaced.result_cache_key);
+                        Self::unsend(&mut self.sending, &mut self.landed, &replaced);
                     }
                 }
                 None => {
                     if let Some((_, sent)) = self.sent.remove(&pull) {
-                        self.landed.remove(&sent.result_cache_key);
+                        Self::unsend(&mut self.sending, &mut self.landed, &sent);
                         scope
                             .release
                             .push(Arc::try_unwrap(sent).unwrap_or_else(|sent| (*sent).clone()));
@@ -185,5 +193,21 @@ impl Scope {
             }
         }
         scope
+    }
+
+    /// The client lets go of `sent`: its result key has landed for none it holds.
+    fn unsend(
+        sending: &mut BTreeMap<String, usize>,
+        landed: &mut BTreeSet<String>,
+        sent: &RemoteSubscription,
+    ) {
+        let key = &sent.result_cache_key;
+        landed.remove(key);
+        if let Some(count) = sending.get_mut(key) {
+            *count -= 1;
+            if *count == 0 {
+                sending.remove(key);
+            }
+        }
     }
 }

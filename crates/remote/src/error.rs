@@ -145,11 +145,15 @@ impl Ending {
             | RemoteError::Auth(_)
             | RemoteError::Closed
             | RemoteError::Offline(_) => Self::Transient,
+            // A commit the engine withdrew may pass on a later write, and one whose sync failed
+            // ended the engine, which the core reopens.
             RemoteError::Storage(error)
                 if error.is_transient()
                     || matches!(
                         error,
-                        storage::StorageError::Ended | storage::StorageError::Closed
+                        storage::StorageError::Ended
+                            | storage::StorageError::Closed
+                            | storage::StorageError::CommitIndeterminate(_)
                     ) =>
             {
                 Self::Transient
