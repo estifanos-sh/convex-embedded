@@ -487,10 +487,11 @@ impl Core {
     }
 
     /// Hands each deferred mutation to the deployment's once every push up to its barrier has
-    /// settled, in order. Out of reach before that, it runs on the device again, its store then
-    /// the device's whole truth; a closing store's calls refused it. A sent one waits for the
-    /// deployment's answer as any of its mutations does, and nothing waits behind it but the
-    /// pushes past its barrier.
+    /// settled and every record those pushes carried is placed, in order, so its run reads each
+    /// earlier write of the device (docs/spec/mutations/online.yaml, Barrier). Out of reach before
+    /// that, it runs on the device again, its store then the device's whole truth; a closing
+    /// store's calls refused it. A sent one waits for the deployment's answer as any of its
+    /// mutations does, and nothing waits behind it but the pushes past its barrier.
     fn send_deferred(&mut self, open: bool) {
         if !open {
             self.hosted.anchors.clear();
@@ -512,8 +513,14 @@ impl Core {
             }
             return;
         }
-        let low = match self.store.remote().envelope().span() {
-            Ok((low, _)) => low,
+        let remote = self.store.remote();
+        let read = remote
+            .envelope()
+            .span()
+            .and_then(|(low, _)| Ok((low, remote.pending().read()?.settlements > 0)));
+        let low = match read {
+            Ok((_, true)) => return,
+            Ok((low, false)) => low,
             Err(error) => {
                 let failure = Failure::from(error);
                 for (asked, _) in std::mem::take(&mut self.hosted.deferred) {

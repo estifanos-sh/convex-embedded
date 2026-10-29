@@ -12,9 +12,11 @@ Deployment:
 
 Barrier:
   rule: >-
-    The call is a barrier in the push queue, not the run queue: sent once earlier pushes settle,
-    later pushes sent once it is answered, while later mutations still run and resolve on the device.
-  from: [Deployment, principles.NoLoss]
+    The call is a barrier in the push queue, not the run queue: sent once earlier pushes settle and
+    their records are placed, so the deployment's run reads every earlier write of the device as
+    Convex runs a client's mutations in order, later pushes sent once it is answered, while later
+    mutations still run and resolve on the device.
+  from: [Deployment, principles.NoLoss, principles.Convex, sync/push.Settles, fields/sequencer.Lag]
   checked: [unlanded]
 
 Offline:

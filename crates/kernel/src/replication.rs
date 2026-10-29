@@ -356,6 +356,13 @@ impl Core {
                     replication.owe();
                 }
                 replication.uploads = (uploads > 0).then_some(uploads);
+                if replication
+                    .pending
+                    .as_ref()
+                    .is_some_and(|before| before.settlements > pending.settlements)
+                {
+                    self.hosted.settled();
+                }
                 replication.pending = Some(pending.clone());
             }
             let latest = tick.events.iter().rev().find_map(|event| match event {
