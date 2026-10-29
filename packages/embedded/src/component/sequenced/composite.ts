@@ -40,6 +40,7 @@ import { Sweeps } from "./sweeps";
 import { Rope } from "./rope";
 import { Store } from "./store";
 import { Tops } from "./tops";
+import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Frame } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -225,15 +226,13 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * Take every writer's overrides and own-authored-delete marks placed at or below `floor` out of
-   * `field`.
+   * Take every writer's overrides, own-authored-delete marks and own runs placed at or below
+   * `floor` out of `field` ({@link Expiry}). A container holding only own runs is named by no
+   * version's lists, so its runs leave when a write next restores it; until then no record reads
+   * them, every base standing above the floor.
    */
   static expire(this: void, field: Field, floor: number): void {
-    const [overrides, marks] = field.frames();
-    const writers = new Map<string, Writer>();
-    for (const [held] of overrides) writers.set(held.hex, held);
-    for (const held of marks) writers.set(held.hex, held);
-    for (const held of writers.values()) field.expire(held, floor);
+    for (const held of field.holders()) field.expire(held, floor);
   }
 
   /**

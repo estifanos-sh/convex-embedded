@@ -44,7 +44,16 @@ import { Run } from "./run";
 import { Slots } from "./slots";
 import { Sorted } from "../sorted";
 import { Starts } from "../starts";
-import { type Key, type Locator, Need, type Nodes, type Page, Pages, type Position } from "./store";
+import {
+  type Descent,
+  type Key,
+  type Locator,
+  Need,
+  type Nodes,
+  type Page,
+  Pages,
+  type Position,
+} from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import type { Lists, Placed, Placing, Roots } from "./text";
@@ -672,7 +681,6 @@ export class List {
    */
   #unindex(first: Id, len: number): void {
     if (!this.tree) return;
-    if (this.#paged) this.#gone.set(first, this.#purged.push({ first, len, parent: undefined }));
     const end = first.clock + len;
     let at = first;
     while (at.clock < end) {
@@ -688,6 +696,9 @@ export class List {
       if (past > end) this.#file(new Id(first.writer, end), past - end, held.parent);
       at = new Id(first.writer, past);
     }
+    // Marked purged only once every run filing the range is read: a key marked first reads as
+    // held by none where a run not yet read must be a miss.
+    if (this.#paged) this.#gone.set(first, this.#purged.push({ first, len, parent: undefined }));
   }
 
   /**
@@ -1410,9 +1421,14 @@ export class List {
         item = this.tree ? parent : undefined;
       }
     const keys: Key[] = [];
-    for (const [slot, at] of leaves) keys.push(...this.#lists.get(slot).view.unloadedAt(at));
+    const descents: Descent[] = [];
+    for (const [slot, at] of leaves) {
+      const view = this.#lists.get(slot).view;
+      keys.push(...view.unloadedAt(at));
+      descents.push({ view, leaves: at });
+    }
     const [first, ...also] = keys;
-    if (first !== undefined) throw new EmbeddedUnloadedError(Need.page(first, also));
+    if (first !== undefined) throw new EmbeddedUnloadedError(Need.page(first, also, descents));
   }
 
   /**

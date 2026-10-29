@@ -17,6 +17,8 @@
  * - `v2 paged <kind> <writers> <steps> <every> <seed>...` types as `kinds3` does, every field the
  *   component opens in part paired with the same version opened whole and every call made on both,
  *   which must answer alike (`walker/paged.ts`); `EMBEDDED_RECLAIM` and `EMBEDDED_DIVERGE` as there;
+ * - `v2 own <kind> <rounds>` holds a writer's own runs to the floor once it stops writing a list
+ *   another writes on (`walker/own.ts`);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/bench/src/scale/chains.rs` does (G9,
  *   `walker/chains.ts`);
@@ -56,6 +58,7 @@ import { IngressCost } from "./walker/ingress";
 import { OpenCost } from "./walker/opens";
 import { Scale } from "./walker/scale";
 import { PagedParity } from "./walker/paged";
+import { OwnExpiry } from "./walker/own";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
@@ -89,6 +92,9 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
     )
       process.exitCode = 1;
   }
+} else if (command === "v2" && rest[0] === "own" && rest.length > 2) {
+  const [, kind = "list", rounds = "4"] = rest;
+  process.stdout.write(`${JSON.stringify(await OwnExpiry.run(kind, Number(rounds)))}\n`);
 } else if (command === "v2" && rest[0] === "handed") {
   process.stdout.write(`${JSON.stringify(await Simulation.handed())}\n`);
 } else if (command === "v2" && rest[0] === "chains") {

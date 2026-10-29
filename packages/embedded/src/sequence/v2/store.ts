@@ -94,10 +94,22 @@ export type Page = OrderPage | ViewPage;
 export const BUDGET = 24 * 1024;
 
 /**
+ * A descent a reader goes on with past the pages a need names, a level a round, without running
+ * the work that raised it again: the view it steps through and the leaves it steps to. The view's
+ * unloaded blocks are the ones its version holds, so a page the reader loads into the version
+ * fills them here too.
+ */
+export interface Descent {
+  readonly view: { unloadedAt(leaves: readonly number[]): Key[] };
+  readonly leaves: readonly number[];
+}
+
+/**
  * What a read of a tree a version opened lazily must load before it can go on: the page at an exact
- * key, with the others its step reads at the same depth (`also`), or the order leaf a `Locator`
- * placed an id in, which the tree does not reach yet (load the head's row there and each `parent`
- * above it up to a position the text `knows`, top down).
+ * key, with the others its step reads at the same depth (`also`) and the descents that go on below
+ * them (`descents`), or the order leaf a `Locator` placed an id in, which the tree does not reach
+ * yet (load the head's row there and each `parent` above it up to a position the text `knows`, top
+ * down).
  */
 export class Need {
   private constructor(
@@ -105,10 +117,16 @@ export class Need {
     readonly position: Position,
     readonly key: Key | undefined,
     readonly also: readonly Key[] = [],
+    readonly descents: readonly Descent[] = [],
   ) {}
 
-  static page(this: void, key: Key, also: readonly Key[] = []): Need {
-    return new Need("page", key.position, key, also);
+  static page(
+    this: void,
+    key: Key,
+    also: readonly Key[] = [],
+    descents: readonly Descent[] = [],
+  ): Need {
+    return new Need("page", key.position, key, also, descents);
   }
 
   static leaf(this: void, position: Position): Need {

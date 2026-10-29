@@ -1046,7 +1046,8 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
  * Head'ed record retracted, which a later record of its writer moved across a reclaim, took no
  * value on a list opened from its pages until the move carried it. Two writers' 392 steps of ids
  * (seed 3): once a placed record left the head its own copy of a list's order, a leaf a later
- * record asked for filled the version's copy, and the record asked for it again. Then a cut call's
+ * record asked for filled the version's copy, and the record asked for it again. A writer that
+ * stops writing a list keeps no own run there past the floor (`walker/own.ts`). Then a cut call's
  * fold past a record of another field (`Simulation.handed`), which once failed `kinds` untyped.
  */
 const composites = async (runner: string): Promise<void> => {
@@ -1081,7 +1082,10 @@ const composites = async (runner: string): Promise<void> => {
     "32",
     "3",
   ]);
-  const output = (await Promise.all([...histories, reclaimed, refilled])).join("");
+  const owned = ["list", "tree"].map((schema) =>
+    workspace.capture("node", ["--no-warnings", runner, "v2", "own", schema, "4"]),
+  );
+  const output = (await Promise.all([...histories, reclaimed, refilled, ...owned])).join("");
   const failures = output
     .split("\n")
     .filter((line) => line.trim() !== "")

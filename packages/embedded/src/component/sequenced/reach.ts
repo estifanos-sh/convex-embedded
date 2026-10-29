@@ -227,13 +227,28 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
     }
   }
 
-  /** Load the page `need` names, or the version's leaf at its position and its parents unloaded. */
+  /**
+   * Load the page `need` names and those its descents step into below it, a level a round, or the
+   * version's leaf at its position and its parents unloaded.
+   */
   async #load(need: Need): Promise<void> {
     if (need.key !== undefined) {
-      const pages = await Promise.all(
-        [need.key, ...need.also].map(async (key) => [key, await this.store.fetch(key)] as const),
-      );
-      for (const [key, page] of pages) this.field.load(page, key);
+      const read = new Set<string>();
+      for (let keys = [need.key, ...need.also]; keys.length > 0;) {
+        const pages = await Promise.all(
+          keys.map(async (key) => [key, await this.store.fetch(key)] as const),
+        );
+        for (const [key, page] of pages) {
+          read.add(key.key);
+          this.field.load(page, key);
+        }
+        const next = new Map<string, Key>();
+        for (const descent of need.descents)
+          for (const key of descent.view.unloadedAt(descent.leaves)) next.set(key.key, key);
+        keys = [...next.values()];
+        if (keys.some((key) => read.has(key.key)))
+          throw new EmbeddedInvariantError("sequencer: a view page read again");
+      }
       return;
     }
     const chain: (readonly [Page, Key])[] = [];

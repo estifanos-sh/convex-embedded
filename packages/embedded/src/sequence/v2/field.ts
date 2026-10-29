@@ -1003,8 +1003,19 @@ export class Field implements Base {
   }
 
   /**
-   * Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in every
-   * sequence container.
+   * The writers whose overrides, own-authored-delete marks or own runs (`Order.own`) a sequence
+   * container the field holds restored holds.
+   */
+  holders(): Writer[] {
+    this.#indexed();
+    const out: Writer[] = [];
+    for (const held of this.#holding.values()) if (!held.handles.empty) out.push(held.writer);
+    return out;
+  }
+
+  /**
+   * Clear `writer`'s overrides, own-authored-delete marks and own runs its pin `pin` has reached,
+   * in every sequence container.
    */
   expire(writer: Writer, pin: number): number {
     this.#indexed();

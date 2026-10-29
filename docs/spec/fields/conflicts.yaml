@@ -62,8 +62,8 @@ Expiry:
   rule: >-
     A writer's overrides, marks and own runs are read by each record above its own floor, so both
     sides frame alike, and a batch moving the field's floor
-    expires those at or below it; a run an override carries or names is never purged while it
-    stands.
+    expires those at or below it, own runs in a container holding nothing else when a write next
+    restores it; a run an override carries or names is never purged while it stands.
   from: [Branches, fields/pins.RecordFloor, fields/floor.Stands]
 
 Placements:
