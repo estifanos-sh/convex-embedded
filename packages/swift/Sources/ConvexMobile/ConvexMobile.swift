@@ -57,9 +57,10 @@ public class ConvexClient {
   /// with ``ClientError/EmbeddedError(msg:code:refusal:)``, and any other failure with
   /// ``ClientError/ServerError(msg:)``; a value that is not a `T` is ``ClientError/InternalError(msg:)``.
   ///
-  /// Values are published on the main thread, every subscription's value of one change in one
-  /// block, as Convex's client lands one transition in every query: work the main queue runs after
-  /// a value (a `DispatchQueue.main.async` from its sink) sees every subscription's value of it.
+  /// Values and failures are published on the main thread, every subscription's value of one
+  /// change in one block, as Convex's client lands one transition in every query: work the main
+  /// queue runs after a value (a `DispatchQueue.main.async` from its sink) sees every
+  /// subscription's value of it, and a sink needs no `receive(on:)` of its own.
   ///
   /// - Parameters:
   ///   - name: A value in "module:query_name"  format that will be used when calling the backend
@@ -86,10 +87,10 @@ public class ConvexClient {
                   try v?.convexEncode() ?? "null"
                 }) ?? [:], subscriber: SubscriptionAdapter<T>(publisher: publisher))
               held.hold(handle)
-            } catch let error as ClientError {
-              publisher.send(completion: .failure(error))
             } catch {
-              publisher.send(completion: .failure(ClientError.InternalError(msg: error.localizedDescription)))
+              let failure =
+                error as? ClientError ?? ClientError.InternalError(msg: error.localizedDescription)
+              DispatchQueue.main.async { publisher.send(completion: .failure(failure)) }
             }
           }
         },

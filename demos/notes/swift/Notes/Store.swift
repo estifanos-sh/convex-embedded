@@ -141,7 +141,6 @@ final class Live<Value: Decodable & Equatable> {
 
   private func subscribe() {
     subscription = client.subscribe(to: name, with: args, yielding: Value.self)
-      .receive(on: DispatchQueue.main)
       .sink(
         receiveCompletion: { [weak self] completion in
           guard case .failure(let error) = completion else { return }
