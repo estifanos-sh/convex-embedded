@@ -28,6 +28,12 @@ const PACKED_HOSTED: u8 = 3;
 const DIGESTS: [&str; 2] = ["", "page:"];
 const PACKED_DIGEST: u8 = 4;
 
+/// The bytes a key holds at most when every field of it has a fixed width, a field's place the
+/// widest: its keyspace, the generation's ordinal, the table's tag, the identity's and store
+/// table's ordinals, the id's tag, its table number's ordinal and sixteen bytes, and the field's
+/// ordinal. A key starts with this room, so building one of them allocates once.
+const ROOM: usize = 1 + 9 + 1 + 9 + 9 + 1 + 9 + 16 + 9;
+
 /// A client's mutation id, `client:<uuid>:<n>` with its uuid in lowercase hyphenated form and
 /// `n` a decimal without leading zeros: its uuid's sixteen bytes and `n`, or `None` for any
 /// other text.
@@ -50,7 +56,9 @@ pub(crate) struct Key(Vec<u8>);
 impl Key {
     /// A key in the keyspace named by `space`.
     pub(crate) fn new(space: u8) -> Self {
-        Self(vec![space])
+        let mut bytes = Vec::with_capacity(ROOM);
+        bytes.push(space);
+        Self(bytes)
     }
 
     #[must_use]

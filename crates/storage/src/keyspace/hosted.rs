@@ -11,6 +11,12 @@ const TEXT: u8 = 0;
 const HOSTED: u8 = 1;
 const DIGEST: u8 = 2;
 
+/// The bytes of a packed id and its checksum at most: a `u32`'s varint, sixteen bytes and two.
+const CHECKED: usize = 5 + 16 + 2;
+
+/// The digits an id spells at most, five bits a digit.
+const SPELLED: usize = (CHECKED * 8).div_ceil(5);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Hosted {
     pub(crate) table: u32,
@@ -36,7 +42,8 @@ impl Hosted {
             }
         }
         let hosted = Self::unpacked(bytes.get(..len.checked_sub(2)?)?)?;
-        (hosted.text() == text).then_some(hosted)
+        let (spelled, len) = hosted.spelled();
+        (&spelled[..len] == text.as_bytes()).then_some(hosted)
     }
 
     /// The id [`Self::pack`] wrote: its table number's varint and its sixteen bytes, whole.
@@ -56,17 +63,27 @@ impl Hosted {
 
     /// Appends its table number's varint and its sixteen bytes to `out`.
     pub(crate) fn pack(&self, out: &mut Vec<u8>) {
+        let (bytes, len) = self.packed();
+        out.extend_from_slice(&bytes[..len]);
+    }
+
+    /// Its table number's varint and its sixteen bytes, with room left for their checksum, and
+    /// how many of the bytes they take.
+    fn packed(&self) -> ([u8; CHECKED], usize) {
+        let mut bytes = [0; CHECKED];
         let mut table = self.table;
+        let mut len = 0;
         loop {
             let low = u8::try_from(table & 0x7F).unwrap_or(0);
             table >>= 7;
+            bytes[len] = if table == 0 { low } else { low | 0x80 };
+            len += 1;
             if table == 0 {
-                out.push(low);
                 break;
             }
-            out.push(low | 0x80);
         }
-        out.extend_from_slice(&self.internal);
+        bytes[len..len + 16].copy_from_slice(&self.internal);
+        (bytes, len + 16)
     }
 
     /// The digits base32 character `char` stands for.
@@ -116,32 +133,44 @@ impl Hosted {
 
     /// The text the id spells.
     pub(crate) fn text(&self) -> String {
-        let mut out = String::with_capacity(37);
+        let mut out = String::with_capacity(SPELLED);
         self.push(&mut out);
         out
     }
 
     /// Appends the text the id spells to `out`.
     pub(crate) fn push(&self, out: &mut String) {
-        let mut bytes = Vec::with_capacity(23);
-        self.pack(&mut bytes);
+        let (text, len) = self.spelled();
+        out.extend(text[..len].iter().map(|&digit| char::from(digit)));
+    }
+
+    /// The base32 digits the id spells, and how many of them there are.
+    fn spelled(&self) -> ([u8; SPELLED], usize) {
+        let (mut checked, mut len) = self.packed();
         let (mut low, mut high) = (0u8, 0u8);
-        for byte in &bytes {
+        for byte in &checked[..len] {
             low = low.wrapping_add(*byte);
             high = high.wrapping_add(low);
         }
-        bytes.extend_from_slice(&[low, high]);
+        checked[len] = low;
+        checked[len + 1] = high;
+        len += 2;
+        let mut text = [0; SPELLED];
+        let mut spelled = 0;
         let (mut held, mut bits) = (0u32, 0u32);
-        for byte in bytes {
+        for &byte in &checked[..len] {
             held = (held << 8 | u32::from(byte)) & 0xFFFF;
             bits += 8;
             while bits >= 5 {
                 bits -= 5;
-                out.push(char::from(ALPHABET[((held >> bits) & 31) as usize]));
+                text[spelled] = ALPHABET[((held >> bits) & 31) as usize];
+                spelled += 1;
             }
         }
         if bits > 0 {
-            out.push(char::from(ALPHABET[((held << (5 - bits)) & 31) as usize]));
+            text[spelled] = ALPHABET[((held << (5 - bits)) & 31) as usize];
+            spelled += 1;
         }
+        (text, spelled)
     }
 }

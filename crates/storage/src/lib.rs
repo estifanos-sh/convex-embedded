@@ -38,6 +38,8 @@ pub use error::{panic_message, StorageError};
 #[cfg(feature = "bench")]
 pub use fields::Parity;
 pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
+#[cfg(feature = "bench")]
+pub use keyspace::documents::keyed;
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;

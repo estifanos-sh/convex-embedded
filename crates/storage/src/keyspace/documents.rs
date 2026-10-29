@@ -744,6 +744,32 @@ fn generation_key(generation: i64) -> Key {
     Key::new(DOCUMENTS).ordinal(generation.cast_unsigned())
 }
 
+/// The bench's probe of a row's key path: `n` deployment ids each spelled into `out`, read back,
+/// and built into the key of one of its row's fields, as a read or write of a row does. Answers
+/// how many read back as the id they were spelled from.
+#[cfg(feature = "bench")]
+pub fn keyed(n: u32, out: &mut String) -> u32 {
+    let mut kept = 0;
+    for at in 0..n {
+        let mut internal = [0; 16];
+        internal[..4].copy_from_slice(&at.to_le_bytes());
+        let hosted = Hosted {
+            table: 10_001 + at % 7,
+            internal,
+        };
+        out.clear();
+        hosted.push(out);
+        kept += u32::from(Hosted::decode(out) == Some(hosted));
+        let key = id_field(
+            generation_key(1).tag(ROWS).ordinal(3).ordinal(5),
+            "notes",
+            out,
+        );
+        std::hint::black_box(key.ordinal(2));
+    }
+    kept
+}
+
 impl<'t> Keys<'t> {
     pub(crate) fn documents<'k>(
         &'k mut self,

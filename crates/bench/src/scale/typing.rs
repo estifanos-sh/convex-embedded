@@ -9,6 +9,10 @@
 //! flat as the list grows.
 //!
 //! Each count is printed per keystroke with no page watched and with every page watched.
+//!
+//! A keystroke builds the key of every row and field it reads or writes, and spells and reads
+//! back the deployment ids those rows hold, so the path is counted alone too: `n` and `10n` ids
+//! spelled, read back and built into a field's key allocate once a key and nothing else.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -164,7 +168,30 @@ fn report(label: &str, size: u32, typed: &Typed, keystrokes: u32) {
     );
 }
 
+/// What spelling, reading back and keying `count` ids allocates past the one block each key is.
+fn keyed(count: u32) -> Result<u64, String> {
+    let mut out = String::with_capacity(64);
+    let (usage, kept) = HEAP.measure(|| storage::keyed(count, &mut out));
+    if kept != count {
+        return Err(format!(
+            "{} of {count} ids read back as another",
+            count - kept
+        ));
+    }
+    Ok(usage.blocks.saturating_sub(u64::from(count)))
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
+    let ids = 10_000;
+    let (few, many) = (keyed(ids)?, keyed(10 * ids)?);
+    let mut pass = super::none(
+        "Typing",
+        "allocations keying a row past one a key",
+        "allocations",
+        u64::from(ids),
+        few,
+        many,
+    );
     let (n, keystrokes) = (200, 20);
     for size in [n, 10 * n] {
         let typed = typed(pack, &dir.join("unwatched"), size, false, keystrokes)?;
@@ -174,7 +201,6 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let large = typed(pack, &dir.join("10n"), 10 * n, true, keystrokes)?;
     report("every page watched", n, &small, keystrokes);
     report("every page watched", 10 * n, &large, keystrokes);
-    let mut pass = true;
     for (name, unit, small, large) in [
         ("watch runs per keystroke", "runs", small.runs, large.runs),
         (
