@@ -127,8 +127,11 @@ export class Body implements Holder {
   readonly #previews = new Map<string, string>();
   readonly #stops: (() => void)[] = [];
   #order: BlockId[] | undefined;
-  /** The blocks whose minted rows left with no hosted row yet taking their place. */
-  readonly #orphans = new Set<Block>();
+  /** The blocks this device made, each watched for the id it is filed under once its insert settles. */
+  readonly #made = new Map<
+    BlockId,
+    { stop: () => void; answer: () => BlockId | null | undefined; block?: Block }
+  >();
   #rows: readonly BlockRow[] | undefined;
   /** The pages the rows were last read from, each the same array while none of its rows moved. */
   #pages: readonly (readonly BlockRow[])[] | undefined;
@@ -218,6 +221,8 @@ export class Body implements Holder {
   async close(): Promise<void> {
     await this.flush();
     for (const stop of this.#stops.splice(0)) stop();
+    for (const made of this.#made.values()) made.stop();
+    this.#made.clear();
     for (const url of this.#previews.values()) URL.revokeObjectURL(url);
     this.#previews.clear();
   }
@@ -487,7 +492,7 @@ export class Body implements Holder {
     const rows = this.#rows;
     if (order === undefined || rows === undefined) return;
     const held = new Set<BlockId>(rows.map((row) => row._id));
-    const refiled = this.#refiled(rows, held);
+    const refiled = this.#refiled(held);
     for (const row of rows) {
       const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
       if (block === undefined)
@@ -507,7 +512,6 @@ export class Body implements Holder {
     }
     for (const id of this.#blocks.keys()) if (!held.has(id)) this.#blocks.delete(id);
     for (const [hosted, block] of refiled) this.#moved(block.minted, hosted);
-    if (order.every((id) => this.#blocks.has(id))) this.#orphans.clear();
     this.#layout();
     if (this.#landing?.() === true) this.#settled();
     const selected = this.selected.get();
@@ -517,39 +521,32 @@ export class Body implements Holder {
   }
 
   /**
-   * The blocks whose rows this device inserted and the deployment has now settled: the store
-   * refiles such a row under its hosted id in one transaction, orders included
-   * (`docs/spec/storage/ids.md, Settled`), so a row that left under a minted id and one that
-   * arrived under a hosted id with its type are one block, which keeps its input, its text and then
-   * its parent telling apart orphans of one type (a write in flight may have moved either).
-   * The outline and the pages answer apart, so a block whose row left waits among the orphans
-   * until a read shows every listed block held.
+   * The blocks whose rows this device inserted and the deployment has settled: the store refiles
+   * such a row under its hosted id in one transaction (`docs/spec/storage/ids.md, Settled`), and
+   * `documents:block` answers the id a minted one is filed under now, so the block keeps its
+   * input, its text and its place.
    */
-  #refiled(rows: readonly BlockRow[], held: ReadonlySet<BlockId>): Map<BlockId, Block> {
+  #refiled(held: ReadonlySet<BlockId>): Map<BlockId, Block> {
     const refiled = new Map<BlockId, Block>();
-    for (const block of this.#blocks.values())
-      if (!held.has(block.id) && block.id.includes("|")) this.#orphans.add(block);
-    if (this.#orphans.size === 0) return refiled;
-    const owner = (id: BlockId | undefined): Block | undefined =>
-      id === undefined ? undefined : (this.#blocks.get(id) ?? refiled.get(id));
-    for (const row of rows) {
-      if (this.#blocks.has(row._id) || row._id.includes("|")) continue;
-      let match: Block | undefined;
-      let best = 0;
-      for (const block of this.#orphans) {
-        if (block.row.type !== row.type) continue;
-        const parent = block.row.parent;
-        const score =
-          1 +
-          (block.text === row.content.text ? 2 : 0) +
-          (parent === row.parent || owner(parent) === owner(row.parent) ? 1 : 0);
-        if (score > best) [match, best] = [block, score];
-      }
-      if (match === undefined) continue;
-      this.#orphans.delete(match);
-      refiled.set(row._id, match);
+    for (const [minted, made] of this.#made) {
+      made.block = this.#blocks.get(minted) ?? made.block;
+      const now = made.answer();
+      if (now === undefined || now === minted) continue;
+      if (now !== null && !held.has(now)) continue;
+      made.stop();
+      this.#made.delete(minted);
+      if (now !== null && made.block !== undefined) refiled.set(now, made.block);
     }
     return refiled;
+  }
+
+  /** Follows the block `id`, which this device made, until the id it is filed under changes. */
+  #follow(id: BlockId): BlockId {
+    if (!id.includes("|") || this.#made.has(id)) return id;
+    const query = this.client.watchQuery(api.documents.block, { id });
+    const stop = query.onUpdate(() => this.#read());
+    this.#made.set(id, { stop, answer: () => query.localQueryResult() });
+    return id;
   }
 
   /** What the body held under `minted` now names `hosted`. */
@@ -816,15 +813,17 @@ export class Body implements Holder {
     }
     this.unslash();
     if (kind.type !== "divider") return this.set(block.id, kind.type, kind.props);
-    void this.#run(() =>
-      this.client.mutation(api.blocks.insert, {
-        documentId: this.documentId,
-        parent: this.entry(block.id)?.parent ?? null,
-        after: block.id,
-        type: "divider",
-        props: {},
-        text: "",
-      }),
+    void this.#run(async () =>
+      this.#follow(
+        await this.client.mutation(api.blocks.insert, {
+          documentId: this.documentId,
+          parent: this.entry(block.id)?.parent ?? null,
+          after: block.id,
+          type: "divider",
+          props: {},
+          text: "",
+        }),
+      ),
     );
   }
 
@@ -853,12 +852,14 @@ export class Body implements Holder {
       async () => {
         const content = block.row.content;
         const marks = content.text === text ? rest(text, content.marks, at) : [];
-        created = await this.client.mutation(api.blocks.split, {
-          id: block.id,
-          at,
-          next,
-          base: text,
-        });
+        created = this.#follow(
+          await this.client.mutation(api.blocks.split, {
+            id: block.id,
+            at,
+            next,
+            base: text,
+          }),
+        );
         this.focus(created, { start: 0, end: 0 });
         if (marks.length > 0) {
           try {
@@ -1002,14 +1003,16 @@ export class Body implements Holder {
       return;
     }
     void this.#run(async () => {
-      const created = await this.client.mutation(api.blocks.insert, {
-        documentId: this.documentId,
-        parent: null,
-        after: last ?? null,
-        type: "paragraph",
-        props: paragraph,
-        text: "",
-      });
+      const created = this.#follow(
+        await this.client.mutation(api.blocks.insert, {
+          documentId: this.documentId,
+          parent: null,
+          after: last ?? null,
+          type: "paragraph",
+          props: paragraph,
+          text: "",
+        }),
+      );
       this.focus(created, { start: 0, end: 0 });
     });
   }
@@ -1123,14 +1126,16 @@ export class Body implements Holder {
     void this.#run(async () => {
       let previous = after ?? this.#order?.at(-1) ?? null;
       for (const row of rows) {
-        const created = await this.client.mutation(api.blocks.insert, {
-          documentId: this.documentId,
-          parent,
-          after: previous,
-          type: row.type,
-          props: row.props,
-          text: row.text,
-        });
+        const created = this.#follow(
+          await this.client.mutation(api.blocks.insert, {
+            documentId: this.documentId,
+            parent,
+            after: previous,
+            type: row.type,
+            props: row.props,
+            text: row.text,
+          }),
+        );
         if (row.marks.length > 0)
           await this.client.mutation(api.blocks.edit, {
             id: created,
