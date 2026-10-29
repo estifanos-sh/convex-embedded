@@ -45,13 +45,13 @@ class NotesActivity : ComponentActivity() {
 
 /** The process's one client and model: an activity recreated on rotation finds them as they were. */
 class NotesApplication : android.app.Application() {
-    val app by lazy { AppModel(ConvexClient(BuildConfig.DEPLOYMENT_URL)) }
+    val app by lazy { AppModel(ConvexClient(BuildConfig.DEPLOYMENT_URL), deployed = BuildConfig.DEPLOYMENT_URL.isNotEmpty()) }
 }
 
 /** The app's one composition root: the client, the list and search, and each opened note. */
-class AppModel(val client: ConvexClient) {
+class AppModel(val client: ConvexClient, deployed: Boolean) {
     val scope: CoroutineScope = MainScope() + Dispatchers.Main.immediate
-    val connection = Connection(scope, client)
+    val connection = Connection(scope, client, deployed)
     val perf = Perf()
     val path = mutableStateListOf<String>()
     var search by mutableStateOf("")

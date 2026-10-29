@@ -10,7 +10,7 @@ private let deploymentUrl =
 
 @main
 struct NotesApp: App {
-  @State private var app = AppModel(client: ConvexClient(deploymentUrl: deploymentUrl))
+  @State private var app = AppModel(client: ConvexClient(deploymentUrl: deploymentUrl), deployed: !deploymentUrl.isEmpty)
 
   var body: some Scene {
     WindowGroup {
@@ -79,9 +79,9 @@ final class AppModel {
 
   static let pageSize = 32.0
 
-  init(client: ConvexClient) {
+  init(client: ConvexClient, deployed: Bool) {
     self.client = client
-    connection = Connection(client)
+    connection = Connection(client, deployed: deployed)
     list = Pages(client, "documents:list", numItems: Self.pageSize)
     pinned = Live(client, "local/pins:pinned")
     list.changed = { [weak self] in self?.listChanged() }

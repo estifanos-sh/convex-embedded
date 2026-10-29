@@ -252,12 +252,13 @@ inline fun <reified Item> ConvexClient.pages(
 
 /**
  * Where the replication socket stands, never yet open, open, or closed after it was, and whether a
- * write is in flight, as the Expo demo reads Convex's `ConnectionState`.
+ * write is in flight, as the Expo demo reads Convex's `ConnectionState`. A client with no deployment
+ * never connects, and no fact of that state says so: it is offline from the start.
  */
-class Connection(scope: CoroutineScope, client: ConvexClient) {
+class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean) {
     enum class Link { Starting, Online, Offline }
 
-    var link: Link by mutableStateOf(Link.Starting)
+    var link: Link by mutableStateOf(if (deployed) Link.Starting else Link.Offline)
         private set
 
     /** A write the deployment has not settled, sent or not. */
@@ -272,7 +273,7 @@ class Connection(scope: CoroutineScope, client: ConvexClient) {
             client.connectionStateFlow.collect { state ->
                 val next = when {
                     state.isWebSocketConnected -> Link.Online
-                    state.hasEverConnected || state.connectionRetries > 0 -> Link.Offline
+                    !deployed || state.hasEverConnected || state.connectionRetries > 0 -> Link.Offline
                     else -> Link.Starting
                 }
                 val opening = next == Link.Online && link != Link.Online
