@@ -97,7 +97,10 @@ pub(crate) struct Stub {
     pub(crate) trace: Option<Vec<Traced>>,
     /// The Convex path of the function the harness runs, which its metadata names.
     pub(crate) function: String,
-    /// Whether the run read a page: Convex allows one paginated query a function.
+    /// Whether the run is a query: Convex allows one paginated query to a query function, and any
+    /// number to a mutation.
+    pub(crate) query: bool,
+    /// Whether the run read a page.
     pub(crate) paged: bool,
 }
 
@@ -350,8 +353,8 @@ impl Stub {
                 ])
             }
             op::PAGE => {
-                if self.paged {
-                    return Err("This query or mutation function ran multiple paginated queries. Convex only supports a single paginated query in each function.".to_owned());
+                if self.query && self.paged {
+                    return Err("This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.".to_owned());
                 }
                 self.paged = true;
                 let query = field(argument, "query").ok_or("a page names its query")?;

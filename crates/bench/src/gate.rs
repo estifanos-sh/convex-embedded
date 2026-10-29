@@ -90,6 +90,7 @@ impl Harness {
     fn start(&mut self, function: &str, kind: Kind, args: &[u8]) -> Result<RunId, String> {
         self.runs += 1;
         self.stub.paged = false;
+        self.stub.query = matches!(kind, Kind::Query);
         let id = RunId(self.runs);
         let run = Run {
             id,
