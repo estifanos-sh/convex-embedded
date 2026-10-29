@@ -25,6 +25,8 @@ pub(crate) enum Waiter {
     Identity { call: u64 },
     /// The rows lane's page request.
     Page,
+    /// The rows lane's first pages' read, and its hold, beside its page request.
+    Open,
     /// The feed lane's snapshot request, by the number it was asked under.
     Snapshot { install: u32 },
     /// The upload lane's reservation or binding.
@@ -468,7 +470,8 @@ impl Operations {
         pages: bool,
     ) -> Option<(SubscriberId, Waiter)> {
         let at = self.queries.iter().position(|(subscriber, waiter)| {
-            (pages || !matches!(waiter, Waiter::Page)) && results.get(subscriber).is_some()
+            (pages || !matches!(waiter, Waiter::Page | Waiter::Open))
+                && results.get(subscriber).is_some()
         })?;
         Some(self.queries.swap_remove(at))
     }

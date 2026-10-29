@@ -302,14 +302,13 @@ enum Start {
     Orphan,
 }
 
-/// The lane's one page request on the wire: the replica it went under, what its answer
+/// A page request on the wire: the replica and the era it went under, what its answer
 /// continues, and which of its round trips is on the wire.
 struct Asking {
     replica: ReplicaId,
+    era: i64,
     then: Then,
     step: Asked,
-    /// Whether it opens an entry's first page for the interactive class (`front.rs`).
-    front: bool,
 }
 
 /// Which of a page request's round trips is on the wire.
@@ -580,9 +579,12 @@ pub(crate) struct RowsLane {
     unread: BTreeSet<String>,
     /// Entries whose open the deployment did not grant, opened again since and not yet landed.
     regranting: BTreeSet<String>,
-    /// The page request on the wire, and the pass it belongs to; a reconcile asked for while one
-    /// is under way runs once it ends.
+    /// The page request of the hold's own traffic on the wire, and the pass it belongs to; a
+    /// reconcile asked for while one is under way runs once it ends.
     asking: Option<Asking>,
+    /// The first pages' read on the wire beside it, and its hold (docs/spec/sync/pages.yaml,
+    /// Order).
+    ahead: Option<Asking>,
     /// The reads answered, each numbering the snapshots its disclosures opened.
     reads: u64,
     pass: Pass,
@@ -1358,6 +1360,7 @@ impl RowsLane {
     #[must_use]
     pub(crate) fn owing(&self, session: &Session) -> usize {
         usize::from(self.asking.is_some())
+            + usize::from(self.ahead.is_some())
             + self.acks.len()
             + self.closing.len()
             + self.backlog.len()
@@ -1480,6 +1483,7 @@ impl RowsLane {
     #[must_use]
     pub(crate) fn quiet(&self, session: &Session) -> bool {
         self.idle()
+            && self.ahead.is_none()
             && !self.owed
             && self.scoped
             && self.waiting == 0
@@ -1548,10 +1552,11 @@ impl RowsLane {
 
     /// Releases the superseded pages once every scope entry a page serves holds one again: the
     /// writes of the pages that replace them are staged ahead of the release, so a row or field
-    /// an answered page holds never leaves between the two.
+    /// an answered page holds never leaves between the two. An entry whose first page is read
+    /// ahead of the pass is not among those opening.
     fn settle(&mut self, pulls: &mut PullLane) {
         self.supersede(pulls);
-        if self.superseded.is_empty() || !self.opening.is_empty() {
+        if self.superseded.is_empty() || !self.opening.is_empty() || self.ahead.is_some() {
             return;
         }
         for key in std::mem::take(&mut self.superseded) {
@@ -1570,12 +1575,13 @@ impl RowsLane {
         self.asking.is_none() && matches!(self.pass, Pass::Idle)
     }
 
-    /// Whether the lane holds nothing on the wire: a scope write is taken up only then, so no
-    /// page request answers into a scope that changed beneath it, while a pass under way meets
-    /// the entries it adds at its next request, and an entry's first page opens ahead of it.
+    /// Whether no first page's read is on the wire: a scope write is taken up only then, so no
+    /// such read answers into a scope that changed beneath it. The hold's own traffic does not
+    /// hold a scope write back: an open of it that answers an entry gone since closes what it
+    /// registered, and a pass under way meets the entries the write adds at its next request.
     #[must_use]
     pub(crate) fn between(&self) -> bool {
-        self.asking.is_none()
+        self.ahead.is_none()
     }
 
     /// Asks for a reconcile: the held pages brought in line with the scope. One under way, or a
@@ -1603,19 +1609,21 @@ impl RowsLane {
         self.drive(session, pulls)
     }
 
-    /// Runs the lane's pass until a page request goes on the wire or the pass ends.
+    /// Runs the lane's pass until a page request goes on the wire or the pass ends, the entries
+    /// whose first page an application waits on opened beside it.
     fn drive(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        while self.asking.is_none() {
+        loop {
             // A pass owed begins first: it takes up the store and the replica the opens go under.
-            let begun = !(matches!(self.pass, Pass::Idle) && self.owed);
-            if begun && self.front(session, pulls, false)? {
+            if !(matches!(self.pass, Pass::Idle) && self.owed) {
+                self.front(session, pulls)?;
+            }
+            if self.asking.is_some() {
                 break;
             }
             match std::mem::replace(&mut self.pass, Pass::Idle) {
                 Pass::Idle => {
                     if !std::mem::take(&mut self.owed) {
-                        self.front(session, pulls, true)?;
                         break;
                     }
                     self.restore(session, pulls)?;
@@ -1795,7 +1803,7 @@ impl RowsLane {
                 }
             }
             if !batch.opens.is_empty() {
-                self.send(session, batch)?;
+                self.send(session, batch, false)?;
                 return Ok(false);
             }
             let mut waiting = std::mem::take(&mut opening.waiting);
@@ -1829,20 +1837,22 @@ impl RowsLane {
         if batch.opens.is_empty() {
             return Ok(true);
         }
-        self.send(session, batch)?;
+        self.send(session, batch, false)?;
         Ok(false)
     }
 
-    /// Opens the entries of the interactive class ahead of the pass, in one request: every one
-    /// that waited through a hold round trip, or every one waiting when `free`, since the pass has
-    /// nothing to send. Only once the lane stands on the session's replica, which a pass's first
-    /// stage takes up. Whether a request went on the wire.
-    fn front(&mut self, session: &mut Session, pulls: &PullLane, free: bool) -> RemoteResult<bool> {
-        if !self.front.waits() || self.retiring.as_deref() != Some(session.replica()?.as_str()) {
-            return Ok(false);
+    /// Opens every entry of the interactive class waiting, in one read beside the hold's own
+    /// traffic, once no such read is on the wire. Only once the lane stands on the session's
+    /// replica, which a pass's first stage takes up.
+    fn front(&mut self, session: &mut Session, pulls: &PullLane) -> RemoteResult<()> {
+        if self.ahead.is_some()
+            || !self.front.waits()
+            || self.retiring.as_deref() != Some(session.replica()?.as_str())
+        {
+            return Ok(());
         }
         let mut batch = Batch::open(session, self.era)?;
-        while let Some(key) = self.front.next(free) {
+        while let Some(key) = self.front.next() {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
             };
@@ -1856,21 +1866,18 @@ impl RowsLane {
             }
         }
         if batch.opens.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
-        self.send(session, batch)?;
-        if let Some(asking) = &mut self.asking {
-            asking.front = true;
-        }
-        Ok(true)
+        self.send(session, batch, true)
     }
 
-    /// Puts the opens `batch` gathered on the wire as one read.
-    fn send(&mut self, session: &mut Session, batch: Batch) -> RemoteResult<()> {
+    /// Puts the opens `batch` gathered on the wire as one read, `ahead` of the hold's traffic or
+    /// as its request.
+    fn send(&mut self, session: &mut Session, batch: Batch, ahead: bool) -> RemoteResult<()> {
         for (held, pin) in batch.opens.iter().zip(batch.pins) {
             self.pins.insert(held.scope.clone(), pin);
         }
-        self.request(
+        self.ask(
             session,
             &PageRequest::Open {
                 opens: batch.values,
@@ -1879,6 +1886,7 @@ impl RowsLane {
                 opens: batch.opens,
                 groups: Vec::new(),
             },
+            ahead,
         )
     }
 
@@ -2045,21 +2053,34 @@ impl RowsLane {
         Ok(true)
     }
 
-    /// Puts `request` on the wire, its answer continuing `then`: a watching replica's open or
-    /// re-run reads through `embedded:pull` first and holds what it read through `embedded:page`.
+    /// Puts `request` on the wire as the hold's own request, its answer continuing `then`.
     fn request(
         &mut self,
         session: &mut Session,
         request: &PageRequest,
         then: Then,
     ) -> RemoteResult<()> {
+        self.ask(session, request, then, false)
+    }
+
+    /// Puts `request` on the wire, `ahead` of the hold's traffic or as its request: a watching
+    /// replica's open or re-run reads through `embedded:pull` first and holds what it read through
+    /// `embedded:page`.
+    fn ask(
+        &mut self,
+        session: &mut Session,
+        request: &PageRequest,
+        then: Then,
+        ahead: bool,
+    ) -> RemoteResult<()> {
         let replica = session.replica()?;
         let args = request.args(&session.config.runtime, replica.as_str(), self.era)?;
+        let waiter = Self::waiter(ahead);
         let step = if request.reads() {
-            session.query(Waiter::Page, protocol::pull_function()?, args)?;
+            session.query(waiter, protocol::pull_function()?, args)?;
             Asked::Read
         } else {
-            session.mutation(Waiter::Page, protocol::page_function()?, args)?;
+            session.mutation(waiter, protocol::page_function()?, args)?;
             Asked::Hold {
                 read: None,
                 snapshot: None,
@@ -2067,43 +2088,82 @@ impl RowsLane {
                 install: None,
             }
         };
-        self.asking = Some(Asking {
-            replica,
-            then,
-            step,
-            front: false,
-        });
+        self.slot(
+            ahead,
+            Asking {
+                replica,
+                era: self.era,
+                then,
+                step,
+            },
+        );
         Ok(())
     }
 
-    /// The deployment answered the lane's request on the wire, the hold at commit time `at`.
+    const fn waiter(ahead: bool) -> Waiter {
+        if ahead {
+            Waiter::Open
+        } else {
+            Waiter::Page
+        }
+    }
+
+    const fn unslot(&mut self, ahead: bool) -> Option<Asking> {
+        if ahead {
+            self.ahead.take()
+        } else {
+            self.asking.take()
+        }
+    }
+
+    fn slot(&mut self, ahead: bool, asking: Asking) {
+        if ahead {
+            self.ahead = Some(asking);
+        } else {
+            self.asking = Some(asking);
+        }
+    }
+
+    /// Whether a page request on the wire opens `key`.
+    fn opens(&self, key: &str) -> bool {
+        [&self.asking, &self.ahead].into_iter().flatten().any(|asking| {
+            matches!(&asking.then, Then::Open { opens, .. } if opens.iter().any(|held| held.scope == key))
+        })
+    }
+
+    /// The deployment answered the page request on the wire `ahead` of the hold's traffic or as
+    /// its request, the hold at commit time `at`.
     pub(crate) fn answered(
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
         result: FunctionResult,
         at: Option<f64>,
+        ahead: bool,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let Some(asking) = self.asking.take() else {
+        let Some(Asking {
+            replica,
+            era,
+            mut then,
+            step,
+        }) = self.unslot(ahead)
+        else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(tick);
         };
-        let Asking {
-            replica,
-            mut then,
-            step,
-            front,
-        } = asking;
-        // An interactive open is watched and settled by the pass it owes; a hold round trip
-        // answered lets the entries that waited through it go ahead of the next.
-        if front {
+        // An interactive open is watched and settled by the pass it owes.
+        if ahead {
             self.owed = true;
-        } else {
-            self.front.held();
         }
         if let Some(install) = step.install() {
             pulls.feeds.decided(install);
+        }
+        // The other slot's answer moved the lane to another era since this request went: what it
+        // answers holds nothing there (docs/spec/sync/pages.yaml, Order).
+        if era != self.era && !matches!(then, Then::Remove { .. }) {
+            self.left(then, ahead);
+            return Ok(tick);
         }
         let answers = match step {
             Asked::Read => {
@@ -2116,11 +2176,11 @@ impl RowsLane {
                     Answered::Pages(read) => {
                         let asking = Asking {
                             replica,
+                            era,
                             then,
                             step: Asked::Read,
-                            front,
                         };
-                        self.register(session, pulls, asking, read, snapshot)?;
+                        self.register(session, pulls, asking, read, snapshot, ahead)?;
                         return Ok(tick);
                     }
                     Answered::Rebase(era) => {
@@ -2171,7 +2231,7 @@ impl RowsLane {
                 };
                 match answered {
                     Answered::Pages(answers) => {
-                        let Some(answers) = self.held(&then, answers, snapshot, seen, front) else {
+                        let Some(answers) = self.held(&then, answers, snapshot, seen, ahead) else {
                             return Ok(tick);
                         };
                         answers
@@ -2183,11 +2243,11 @@ impl RowsLane {
                 }
             }
         };
-        tick.merge(self.then(session, pulls, then, answers, front)?);
+        tick.merge(self.then(session, pulls, then, answers, ahead)?);
         Ok(tick)
     }
 
-    /// Holds what `read` answered as of `snapshot` by the request `asking` made, and opens beside
+    /// Holds what `read` answered as of `snapshot`, in the slot `asking` went in, and opens beside
     /// the hold the snapshot of each field it discloses that the device holds nothing of
     /// (docs/spec/fields/feeds.yaml, Snapshot).
     fn register(
@@ -2197,25 +2257,47 @@ impl RowsLane {
         asking: Asking,
         read: PageRead,
         snapshot: Option<f64>,
+        ahead: bool,
     ) -> RemoteResult<()> {
         let mut asking = asking;
         if let Then::Open { groups, .. } = &mut asking.then {
             *groups = read.groups()?;
         }
         let hold = read.hold(&session.config.runtime, asking.replica.as_str(), self.era)?;
-        session.mutation(Waiter::Page, protocol::page_function()?, hold)?;
+        session.mutation(Self::waiter(ahead), protocol::page_function()?, hold)?;
         self.reads += 1;
         pulls.feeds.ahead(session, &read.merges()?, self.reads)?;
-        self.asking = Some(Asking {
-            step: Asked::Hold {
-                read: Some(read),
-                snapshot,
-                seen: Some(session.base.version().ts),
-                install: Some(self.reads),
+        self.slot(
+            ahead,
+            Asking {
+                step: Asked::Hold {
+                    read: Some(read),
+                    snapshot,
+                    seen: Some(session.base.version().ts),
+                    install: Some(self.reads),
+                },
+                ..asking
             },
-            ..asking
-        });
+        );
         Ok(())
+    }
+
+    /// A request answered from an era the lane has left: the entries an open named open again,
+    /// ahead of the hold's traffic when it went there, and anything else it named left with the
+    /// era.
+    fn left(&mut self, then: Then, ahead: bool) {
+        let Then::Open { opens, .. } = then else {
+            return;
+        };
+        if ahead {
+            for held in opens.iter().rev() {
+                self.front.again(&held.scope);
+            }
+        } else {
+            for held in opens {
+                self.reopen(held.scope);
+            }
+        }
     }
 
     /// What a hold's `answers` leave to take up, its rows read at `snapshot` with the results at
@@ -2227,7 +2309,7 @@ impl RowsLane {
         answers: Vec<PageAnswer>,
         snapshot: Option<f64>,
         seen: Option<Timestamp>,
-        front: bool,
+        ahead: bool,
     ) -> Option<Vec<PageAnswer>> {
         if seen.is_none_or(|seen| self.pushed <= Some(seen)) {
             return Some(
@@ -2239,7 +2321,7 @@ impl RowsLane {
         }
         match then {
             Then::Rerun { page_id } => self.backlog.push_back(page_id.clone()),
-            Then::Open { opens, groups } => self.behind(opens, groups, answers, front),
+            Then::Open { opens, groups } => self.behind(opens, groups, answers, ahead),
             Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
         }
         None
@@ -2255,7 +2337,7 @@ impl RowsLane {
         opens: &[HeldPage],
         groups: &[usize],
         answers: Vec<PageAnswer>,
-        front: bool,
+        ahead: bool,
     ) {
         let mut answers = answers.into_iter();
         let mut again = Vec::with_capacity(opens.len());
@@ -2285,7 +2367,7 @@ impl RowsLane {
                 .skip(groups.len())
                 .map(|held| held.scope.clone()),
         );
-        if front {
+        if ahead {
             for scope in again.iter().rev() {
                 self.front.again(scope);
             }
@@ -2303,7 +2385,7 @@ impl RowsLane {
         opens: Vec<HeldPage>,
         groups: &[usize],
         answers: Vec<PageAnswer>,
-        front: bool,
+        ahead: bool,
     ) -> RemoteResult<Vec<(PageAnswer, HeldPage)>> {
         let mut owned = Vec::with_capacity(answers.len());
         let mut answers = answers.into_iter();
@@ -2326,6 +2408,17 @@ impl RowsLane {
                 self.withhold(held.scope, why);
                 continue;
             }
+            // An entry a scope write took out while its open was on the wire holds nothing it
+            // registered.
+            if !self.standings.contains_key(&held.scope) {
+                for answer in &group {
+                    if !answer.page_id().is_empty() && !matches!(answer, PageAnswer::Closed { .. })
+                    {
+                        self.closing.insert(answer.page_id().to_owned());
+                    }
+                }
+                continue;
+            }
             for (index, answer) in group.into_iter().enumerate() {
                 let position = if index == 0 {
                     String::new()
@@ -2344,7 +2437,7 @@ impl RowsLane {
         // The opens the read had no room for are asked for again: an interactive one at the
         // front, the others on the turn's pass.
         let left = opens.collect::<Vec<_>>();
-        if front {
+        if ahead {
             for held in left.iter().rev() {
                 self.front.again(&held.scope);
             }
@@ -2363,7 +2456,7 @@ impl RowsLane {
         pulls: &mut PullLane,
         then: Then,
         answers: Vec<PageAnswer>,
-        front: bool,
+        ahead: bool,
     ) -> RemoteResult<RemoteTick> {
         match then {
             Then::Remove { bytes } => {
@@ -2400,7 +2493,7 @@ impl RowsLane {
                 Ok(RemoteTick::default())
             }
             Then::Open { opens, groups } => {
-                let owned = self.opened(opens, &groups, answers, front)?;
+                let owned = self.opened(opens, &groups, answers, ahead)?;
                 self.apply(session, pulls, owned)
             }
             Then::Rerun { page_id } => {
@@ -2946,11 +3039,13 @@ impl RowsLane {
         }
     }
 
-    /// The scope entry `key` names, when it holds no page and may open one. An entry an open
-    /// pass listed can be withheld before the pass reaches it, by an interactive open's answer.
+    /// The scope entry `key` names, when it holds no page, no open on the wire names it, and it
+    /// may open one. An entry an open pass listed can be withheld before the pass reaches it, by
+    /// an interactive open's answer.
     fn openable(&self, pulls: &PullLane, key: &str) -> Option<RemoteSubscription> {
         let subscription = pulls.scope.get(key)?;
         (self.entry_pages(key).next().is_none()
+            && !self.opens(key)
             && self
                 .standings
                 .get(key)

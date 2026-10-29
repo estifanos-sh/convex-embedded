@@ -89,11 +89,12 @@ Withheld:
 
 Order:
   rule: >-
-    One page request is on the wire at a time, and a query's first page goes ahead of the hold's own
-    traffic (later pages, re-runs, `ack`s, closes), waiting at most one hold round trip, counted by
-    answers, so neither waits forever.
+    Page requests of the hold's own traffic (later pages, re-runs, `ack`s, closes) go one at a
+    time. A query's first page's read goes on the wire at once beside it, one such read at a time.
+    The read's hold follows the mutations already sent, as Convex runs a client's mutations in
+    order.
   from: [principles.Events]
-  checked: [paged, priority]
+  checked: [paged, priority, open]
 
 Together:
   rule: >-

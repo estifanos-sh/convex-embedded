@@ -1,22 +1,17 @@
 //! The rows lane's interactive class (docs/spec/sync/pages.yaml, Order): the scope entries whose
-//! first page an application waits on. An entry goes ahead of the hold only once a hold round trip
-//! has answered since it arrived, so the hold sends one request for each batch of entries.
+//! first page an application waits on, read beside the hold's own traffic, one read at a time, so
+//! the entries that arrive while one is on the wire go in the next.
 
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Default)]
 pub(crate) struct Front {
-    /// The entries waiting, in arrival order, each with its arrival number and the hold round
-    /// trips answered when it arrived. An entry taken out leaves its place stale.
-    queue: VecDeque<(String, u64, u64)>,
+    /// The entries waiting, in arrival order, each with its arrival number. An entry taken out
+    /// leaves its place stale.
+    queue: VecDeque<(String, u64)>,
     /// Each entry waiting, by key, with its arrival number.
     waiting: BTreeMap<String, u64>,
     arrivals: u64,
-    /// The hold round trips answered.
-    answered: u64,
-    /// A hold round trip answered that the next pick counts: the entries a scope write adds in the
-    /// same turn, held back by the driver while it was on the wire, waited through it too.
-    landing: bool,
 }
 
 impl Front {
@@ -27,16 +22,14 @@ impl Front {
         }
         self.arrivals += 1;
         self.waiting.insert(key.to_owned(), self.arrivals);
-        self.queue
-            .push_back((key.to_owned(), self.arrivals, self.answered));
+        self.queue.push_back((key.to_owned(), self.arrivals));
     }
 
-    /// `key`, taken out but not opened, waits at the front again, as one that already waited
-    /// through a hold round trip.
+    /// `key`, taken out but not opened, waits at the front again.
     pub(crate) fn again(&mut self, key: &str) {
         self.arrivals += 1;
         self.waiting.insert(key.to_owned(), self.arrivals);
-        self.queue.push_front((key.to_owned(), self.arrivals, 0));
+        self.queue.push_front((key.to_owned(), self.arrivals));
     }
 
     pub(crate) fn remove(&mut self, key: &str) {
@@ -47,41 +40,21 @@ impl Front {
         self.waiting.contains_key(key)
     }
 
-    /// A hold round trip answered.
-    pub(crate) const fn held(&mut self) {
-        self.landing = true;
-    }
-
-    /// Whether an entry waits. A hold round trip answered while none waited is counted now, so
-    /// no entry arriving later counts it as one it waited through.
     pub(crate) fn waits(&mut self) -> bool {
         if self.waiting.is_empty() {
             self.queue.clear();
-            if std::mem::take(&mut self.landing) {
-                self.answered += 1;
-            }
             return false;
         }
         true
     }
 
-    /// The next entry to open: the first waiting, once a hold round trip has answered since it
-    /// arrived, or at once when `free`, since no hold request waits.
-    pub(crate) fn next(&mut self, free: bool) -> Option<String> {
-        if std::mem::take(&mut self.landing) {
-            self.answered += 1;
-        }
-        while let Some((key, arrival, answered)) = self.queue.front() {
-            if self.waiting.get(key) != Some(arrival) {
-                self.queue.pop_front();
-                continue;
+    /// The next entry to open: the first waiting.
+    pub(crate) fn next(&mut self) -> Option<String> {
+        while let Some((key, arrival)) = self.queue.pop_front() {
+            if self.waiting.get(&key) == Some(&arrival) {
+                self.waiting.remove(&key);
+                return Some(key);
             }
-            if !free && *answered >= self.answered {
-                return None;
-            }
-            let (key, _, _) = self.queue.pop_front()?;
-            self.waiting.remove(&key);
-            return Some(key);
         }
         None
     }
