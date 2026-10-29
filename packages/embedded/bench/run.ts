@@ -58,7 +58,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F],
                             span[-fields][-iI][-pP][-staggered]),
                             in the browsers converge, offline, failover, reload, unlanded,
-                            restart, settled, handshake, session
+                            restart, settled, handshake, session, editor
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
   --cases C,...             the A/B cases to run, by name prefix (default every case)
@@ -168,6 +168,7 @@ const BROWSER_CHECKS = [
   "settled",
   "handshake",
   "session",
+  "editor",
 ];
 // The workloads of the backend venue, in the order it runs them (bench/replication.ts).
 const REPLICATION = [
@@ -699,9 +700,9 @@ const deploy = async (
 };
 
 /**
- * What the `session` check drives: the notes demo's functions on a private backend of their own,
- * since the race's backend holds the bench's application, and the demo's production build made
- * against a hop's port, which the check listens on.
+ * What the `session` and `editor` checks drive: the notes demo's functions on a private backend of
+ * their own, since the race's backend holds the bench's application, and the demo's production
+ * build made against a hop's port, which the check listens on.
  */
 const demoVenue = async (): Promise<{
   env: Record<string, string>;
@@ -800,7 +801,10 @@ const backendRace = async (
     workspace.package,
   );
   let project: string | undefined;
-  const demo = browsers !== undefined && names.includes("session") ? await demoVenue() : undefined;
+  const demo =
+    browsers !== undefined && (names.includes("session") || names.includes("editor"))
+      ? await demoVenue()
+      : undefined;
   try {
     project = await deploy(backend);
     const log = openSync(functions, "w");

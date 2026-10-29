@@ -16,7 +16,7 @@ import {
   type Kind,
   type Props,
 } from "../editor/kinds";
-import { caretOf, replace, utf16, type Caret } from "../editor/text";
+import { caretOf, edge, move, moves, replace, textOf, utf16, type Caret } from "../editor/text";
 import { Block, type BlockRow, type Holder } from "./block";
 import { Signal } from "./signal";
 import { Upload } from "./upload";
@@ -132,7 +132,6 @@ export class Body implements Holder {
     BlockId,
     { stop: () => void; answer: () => BlockId | null | undefined; block?: Block }
   >();
-  #rows: readonly BlockRow[] | undefined;
   /** The pages the rows were last read from, each the same array while none of its rows moved. */
   #pages: readonly (readonly BlockRow[])[] | undefined;
   /** The page each row is read from: the first that holds it, as a row can stand in two a moment. */
@@ -312,11 +311,38 @@ export class Body implements Holder {
     const printable =
       stroke.key.length === 1 ||
       (stroke.key.length === 2 && (stroke.key.codePointAt(0) ?? 0) > 0xffff);
-    if (held === undefined || (!printable && !["Enter", "Backspace", "Tab"].includes(stroke.key))) {
+    if (
+      held === undefined ||
+      (!printable && !moves.has(stroke.key) && !["Enter", "Backspace", "Tab"].includes(stroke.key))
+    ) {
       this.#carried = undefined;
       return false;
     }
     held.push(stroke);
+    return true;
+  }
+
+  /**
+   * An arrow key at `caret` of `block` that leaves its input: up or down from its first or last
+   * line, left from its start or right from its end, to the next block that shows text. Answers
+   * whether it moved the caret there; within the input the browser moves it.
+   */
+  arrow(block: Block, key: string, caret: Caret, shift: boolean): boolean {
+    const element = block.element;
+    if (element === null || shift) return false;
+    const collapsed = caret.start === caret.end;
+    const up = key === "ArrowUp" || key === "ArrowLeft";
+    const leaves =
+      key === "ArrowUp" || key === "ArrowDown"
+        ? edge(element, caret, up)
+        : key === "ArrowLeft"
+          ? collapsed && caret.start === 0
+          : key === "ArrowRight" && collapsed && caret.end === textOf(element).length;
+    if (!leaves) return false;
+    const next = up ? this.previous(block.id) : this.following(block.id);
+    if (next === undefined) return false;
+    const at = up ? next.text.length : 0;
+    this.focus(next.id, { start: at, end: at });
     return true;
   }
 
@@ -380,7 +406,9 @@ export class Body implements Holder {
         slash?.id === block.id && (stroke.key === "Enter" || stroke.key === "Tab")
           ? matching(slash.query)[slash.index]
           : undefined;
-      if (kind !== undefined) {
+      if (slash?.id === block.id && (stroke.key === "ArrowUp" || stroke.key === "ArrowDown")) {
+        this.pick(stroke.key === "ArrowDown" ? 1 : -1, matching(slash.query).length);
+      } else if (kind !== undefined) {
         if (kind.type === "image") this.unslash();
         else this.choose(kind);
       } else if (stroke.key === "Tab") {
@@ -390,6 +418,10 @@ export class Body implements Holder {
         this.enter(block, caret);
       } else if (stroke.key === "Backspace" && caret.start === caret.end && caret.start === 0) {
         this.backspace(block);
+      } else if (moves.has(stroke.key)) {
+        if (this.arrow(block, stroke.key, caret, stroke.shift)) continue;
+        move(stroke.key, stroke.shift);
+        this.#caret = { id: block.id, caret: caretOf(element) ?? caret };
       } else {
         const inserted =
           stroke.key === "Enter" ? "\n" : stroke.key === "Backspace" ? "" : stroke.key;
@@ -474,23 +506,21 @@ export class Body implements Holder {
 
   /** Every row of `pages`, each once, read whole. */
   #whole(pages: readonly (readonly BlockRow[])[]): void {
-    const rows: BlockRow[] = [];
     this.#home.clear();
     for (const [at, page] of pages.entries())
-      for (const row of page) {
-        if (this.#home.has(row._id)) continue;
-        this.#home.set(row._id, at);
-        rows.push(row);
-      }
-    this.#rows = rows;
+      for (const row of page) if (!this.#home.has(row._id)) this.#home.set(row._id, at);
     this.#read();
   }
 
-  /** The rows as the editor shows them, taken once both reads answered. */
+  /**
+   * The rows as the editor shows them, taken once both reads answered: each from the pages' latest
+   * answer, never a copy kept from an earlier one, which the writes since would have outdated.
+   */
   #read(): void {
     const order = this.#order;
-    const rows = this.#rows;
-    if (order === undefined || rows === undefined) return;
+    const pages = this.#pages;
+    if (order === undefined || pages === undefined) return;
+    const rows = pages.flatMap((page, at) => page.filter((row) => this.#home.get(row._id) === at));
     const held = new Set<BlockId>(rows.map((row) => row._id));
     const refiled = this.#refiled(held);
     for (const row of rows) {

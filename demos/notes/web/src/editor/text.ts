@@ -77,6 +77,42 @@ export function rangeAt(element: HTMLElement, start: number, end = start): Range
   return range;
 }
 
+/** Whether the caret's line is the input's first (`up`) or last: where an arrow leaves it. */
+export function edge(element: HTMLElement, caret: Caret, up: boolean): boolean {
+  const length = textOf(element).length;
+  if (length === 0) return true;
+  const at = up ? caret.start : caret.end;
+  const rect = rangeAt(element, at).getBoundingClientRect();
+  if (rect.height === 0) return up ? at === 0 : at === length;
+  const bound = rangeAt(element, up ? 0 : length).getBoundingClientRect();
+  if (bound.height === 0) return up ? at === 0 : at === length;
+  return up ? rect.top - bound.top < rect.height / 2 : bound.bottom - rect.bottom < rect.height / 2;
+}
+
+/** The keys that move the caret within an input, each as `Selection.modify` moves it. */
+export const moves: ReadonlyMap<
+  string,
+  { direction: "backward" | "forward"; granularity: string }
+> = new Map([
+  ["ArrowLeft", { direction: "backward", granularity: "character" }],
+  ["ArrowRight", { direction: "forward", granularity: "character" }],
+  ["ArrowUp", { direction: "backward", granularity: "line" }],
+  ["ArrowDown", { direction: "forward", granularity: "line" }],
+  ["Home", { direction: "backward", granularity: "lineboundary" }],
+  ["End", { direction: "forward", granularity: "lineboundary" }],
+]);
+
+/**
+ * Moves the caret as `key` does (extending the selection with `shift`): Home and End to the line's
+ * start and end on every platform, where macOS would scroll the page instead, so a key the editor
+ * held while an intent landed and plays later moves the caret as the same key pressed then does.
+ */
+export function move(key: string, shift: boolean): void {
+  const step = moves.get(key);
+  if (step === undefined) return;
+  document.getSelection()?.modify(shift ? "extend" : "move", step.direction, step.granularity);
+}
+
 /** Selects `start` to `end` of `element`'s text. */
 export function place(element: HTMLElement, caret: Caret): void {
   const selection = document.getSelection();

@@ -10,7 +10,7 @@ import { useEditor } from "./context";
 import styles from "./editor.module.css";
 import { matching, solid } from "./kinds";
 import { FileView, ImageView, TableView } from "./media";
-import { caretOf, rangeAt, replace, textOf, type Caret } from "./text";
+import { caretOf, edge, move, replace, textOf } from "./text";
 
 /** The drag of a block by its handle, under this type. */
 export const dragType = "application/x-convex-embedded-notes-block";
@@ -25,18 +25,6 @@ const placeholders: Record<string, string> = {
   codeBlock: "Code",
   callout: "Callout",
 };
-
-/** Whether the caret's line is the input's first (`up`) or last: where an arrow leaves it. */
-function edge(element: HTMLElement, caret: Caret, up: boolean): boolean {
-  const length = textOf(element).length;
-  if (length === 0) return true;
-  const at = up ? caret.start : caret.end;
-  const rect = rangeAt(element, at).getBoundingClientRect();
-  if (rect.height === 0) return up ? at === 0 : at === length;
-  const bound = rangeAt(element, up ? 0 : length).getBoundingClientRect();
-  if (bound.height === 0) return up ? at === 0 : at === length;
-  return up ? rect.top - bound.top < rect.height / 2 : bound.bottom - rect.bottom < rect.height / 2;
-}
 
 /** Moves the block selection out of the inputs: the list takes the keys while blocks are selected. */
 function leave(list: HTMLElement | null): void {
@@ -147,36 +135,24 @@ function onKey(
     case "ArrowUp":
     case "ArrowDown": {
       const up = event.key === "ArrowUp";
-      if (!edge(element, caret, up)) return;
-      if (event.shiftKey) {
+      if (event.shiftKey && edge(element, caret, up)) {
         event.preventDefault();
         body.select(block.id);
         body.extend(up ? -1 : 1);
         leave(editor.list.current);
         return;
       }
-      const next = up ? body.previous(block.id) : body.following(block.id);
-      if (next === undefined) return;
-      event.preventDefault();
-      const at = up ? next.text.length : 0;
-      body.focus(next.id, { start: at, end: at });
+      if (body.arrow(block, event.key, caret, event.shiftKey)) event.preventDefault();
       return;
     }
     case "ArrowLeft":
-      if (collapsed && caret.start === 0 && !event.shiftKey) {
-        const next = body.previous(block.id);
-        if (next === undefined) return;
-        event.preventDefault();
-        body.focus(next.id, { start: next.text.length, end: next.text.length });
-      }
-      return;
     case "ArrowRight":
-      if (collapsed && caret.end === textOf(element).length && !event.shiftKey) {
-        const next = body.following(block.id);
-        if (next === undefined) return;
-        event.preventDefault();
-        body.focus(next.id, { start: 0, end: 0 });
-      }
+      if (body.arrow(block, event.key, caret, event.shiftKey)) event.preventDefault();
+      return;
+    case "Home":
+    case "End":
+      event.preventDefault();
+      move(event.key, event.shiftKey);
       return;
   }
 }

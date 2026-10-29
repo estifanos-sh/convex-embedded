@@ -342,7 +342,14 @@ every page of the list, and hands the store to a second tab and reloads; after e
 write stands once, the device equals the deployment once idle, `connectionState()` reads
 connected exactly when the hop carries a connection, every watch and the page's list answer and
 nothing is thrown or logged on the page, with each step's milliseconds, dials and events
-reported (docs/spec/runtime/shell.yaml, Cold, docs/spec/storage/opfs.md, docs/spec/runtime/tabs.yaml, Handoff, `bench/session.ts`). A browser's store lives in its leader's worker, which answers a page no
+reported (docs/spec/runtime/shell.yaml, Cold, docs/spec/storage/opfs.md, docs/spec/runtime/tabs.yaml, Handoff, `bench/session.ts`). Beside it, `editor` types into the
+same build's block editor as a person types, each run a new document on a fresh profile and user, the deployment's documents deleted after it: splits,
+indents, outdents and caret moves (arrows, Home, End) pressed with no pause (`fast`) and each once
+the page settled (`slow`), a key pressed while an intent is in flight held and played where the
+intent leaves the caret; at rest, settled on the page's own events (its sync badge `Synced`, every
+block under its hosted id, the device idle), both paces show each case's texts, a drawn case's
+fast run what its slow run shows, and a case that reloads the same texts after the reload, five
+rounds of each, nothing thrown on the page, each run's milliseconds reported (`bench/editor.ts`). A browser's store lives in its leader's worker, which answers a page no
 field reads, so a browser device owes a write while its replication is not online and idle; every
 verdict still reads its values from the store offline. The bench lives in
 `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the

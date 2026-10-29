@@ -80,7 +80,7 @@ const FILLER = 100;
  * ends, which no page code threw, and WebKit's typed `StoreHeldError` when a store worker ended
  * without departing, which the next call opens again ({@link Held}).
  */
-const EXPECTED =
+export const EXPECTED =
   /^console: (WebSocket connection to '[^']*' failed|Failed to load resource|ConvexEmbeddedStoreHeldError)/;
 /** The largest page `documents:read` answers, which holds every document of a session. */
 const READ_LIMIT = 64;
