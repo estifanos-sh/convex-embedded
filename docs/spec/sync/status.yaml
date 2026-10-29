@@ -26,7 +26,8 @@ Facts:
   rule: >-
     The status carries Convex's `ConnectionState` facts for the whole client, its hosted calls
     sharing the one session: connected, ever connected, connections and retries in a row, actions and
-    mutations in flight, and the oldest request's wall time.
+    mutations in flight, and the oldest request's wall time. While the host's network is down,
+    connections in a row that failed count at least one, as Convex's socket attempt fails then.
   from: [Convex, sync/hosted.Session]
 
 Inflight:

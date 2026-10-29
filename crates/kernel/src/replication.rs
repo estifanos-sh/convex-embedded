@@ -581,7 +581,9 @@ impl Core {
             time_of_oldest_inflight_request: oldest,
             has_ever_connected: replication.connections > 0,
             connection_count: replication.connections,
-            connection_retries: retries,
+            // Convex's socket attempts and fails while the network is down, so a host reading
+            // `ConnectionState` sees a retry; the core makes no attempt then and reports the one.
+            connection_retries: retries.max(u32::from(!online)),
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
             inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
         };
