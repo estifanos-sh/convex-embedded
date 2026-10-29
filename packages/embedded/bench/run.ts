@@ -140,6 +140,7 @@ const CHECKS = [
   "persisted",
   "resumed",
   "priority",
+  "open",
   "collect",
   "reread",
   "refile",

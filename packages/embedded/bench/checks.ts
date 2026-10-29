@@ -15,6 +15,7 @@ import { Replica, type ReplicaPort } from "./linear/replica";
 import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
+import { OpenCheck } from "./open";
 import { PagedCheck } from "./paged";
 import { RefusedCheck } from "./refused";
 import { RefileCheck } from "./refile";
@@ -71,7 +72,7 @@ import type {
   StoreRefused,
   Transition,
 } from "../../../docs/spec/queries/watches.yaml";
-import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type { Held, Order, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
 import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
@@ -194,6 +195,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   hold matches no grant reports the deployment's refusal once, typed, after one read and one
  *   hold, goes out again on no device write, and opens once more on a reconnect, which it then
  *   answers (`withheld.ts`).
+ * - `open`: {@link Order}: a first page's read goes before the close of another page answers,
+ *   the snapshot of the body it discloses opens beside its hold, and the body shows after two
+ *   round trips (`open.ts`).
  * - `mismatch`: {@link Identities} (a deployment of another wire contract), in both
  *   directions: every held query and query call answers `EMBEDDED_PROTOCOL_MISMATCH`, a write is
  *   kept unsent, one connection and one identity read per connection event, and the write lands
@@ -354,7 +358,7 @@ const SPECS: Record<string, Spec> = {
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
   // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`,
   // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `spread.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
-  // `held.ts`, `paged.ts`, `collect.ts`, `reread.ts`, `refile.ts`, `stale.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
+  // `held.ts`, `paged.ts`, `open.ts`, `collect.ts`, `reread.ts`, `refile.ts`, `stale.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
   // reads them.
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
@@ -399,6 +403,7 @@ const SPECS: Record<string, Spec> = {
   persisted: { devices: 1, notes: 0, into: one },
   resumed: { devices: 1, notes: 0, into: one },
   priority: { devices: 1, notes: 0, into: one },
+  open: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
   refile: { devices: 1, notes: 0, into: one },
@@ -706,6 +711,8 @@ if (workload === "search") {
   workload === "priority"
 ) {
   await new PagedCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
+} else if (workload === "open") {
+  await new OpenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "large") {

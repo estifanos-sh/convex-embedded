@@ -79,8 +79,8 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   answered, all at once, while the deployment rewrites held rows. Once every list holds half
  *   its pages, a replicated query's first
  *   page, a replicated and a plain mutation, a plain query and a second first page are each
- *   issued and timed, and the page requests sent while each waited are counted: a first page
- *   waits behind at most one page request of the hold, a read and its hold ({@link Order}).
+ *   issued and timed, and the page requests sent while each waited are counted: no page request
+ *   of the hold goes before a first page's read ({@link Order}).
  *
  * It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
  */
@@ -352,10 +352,14 @@ export class PagedCheck {
       stage = "paging";
       await bounded(stage, begun);
       const calls: Record<string, Json> = {};
-      /** Times `call`, issued while the hold runs, and counts the page requests sent while it waited. */
+      /**
+       * Times `call`, issued while the hold runs, and counts the page requests sent while it
+       * waited, and those sent before its first page's read.
+       */
       const timed = async (name: string, own: number, call: () => Promise<unknown>) => {
         stage = name;
         const before = wire.asked();
+        const from = wire.sequenced();
         const started = performance.now();
         const answered = await bounded(
           name,
@@ -364,11 +368,11 @@ export class PagedCheck {
         const ms = Math.round(performance.now() - started);
         const asked = wire.asked(before);
         const sent = Object.values(asked).reduce((sum, count) => sum + count, 0);
-        calls[name] = { ms, asked, others: sent - own, landed, entries };
+        const ahead = own > 0 ? wire.ahead(from, "watch:gated") : 0;
+        calls[name] = { ms, asked, others: sent - own, ahead, landed, entries };
         if (answered === true && landed === entries)
           failures.push(`${name}: the hold had ended when it answered, so it measured no wait`);
-        if (own > 0 && sent - own > 2)
-          failures.push(`${name}: waited behind ${sent - own} page requests of the hold`);
+        if (ahead > 0) failures.push(`${name}: ${ahead} page requests of the hold went before it`);
       };
       await timed("query", 2, () => device.query(gated, { run, lo: 0, hi: 1 }));
       await timed("replicated mutation", 0, () =>
@@ -529,6 +533,8 @@ class Wire {
   private answeredAt: number | undefined;
   private readonly counts = new Map<string, number>();
   private readonly requests = new Map<string, number>();
+  /** Every page request sent, in order, with the functions a read opens. */
+  private readonly log: { kind: string; opens: string[] }[] = [];
   /** The first frames since the last reset, each cut short, for reading a run by hand. */
   private readonly sequence: string[] = [];
 
@@ -545,8 +551,23 @@ class Wire {
     return asked;
   }
 
-  private ask(kind: string): void {
+  private ask(kind: string, opens: string[] = []): void {
     this.requests.set(kind, (this.requests.get(kind) ?? 0) + 1);
+    this.log.push({ kind, opens });
+  }
+
+  /** How many page requests have been sent. */
+  sequenced(): number {
+    return this.log.length;
+  }
+
+  /** The page requests sent since `from` before the first read that opens `functionName`. */
+  ahead(from: number, functionName: string): number {
+    const at = this.log.findIndex(
+      (asked, index) =>
+        index >= from && asked.opens.some((open) => open.replace(/\.js:/, ":") === functionName),
+    );
+    return (at === -1 ? this.log.length : at) - from;
   }
 
   reset(): void {
@@ -602,8 +623,7 @@ class Wire {
       if (!record(change) || change.type !== "Add" || typeof change.queryId !== "number") continue;
       const kind = Wire.kind(change.args);
       this.note(`add ${String(change.udfPath)} ${kind}`.trim(), 1);
-      if (change.udfPath === "embedded:pull" && (kind === "open" || kind === "rerun"))
-        this.ask(`read ${kind}`);
+      if (change.udfPath === "embedded:pull" && kind === "rerun") this.ask(`read ${kind}`);
       if (change.udfPath !== "embedded:pull" || kind !== "open") continue;
       const request = Wire.request(change.args);
       const opens = record(request) && Array.isArray(request.opens) ? request.opens : [];
@@ -627,6 +647,12 @@ class Wire {
         if (open.end !== undefined) held.pinned += 1;
         this.pages.set(page, held);
       }
+      this.ask(
+        "read open",
+        opens.flatMap((open) =>
+          record(open) && typeof open.functionName === "string" ? [open.functionName] : [],
+        ),
+      );
       this.reads.set(change.queryId, named);
     }
   }

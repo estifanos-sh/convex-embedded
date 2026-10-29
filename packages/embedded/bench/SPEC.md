@@ -262,8 +262,13 @@ it reads that partition whole, and closed signed in, opened, signed out and sign
 receives no row body in either partition; docs/spec/sync/pages.yaml, CatchUp, docs/spec/sync/auth/partitions.yaml,
 Partition, `bench/paged.ts`), `priority` (`--scales` rows held as 24 paginated lists paging at once
 while the deployment rewrites held rows; a replicated query's first page, a replicated and a plain
-mutation and a plain query issued meanwhile each answer behind at most one page request of the
-hold, counted on the wire and timed; docs/spec/sync/pages.yaml, Order, `bench/paged.ts`), `kinds`
+mutation and a plain query issued meanwhile each answer with no page request of the hold sent
+ahead of a first page's read, counted on the wire and timed; docs/spec/sync/pages.yaml, Order,
+`bench/paged.ts`), `open` (a device opens each of 5 notes it holds nothing of, whose body is a
+collaborative text, while the close of the note before is on the wire, over a hop 50 ms each way:
+the read goes before the close answers, the snapshot's `open` before the page's hold answers, and
+the body shows after two round trips, counted off the wire order and timed;
+docs/spec/sync/pages.yaml, Order and docs/spec/fields/feeds.yaml, Snapshot, `bench/open.ts`), `kinds`
 (`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
 `drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every
 kind at its boundary, docs/spec/fields/base.yaml, Batched), `files` (one device
