@@ -67,6 +67,13 @@ class AppModel(val client: ConvexClient) {
     private var searching: Pages<Summary>? = null
     val pinned = client.live<List<Summary>>(scope, "local/pins:pinned")
 
+    /**
+     * The note a tap is opening: its reads run while the list stays, and the navigation waits
+     * until they settle, so the note renders once and whole (Principle 4).
+     */
+    var opening by mutableStateOf<NoteModel?>(null)
+        private set
+
     /** The write whose row the list has yet to show, and when it began. */
     private var awaited: Triple<String, String, Long>? = null
     private val notes = mutableMapOf<String, NoteModel>()
@@ -83,6 +90,7 @@ class AppModel(val client: ConvexClient) {
         found?.reopen()
         searching?.reopen()
         pinned.reopen()
+        opening?.reopen()
         notes.values.forEach { it.reopen() }
     }
 
@@ -102,11 +110,48 @@ class AppModel(val client: ConvexClient) {
     /** The note [id] names, opened once and kept while it is on the navigation stack. */
     fun note(id: String): NoteModel = notes.getOrPut(id) { NoteModel(id, this) }
 
-    /** Opens the note [id] names: its reads start now, as the tap that asked for it lands. */
-    fun open(id: String): NoteModel {
-        val opened = note(id)
-        path.add(id)
+    /**
+     * Opens the note [id] names: its reads start now, as the tap that asked for it lands, and it
+     * goes on the stack once they have settled, over the stack or, with [replace], in its place.
+     * A note already held goes on at once.
+     */
+    fun open(id: String, replace: Boolean = false): NoteModel {
+        notes[id]?.let { held ->
+            cancel()
+            push(id, replace)
+            return held
+        }
+        opening?.takeIf { it.id == id }?.let { return it }
+        cancel()
+        val opened = NoteModel(id, this)
+        opening = opened
+        opened.settled = {
+            if (opening === opened) {
+                opening = null
+                notes[id] = opened
+                push(id, replace)
+            }
+        }
+        opened.update()
         return opened
+    }
+
+    /** A tap on a row: opens its note, or, on the row already opening, cancels that. */
+    fun tap(id: String, replace: Boolean) {
+        if (opening?.id == id) cancel() else open(id, replace)
+    }
+
+    /** Lets go of the note a tap is opening, before it reached the stack. */
+    fun cancel() {
+        val note = opening ?: return
+        opening = null
+        scope.launch { note.close() }
+    }
+
+    private fun push(id: String, replace: Boolean) {
+        if (replace) path.clear()
+        path.add(id)
+        if (replace) pathChanged()
     }
 
     /** Leaves the note on top of the stack, letting go of it once its writes have committed. */
@@ -166,6 +211,7 @@ class AppModel(val client: ConvexClient) {
 
     suspend fun delete(id: String) {
         failure = null
+        if (opening?.id == id) cancel()
         notes.remove(id)?.let { note ->
             path.removeAll { it == id }
             note.close()
@@ -234,6 +280,9 @@ class NoteModel(val id: String, private val app: AppModel) {
     private val scope = app.scope
     private val opened = SystemClock.elapsedRealtimeNanos()
     private var timed = false
+
+    /** Told once, when the reads first settle: the note loaded, or why it cannot be shown. */
+    var settled: (() -> Unit)? = null
     val read = client.live<List<Summary>>(scope, "documents:read", mapOf("id" to id))
     val title = Title(scope) { base, next ->
         client.mutation("documents:editTitle", buildMap {
@@ -254,14 +303,12 @@ class NoteModel(val id: String, private val app: AppModel) {
         title.committed = { app.perf.record(Perf.Kind.Keystroke, it) }
         body.committed = {
             app.perf.record(Perf.Kind.Keystroke, it)
-            ready()
+            update()
         }
-        body.changed = { ready() }
+        body.changed = { update() }
         read.changed = {
-            read.value?.firstOrNull()?.let { row ->
-                title.read(row.title)
-                ready()
-            }
+            read.value?.firstOrNull()?.let { row -> title.read(row.title) }
+            update()
         }
     }
 
@@ -335,8 +382,15 @@ class NoteModel(val id: String, private val app: AppModel) {
         closeRevisions()
     }
 
-    private fun ready() {
-        if (timed || !loaded) return
+    fun update() {
+        val shown = loaded
+        if (shown || unavailable != null) {
+            settled?.let {
+                settled = null
+                it()
+            }
+        }
+        if (timed || !shown) return
         timed = true
         app.perf.record(Perf.Kind.Open, opened)
     }

@@ -13,11 +13,7 @@ struct NotesScreen: View {
         ListArea(app: app)
       }
       .toolbar(.hidden, for: .navigationBar)
-      .modifier(BottomBar(
-        sync: SyncIcon(
-          link: app.connection.link, pending: app.connection.pending, saving: false, failure: nil),
-        create: CreateButton(creating: app.creating) { Task { await app.create() } }
-      ))
+      .modifier(BottomBar(app: app))
       .searchable(text: $app.search, prompt: "Search documents")
       .navigationDestination(for: String.self) { id in
         NoteScreen(note: app.note(id), app: app)
@@ -102,8 +98,10 @@ private struct DocumentList: View {
           .listRowSeparator(.hidden)
       }
       ForEach(rows) { document in
-        DocumentRow(document: document, pinned: pinned.contains(document.id)) {
-          app.open(document.id)
+        DocumentRow(
+          document: document, pinned: pinned.contains(document.id), opening: app.opening?.id == document.id
+        ) {
+          app.tap(document.id)
         } pin: {
           Task { await app.togglePin(document.id) }
         }
@@ -144,9 +142,12 @@ private struct DocumentList: View {
   }
 }
 
+/// A row a tap is opening stays highlighted, as a table cell stays selected until the screen it
+/// pushes is on.
 private struct DocumentRow: View {
   let document: Summary
   let pinned: Bool
+  let opening: Bool
   let open: () -> Void
   let pin: () -> Void
 
@@ -160,7 +161,9 @@ private struct DocumentRow: View {
             Text(document.title.isEmpty ? "Untitled" : document.title)
               .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.primary)
               .lineLimit(1)
-            Text(Date(timeIntervalSince1970: document.updatedAt / 1000), format: Self.updated)
+            // Formatted to a plain string: `Text(_:format:)` resolves through an attributed
+            // string, whose attribute scopes are reflected the first time a row renders.
+            Text(Self.updated.format(Date(timeIntervalSince1970: document.updatedAt / 1000)))
               .font(.system(size: 12)).foregroundStyle(Theme.tertiary)
           }
           Spacer(minLength: 0)
@@ -168,7 +171,7 @@ private struct DocumentRow: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityHint("Opens this document")
+      .accessibilityHint(opening ? "Opening; tap again to cancel" : "Opens this document")
       Button(action: pin) {
         Image(systemName: pinned ? "star.fill" : "star")
           .font(.system(size: 16))
@@ -182,7 +185,7 @@ private struct DocumentRow: View {
     }
     .padding(.horizontal, 12)
     .frame(minHeight: 62)
-    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .background(opening ? Theme.raised : Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border))
   }
 
@@ -191,35 +194,46 @@ private struct DocumentRow: View {
 
 /// The search field and the create button in the bottom toolbar, as iOS 26's Notes places them;
 /// earlier systems keep search under the title and the button at the toolbar's end.
+/// Each item reads the model in its own body, so the link opening or a create starting renders
+/// that item, not the navigation stack the bar belongs to.
 private struct BottomBar: ViewModifier {
-  let sync: SyncIcon
-  let create: CreateButton
+  let app: AppModel
 
   func body(content: Content) -> some View {
     if #available(iOS 26.0, *) {
       content.toolbar {
         DefaultToolbarItem(kind: .search, placement: .bottomBar)
         ToolbarSpacer(.fixed, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) { sync }
+        ToolbarItem(placement: .bottomBar) { ListSync(connection: app.connection) }
         ToolbarSpacer(.fixed, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) { create }
+        ToolbarItem(placement: .bottomBar) { CreateButton(app: app) }
       }
     } else {
       content.toolbar {
-        ToolbarItem(placement: .bottomBar) { sync }
+        ToolbarItem(placement: .bottomBar) { ListSync(connection: app.connection) }
         ToolbarItem(placement: .bottomBar) { Spacer() }
-        ToolbarItem(placement: .bottomBar) { create }
+        ToolbarItem(placement: .bottomBar) { CreateButton(app: app) }
       }
     }
   }
 }
 
-private struct CreateButton: View {
-  let creating: Bool
-  let create: () -> Void
+private struct ListSync: View {
+  let connection: Connection
 
   var body: some View {
-    Button(action: create) {
+    SyncIcon(link: connection.link, pending: connection.pending, saving: false, failure: nil)
+  }
+}
+
+private struct CreateButton: View {
+  let app: AppModel
+
+  var body: some View {
+    let creating = app.creating
+    Button {
+      Task { await app.create() }
+    } label: {
       if creating {
         ProgressView()
       } else {

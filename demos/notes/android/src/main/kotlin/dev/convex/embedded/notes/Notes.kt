@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
@@ -78,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -105,6 +107,7 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -138,7 +141,13 @@ fun NotesScreen(app: AppModel) {
         }
         val shown = panes(top)
         val scaffold = remember { MutableThreePaneScaffoldState(shown) }
-        LaunchedEffect(shown) { scaffold.animateTo(shown) }
+        // Follows the stack from the change itself rather than from the composition that read it,
+        // so a note pushed once its reads settle heads for its pane in that same frame, not the
+        // next one.
+        val target by rememberUpdatedState(panes)
+        LaunchedEffect(scaffold) {
+            snapshotFlow { target(app.path.lastOrNull()) }.collectLatest { scaffold.animateTo(it) }
+        }
         // The navigation stack is the model's, which launch drills push to as well, so the
         // scaffold follows it, and the back gesture seeks toward the pane under the top one as
         // `ThreePaneScaffoldPredictiveBackHandler` does for a navigator of its own.
@@ -154,6 +163,7 @@ fun NotesScreen(app: AppModel) {
                 throw cancelled
             }
         }
+        BackHandler(enabled = app.opening != null) { app.cancel() }
         val single = directive.maxHorizontalPartitions == 1
         ListDetailPaneScaffold(
             directive = directive,
@@ -161,12 +171,7 @@ fun NotesScreen(app: AppModel) {
             listPane = {
                 AnimatedPane {
                     DocumentsScreen(app, selected = top.takeUnless { single }) { id ->
-                        if (single) {
-                            app.open(id)
-                        } else if (id != top) {
-                            app.clearPath()
-                            app.open(id)
-                        }
+                        if (single || id != top) app.tap(id, replace = !single)
                     }
                 }
             },
@@ -337,8 +342,10 @@ private fun DocumentList(app: AppModel, pages: Pages<Summary>, selected: String?
                 pin = { scope.launch { app.togglePin(document.id) } },
                 modifier = Modifier.animateItem(),
             ) {
+                // The row a tap is opening shows selected until its note is on, as Material
+                // marks the item whose detail a list shows.
                 SegmentedListItem(
-                    selected = document.id == selected,
+                    selected = document.id == selected || document.id == app.opening?.id,
                     onClick = { open(document.id) },
                     shapes = shapes,
                     leadingContent = { Icon(painterResource(R.drawable.ic_article), contentDescription = null) },

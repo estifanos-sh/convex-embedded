@@ -31,13 +31,9 @@ enum Drill {
       await seed(app, Int(step.dropFirst("seed:".count)) ?? 14)
     } else if step.hasPrefix("big:") {
       let count = Int(step.dropFirst("big:".count)) ?? 200
-      if let held = app.list.results.first(where: { $0.title == "Blocks \(count)" }) {
-        app.open(held.id)
-      } else {
-        await seed(app, count)
-      }
-      guard let id = app.path.last else { return }
-      let note = app.note(id)
+      let held = app.list.results.first { $0.title == "Blocks \(count)" }
+      let opened: NoteModel? = if let held { app.open(held.id) } else { await seed(app, count) }
+      guard let note = opened else { return }
       await until { note.loaded && note.body.tour != nil }
       note.body.tour?("measure")
     } else if step.hasPrefix("tour:") {
@@ -121,10 +117,11 @@ enum Drill {
 
   /// Writes a note of `count` blocks through the block functions, a showcase of every kind first,
   /// then opens it.
-  private static func seed(_ app: AppModel, _ count: Int) async {
+  @discardableResult
+  private static func seed(_ app: AppModel, _ count: Int) async -> NoteModel? {
     let client = app.client
     guard let document: Summary = try? await client.mutation("documents:write", with: ["title": "Blocks \(count)"])
-    else { return }
+    else { return nil }
     let base: [String: JSON] = Typeset.base
     let showcase: [(String, [String: JSON], String, Int, [(Int, Int, String, JSON)])] = [
       ("heading", base.merging(["level": .number(1)]) { $1 }, "Block editor", 0, []),
@@ -163,7 +160,7 @@ enum Drill {
             "documentId": document.id, "parent": parent, "after": after, "type": item.0,
             "props": JSON.object(item.1), "text": item.2,
           ])
-      else { return }
+      else { return nil }
       for (from, to, key, value) in item.4 {
         try? await client.mutation(
           "blocks:mark",
@@ -172,7 +169,7 @@ enum Drill {
       last[parent ?? ""] = made
       parents = Array(parents.prefix(depth + 1)) + [made]
     }
-    app.open(document.id)
+    return app.open(document.id)
   }
 
   /// Runs `change` without the navigation's animation, so the next step never lands mid-transition.

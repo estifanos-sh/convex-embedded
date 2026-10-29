@@ -69,6 +69,9 @@ final class AppModel {
   private(set) var found: Pages<Summary>?
   @ObservationIgnored private var searching: Pages<Summary>?
   let pinned: Live<[Summary]>
+  /// The note a tap is opening: its reads run while the list stays, and the navigation waits until
+  /// they settle, so the note renders once and whole (Principle 4).
+  private(set) var opening: NoteModel?
   /// The write whose row the list has yet to show, and when it began.
   @ObservationIgnored private var awaited: (id: String, title: String, since: ContinuousClock.Instant)?
   @ObservationIgnored private var notes: [String: NoteModel] = [:]
@@ -91,6 +94,7 @@ final class AppModel {
     found?.reopen()
     searching?.reopen()
     pinned.reopen()
+    opening?.reopen()
     for note in notes.values { note.reopen() }
   }
 
@@ -113,12 +117,39 @@ final class AppModel {
     return opened
   }
 
-  /// Opens the note `id` names: its reads start now, as the tap that asked for it lands.
+  /// Opens the note `id` names: its reads start now, as the tap that asked for it lands, and it
+  /// goes on the stack once they have settled. A note already held goes on at once.
   @discardableResult
   func open(_ id: String) -> NoteModel {
-    let opened = note(id)
-    path.append(id)
+    if let held = notes[id] {
+      cancel()
+      path.append(id)
+      return held
+    }
+    if let opening, opening.id == id { return opening }
+    cancel()
+    let opened = NoteModel(id: id, app: self)
+    opening = opened
+    opened.settled = { [weak self, weak opened] in
+      guard let self, let opened, self.opening === opened else { return }
+      self.opening = nil
+      self.notes[id] = opened
+      self.path.append(id)
+    }
+    opened.update()
     return opened
+  }
+
+  /// A tap on a row: opens its note, or, on the row already opening, cancels that.
+  func tap(_ id: String) {
+    if opening?.id == id { cancel() } else { open(id) }
+  }
+
+  /// Lets go of the note a tap is opening, before it reached the stack.
+  func cancel() {
+    guard let note = opening else { return }
+    opening = nil
+    Task { await note.close() }
   }
 
   /// Lets go of the notes no longer on the stack once their writes have committed.
@@ -167,6 +198,7 @@ final class AppModel {
 
   func delete(_ id: String) async {
     failure = nil
+    if opening?.id == id { cancel() }
     if let note = notes[id] {
       path.removeAll { $0 == id }
       notes[id] = nil
@@ -227,6 +259,8 @@ final class NoteModel {
   @ObservationIgnored private let opened = ContinuousClock.now
   @ObservationIgnored private var timed = false
   @ObservationIgnored private weak var app: AppModel?
+  /// Told once, when the reads first settle: the note loaded, or why it cannot be shown.
+  @ObservationIgnored var settled: (() -> Void)?
 
   struct Meta: Decodable, Equatable {
     @ConvexFloat var likes: Double
@@ -339,7 +373,7 @@ final class NoteModel {
 
   /// Keeps `loaded`, `present` and `unavailable` as the reads answer, each assigned only when it
   /// moves, so a title's every answer does not render the screen that shows them.
-  private func update() {
+  func update() {
     let row = read.value.map { !$0.isEmpty }
     let reason =
       read.failure ?? body.readFailure ?? (row == false ? "This document is no longer available." : nil)
@@ -347,6 +381,10 @@ final class NoteModel {
     if present != (row == true) { present = row == true }
     if unavailable != reason { unavailable = reason }
     if loaded != shown { loaded = shown }
+    if shown || reason != nil, let settled {
+      self.settled = nil
+      settled()
+    }
     guard !timed, shown, let app else { return }
     timed = true
     app.perf.record(.open, since: opened)
