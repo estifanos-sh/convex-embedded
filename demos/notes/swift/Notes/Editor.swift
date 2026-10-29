@@ -1280,7 +1280,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       return .object([
         "id": .string(block), "key": .string(block),
         "base": .object(["content": .bool(true), "text": .string(row.content.text), "children": .array([])]),
-        "type": .string(row.type), "props": .object(row.props), "content": row.content.json, "children": .array([]),
+        "type": .string(row.type), "props": .object(row.props), "content": row.content.json,
       ])
     }
     let args = JSON.object([

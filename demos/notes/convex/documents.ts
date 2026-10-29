@@ -237,57 +237,46 @@ const blockValidator = v.object({
 /**
  * A block as the editor writes it: its row's id when it has one, and the editor's own key;
  * for a row, `base` is the block as the editor last read it, so only what the editor changed is
- * written and a concurrent writer's change to anything else stays.
+ * written and a concurrent writer's change to anything else stays. `within` is the key of the
+ * block it is a child of, so a body of any depth travels as one list, in the order it shows.
  */
 export type BlockWrite = {
   id?: string;
   key: string;
+  within?: string;
   base?: { content: boolean; text?: string; children: string[] };
   type: string;
   props: Record<string, unknown>;
   content: { text: string; marks: { from: number; to: number; key: string; value: Value }[] };
   table?: unknown;
-  children: BlockWrite[];
 };
 
-/** A block the editor left as its row holds it, its children too: only its place is written. */
-export type BlockKept = { id: string };
-
-/** A block a save writes: one the editor changed, its children each changed or kept. */
-export type BlockSaved = Omit<BlockWrite, "children"> & { children: (BlockSaved | BlockKept)[] };
-
-/** How deep a body's writes nest blocks, each level typed so a replay maps every row id in it. */
-const NESTING = 8;
+/** A block the editor left as its row holds it: only its place is written. */
+export type BlockKept = { id: string; within?: string };
 
 const blockKeptValidator: Validator<BlockKept, "required", string> = v.object({
   id: v.id("blocks"),
+  within: v.optional(v.string()),
 });
 
-/**
- * A block write whose children are typed `depth` more levels down: a replay maps the row ids a
- * write names through its validator, which an untyped child would hide from it.
- */
-function blockWrite(depth: number): Validator<BlockSaved, "required", string> {
-  return v.object({
-    id: v.optional(v.id("blocks")),
-    key: v.string(),
-    base: v.optional(
-      v.object({
-        content: v.boolean(),
-        text: v.optional(v.string()),
-        children: v.array(v.id("blocks")),
-      }),
-    ),
-    type: v.string(),
-    props: v.record(v.string(), v.any()),
-    content: v.object({ text: v.string(), marks: v.array(markValidator) }),
-    table: v.optional(v.any()),
-    children:
-      depth === 0 ? v.array(v.any()) : v.array(v.union(blockKeptValidator, blockWrite(depth - 1))),
-  });
-}
+const blockWriteValidator: Validator<BlockWrite, "required", string> = v.object({
+  id: v.optional(v.id("blocks")),
+  key: v.string(),
+  within: v.optional(v.string()),
+  base: v.optional(
+    v.object({
+      content: v.boolean(),
+      text: v.optional(v.string()),
+      children: v.array(v.id("blocks")),
+    }),
+  ),
+  type: v.string(),
+  props: v.record(v.string(), v.any()),
+  content: v.object({ text: v.string(), marks: v.array(markValidator) }),
+  table: v.optional(v.any()),
+});
 
-const blockSavedValidator = v.union(blockKeptValidator, blockWrite(NESTING));
+const blockSavedValidator = v.union(blockKeptValidator, blockWriteValidator);
 
 /** The order of a document's top-level blocks. */
 export const outline = replicated.query({
@@ -372,8 +361,37 @@ export const saveBody = replicated.mutation({
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
     const created: Record<string, GenericId<"blocks">> = {};
+    const children = new Map<string | undefined, (BlockWrite | BlockKept)[]>();
+    for (const block of args.blocks) {
+      const siblings = children.get(block.within);
+      if (siblings === undefined) children.set(block.within, [block]);
+      else siblings.push(block);
+    }
+    const keys = new Set<string>();
+    for (const block of args.blocks) {
+      if (!("key" in block)) continue;
+      if (keys.has(block.key)) throw new Error(`Block key ${block.key} is saved twice.`);
+      keys.add(block.key);
+    }
+    let reachedCount = 0;
+    for (const frontier = [undefined as string | undefined]; frontier.length > 0;) {
+      const at = frontier.pop();
+      for (const block of children.get(at) ?? []) {
+        reachedCount += 1;
+        if (!("key" in block)) continue;
+        frontier.push(block.key);
+        if (children.has(block.key)) {
+          const known = ctx.db.normalizeId("blocks", block.id ?? "");
+          const row = known === null ? null : await ctx.db.get(known);
+          if (row === null || row.documentId !== args.id)
+            throw new Error(`Block ${block.key} is new and cannot hold children yet.`);
+        }
+      }
+    }
+    if (reachedCount !== args.blocks.length)
+      throw new Error("A saved block is within a block that is not in the list, or within itself.");
     const write = async (
-      blocks: readonly (BlockSaved | BlockKept)[],
+      blocks: readonly (BlockWrite | BlockKept)[],
       parent: GenericId<"blocks"> | undefined,
     ): Promise<Written> => {
       const written: Written = { ids: [], kept: new Set() };
@@ -405,7 +423,7 @@ export const saveBody = replicated.mutation({
         const order = await reorder(
           () => existing.children.blocks ?? [],
           block.base?.children,
-          await write(block.children, existing._id),
+          await write(children.get(block.key) ?? [], existing._id),
           existing._id,
         );
         const text =
@@ -461,7 +479,7 @@ export const saveBody = replicated.mutation({
     const order = await reorder(
       () => document.body.blocks ?? [],
       args.base,
-      await write(args.blocks, undefined),
+      await write(children.get(undefined) ?? [], undefined),
       undefined,
     );
     // A body edit leaves the document's plain fields alone, as an edit of the body's text does.
