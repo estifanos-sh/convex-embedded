@@ -470,8 +470,9 @@ class Block {
   }
 }
 
-/** Level-0 pages of one stored row, and the row that still stands for them. */
+/** Level-0 pages of one stored row, the items holding them, and the row that still stands for them. */
 interface Group {
+  readonly slots: readonly Slot[];
   readonly blocks: readonly Block[];
   readonly kept: Key | undefined;
 }
@@ -1480,14 +1481,9 @@ export class View {
    * unchanged, and all of that row.
    */
   #groups(slots: readonly Slot[], budget: number): Group[] {
-    const blocks = slots.map((slot) => {
-      const held = slot.held;
-      if (!(held instanceof Block))
-        throw new EmbeddedInvariantError("sequence: a view page level out of order");
-      return held;
-    });
     const out: Group[] = [];
     let open: Block[] = [];
+    let held: Slot[] = [];
     let bytes = 0;
     const close = (): void => {
       if (open.length === 0) return;
@@ -1498,14 +1494,19 @@ export class View {
         open.every((block) => block.stored?.key === first.key)
           ? first
           : undefined;
-      out.push({ blocks: open, kept });
+      out.push({ slots: held, blocks: open, kept });
       open = [];
+      held = [];
       bytes = 0;
     };
-    for (const block of blocks) {
+    for (const slot of slots) {
+      const block = slot.held;
+      if (!(block instanceof Block))
+        throw new EmbeddedInvariantError("sequence: a view page level out of order");
       const size = this.#bytes(block);
       if (open.length > 0 && bytes + size > budget) close();
       open.push(block);
+      held.push(slot);
       bytes += size;
     }
     close();
@@ -1527,23 +1528,32 @@ export class View {
           if (block.need !== undefined) throw new EmbeddedUnloadedError(block.need);
   }
 
+  /**
+   * The item naming `slot` once its page and every page under it changed since are written. Clones
+   * share pages, so a page takes its row only once this view holds it alone (`#own`): a row one
+   * persist writes is never named by a tree whose writes it is not staged with.
+   */
   #store(nodes: Nodes, slot: Slot, budget: number, stands: Set<string>): Item {
-    const held = slot.held;
-    if (!(held instanceof Block))
+    if (!(slot.held instanceof Block))
       return new Item(
-        { kind: "leaf", leaf: held },
+        { kind: "leaf", leaf: slot.held },
         slot.digest,
         slot.lvl,
         slot.weight,
         slot.leaves,
       );
+    const held = slot.held.stored === undefined ? this.#own(slot) : slot.held;
     if (held.stored === undefined) {
       if (held.level === 0) this.#group(nodes, [held]);
       else {
         const items: Item[] = [];
         if (held.level === 1)
           for (const group of this.#groups(held.slots, budget)) {
-            if (group.kept === undefined) this.#group(nodes, group.blocks);
+            if (group.kept === undefined)
+              this.#group(
+                nodes,
+                group.slots.map((member) => this.#own(member)),
+              );
             else stands.add(group.kept.key);
           }
         for (const child of held.slots) items.push(this.#store(nodes, child, budget, stands));

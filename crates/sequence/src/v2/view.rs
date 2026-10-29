@@ -11,7 +11,7 @@
 
 #[cfg(feature = "bench")]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Domain, Value};
@@ -407,15 +407,15 @@ struct Slot {
 }
 
 /// A page in memory: its level, the key of its first leaf (its position's anchor), its items,
-/// and the stored page that holds it, none before it is written. The stored page sits behind an
-/// `RwLock`, not a `Mutex`: on Apple hosts a `Mutex` boxes a pthread mutex at its first lock, an
-/// allocation for every page an edit makes.
-#[derive(Debug)]
+/// and the stored page that holds it, none before it is written. Clones of a view share its pages,
+/// so a persist sets a page's row only on a page its own tree holds alone (`Slot::page_mut`): a
+/// row one persist writes is never named by a tree whose writes it is not staged with.
+#[derive(Clone, Debug)]
 struct Block {
     level: u8,
     anchor: Span,
     slots: Vec<Slot>,
-    stored: RwLock<Option<Stored>>,
+    stored: Option<Stored>,
 }
 
 /// The stored page a page was last written in: its key (its own, or a level-0 page's group's),
@@ -427,36 +427,18 @@ struct Stored {
     group: usize,
 }
 
-impl Clone for Block {
-    fn clone(&self) -> Self {
-        Self {
-            level: self.level,
-            anchor: self.anchor.clone(),
-            slots: self.slots.clone(),
-            stored: RwLock::new(self.stored()),
-        }
-    }
-}
-
 impl Block {
     fn new(level: u8, anchor: Span, slots: Vec<Slot>, stored: Option<Stored>) -> Self {
         Self {
             level,
             anchor,
             slots,
-            stored: RwLock::new(stored),
+            stored,
         }
     }
 
     fn stored(&self) -> Option<Stored> {
-        self.stored
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn keep(&self, stored: Stored) {
-        *self.stored.write().unwrap_or_else(PoisonError::into_inner) = Some(stored);
+        self.stored.clone()
     }
 }
 
@@ -1207,11 +1189,7 @@ impl View {
                 break;
             }
             let block = slot.page_mut(container)?;
-            let stored = block
-                .stored
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let stored = block.stored.take();
             if let Some(stored) = stored {
                 if block.level == 0 {
                     loose.push(stored.key);
@@ -1703,10 +1681,13 @@ impl View {
         if self.lean() {
             self.hydrate(nodes, &mut grouping)?;
         }
-        let top = match &self.top {
-            Some(top) => Some(self.store(nodes, top, &mut grouping)?),
-            None => None,
-        };
+        let mut held = self.top.take();
+        let top = held
+            .as_mut()
+            .map(|top| self.store(nodes, top, &mut grouping))
+            .transpose();
+        self.top = held;
+        let top = top?;
         if let Some(Item {
             node: Node::Page(key),
             ..
@@ -1744,11 +1725,7 @@ impl View {
             Held::Stub(stub) if forgotten.iter().any(|held| held.same(stub)) => {
                 stub.row.fill(nodes)?;
                 let block = slot.page_mut(container)?;
-                let stored = block
-                    .stored
-                    .get_mut()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
+                let stored = block.stored.take();
                 loose.extend(stored.map(|stored| stored.key));
             }
             Held::Page(block) if block.stored().is_none() && block.level > 0 => {
@@ -1802,11 +1779,7 @@ impl View {
                 return;
             };
             let block = Arc::make_mut(block);
-            let stored = block
-                .stored
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let stored = block.stored.take();
             if let Some(stored) = stored {
                 loose.push(stored.key);
             }
@@ -2068,67 +2041,35 @@ impl View {
     fn store(
         &self,
         nodes: &mut dyn Nodes,
-        slot: &Slot,
+        slot: &mut Slot,
         grouping: &mut Grouping,
     ) -> Result<Item, Error> {
-        let block = match &slot.held {
+        let stored = match &slot.held {
             Held::Leaf(_) => return Self::item(slot),
-            Held::Page(block) => block,
+            Held::Page(block) => block.stored(),
             Held::Stub(stub) => match stub.row.block(stub.nth) {
-                Some(block) => block,
+                Some(block) => block.stored(),
                 None => return Ok(Self::named(slot, stub, grouping)),
             },
         };
-        if block.stored().is_none() {
+        if stored.is_none() {
+            let block = slot.page_mut(self.container)?;
             if block.level == 0 {
-                self.group(nodes, std::slice::from_ref(block), grouping)?;
+                self.group(nodes, &mut [&mut *block], grouping)?;
             } else {
-                if block.level == 1 {
-                    for group in Self::groups(&block.slots)? {
-                        if let Some(key) = group.kept {
-                            grouping.stands.insert(key);
-                            continue;
-                        }
-                        let mut blocks = Vec::with_capacity(group.members.len());
-                        for at in group.members {
-                            let child = block
-                                .slots
-                                .get(at)
-                                .ok_or_else(|| Error::mismatch("a view group past its page"))?;
-                            if let Held::Stub(stub) = &child.held {
-                                stub.row.fill(&*nodes)?;
-                            }
-                            blocks.push(Arc::clone(child.page(self.container)?));
-                        }
-                        self.group(nodes, &blocks, grouping)?;
-                    }
-                }
-                let mut items = Vec::with_capacity(block.slots.len());
-                for child in &block.slots {
-                    items.push(self.store(nodes, child, grouping)?);
-                }
-                let position = self.position(block.level, &block.anchor);
-                let key = nodes.write(Page::View(ViewPage {
-                    position,
-                    items,
-                    blocks: Vec::new(),
-                }))?;
-                block.keep(Stored {
-                    key,
-                    bytes: 0,
-                    group: 1,
-                });
+                self.write(nodes, block, grouping)?;
             }
         }
+        let block = slot.page(self.container)?;
         let stored = block
             .stored()
             .ok_or_else(|| Error::mismatch("a view page its persist did not write"))?;
-        let level0 = block.level == 0;
+        let (level, anchor) = (block.level, block.anchor.clone());
+        let level0 = level == 0;
         if level0 {
             grouping.stands.insert(stored.key.clone());
         }
-        let first =
-            (level0 && block.anchor != stored.key.position.anchor).then(|| block.anchor.clone());
+        let first = (level0 && anchor != stored.key.position.anchor).then_some(anchor);
         Ok(Item {
             node: Node::Page(stored.key),
             digest: slot.digest,
@@ -2141,25 +2082,75 @@ impl View {
         })
     }
 
+    /// Write `block`, a page above level 0 its tree holds alone, and every page under it changed
+    /// since: a level-1 page's children regrouped into rows first, each group whose row no longer
+    /// stands written again.
+    fn write(
+        &self,
+        nodes: &mut dyn Nodes,
+        block: &mut Block,
+        grouping: &mut Grouping,
+    ) -> Result<(), Error> {
+        if block.level == 1 {
+            for group in Self::groups(&block.slots)? {
+                if let Some(key) = group.kept {
+                    grouping.stands.insert(key);
+                    continue;
+                }
+                let (Some(&from), Some(&to)) = (group.members.first(), group.members.last()) else {
+                    continue;
+                };
+                let members = block
+                    .slots
+                    .get_mut(from..=to)
+                    .ok_or_else(|| Error::mismatch("a view group past its page"))?;
+                let mut blocks = Vec::with_capacity(members.len());
+                for child in members {
+                    if let Held::Stub(stub) = &child.held {
+                        stub.row.fill(&*nodes)?;
+                    }
+                    blocks.push(child.page_mut(self.container)?);
+                }
+                self.group(nodes, &mut blocks, grouping)?;
+            }
+        }
+        let mut items = Vec::with_capacity(block.slots.len());
+        for child in &mut block.slots {
+            items.push(self.store(nodes, child, grouping)?);
+        }
+        let position = self.position(block.level, &block.anchor);
+        let key = nodes.write(Page::View(ViewPage {
+            position,
+            items,
+            blocks: Vec::new(),
+        }))?;
+        block.stored = Some(Stored {
+            key,
+            bytes: 0,
+            group: 1,
+        });
+        Ok(())
+    }
+
     /// Write `blocks`, consecutive level-0 pages, as one row: each takes its key and its size.
     fn group(
         &self,
         nodes: &mut dyn Nodes,
-        blocks: &[Arc<Block>],
+        blocks: &mut [&mut Block],
         grouping: &mut Grouping,
     ) -> Result<(), Error> {
         let mut items = Vec::new();
         let mut counts = Vec::with_capacity(blocks.len());
         let mut sizes = Vec::with_capacity(blocks.len());
-        for block in blocks {
+        for block in blocks.iter() {
             counts.push(block.slots.len());
             sizes.push(Self::bytes(block)?);
             for slot in &block.slots {
                 let mut item = Self::item(slot)?;
                 if let Node::Leaf(leaf) = &mut item.node {
                     if leaf.data().is_none() && self.lean() {
-                        if let Some(stored) = block.stored() {
-                            Self::rows(&*nodes, &[stored.key], grouping)?;
+                        if let Some(stored) = &block.stored {
+                            Self::rows(&*nodes, std::slice::from_ref(&stored.key), grouping)?;
                         }
                         *leaf = leaf.with_data(Some(&Self::held(leaf, grouping)?))?;
                     }
@@ -2175,16 +2166,17 @@ impl View {
             items,
             blocks: counts,
         }))?;
-        for (block, bytes) in blocks.iter().zip(sizes) {
-            if let Some(old) = block.stored() {
+        let group = blocks.len();
+        for (block, bytes) in blocks.iter_mut().zip(sizes) {
+            if let Some(old) = block.stored.take() {
                 if old.key != key {
                     grouping.loose.push(old.key);
                 }
             }
-            block.keep(Stored {
+            block.stored = Some(Stored {
                 key: key.clone(),
                 bytes,
-                group: blocks.len(),
+                group,
             });
         }
         Ok(())
@@ -2277,13 +2269,26 @@ impl View {
             .slots
             .iter()
             .any(|child| matches!(&child.held, Held::Leaf(leaf) if keep(leaf.key())));
+        let strips = |child: &Slot| match &child.held {
+            Held::Leaf(leaf) => !held && leaf.data().is_some(),
+            Held::Page(page) => page
+                .stored
+                .as_ref()
+                .is_some_and(|stored| written.is_none_or(|written| stored.key.version == written)),
+            Held::Stub(_) => false,
+        };
+        if !block.slots.iter().any(strips) {
+            return Ok(held);
+        }
         let block = Arc::make_mut(block);
         let mut kept = held;
         for child in &mut block.slots {
             match &mut child.held {
-                Held::Leaf(leaf) if !held => *leaf = leaf.with_data(None)?,
-                Held::Leaf(_) => {}
-                Held::Page(_) | Held::Stub(_) => kept |= Self::strip(child, written, keep)?,
+                Held::Leaf(leaf) if !held && leaf.data().is_some() => {
+                    *leaf = leaf.with_data(None)?;
+                }
+                Held::Leaf(_) | Held::Stub(_) => {}
+                Held::Page(_) => kept |= Self::strip(child, written, keep)?,
             }
         }
         if let Some(first) = block.slots.first() {

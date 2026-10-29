@@ -51,6 +51,10 @@
 //! - `climb depth`: one answer of an edit of the deepest node of a chain of 3 and 30 nodes opened
 //!   cold, in parent lookups: linear, for a climb to the roots goes on from where it stepped onto
 //!   what it had not read, never from its start.
+//! - `discard keep`: a copy of a list of 4,000 values persisted into a store its writes never
+//!   reach, as an overlay's weighed persist is dropped, then the list's own persist: the list
+//!   opened from its store must hold what it does (a copy's persist sets no row on a page the
+//!   list shares).
 //! - `resident wait written` / `read` (reported): the most directory leaf bytes an answer holds
 //!   after a persist, in the pages it wrote and those it read, for 4 and 40 items of a page each
 //!   edited in turn (docs/engineering/size.yaml, Resident).
@@ -1394,6 +1398,108 @@ fn strip_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
     Ok(pass)
 }
 
+/// A persist weighed and dropped: it reads the store's rows and its own, and writes only its own.
+struct Weighed<'a> {
+    under: &'a sequence::v2::Memory,
+    own: sequence::v2::Memory,
+}
+
+impl sequence::v2::Nodes for Weighed<'_> {
+    fn read(
+        &self,
+        key: &sequence::v2::Key,
+    ) -> Result<std::sync::Arc<sequence::v2::Page>, sequence::Error> {
+        self.own.read(key).or_else(|_| self.under.read(key))
+    }
+
+    fn write(&mut self, page: sequence::v2::Page) -> Result<sequence::v2::Key, sequence::Error> {
+        self.own.write(page)
+    }
+
+    fn retire(&mut self, key: &sequence::v2::Key) -> Result<(), sequence::Error> {
+        self.own.retire(key)
+    }
+}
+
+/// A copy of a field persisted into a store its writes never reach, as an overlay's persist
+/// weighed and dropped (`keep_overlay`): the field's own next persist, into the store it reads,
+/// must still write every page it changed, so the field opened from that store holds what it
+/// does. Its list's view and order span pages enough that an edit near its start and one near its
+/// end change pages apart.
+fn discard_keep() -> Result<bool, String> {
+    const ITEMS: u64 = 4_000;
+    let kind = Kind::List(Box::new(Kind::Value));
+    let mut field = sequence::v2::Field::new(&kind).map_err(|error| error.to_string())?;
+    let typist = super::costs::typist();
+    let id = |clock| sequence::Id {
+        writer: typist,
+        clock,
+    };
+    let place = |field: &mut sequence::v2::Field, at: u64, left: Option<u64>| {
+        let edits = super::costs::edit(
+            Vec::new(),
+            sequence::v2::ListEdit::Place {
+                parent: None,
+                left: left.map(id),
+                values: vec![number(usize::try_from(at).unwrap_or(0))],
+            },
+        );
+        super::costs::place(field, at + 1, at, &edits)
+    };
+    for at in 0..ITEMS {
+        place(&mut field, at, at.checked_sub(1))?;
+    }
+    let mut store = sequence::v2::Memory::new();
+    store.stamp(1);
+    field
+        .persist(&mut store, &mut sequence::v2::Hashes::default())
+        .map_err(|error| error.to_string())?;
+    place(&mut field, ITEMS, Some(10))?;
+    field
+        .root(&mut sequence::v2::Hashes::default())
+        .map_err(|error| error.to_string())?;
+    let mut weighed = field.clone();
+    let mut dropped = Weighed {
+        under: &store,
+        own: sequence::v2::Memory::new(),
+    };
+    dropped.own.stamp(2);
+    weighed
+        .persist(&mut dropped, &mut sequence::v2::Hashes::default())
+        .map_err(|error| error.to_string())?;
+    drop((weighed, dropped));
+    place(&mut field, ITEMS + 1, Some(ITEMS - 10))?;
+    store.stamp(2);
+    let tops = field
+        .persist(&mut store, &mut sequence::v2::Hashes::default())
+        .map_err(|error| error.to_string())?;
+    let held = field.value().map_err(|error| error.to_string())?;
+    let opened = sequence::v2::Field::open(&kind, &store, &tops)
+        .and_then(|opened| opened.value())
+        .map_err(|error| error.to_string());
+    let apart = match &opened {
+        Ok(value) => u64::from(*value != held),
+        Err(error) => {
+            eprintln!("discard keep: {error}");
+            1
+        }
+    };
+    let pass = apart == 0;
+    println!(
+        "{}",
+        super::gate(
+            "overlay",
+            "discard keep",
+            "fields apart after a dropped copy's persist",
+            (ITEMS, ITEMS),
+            (apart, apart),
+            "0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 /// The waiting gates: answers on fields opened cold whose entries wait in the directory.
 fn waits(dir: &Path) -> Result<bool, StorageError> {
     let mut pass = answer_wait(dir, false)?;
@@ -1750,7 +1856,8 @@ const SALTS: usize = 4;
 /// Every kind's gates, in `shapes` order or, with `reverse`, last to first.
 pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
     let blocks = "allocations";
-    let mut pass = waits(dir)?;
+    let mut pass = discard_keep().map_err(StorageError::Invariant)?;
+    pass &= waits(dir)?;
     pass &= reclaim_wait(dir)?;
     pass &= retire_wait(dir, false)?;
     pass &= retire_wait(dir, true)?;
