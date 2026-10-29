@@ -430,11 +430,49 @@ export class Field implements Base {
 
   /** The container of list `handle`'s item `item`. */
   #item(handle: number, item: Id): number | undefined {
-    const at = this.#items.floor(item);
+    return (
+      this.#child(handle, { item }) ?? this.#restored(child(this.#held(handle).path, { item }))
+    );
+  }
+
+  /** The container a step from `handle` reaches, when the field holds it: none restored. */
+  #child(handle: number, step: Path[number]): number | undefined {
+    if ("key" in step) return this.#held(handle).keys.get(step.key);
+    const at = this.#items.floor(step.item);
     const link = at === undefined ? undefined : this.#nodes.get(at).parent;
-    if (link !== undefined && link[0] === handle && "item" in link[1] && link[1].item.equals(item))
-      return at;
-    return this.#restored(child(this.#held(handle).path, { item }));
+    return link !== undefined &&
+      link[0] === handle &&
+      "item" in link[1] &&
+      link[1].item.equals(step.item)
+      ? at
+      : undefined;
+  }
+
+  /**
+   * The directory pages a step to each container `paths` name reads unloaded, past the containers
+   * the field holds ({@link Lazy}): work stepping to them loads them first, a level a round, and
+   * runs once rather than once a page.
+   */
+  unloaded(paths: readonly Path[]): PageKey[] {
+    if (this.#lazy === undefined) return [];
+    const keys = new Map<string, Uint8Array>();
+    const want = (path: Path): void => {
+      const key = Bytes.encode((out) => Field.#entry(out, path));
+      keys.set(named(key), key);
+    };
+    for (const path of paths) {
+      let at = this.#nodes.length === 0 ? undefined : 0;
+      if (at === undefined) want([]);
+      for (let end = 1; end <= path.length; end++) {
+        const step = path[end - 1];
+        if (step === undefined) break;
+        at = at === undefined ? undefined : this.#child(at, step);
+        if (at === undefined) want(path.slice(0, end));
+      }
+    }
+    return this.#directory.unloaded(
+      Array.from(keys.values(), (sought) => (key: Uint8Array) => Values.bytes(key, sought) < 0),
+    );
   }
 
   #held(handle: number): Node {

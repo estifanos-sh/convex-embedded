@@ -28,7 +28,8 @@ alone rehashes without opening the containers other leaves name.
 The deployment opens the field in part: the directory from its top, a container restored off its
 entry when a step first reaches it (one body for every clone), trees read only where a walk steps, a
 missing page a signal its caller reads before retrying the step, and an unloaded id found through
-`ids`.
+`ids`. A batch reads the directory pages to the containers its records' edits name before it places
+them, a level a round, so a placement is not run again for each of those pages.
 
 ## Whole
 

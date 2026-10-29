@@ -672,6 +672,35 @@ export class View {
   }
 
   /**
+   * The stored pages a `search` by each of `befores` steps into unloaded, each once: a reader
+   * loads them together, a level a round, rather than one a search.
+   */
+  unloaded(befores: readonly ((key: Uint8Array) => boolean)[]): Key[] {
+    const out = new Map<string, Key>();
+    for (const before of befores)
+      for (let slot = this.#top; slot !== undefined;) {
+        const held = slot.held;
+        if (!(held instanceof Block)) break;
+        const key = held.need?.key;
+        if (key !== undefined) {
+          out.set(key.key, key);
+          break;
+        }
+        const items = held.slots;
+        let low = 0;
+        let high = items.length;
+        while (low < high) {
+          const middle = low + Math.floor((high - low) / 2);
+          const item = items[middle];
+          if (item !== undefined && before(item.first)) low = middle + 1;
+          else high = middle;
+        }
+        slot = low === 0 ? undefined : items[low - 1];
+      }
+    return [...out.values()];
+  }
+
+  /**
    * The scalars a leaf covers past where it starts: a mark view's leaf's stretch's length, `u64(len)`
    * after its tag and its two scalars (`v2/marks.ts`); no other tree's leaf covers any.
    */

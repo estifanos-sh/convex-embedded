@@ -1,4 +1,5 @@
 import { EmbeddedInvariantError } from "../../lib/error";
+import type { Path } from "../../sequence/op";
 import type { Field } from "../../sequence/v2/field";
 import { type Key, Need, Pages, type Page, type Position } from "../../sequence/v2/store";
 import type { QueryCtx } from "../server";
@@ -86,6 +87,25 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
       } catch (error) {
         if (!(await this.#signalled(error))) throw error;
       }
+    }
+  }
+
+  /**
+   * Read the directory pages a step to each container `paths` name reads unloaded, a level a round
+   * (`Field.unloaded`), so work stepping to them is not run again once a page.
+   */
+  async fetch(paths: readonly Path[]): Promise<void> {
+    const read = new Set<string>();
+    for (let keys = this.field.unloaded(paths); keys.length > 0;) {
+      const pages = await Promise.all(
+        keys.map(async (key) => [key, await this.store.fetch(key)] as const),
+      );
+      for (const [key, page] of pages) {
+        if (read.has(key.key)) throw new EmbeddedInvariantError(`sequencer: ${key.key} read again`);
+        read.add(key.key);
+        this.field.load(page, key);
+      }
+      keys = this.field.unloaded(paths);
     }
   }
 

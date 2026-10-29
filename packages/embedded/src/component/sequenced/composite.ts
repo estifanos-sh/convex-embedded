@@ -4,7 +4,13 @@ import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes2 } from "../../lib/writer";
 import { Writer } from "../../sequence/id";
-import { decodeEntry, decodeResolved, encodeEntry, type Failure } from "../../sequence/op";
+import {
+  decodeEntry,
+  decodeResolved,
+  encodeEntry,
+  type Failure,
+  type Path,
+} from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Codec } from "../../sequence/v2/codec";
 import { Field } from "../../sequence/v2/field";
@@ -335,6 +341,11 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const version = Kinds.head(doc);
     const head = await new Kinds(db, doc.field, kind).open(version, pages);
     await Composite.#reclaim(db, head, waiting);
+    await head.fetch(
+      waiting.flatMap(({ record, refused }) =>
+        refused === undefined ? Composite.#paths(record) : [],
+      ),
+    );
     // The batch's log page is one document: each record is placed on a copy, and one whose row
     // would carry the page past Convex's bound waits for the next batch, the head keeping the ones
     // before it. A first record that cannot fit alone is refused.
@@ -459,17 +470,37 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     }
   }
 
+  /** The ids `record` mints from: its writer's, or its Head's when it did not merge. */
+  static #mint(this: void, record: Placing): Mint {
+    const writer = new Writer(Bytes.of(record.writer));
+    return record.merged
+      ? new Mint(writer, record.clock)
+      : new Mint(Writer.head(writer, record.counter), 0);
+  }
+
+  /** The containers `record`'s edits step to, each path cut at the first item it mints itself. */
+  static #paths(this: void, record: Placing): Path[] {
+    const { writer, clock } = Composite.#mint(record);
+    return decodeResolved(Bytes.of(record.changes)).map(({ path }) => {
+      const fresh = path.findIndex(
+        (step) => "item" in step && step.item.writer.equals(writer) && step.item.clock >= clock,
+      );
+      return fresh < 0 ? path : path.slice(0, fresh);
+    });
+  }
+
   /** Place `record` at `seq`: its entry as the log keeps it. */
   static #place(this: void, head: Field, record: Placing, seq: number): Row {
     const writer = new Writer(Bytes.of(record.writer));
     const pin = record.pin ?? record.base;
     const of = record.merged ? undefined : { writer, counter: record.counter };
-    const author = of === undefined ? writer : Writer.head(writer, record.counter);
-    const clock = of === undefined ? record.clock : 0;
+    const mint = Composite.#mint(record);
+    const author = mint.writer;
+    const clock = mint.clock;
     const placed = head.place(
       decodeResolved(Bytes.of(record.changes)),
       { writer, base: record.base, pin, seq, own: true, names: true },
-      new Mint(author, clock),
+      mint,
     );
     const entry = encodeEntry({
       seq,
