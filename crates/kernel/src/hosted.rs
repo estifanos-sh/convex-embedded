@@ -190,8 +190,8 @@ impl Hosted {
         self.barriers.first().map(|first| first.1)
     }
 
-    /// A write of the device settled, or the deployment's reachability moved: a deferred
-    /// mutation may go, or go back to the device.
+    /// A write of the device settled, an answered record's entries were placed, or the
+    /// deployment's reachability moved: a deferred mutation may go, or go back to the device.
     pub(crate) fn settled(&mut self) {
         self.stirred |= !self.deferred.is_empty();
     }

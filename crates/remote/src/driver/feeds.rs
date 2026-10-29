@@ -925,6 +925,7 @@ impl Feeds {
                     self.subscribe(session, reference)?;
                 }
                 if !own.is_empty() {
+                    tick.placed += own.len();
                     self.pinning.insert(reference.to_owned());
                     self.drained(session, tick, reference)?;
                 }
@@ -1478,8 +1479,9 @@ impl Feeds {
                 }
                 // The store reads the field from its last page on: its rows answer now, while
                 // the close only releases the hold.
-                if staged.is_ok() {
+                if let Ok(left) = &staged {
                     tick.row(install.place.changed());
+                    tick.placed += left.as_ref().map_or(0, Vec::len);
                 }
                 Some(staged)
             }

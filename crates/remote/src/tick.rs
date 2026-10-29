@@ -202,6 +202,9 @@ pub struct RemoteTick {
     pub push_failed: usize,
     /// Push calls whose merge witness must be refreshed before replay can continue.
     pub push_rebases: usize,
+    /// Records of this replica a push answered whose entries a feed page or a snapshot placed:
+    /// each may end the wait of a deferred mutation (docs/spec/mutations/online.yaml, Barrier).
+    pub placed: usize,
     pub sent: usize,
     pub store_jobs: usize,
     /// Longest hosted round trip among the settlements.
@@ -289,6 +292,7 @@ impl RemoteTick {
             || self.push_accepted > 0
             || self.push_failed > 0
             || self.push_rebases > 0
+            || self.placed > 0
             || self.pushed > 0
             || self.pull_changes_applied > 0
             || self.pull_snapshots > 0
@@ -312,6 +316,7 @@ impl RemoteTick {
         self.pushed += other.pushed;
         self.push_failed += other.push_failed;
         self.push_rebases += other.push_rebases;
+        self.placed += other.placed;
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);
