@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 
 import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
+import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
@@ -35,15 +36,22 @@ const SEAL = 16;
 export class Capabilities {
   #caps: Hasher | undefined;
 
-  constructor(private readonly secret: Uint8Array) {}
+  /** `secret` is absent until the deployment's first field mints it. */
+  constructor(private readonly secret: Uint8Array | undefined) {}
 
   static async open(this: void, db: QueryCtx["db"]): Promise<Capabilities> {
-    return new Capabilities(await Secret.read(db));
+    return new Capabilities(await Secret.find(db));
+  }
+
+  get #secret(): Uint8Array {
+    if (this.secret === undefined)
+      throw new EmbeddedInvariantError("sequencer: no secret before a field");
+    return this.secret;
   }
 
   cap(identity: string | undefined, field: string, seq: number): string {
     return Hex.encode(
-      (this.#caps ??= Hasher.keyed(Keyed.CAPABILITY, this.secret))
+      (this.#caps ??= Hasher.keyed(Keyed.CAPABILITY, this.#secret))
         .copy()
         .text(identity ?? "")
         .text(field)
@@ -55,7 +63,7 @@ export class Capabilities {
 
   handle(replicaId: string, counter: number): string {
     return Hex.encode(
-      Hasher.keyed(Keyed.HANDLE, this.secret)
+      Hasher.keyed(Keyed.HANDLE, this.#secret)
         .text(replicaId)
         .fixed(Bytes.u64(counter))
         .finish()
@@ -75,6 +83,8 @@ export class Capabilities {
     floor = 0,
   ): CapabilityCode | undefined {
     if (cap === undefined) return "capabilityMissing";
+    // A deployment that never minted its secret minted no capability: another's seal is foreign.
+    if (this.secret === undefined) return "capabilityForeign";
     const expected = this.cap(identity, field, seq);
     // Compared in constant time: how far a forged capability matches says nothing.
     let difference = expected.length ^ cap.length;

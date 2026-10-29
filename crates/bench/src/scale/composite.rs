@@ -543,7 +543,10 @@ impl Bench {
 
     fn feed(&mut self, page: usize) -> Result<Fed, StorageError> {
         let (entries, heads) = self.page(page)?;
-        let fed = self.store().fields().answer(&self.field, entries, &heads)?;
+        let fed = self
+            .store()
+            .fields()
+            .answer(&self.field, entries, &heads, None)?;
         let pin = self.store().fields().pin(&self.field)?.unwrap_or(0);
         self.deployment.pin(self.device.writer, pin);
         Ok(fed)
@@ -594,7 +597,7 @@ fn apply(
     let mut counted = [(0, 0); 3];
     let (usage, read) = HEAP.measure(|| -> Result<Value, StorageError> {
         counted[0] = maintenance.pages();
-        match fields.answer(&bench.field, entries, &heads)? {
+        match fields.answer(&bench.field, entries, &heads, None)? {
             Fed::Applied { .. } => {}
             fed => return Err(StorageError::Invariant(format!("an answer page: {fed:?}"))),
         }
@@ -702,7 +705,7 @@ fn cold(
     let (entries, heads) = bench.page(32)?;
     let maintenance = bench.store().maintenance();
     let before = maintenance.pages();
-    let (usage, fed) = HEAP.measure(|| fields.answer(&bench.field, entries, &heads));
+    let (usage, fed) = HEAP.measure(|| fields.answer(&bench.field, entries, &heads, None));
     let after = maintenance.pages();
     match fed? {
         Fed::Applied { .. } => {}

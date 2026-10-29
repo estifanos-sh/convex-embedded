@@ -301,7 +301,10 @@ impl Device {
                     .map(|own| (entry.seq, own.clone()))
             })
             .collect();
-        let fed = self.store.fields().answer(&self.field, entries, &heads)?;
+        let fed = self
+            .store
+            .fields()
+            .answer(&self.field, entries, &heads, None)?;
         if let Fed::Applied { own, .. } = &fed {
             self.inflight = self.inflight.saturating_sub(own.len());
             let pin = self.pin()?;
@@ -321,7 +324,7 @@ impl Device {
         let first =
             self.store
                 .fields()
-                .stage(&self.field, answer, seq, &pages[..half], None, &[])?;
+                .stage(&self.field, answer, seq, &pages[..half], None, &[], None)?;
         if first.is_err() {
             return Ok(false);
         }
@@ -332,6 +335,7 @@ impl Device {
             &pages[half..],
             Some((root, &tops)),
             &held,
+            None,
         )?;
         match staged {
             Ok(Some(placed)) => {

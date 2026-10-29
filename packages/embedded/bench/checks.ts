@@ -101,7 +101,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   throws on the deployment (`fail`): those are rejected, the rest of each batch applied.
  * - `split`: three devices in bursts, each keystroke reading `pad` rows on the deployment
  *   (`heavy`), so a few records spend a push's read budget.
- * - `install`: three devices, the first reopening its store every 25 keystrokes under lag.
+ * - `install`: three devices, the first reopening its store every 25 keystrokes under lag. A
+ *   reopened store follows each field under the newest capability it held, so no feed of it is
+ *   refused `capabilityStale` after a reopen (docs/spec/fields/feeds.yaml, Durable).
  * - `fields`: one device types into two notes in turn while a second types into the first.
  * - `typists-N`, `typists-N-fields-F`: N devices, typist i in note i mod F.
  * - `drain`: one device offline for `operations` writes while another types, then back online;
@@ -559,6 +561,8 @@ type Report =
       local: number[];
       errors: string[];
       reopened: number;
+      /** The capability refusals the device received after its first reopen. */
+      stale: number;
       /** Each end of the device's leader tab, and whether the tab it typed in took over. */
       promotions: Promotion[];
     }
@@ -749,6 +753,9 @@ async function device(index: number): Promise<void> {
   /** The device's replica id, read off the calls it sends: `drain-text` releases its pins. */
   let replicaId: string | undefined;
   const at = join(stores, `checks-${run}-d${index}`);
+  /** The capability refusals received once the device reopened its store. */
+  let stale = 0;
+  let reopenedOnce = false;
   const tabs =
     browser === undefined || built === undefined
       ? undefined
@@ -760,7 +767,10 @@ async function device(index: number): Promise<void> {
         sent: (message) => {
           if (replicaId !== undefined) return;
           replicaId = /"replicaId":"([0-9a-f]{32})"/.exec(message)?.[1];
-          if (replicaId !== undefined) device.untap();
+          if (replicaId !== undefined && spec!.reopen === undefined) device.untap();
+        },
+        received: (message) => {
+          if (reopenedOnce) stale += message.split("capabilityStale").length - 1;
         },
       },
     });
@@ -924,6 +934,7 @@ async function device(index: number): Promise<void> {
         await Promise.all(typed);
         typed = [];
         await replica.close();
+        reopenedOnce = true;
         await replica.open(true);
         await attach();
         reopened += 1;
@@ -1026,6 +1037,7 @@ async function device(index: number): Promise<void> {
       local,
       errors,
       reopened,
+      stale,
       promotions,
     });
   };
@@ -1317,6 +1329,7 @@ async function parent(): Promise<void> {
       local: [],
       errors,
       reopened: 0,
+      stale: 0,
       promotions: [],
     };
   };
@@ -1590,6 +1603,8 @@ async function parent(): Promise<void> {
       ...(settled[index]!.idle ? {} : { state: settled[index]!.state }),
     };
   });
+  const reopened = typed.reduce((sum, held) => sum + held.reopened, 0);
+  const stale = typed.reduce((sum, held) => sum + held.stale, 0);
   const failures = [
     ...checks.flatMap((check) => [
       ...(check.idle
@@ -1640,6 +1655,7 @@ async function parent(): Promise<void> {
         )
       : []),
     ...(failover !== undefined && promotions.length === 0 ? ["no leader tab ended"] : []),
+    ...(stale === 0 ? [] : [`${stale} capability refusals after ${reopened} reopens`]),
     ...(unpromoted.length === 0
       ? []
       : [
@@ -1701,7 +1717,8 @@ async function parent(): Promise<void> {
     },
     visible: quantiles(visible),
     local: quantiles(typed.flatMap((held) => held.local)),
-    reopened: typed.reduce((sum, held) => sum + held.reopened, 0),
+    reopened,
+    stale,
     convergeMs: ended - finished,
     ...extra,
   };

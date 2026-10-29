@@ -871,6 +871,12 @@ pub(crate) fn capability_refusal(
     function_name: &str,
     result: &FunctionResult,
 ) -> Option<RemoteMutationCause> {
+    let (refusal, message) = capability_refused(result)?;
+    Some(refused(function_name, refusal, message))
+}
+
+/// The capability refusal (`CAPABILITY_CODES`) a result is, with the deployment's words.
+pub(crate) fn capability_refused(result: &FunctionResult) -> Option<(&'static str, &str)> {
     let FunctionResult::ConvexError(error) = result else {
         return None;
     };
@@ -890,7 +896,7 @@ pub(crate) fn capability_refusal(
         Some(Value::String(message)) => message.as_str(),
         _ => error.message.as_str(),
     };
-    Some(refused(function_name, refusal, message))
+    Some((refusal, message))
 }
 
 #[cold]

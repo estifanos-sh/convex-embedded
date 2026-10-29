@@ -255,14 +255,19 @@ impl Fields<'_> {
         self.store.lock().fields_pin(field)
     }
 
-    /// One feed answer page, with each Head entry's record as the deployment wrote it, by seq.
+    /// One feed answer page, with each Head entry's record as the deployment wrote it, by seq,
+    /// and the capability it hands (its seq and seal), kept with the entries it applies so a
+    /// reopened store follows the field under the newest.
     pub fn answer(
         &self,
         field: &Field<'_>,
         entries: &[Entry],
         heads: &BTreeMap<u64, Own>,
+        capability: Option<(u64, [u8; 16])>,
     ) -> Result<Fed, StorageError> {
-        self.store.lock().fields_answer(field, entries, heads)
+        self.store
+            .lock()
+            .fields_answer(field, entries, heads, capability)
     }
 
     /// The counters of the field's pending records, oldest first: what `snapshot.open` takes.
@@ -275,7 +280,9 @@ impl Fields<'_> {
     /// kind's entries of the ops that build its visible state from empty. The last (`root`, with
     /// a plain text's tops, `v2::Roots` encoded) installs it. A page of another answer than the
     /// one staged clears what that one staged first. Answers, on the last page, the records the
-    /// snapshot holds, or `Err` naming a root that did not check.
+    /// snapshot holds, or `Err` naming a root that did not check. The last keeps `capability`,
+    /// the one the snapshot's open handed, with what it installs.
+    #[expect(clippy::too_many_arguments, reason = "one snapshot page's parts")]
     pub fn stage(
         &self,
         field: &Field<'_>,
@@ -284,9 +291,10 @@ impl Fields<'_> {
         pages: &[Vec<u8>],
         root: Option<([u8; 32], &[u8])>,
         held: &[u64],
+        capability: Option<(u64, [u8; 16])>,
     ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
         self.store
             .lock()
-            .fields_stage(field, answer, seq, pages, root, held)
+            .fields_stage(field, answer, seq, pages, root, held, capability)
     }
 }

@@ -11,7 +11,7 @@ use value::Limits;
 use super::{
     dispatch::{local_id_of, PushLane},
     ops::Waiter,
-    session::{capability_refusal, function_result_error, Session},
+    session::{capability_refusal, capability_refused, function_result_error, Session},
     subscription::{Disclosure, Row},
 };
 use crate::{
@@ -872,7 +872,14 @@ impl Feeds {
                     session.base.settle(subscriber);
                     Self::report(&mut tick, WIRE_ENDPOINT_PULL, &refused);
                     self.unsubscribe(session, &reference);
-                    self.stale.extend(self.disclosing(&reference));
+                    // docs/spec/fields/feeds.yaml, Collected
+                    if capability_refused(&refused)
+                        .is_some_and(|(refusal, _)| refusal == "capabilityStale")
+                    {
+                        self.owe(reference);
+                    } else {
+                        self.stale.extend(self.disclosing(&reference));
+                    }
                 }
             }
         }
@@ -894,6 +901,7 @@ impl Feeds {
             .store
             .write(move |store| Ok(store.id().name(&named)?))?;
         let reaches = page.capability.seq;
+        let capability = page.capability.bytes().map(|cap| (reaches, cap));
         if feed
             .capability
             .as_ref()
@@ -918,9 +926,11 @@ impl Feeds {
         }
         let place = feed.place.clone();
         let FeedPage { entries, heads, .. } = page;
-        let applied = session
-            .store
-            .write(move |store| Ok(store.fields().answer(&place.field(), &entries, &heads)?))?;
+        let applied = session.store.write(move |store| {
+            Ok(store
+                .fields()
+                .answer(&place.field(), &entries, &heads, capability)?)
+        })?;
         match applied {
             Fed::Applied {
                 seq,
@@ -1603,6 +1613,10 @@ impl Feeds {
     ) -> RemoteResult<Result<Option<Vec<u64>>, String>> {
         let place = place.clone();
         let (seq, root, tops) = (opened.seq, opened.root, opened.tops.clone());
+        let capability = opened
+            .capability
+            .bytes()
+            .map(|cap| (opened.capability.seq, cap));
         let held = if done {
             opened.held.clone()
         } else {
@@ -1617,6 +1631,7 @@ impl Feeds {
                 &pages,
                 done.then_some((root, &tops[..])),
                 &held,
+                capability,
             )?)
         })
     }

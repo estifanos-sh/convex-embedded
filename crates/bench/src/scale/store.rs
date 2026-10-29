@@ -163,8 +163,12 @@ fn page(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let seq = usize::try_from(device.seq()?).unwrap_or(usize::MAX);
     let entries = &deployment.log[seq..(seq + 32).min(deployment.log.len())];
     let heads = std::collections::BTreeMap::new();
-    let (usage, fed) =
-        HEAP.measure(|| device.store.fields().answer(&device.field, entries, &heads));
+    let (usage, fed) = HEAP.measure(|| {
+        device
+            .store
+            .fields()
+            .answer(&device.field, entries, &heads, None)
+    });
     fed?;
     Ok(usage.blocks)
 }
@@ -230,7 +234,7 @@ fn remote(dir: &Path, chars: usize, n: usize, own: bool) -> Result<Remote, Stora
     let fields = device.store.fields();
     let maintenance = device.store.maintenance();
     let before = maintenance.pages();
-    let (answer, answered) = HEAP.measure(|| fields.answer(&device.field, entries, &heads));
+    let (answer, answered) = HEAP.measure(|| fields.answer(&device.field, entries, &heads, None));
     answered?;
     let between = maintenance.pages();
     let (read, value) = HEAP.measure(|| fields.read(&device.field));
@@ -1151,8 +1155,12 @@ fn late(dir: &Path, n: usize, merged: bool) -> Result<u64, StorageError> {
                 .map(|head| (entry.seq, head.clone()))
         })
         .collect();
-    let (usage, fed) =
-        HEAP.measure(|| device.store.fields().answer(&device.field, entries, &heads));
+    let (usage, fed) = HEAP.measure(|| {
+        device
+            .store
+            .fields()
+            .answer(&device.field, entries, &heads, None)
+    });
     let fed = fed?;
     if let storage::Fed::Applied { archived, .. } = &fed {
         if merged && archived.reroots.len() < n {

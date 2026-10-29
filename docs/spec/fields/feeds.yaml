@@ -61,6 +61,14 @@ Unrevoked:
     failure is the session's.
   from: [CapabilityRefused, principles.Events]
 
+Collected:
+  rule: >-
+    A feed refused `capabilityStale` was collected past the seq its capability names, which the
+    device holds the field at, so the field installs a snapshot at once, whose open shows a
+    capability at any seq: no page is read again for it, and a field no held page discloses, held
+    for its pending records, follows on rather than waiting for a disclosure that never comes.
+  from: [Snapshot, Unrevoked, principles.Events, principles.Cost]
+
 Snapshot:
   rule: >-
     A field installs a snapshot when its feed cannot continue its seq: never held, collected past
@@ -104,7 +112,9 @@ Durable:
   rule: >-
     Each disclosure is stored with its row in the page's write, a write changing it only for the rows
     it carries or lets go of, so a crash before the `ack` loses none and a reopened or moved store
-    follows every disclosed field again and releases the rest.
+    follows every disclosed field again and releases the rest. The capability a feed answer or an
+    installed snapshot hands is stored with what it applies, in its transaction, so a reopened store
+    follows each field under the newest it held, never one its pins let the log collect past.
   from: [HeldFields, principles.NoLoss]
   checked: [install]
 

@@ -1,4 +1,3 @@
-import { EmbeddedInvariantError } from "../../lib/error";
 import type { MutationCtx, QueryCtx } from "../server";
 
 /** Bytes of the deployment's secret. */
@@ -11,13 +10,6 @@ const KEY_BYTES = 32;
  * receipt and seal finds it, and a read before any finds none and seals nothing.
  */
 export class Secret {
-  static async read(this: void, db: QueryCtx["db"]): Promise<Uint8Array> {
-    const secret = await Secret.find(db);
-    if (secret === undefined)
-      throw new EmbeddedInvariantError("sequencer: no secret before a field");
-    return secret;
-  }
-
   static async find(this: void, db: QueryCtx["db"]): Promise<Uint8Array | undefined> {
     const key = await db.query("keys").first();
     return key === null ? undefined : new Uint8Array(key.secret);

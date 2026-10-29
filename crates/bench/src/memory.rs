@@ -242,7 +242,15 @@ fn snapshot(dir: &Path, chars: usize) -> Result<(), StorageError> {
     let start = Instant::now();
     let half = pages.len() / 2;
     let fields = device.store.fields();
-    let first = fields.stage(&device.field, b"memory", seq, &pages[..half], None, &[])?;
+    let first = fields.stage(
+        &device.field,
+        b"memory",
+        seq,
+        &pages[..half],
+        None,
+        &[],
+        None,
+    )?;
     let staged = fields.stage(
         &device.field,
         b"memory",
@@ -250,6 +258,7 @@ fn snapshot(dir: &Path, chars: usize) -> Result<(), StorageError> {
         &pages[half..],
         Some((root, &tops)),
         &held_records,
+        None,
     )?;
     let took = start.elapsed();
     let peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;

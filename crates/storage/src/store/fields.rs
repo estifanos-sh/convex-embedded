@@ -1227,6 +1227,7 @@ impl Txn<'_> {
         field: &Field<'_>,
         entries: &[Entry],
         heads: &BTreeMap<u64, Own>,
+        capability: Option<(u64, [u8; 16])>,
     ) -> Result<Fed, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -1256,6 +1257,9 @@ impl Txn<'_> {
                 };
                 txn.index((keys, &prefix), &identity, place, held, &searched)?;
                 let meta = held.meta_mut();
+                if let Some((seq, cap)) = capability {
+                    meta.disclose(seq, Some(cap));
+                }
                 // A field becoming ready to read is a change every read of it waits for.
                 *moved |= !meta.ready && meta.seq >= meta.due;
                 meta.ready |= meta.seq >= meta.due;
@@ -1626,6 +1630,7 @@ impl Txn<'_> {
     /// One snapshot answer page for `field` (docs/spec/fields/feeds.yaml, Snapshot). Answers, on the
     /// last page, the records the snapshot holds; a root that does not check clears what was
     /// staged and drops the resident field.
+    #[expect(clippy::too_many_arguments, reason = "one snapshot page's parts")]
     pub(crate) fn fields_stage(
         &self,
         field: &Field<'_>,
@@ -1634,6 +1639,7 @@ impl Txn<'_> {
         pages: &[Vec<u8>],
         root: Option<([u8; 32], &[u8])>,
         held: &[u64],
+        capability: Option<(u64, [u8; 16])>,
     ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -1690,6 +1696,9 @@ impl Txn<'_> {
                 _ => Vec::new(),
             };
             let meta = held_field.meta_mut();
+            if let (Some((seq, cap)), Some(_)) = (capability, root) {
+                meta.disclose(seq, Some(cap));
+            }
             meta.ready |= meta.seq >= meta.due;
             held_field.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);

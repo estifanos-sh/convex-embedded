@@ -707,7 +707,10 @@ impl Device {
                     .map(|own| (entry.seq, own.clone()))
             })
             .collect();
-        let fed = self.store.fields().answer(&self.field(), entries, &heads)?;
+        let fed = self
+            .store
+            .fields()
+            .answer(&self.field(), entries, &heads, None)?;
         if let Fed::Applied { own, .. } = &fed {
             self.inflight = self.inflight.saturating_sub(own.len());
             let pin = self.pin()?;
@@ -731,10 +734,10 @@ impl Device {
         };
         let half = pages.len() / 2;
         let field = self.field();
-        let first = self
-            .store
-            .fields()
-            .stage(&field, answer, seq, &pages[..half], None, &[])?;
+        let first =
+            self.store
+                .fields()
+                .stage(&field, answer, seq, &pages[..half], None, &[], None)?;
         if first.is_err() {
             return Ok(false);
         }
@@ -745,6 +748,7 @@ impl Device {
             &pages[half..],
             Some((root, &tops)),
             &held,
+            None,
         )?;
         match staged {
             Ok(Some(placed)) => {
@@ -1010,7 +1014,7 @@ pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
         let start = std::time::Instant::now();
         let half = pages.len() / 2;
         let fields = fresh_device.store.fields();
-        let first = fields.stage(&field, b"memory", seq, &pages[..half], None, &[])?;
+        let first = fields.stage(&field, b"memory", seq, &pages[..half], None, &[], None)?;
         let staged = fields.stage(
             &field,
             b"memory",
@@ -1018,6 +1022,7 @@ pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
             &pages[half..],
             Some((root, &tops)),
             &held_records,
+            None,
         )?;
         let install = start.elapsed();
         let install_peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;
