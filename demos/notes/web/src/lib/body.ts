@@ -66,7 +66,7 @@ export const blocksType = "application/x-convex-embedded-notes-blocks";
 /** A copied block: what a paste inserts. */
 type Copied = { type: string; props: Props; text: string; marks: Mark[] };
 
-const PAGE = 64;
+export const PAGE = 64;
 const idle: EditorStatus = { saving: false, error: null };
 const none: ReadonlySet<BlockId> = new Set();
 

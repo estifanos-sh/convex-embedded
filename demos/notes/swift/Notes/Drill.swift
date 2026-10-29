@@ -7,7 +7,9 @@ import SwiftUI
 /// `-drill measure` opens notes, types, searches and logs the latencies `Perf` saw;
 /// `-drill edit` opens the second newest note and types into it; `-drill search:<words>` searches;
 /// `-drill open:<n>` opens the n-th newest note; `-drill opens:<n>` opens each of the n newest notes
-/// cold, held, released and after an animated back, logging each open's class and load average;
+/// cold, held and after an animated back, logging each open's class and load average;
+/// `-drill held:<n>` opens the n newest notes, logging the process's footprint as they are held,
+/// then once the link drops opens each again offline;
 /// `-drill revisions` takes a savepoint and shows the revisions; `-drill offline` types once the
 /// link drops.
 @MainActor
@@ -44,6 +46,8 @@ enum Drill {
       let note = app.open(first.id)
       await until { note.loaded && note.body.tour != nil }
       note.body.tour?(String(step.dropFirst("tour:".count)))
+    } else if step.hasPrefix("held:") {
+      await held(app, Int(step.dropFirst("held:".count)) ?? 40)
     } else if step.hasPrefix("opens:") {
       await opens(app, Int(step.dropFirst("opens:".count)) ?? 20)
     } else if step.hasPrefix("open:") {
@@ -88,45 +92,90 @@ enum Drill {
     app.perf.report()
   }
 
-  /// Opens each of the `count` newest notes: cold, again before its reads were let go (`warm`),
-  /// again once every note was let go (`back`), and once more right after an animated back
-  /// (`animated`), logging each open's span, its class and the host's load average.
+  /// Opens each of the `count` newest notes: cold, again once it is off the stack and held
+  /// (`held`), and once more right after an animated back (`animated`), logging each open's span,
+  /// its class and the host's load average.
   private static func opens(_ app: AppModel, _ count: Int) async {
     if app.connection.link == .starting { await until { app.connection.link != .starting } }
     let link = app.connection.link == .online ? "online" : "offline"
-    let log = Logger(subsystem: "dev.convex.embedded.notes", category: "perf")
     let ids = app.list.results.prefix(count).map(\.id)
-    func sample(_ id: String, _ kind: String, animated: Bool = false) async -> NoteModel {
-      var load = [0.0, 0.0, 0.0]
-      getloadavg(&load, 3)
-      log.notice("opens begin \(id, privacy: .public) \(kind, privacy: .public)")
-      let started = ContinuousClock.now
-      let note = animated ? app.open(id) : still { app.open(id) }
-      await until { note.loaded || note.unavailable != nil }
-      let elapsed = started.duration(to: .now)
-      let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-      log.notice(
-        "opens sample \(link, privacy: .public) \(kind, privacy: .public) \(id, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public) ms load=\(load[0], format: .fixed(precision: 2), privacy: .public) \(note.unavailable ?? "loaded", privacy: .public)"
-      )
-      return note
+    for id in ids {
+      await sample(app, id, link, "cold")
+      still { app.path = [] }
     }
     for id in ids {
-      _ = await sample(id, "cold")
+      await sample(app, id, link, "held")
       still { app.path = [] }
-      let note = await sample(id, "warm")
-      still { app.path = [] }
-      await note.close()
     }
     for id in ids {
-      let note = await sample(id, "back")
-      still { app.path = [] }
-      await note.close()
-    }
-    for id in ids {
-      _ = await sample(id, "animated", animated: true)
+      await sample(app, id, link, "animated", animated: true)
       app.path = []
     }
     log.notice("opens done")
+  }
+
+  /// Opens each of the `count` newest notes and goes back, logging the process's footprint with
+  /// none, 1, 10 and 40 held; then, once the link drops, opens each again (`offline`).
+  private static func held(_ app: AppModel, _ count: Int) async {
+    await until { app.connection.link == .online }
+    while app.list.results.count < count, app.list.status == .canLoadMore {
+      app.list.loadMore()
+      await until { app.list.status != .loadingMore }
+    }
+    let ids = app.list.results.prefix(count).map(\.id)
+    footprint(0)
+    for (index, id) in ids.enumerated() {
+      await sample(app, id, "online", "cold")
+      still { app.path = [] }
+      if [1, 10, 40].contains(index + 1) { footprint(index + 1) }
+    }
+    log.notice("held waiting offline")
+    await until { app.connection.link == .offline }
+    for id in ids {
+      await sample(app, id, "offline", "offline")
+      still { app.path = [] }
+    }
+    footprint(ids.count)
+    log.notice("held done")
+  }
+
+  private static let log = Logger(subsystem: "dev.convex.embedded.notes", category: "perf")
+
+  /// Opens `id` and logs its span, its class and the host's load average once its reads settle.
+  @discardableResult
+  private static func sample(
+    _ app: AppModel, _ id: String, _ link: String, _ kind: String, animated: Bool = false
+  ) async -> NoteModel {
+    var load = [0.0, 0.0, 0.0]
+    getloadavg(&load, 3)
+    log.notice("opens begin \(id, privacy: .public) \(kind, privacy: .public)")
+    let started = ContinuousClock.now
+    let note = animated ? app.open(id) : still { app.open(id) }
+    await until { note.loaded || note.unavailable != nil }
+    let elapsed = started.duration(to: .now)
+    let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+    log.notice(
+      "opens sample \(link, privacy: .public) \(kind, privacy: .public) \(id, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public) ms load=\(load[0], format: .fixed(precision: 2), privacy: .public) \(note.unavailable ?? "loaded", privacy: .public)"
+    )
+    return note
+  }
+
+  /// Logs the process's physical footprint, the figure iOS kills an app on, and the bytes every
+  /// malloc zone holds (the core's allocations among them), with `held` notes held.
+  private static func footprint(_ held: Int) {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let read = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    guard read == KERN_SUCCESS else { return }
+    var heap = malloc_statistics_t()
+    malloc_zone_statistics(nil, &heap)
+    log.notice(
+      "held footprint \(held) notes \(info.phys_footprint) B peak \(info.ledger_phys_footprint_peak) B malloc \(heap.size_in_use) B in \(heap.blocks_in_use) blocks"
+    )
   }
 
   private static func edit(_ app: AppModel) async {

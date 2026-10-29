@@ -45,7 +45,7 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/body";
 import { Signal, useSignal } from "./lib/signal";
-import { client, session } from "./lib/client";
+import { client, held, session } from "./lib/client";
 import { revisionSections } from "./lib/revisions";
 import { DocumentMeta } from "./document-meta";
 import { RevisionsPanel } from "./revisions-panel";
@@ -252,6 +252,7 @@ export function App(): ReactElement {
 
   useEffect(() => {
     setSelectedHistoryRevId(null);
+    if (selectedDocumentId !== null) held.hold(selectedDocumentId);
   }, [selectedDocumentId]);
 
   // The device moves to an identity's own partition of the store once the deployment accepts it,

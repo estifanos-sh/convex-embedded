@@ -6,6 +6,9 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import android.os.Debug
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.ByteArrayOutputStream
@@ -20,7 +23,9 @@ import kotlinx.coroutines.flow.first
  * second newest note and types into it; `search:<words>` searches; `revisions` takes a savepoint
  * and shows the revisions; `offline` types once the link drops; `seed:<n>` writes and opens a
  * note of `n` paragraphs; `image` stores a gradient image in the newest note; `open` opens the newest note; `type` types a sentence at the end of the
- * open note, one keystroke at a time.
+ * open note, one keystroke at a time; `held:<n>` opens each of the `n` newest notes cold and then
+ * held, logging the process's memory as they are held, then once the link drops opens each again
+ * offline.
  */
 object Drill {
     suspend fun run(app: AppModel, step: String) {
@@ -48,7 +53,59 @@ object Drill {
                 until { note.loaded }
             }
             step.startsWith("search:") -> app.searchChanged(step.removePrefix("search:"))
+            step.startsWith("held:") -> held(app, step.removePrefix("held:").toInt())
         }
+    }
+
+    private suspend fun held(app: AppModel, count: Int) {
+        until { app.connection.link == Connection.Link.Online }
+        while (app.list.results.size < count && app.list.status == Pages.Status.CanLoadMore) {
+            app.list.loadMore()
+            until { app.list.status != Pages.Status.LoadingMore }
+        }
+        val ids = app.list.results.take(count).map { it.id }
+        memory(0)
+        ids.forEachIndexed { index, id ->
+            sample(app, id, "online", "cold")
+            app.clearPath()
+            if (index + 1 in listOf(1, 10, 40)) memory(index + 1)
+        }
+        for (id in ids) {
+            sample(app, id, "online", "held")
+            app.clearPath()
+        }
+        Log.i(TAG, "held waiting offline")
+        until { app.connection.link == Connection.Link.Offline }
+        for (id in ids) {
+            sample(app, id, "offline", "offline")
+            app.clearPath()
+        }
+        memory(ids.size)
+        Log.i(TAG, "held done")
+    }
+
+    /** Opens [id] and logs its span and class once its reads settle. */
+    private suspend fun sample(app: AppModel, id: String, link: String, kind: String) {
+        val started = SystemClock.elapsedRealtimeNanos()
+        val note = app.open(id)
+        until { note.loaded || note.unavailable != null }
+        val ms = (SystemClock.elapsedRealtimeNanos() - started) / 1e6
+        Log.i(TAG, "opens sample $link $kind $id ${"%.2f".format(ms)} ms ${note.unavailable ?: "loaded"}")
+    }
+
+    /**
+     * Logs the process's resident bytes, the native heap's allocated bytes (the core's allocations
+     * among them) and the Java heap's, with [held] notes held.
+     */
+    private fun memory(held: Int) {
+        val runtime = Runtime.getRuntime()
+        val resident = java.io.File("/proc/self/status").readLines()
+            .firstOrNull { it.startsWith("VmRSS:") }?.filter(Char::isDigit)?.toLongOrNull()?.times(1024)
+        Log.i(
+            TAG,
+            "held memory $held notes rss $resident B native ${Debug.getNativeHeapAllocatedSize()} B " +
+                "java ${runtime.totalMemory() - runtime.freeMemory()} B",
+        )
     }
 
     private suspend fun measure(app: AppModel) {
@@ -164,4 +221,6 @@ object Drill {
     private suspend fun until(condition: () -> Boolean) {
         snapshotFlow(condition).first { it }
     }
+
+    private const val TAG = "perf"
 }

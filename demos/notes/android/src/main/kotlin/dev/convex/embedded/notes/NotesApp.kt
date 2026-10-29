@@ -107,7 +107,7 @@ class AppModel(val client: ConvexClient) {
     val pinnedIds: Set<String>
         get() = pinned.value.orEmpty().map { it.id }.toSet()
 
-    /** The note [id] names, opened once and kept while it is on the navigation stack. */
+    /** The note [id] names, opened once and held for the rest of the session. */
     fun note(id: String): NoteModel = notes.getOrPut(id) { NoteModel(id, this) }
 
     /**
@@ -154,7 +154,7 @@ class AppModel(val client: ConvexClient) {
         if (replace) pathChanged()
     }
 
-    /** Leaves the note on top of the stack, letting go of it once its writes have committed. */
+    /** Leaves the note on top of the stack; it stays held, so it opens again at once and offline. */
     fun back() {
         path.removeLastOrNull()
         pathChanged()
@@ -165,11 +165,16 @@ class AppModel(val client: ConvexClient) {
         pathChanged()
     }
 
+    /** Lets go of the notes off the stack whose row is gone; every other note stays held. */
     private fun pathChanged() {
-        for (id in notes.keys.filter { it !in path }) {
-            val note = notes.remove(id) ?: continue
-            scope.launch { note.close() }
-        }
+        for (id in notes.filterValues { it.read.value?.isEmpty() == true }.keys) vanished(id)
+    }
+
+    /** A held note's row is gone: lets go of its reads once it is off the stack. */
+    fun vanished(id: String) {
+        if (id in path) return
+        val note = notes.remove(id) ?: return
+        scope.launch { note.close() }
     }
 
     fun searchChanged(next: String) {
@@ -308,6 +313,7 @@ class NoteModel(val id: String, private val app: AppModel) {
         body.changed = { update() }
         read.changed = {
             read.value?.firstOrNull()?.let { row -> title.read(row.title) }
+            if (read.value?.isEmpty() == true) app.vanished(id)
             update()
         }
     }

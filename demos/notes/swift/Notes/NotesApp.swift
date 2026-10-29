@@ -109,7 +109,7 @@ final class AppModel {
 
   var pinnedIds: Set<String> { Set((pinned.value ?? []).map(\.id)) }
 
-  /// The note `id` names, opened once and kept while it is on the navigation stack.
+  /// The note `id` names, opened once and held for the rest of the session.
   func note(_ id: String) -> NoteModel {
     if let held = notes[id] { return held }
     let opened = NoteModel(id: id, app: self)
@@ -152,12 +152,20 @@ final class AppModel {
     Task { await note.close() }
   }
 
-  /// Lets go of the notes no longer on the stack once their writes have committed.
+  /// Lets go of the notes off the stack whose row is gone; every other note stays held, so it
+  /// opens again at once and offline.
   private func pathChanged() {
-    for (id, note) in notes where !path.contains(id) {
-      notes[id] = nil
-      Task { await note.close() }
-    }
+    for (id, note) in notes where note.read.value?.isEmpty == true && !path.contains(id) { release(id) }
+  }
+
+  /// A held note's row is gone: lets go of its reads once it is off the stack.
+  func vanished(_ id: String) {
+    if !path.contains(id) { release(id) }
+  }
+
+  private func release(_ id: String) {
+    guard let note = notes.removeValue(forKey: id) else { return }
+    Task { await note.close() }
   }
 
   private func searchChanged() {
@@ -379,6 +387,7 @@ final class NoteModel {
       read.failure ?? body.readFailure ?? (row == false ? "This document is no longer available." : nil)
     let shown = row == true && body.loaded
     if present != (row == true) { present = row == true }
+    if row == false { app?.vanished(id) }
     if unavailable != reason { unavailable = reason }
     if loaded != shown { loaded = shown }
     if shown || reason != nil, let settled {
