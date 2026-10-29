@@ -226,7 +226,11 @@ of the core's own runs on the reopened instance, in the order the calls arrived,
 and mutation of the deployment's not answered goes on its session, a mutation under the request id
 it was numbered with. A replicated mutation the deployment answers keeps its place among the
 device's writes: the pushes its device made before it settle before it is sent, and those after it
-wait for its answer, as the reopened store's outbox replays them. A call naming a scheduled job
+wait for its answer, as the reopened store's outbox replays them, and it stands before every such
+mutation called on the reopened instance. One the store cannot place, its barrier unnamed or
+unplaced by a store failure, is refused with that failure before it is sent, and one the reopened
+instance installs no pack to place is refused as a call made before the pack was installed: none
+waits for the close. A call naming a scheduled job
 (`job`) is not run: the emptying took its job's row, and Convex runs no job whose row is gone; it
 answers `EMBEDDED_STORE_ENDED`. The ending instance closes in one unit, so no call of the host's
 meets it closing. A host's close ends them as it ends every other call, and a reopen that fails ends

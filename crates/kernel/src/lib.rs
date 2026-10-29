@@ -658,6 +658,13 @@ impl Core {
         self.calls.visits()
     }
 
+    /// The deferred calls the recalls examined, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn recall_visits(&self) -> u64 {
+        self.calls.recalls()
+    }
+
     /// The hosted calls `send_hosted` has examined, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]
@@ -815,7 +822,7 @@ impl Core {
     /// and the pushes behind a deferred mutation once the deployment answered it.
     fn coordinate(&mut self) {
         for call in self.outbox.ended() {
-            self.unbar(call);
+            self.unbar(&[call]);
             if let Some(worker) = self.scope.settled(call) {
                 self.receipts(&mut |store| store.mutation().receipt().keep(&worker, &[]));
             }
@@ -1364,9 +1371,7 @@ impl Core {
                 // A reopen that carries the calls closes in one unit, so no call of the host's
                 // between units meets the closing instance (docs/spec/sync/reset.md, Epoch).
                 let closed = if self.reopening && self.carrying() {
-                    if let Err(error) = self.hosted.anchor(&self.store) {
-                        self.failure.get_or_insert_with(|| error.into());
-                    }
+                    self.anchor();
                     self.store.close().map(|()| true)
                 } else {
                     self.store.close_step()

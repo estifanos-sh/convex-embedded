@@ -54,7 +54,7 @@ fn options_of(
     }
 }
 
-fn answer_of(done: Done) -> CoreAnswer {
+pub(crate) fn answer_of(done: Done) -> CoreAnswer {
     match done {
         Done::Returned(value) => CoreAnswer::Returned { value },
         Done::Threw(failure) => CoreAnswer::Threw { failure: *failure },

@@ -19,7 +19,13 @@
 //! closed, from the store.
 //!
 //! Counted: records pushed and the schedule ordinals each carried, and the allocations of `defer`
-//! beside those of `plain`, the same insert without the schedule, each with the session attached.
+//! beside those of `plain`, the same insert without the schedule, each with the session attached;
+//! and the deferred calls a recall examines as the mutations it runs on the device again grow (S2,
+//! linear: one lookup each).
+//!
+//! `S2`'s mutations are `deferred:defer` runs the device refuses `EMBEDDED_INVALID_ARGUMENT` while
+//! the deployment is reachable, which the deployment answers (docs/spec/mutations/online.yaml,
+//! Deployment), each held behind a push it has not answered until the session closes.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -510,6 +516,59 @@ impl Gate {
     }
 }
 
+/// The deferred calls compared when the session closes on `n` mutations the deployment answers,
+/// each held behind a push it has not answered, and every one runs on the device again
+/// (docs/spec/mutations/online.yaml, Offline).
+fn recalled(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::opened(pack, &dir.join(format!("recalled-{n}")), true, &|_| Ok(()))?;
+    let mut played = Played::default();
+    measured(&mut driven, "deferred:plain", "warm")?;
+    // The session attaches in the identity's partition, then starts again there once its
+    // reconnect clock fires, as `committed` and `applied` drive it.
+    played.exchange(&mut driven)?;
+    driven.step += 60_000;
+    driven.drive(Vec::new())?;
+    played.exchange(&mut driven)?;
+    driven.drive(vec![CoreInput::Closed {
+        socket: played.socket,
+        reason: "the gate starts the session again".to_owned(),
+    }])?;
+    driven.step += 60_000;
+    driven.drive(Vec::new())?;
+    played.exchange(&mut driven)?;
+    measured(&mut driven, "deferred:plain", "held")?;
+    let misnamed = args(&[
+        ("run", text("recalled")),
+        ("misnamed", Value::Boolean(true)),
+    ]);
+    let calls: Vec<u32> = (0..n).map(|_| driven.next_call()).collect();
+    driven.drive(
+        calls
+            .iter()
+            .map(|call| CoreInput::Call {
+                call: *call,
+                request: request(CallKind::Mutation, "deferred:defer", &misnamed),
+            })
+            .collect(),
+    )?;
+    if let Some(answer) = calls.iter().find_map(|call| driven.settled(*call)) {
+        return Err(format!(
+            "a deferred mutation settled before the close: {answer:?}"
+        ));
+    }
+    let before = driven.core.recall_visits();
+    driven.wire.clear();
+    driven.drive(vec![CoreInput::Closed {
+        socket: played.socket,
+        reason: "the gate recalls the deferred mutations".to_owned(),
+    }])?;
+    let visits = driven.core.recall_visits() - before;
+    if let Some(call) = calls.iter().find(|call| driven.settled(**call).is_none()) {
+        return Err(format!("the recalled mutation {call} did not settle"));
+    }
+    Ok(visits)
+}
+
 fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     let mut gate = Gate {
         driven: Driven::opened(pack, &dir.join("scheduled"), true, &|_| Ok(()))?,
@@ -541,6 +600,15 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
             super::gate("S1", name, "count", (1, 1), (at, at), "report", true)
         );
     }
+    let n = 50;
+    let recalls = super::linear(
+        "S2",
+        "recalled deferred mutations",
+        "deferred calls the recall examines",
+        u64::from(n),
+        recalled(pack, dir, n)?,
+        recalled(pack, dir, 10 * n)?,
+    );
     let failures = gate.failures;
     let pass = failures.is_empty();
     println!(
@@ -558,7 +626,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     for failure in &failures {
         eprintln!("schedule: {failure}");
     }
-    Ok(pass)
+    Ok(pass & recalls)
 }
 
 /// `schedule <pack> [dir]`: the hosted schedule laws alone.

@@ -122,10 +122,10 @@ pub(crate) struct Calls {
     /// is judged and runs again once a field lands or the deployment's reachability moves
     /// (docs/spec/fields/disclosure.yaml, Behind).
     loading: VecDeque<Waiting>,
-    /// The mutations the deployment answers that it has not been sent yet, oldest first: each
-    /// runs on the device again once the deployment is out of reach
+    /// The mutations the deployment answers that it has not been sent yet, by call: each runs on
+    /// the device again, in the order they arrived, once the deployment is out of reach
     /// (docs/spec/mutations/online.yaml, Offline). No mutation waits behind them.
-    deferred: VecDeque<Waiting>,
+    deferred: BTreeMap<u32, Waiting>,
     /// A field may have landed, or reachability moved, since the loading mutations last ran.
     landed: bool,
     /// How many calls have arrived: each call's place in their order.
@@ -133,6 +133,9 @@ pub(crate) struct Calls {
     /// The calls judged against a gate or the partition, which the scale gates count.
     #[cfg(feature = "bench")]
     visits: u64,
+    /// The deferred calls the recalls examined, which the scale gates count.
+    #[cfg(feature = "bench")]
+    recalls: u64,
 }
 
 impl Calls {
@@ -145,11 +148,13 @@ impl Calls {
             blocked: Blocked::default(),
             ready: Vec::new(),
             loading: VecDeque::new(),
-            deferred: VecDeque::new(),
+            deferred: BTreeMap::new(),
             landed: false,
             arrivals: 0,
             #[cfg(feature = "bench")]
             visits: 0,
+            #[cfg(feature = "bench")]
+            recalls: 0,
         }
     }
 
@@ -181,7 +186,7 @@ impl Calls {
                 self.blocked.remove(call);
                 self.ready.retain(|ready| ready.call != call);
                 self.loading.retain(|waiting| waiting.call != call);
-                self.deferred.retain(|waiting| waiting.call != call);
+                self.deferred.remove(&call);
             }
             _ => {}
         }
@@ -200,7 +205,7 @@ impl Calls {
                 .drain()
                 .into_iter()
                 .chain(self.loading.drain(..))
-                .chain(self.deferred.drain(..))
+                .chain(std::mem::take(&mut self.deferred).into_values())
             {
                 outbox.settle(waiting.call, refused.clone());
             }
@@ -229,14 +234,15 @@ impl Calls {
             }))
             .collect();
         calls.sort_unstable_by_key(|waiting| waiting.arrival);
+        let mut deferred: Vec<Waiting> = std::mem::take(&mut self.deferred).into_values().collect();
+        deferred.sort_unstable_by_key(|waiting| waiting.arrival);
         Carried {
             calls: calls
                 .into_iter()
                 .map(|waiting| (waiting.call, waiting.request))
                 .collect(),
-            deferred: self
-                .deferred
-                .drain(..)
+            deferred: deferred
+                .into_iter()
                 .map(|waiting| (waiting.call, waiting.request))
                 .collect(),
         }
@@ -266,11 +272,14 @@ impl Calls {
 
     /// `call` waits to be sent to the deployment, which answers it.
     pub(crate) fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
-        self.deferred.push_back(Waiting {
+        self.deferred.insert(
             call,
-            request,
-            arrival,
-        });
+            Waiting {
+                call,
+                request,
+                arrival,
+            },
+        );
     }
 
     /// `call`, a mutation the deployment answers that a reopen carried unsent, waits to be sent
@@ -281,24 +290,32 @@ impl Calls {
         self.defer(call, request, arrival);
     }
 
-    /// `call` went to the deployment: only its answer ends it now.
+    /// `call` waits to be sent no more: it went to the deployment, and only its answer ends it
+    /// now, or it was refused.
     pub(crate) fn sent(&mut self, call: u32) {
-        self.deferred.retain(|waiting| waiting.call != call);
+        self.deferred.remove(&call);
     }
 
     /// The deployment went out of reach before `calls` were sent to it: each runs on the device
     /// again.
     pub(crate) fn recall(&mut self, calls: &[u32]) {
-        let (mut recalled, kept): (VecDeque<Waiting>, VecDeque<Waiting>) =
-            std::mem::take(&mut self.deferred)
-                .into_iter()
-                .partition(|waiting| calls.contains(&waiting.call));
-        self.deferred = kept;
+        let mut recalled: Vec<Waiting> = calls
+            .iter()
+            .filter_map(|call| {
+                #[cfg(feature = "bench")]
+                {
+                    self.recalls += 1;
+                }
+                self.deferred.remove(call)
+            })
+            .collect();
         if recalled.is_empty() {
             return;
         }
-        recalled.append(&mut self.loading);
-        self.loading = recalled;
+        recalled.sort_unstable_by_key(|waiting| waiting.arrival);
+        let mut loading = VecDeque::from(recalled);
+        loading.append(&mut self.loading);
+        self.loading = loading;
         self.landed = true;
     }
 
@@ -402,6 +419,11 @@ impl Calls {
     #[cfg(feature = "bench")]
     pub(crate) const fn visits(&self) -> u64 {
         self.visits
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) const fn recalls(&self) -> u64 {
+        self.recalls
     }
 
     #[cfg(feature = "bench")]

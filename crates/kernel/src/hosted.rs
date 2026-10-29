@@ -18,7 +18,7 @@
 //! request id. One the close took before it was sent answers `EMBEDDED_CLOSED`, and one an ended
 //! store took `EMBEDDED_STORE_ENDED`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use binding::{CallRequest, CoreAnswer, Failure, Stand};
 use remote::{ActionEnd, RemoteError};
@@ -127,8 +127,11 @@ pub(crate) struct Hosted {
     /// settled, so the deployment runs one client's mutations in order.
     deferred: Vec<(Asked, i64)>,
     /// The barrier of every deferred mutation the deployment has not answered, sent or not,
-    /// oldest first: the push lane sends no push past the first.
-    barriers: Vec<(u32, i64)>,
+    /// oldest first: the push lane sends no push past the first. One answered behind the first
+    /// stays until it comes to the front, so only `barred` names those that hold, and the first
+    /// always does.
+    barriers: VecDeque<(u32, i64)>,
+    barred: BTreeSet<u32>,
     /// The barriers a reopen for a reset of the deployment's state carried, oldest first, each
     /// named by the first push queued past it, or none: the reopened store's outbox replay
     /// numbers the pushes anew, and each barrier is placed once it has (`Core::place`).
@@ -172,22 +175,31 @@ impl Hosted {
     /// to commit sequence `barrier`.
     pub(crate) fn defer(&mut self, call: u32, path: String, args: Value, barrier: i64) {
         self.deferred.push((Asked::new(call, path, args), barrier));
-        self.barriers.push((call, barrier));
+        self.barriers.push_back((call, barrier));
+        self.barred.insert(call);
         self.stirred = true;
     }
 
-    /// `call` settled: whether it was a deferred mutation, whose barrier the pushes behind it no
+    /// `calls` settled: whether one was a deferred mutation, whose barrier the pushes behind it no
     /// longer wait at.
-    pub(crate) fn answered(&mut self, call: u32) -> bool {
-        let before = self.barriers.len();
-        self.barriers.retain(|(held, _)| *held != call);
-        self.barriers.len() != before
+    pub(crate) fn answered(&mut self, calls: &[u32]) -> bool {
+        let mut held = false;
+        for call in calls {
+            held |= self.barred.remove(call);
+        }
+        while let Some((call, _)) = self.barriers.front() {
+            if self.barred.contains(call) {
+                break;
+            }
+            self.barriers.pop_front();
+        }
+        held
     }
 
     /// The commit sequence the push lane sends no push past, while a deferred mutation is
     /// unanswered.
     pub(crate) fn barrier(&self) -> Option<i64> {
-        self.barriers.first().map(|first| first.1)
+        self.barriers.front().map(|first| first.1)
     }
 
     /// A write of the device settled, an answered record's entries were placed, or the
@@ -354,22 +366,15 @@ impl Hosted {
         });
     }
 
-    /// Names each barrier by the first push queued past it in `store`, before the store a reset
-    /// of the deployment's state ended closes (docs/spec/sync/reset.md, Carried).
-    pub(crate) fn anchor(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        let envelope = store.remote().envelope();
-        for (call, barrier) in &self.barriers {
-            self.anchors.push((*call, envelope.past(*barrier)?));
-        }
-        Ok(())
-    }
-
     /// Takes up the actions and mutations `ended` had not answered, for a store a reset of the
     /// deployment's state reopened: each goes as it would have, a mutation under the request id it
     /// was numbered with, and a deferred mutation keeps its place among the device's pushes, its
     /// barrier named by the push after it (docs/spec/sync/reset.md, Carried).
     pub(crate) fn carry(&mut self, ended: &mut Self) {
+        self.barred
+            .extend(ended.anchors.iter().map(|(call, _)| *call));
         self.anchors.append(&mut ended.anchors);
+        self.placing.append(&mut ended.placing);
         self.placing.extend(
             std::mem::take(&mut ended.deferred)
                 .into_iter()
@@ -423,6 +428,13 @@ impl Core {
         // the carry.
         if !self.is_open() && self.carrying() {
             return;
+        }
+        if !self.hosted.placing.is_empty()
+            && self.is_open()
+            && self.handlers.is_none()
+            && !self.routing()
+        {
+            self.unplaced();
         }
         let stirred = std::mem::take(&mut self.hosted.stirred);
         let moved = std::mem::replace(&mut self.hosted.judged, self.calls.changes())
@@ -508,9 +520,7 @@ impl Core {
             if open {
                 self.calls.recall(&calls);
             }
-            for call in calls {
-                self.unbar(call);
-            }
+            self.unbar(&calls);
             return;
         }
         let remote = self.store.remote();
@@ -580,25 +590,102 @@ impl Core {
         let placed = match placed {
             Ok(placed) => placed,
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                let failure = Failure::from(error);
+                let unsent: Vec<u32> = self.hosted.placing.keys().copied().collect();
+                self.hosted.placing.clear();
+                self.refuse_unsent(&unsent, &crate::failed(&failure));
+                self.failure.get_or_insert(failure);
                 return;
             }
         };
         self.hosted.anchors.clear();
+        // The carried barriers are older than any deferred since the reopen, so they stand first.
+        let mut barriers = VecDeque::with_capacity(placed.len() + self.hosted.barriers.len());
+        let mut deferred = Vec::with_capacity(placed.len() + self.hosted.deferred.len());
         for (call, barrier) in placed {
-            self.hosted.barriers.push((call, barrier));
+            if !self.hosted.barred.contains(&call) {
+                continue;
+            }
+            barriers.push_back((call, barrier));
             if let Some(asked) = self.hosted.placing.remove(&call) {
-                self.hosted.deferred.push((asked, barrier));
+                deferred.push((asked, barrier));
             }
         }
+        barriers.append(&mut self.hosted.barriers);
+        self.hosted.barriers = barriers;
+        deferred.append(&mut self.hosted.deferred);
+        self.hosted.deferred = deferred;
         envelope.hold(self.hosted.barrier());
         self.hosted.stirred = true;
     }
 
-    /// The deferred mutation `call` settled, or ran on the device again: the push lane holds to
+    /// Names each barrier by the first push queued past it, before the store a reset of the
+    /// deployment's state ended closes (docs/spec/sync/reset.md, Carried). A store that cannot
+    /// name them refuses each deferred mutation not yet sent, which could not keep its place, with
+    /// its failure; one sent holds every push the reopened store queues until it is answered.
+    pub(crate) fn anchor(&mut self) {
+        let envelope = self.store.remote().envelope();
+        let barred = &self.hosted.barred;
+        let named = self
+            .hosted
+            .barriers
+            .iter()
+            .filter(|(call, _)| barred.contains(call))
+            .map(|(call, barrier)| Ok((*call, envelope.past(*barrier)?)))
+            .collect::<Result<Vec<_>, StorageError>>();
+        let error = match named {
+            Ok(mut named) => return self.hosted.anchors.append(&mut named),
+            Err(error) => error,
+        };
+        let failure = Failure::from(error);
+        let unsent: Vec<u32> = std::mem::take(&mut self.hosted.deferred)
+            .into_iter()
+            .map(|(asked, _)| asked.call)
+            .collect();
+        self.refuse_unsent(&unsent, &crate::failed(&failure));
+        let barred = &self.hosted.barred;
+        let held = self
+            .hosted
+            .barriers
+            .iter()
+            .filter(|(call, _)| barred.contains(call))
+            .map(|(call, _)| (*call, None));
+        self.hosted.anchors.extend(held);
+        self.failure.get_or_insert(failure);
+    }
+
+    /// The carried deferred mutations wait for an install to place them, and none is underway:
+    /// each is refused as a call made before the pack was installed is.
+    fn unplaced(&mut self) {
+        let unsent: Vec<u32> = std::mem::take(&mut self.hosted.placing)
+            .into_keys()
+            .collect();
+        let answer = crate::dispatch::answer_of(crate::handlers::Ran::unready().done);
+        self.refuse_unsent(&unsent, &answer);
+    }
+
+    /// Refuses the deferred mutations `calls`, none sent, with `answer`: none waits to be sent,
+    /// to be carried or to be placed any longer, and the pushes behind them go on.
+    fn refuse_unsent(&mut self, calls: &[u32], answer: &CoreAnswer) {
+        if calls.is_empty() {
+            return;
+        }
+        let refused: BTreeSet<u32> = calls.iter().copied().collect();
+        for call in calls {
+            self.calls.sent(*call);
+            self.outbox.settle(*call, answer.clone());
+        }
+        self.deferred.retain(|(call, _)| !refused.contains(call));
+        self.hosted
+            .anchors
+            .retain(|(call, _)| !refused.contains(call));
+        self.unbar(calls);
+    }
+
+    /// The deferred mutations `calls` settled, or ran on the device again: the push lane holds to
     /// the next barrier, and goes on.
-    pub(crate) fn unbar(&mut self, call: u32) {
-        if self.hosted.answered(call) {
+    pub(crate) fn unbar(&mut self, calls: &[u32]) {
+        if self.hosted.answered(calls) {
             self.store.remote().envelope().hold(self.hosted.barrier());
             self.replication.owe();
         }
