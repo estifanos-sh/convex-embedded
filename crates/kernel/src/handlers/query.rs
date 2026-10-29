@@ -840,7 +840,7 @@ impl Session<'_, '_> {
         reason = "one pass from cursor to answer, its steps in Convex's order"
     )]
     pub(super) fn page(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
-        if self.state.paged && !self.state.mutation {
+        if self.state.spent() {
             return Err(invalid("This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function."));
         }
         let query = argument
@@ -884,7 +884,7 @@ impl Session<'_, '_> {
             rows: limit_of("maximumRowsRead")?,
             bytes: limit_of("maximumBytesRead")?,
         };
-        self.state.paged = true;
+        self.state.spend();
         if stream.search.is_some() {
             return self.page_search(&mut stream, argument, size, options);
         }

@@ -901,7 +901,7 @@ impl Handlers {
                 }));
             }
         }
-        state.mutation = true;
+        state.mutating();
         Ok(Started::Run(started.time))
     }
 

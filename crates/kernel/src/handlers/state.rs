@@ -27,6 +27,9 @@ pub(crate) struct Frame {
     /// For a query run on a stale snapshot: whether the caller was a mutation, and the meter it
     /// held, which come back when the call ends.
     pub(crate) stale: Option<(bool, Meter)>,
+    /// For a query function, whether it read a page, itself or through a query it called; a
+    /// mutation holds none, Convex allowing it any number (`MultiplePaginatedDatabaseQueries`).
+    pub(crate) paged: Option<bool>,
 }
 
 /// The revision calls a replicated mutation made, which its push names so the deployment's run
@@ -368,7 +371,6 @@ pub(crate) struct State {
     pub(crate) anchored: Vec<String>,
     pub(crate) streams: FxHashMap<u64, Stream>,
     pub(crate) next_stream: u64,
-    pub(crate) paged: bool,
     pub(crate) effects: Effects,
     /// The files the run read whose bytes it counted, by the device's id: Convex counts a
     /// transaction's download of a file once.
@@ -401,6 +403,7 @@ impl State {
                 mark: None,
                 limits: None,
                 stale: None,
+                paged: Some(false),
             }],
             identity: grant.identity,
             partition: grant.partition,
@@ -412,7 +415,6 @@ impl State {
             anchored: Vec::new(),
             streams: FxHashMap::default(),
             next_stream: 0,
-            paged: false,
             effects: Effects::default(),
             fetched: FxHashSet::default(),
             replay: None,
@@ -427,6 +429,31 @@ impl State {
 
     pub(crate) fn top(&self) -> Option<&Frame> {
         self.frames.last()
+    }
+
+    /// The run is a mutation's: its own function reads any number of pages.
+    pub(crate) fn mutating(&mut self) {
+        self.mutation = true;
+        if let Some(frame) = self.frames.first_mut() {
+            frame.paged = None;
+        }
+    }
+
+    /// Whether the function now running is a query that read its page already.
+    pub(crate) fn spent(&self) -> bool {
+        self.frames
+            .last()
+            .is_some_and(|frame| frame.paged == Some(true))
+    }
+
+    pub(crate) fn spend(&mut self) {
+        if let Some(paged) = self
+            .frames
+            .last_mut()
+            .and_then(|frame| frame.paged.as_mut())
+        {
+            *paged = true;
+        }
     }
 }
 

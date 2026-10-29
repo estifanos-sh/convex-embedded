@@ -12,7 +12,7 @@ use value::{Object, Value};
 use super::meter::{Meter, COUNT, METRICS};
 use super::registry::{canonical, component, scope_of, Placement};
 use super::revision::RESTORE;
-use super::session::{fault, text, typed, unsupported, Fault, Session};
+use super::session::{fault, invalid, text, typed, unsupported, Fault, Session};
 use super::state::Frame;
 
 /// The component function that pages a row's revisions.
@@ -165,6 +165,7 @@ impl Session<'_, '_> {
             mark,
             limits,
             stale,
+            paged: (kind == Kind::Query).then_some(false),
         });
         let mut out = Object::new();
         if name == RESTORE {
@@ -278,6 +279,14 @@ impl Session<'_, '_> {
                     return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
                 }
             }
+        }
+        if frame.paged == Some(true) {
+            if self.state.spent() {
+                return Err(invalid(
+                    "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
+                ));
+            }
+            self.state.spend();
         }
         Ok(result)
     }

@@ -102,8 +102,9 @@ Keep:
 Single:
   rule: >-
     A query makes at most one paginated read, a nested query sharing its caller's
-    (`MultiplePaginatedDatabaseQueries`, with Convex's text on both sides); a run over an index spends
-    none, streaming it as `queryPage` does.
+    (`MultiplePaginatedDatabaseQueries`, with Convex's text on both sides); a mutation's own reads
+    are any number, and each query it calls holds one of its own; a run over an index spends none,
+    streaming it as `queryPage` does.
   from: [principles.Convex]
 
 Split:

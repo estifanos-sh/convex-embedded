@@ -224,6 +224,18 @@ export const pagesTwice = queryGeneric({
   },
 });
 
+export const pagesNested = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const page = () =>
+      ctx.db.query("items").withIndex("by_n").paginate({ numItems: 2, cursor: null });
+    await page();
+    await page();
+    const nested = await ctx.runQuery(makeFunctionReference<"query">("database:pagesTwice"));
+    return answer(["paged in the body twice", nested]);
+  },
+});
+
 export const search = mutationGeneric({
   args: {},
   handler: async (ctx) => {
