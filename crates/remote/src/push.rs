@@ -379,13 +379,6 @@ impl Pinned {
     }
 }
 
-/// A batch call's arguments: `embedded:push`'s `{ request }`, the replica and the root it was
-/// first minted as, which the id prefixes it inserts under belong to, the replica's records in
-/// counter order, `acked`, the newest counter whose answer the device holds, through which the
-/// deployment retires its receipts, `pending`, the replica's merged records still pending
-/// before the batch, which each field's `B` folds on with the batch's records before each one,
-/// `pins`, the replica's pins the deployment holds otherwise, and `epoch`, the epoch of the
-/// deployment's state the store replicated (docs/spec/sync/reset.md, Pushed).
 /// The epoch of the deployment's state a store replicated, as every push that writes names it:
 /// `null` before any reset (docs/spec/sync/reset.md, Pushed).
 pub(crate) fn epoch(epoch: &Epoch) -> Value {
@@ -395,6 +388,13 @@ pub(crate) fn epoch(epoch: &Epoch) -> Value {
     }
 }
 
+/// A batch call's arguments: `embedded:push`'s `{ request }`, the replica and the root it was
+/// first minted as, which the id prefixes it inserts under belong to, the replica's records in
+/// counter order, `acked`, the newest counter whose answer the device holds, through which the
+/// deployment retires its receipts, `pending`, the replica's merged records still pending
+/// before the batch, which each field's `B` folds on with the batch's records before each one,
+/// `pins`, the replica's pins the deployment holds otherwise, and `epoch`, the epoch of the
+/// deployment's state the store replicated (docs/spec/sync/reset.md, Pushed).
 pub(crate) struct Batch<'a> {
     pub deployment: &'a str,
     pub epoch: &'a Epoch,

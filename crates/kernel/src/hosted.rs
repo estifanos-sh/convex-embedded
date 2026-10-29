@@ -134,7 +134,7 @@ pub(crate) struct Hosted {
     /// numbers the pushes anew, and each barrier is placed once it has (`Core::place`).
     anchors: Vec<(u32, Option<String>)>,
     /// The deferred mutations such a reopen carried unsent, which wait for their barriers' places.
-    placing: Vec<Asked>,
+    placing: BTreeMap<u32, Asked>,
     queries: BTreeMap<u32, Query>,
     /// The watches the running session does not hold: a session started holds none of them.
     unsent: BTreeSet<u32>,
@@ -373,7 +373,7 @@ impl Hosted {
         self.placing.extend(
             std::mem::take(&mut ended.deferred)
                 .into_iter()
-                .map(|(asked, _)| asked),
+                .map(|(asked, _)| (asked.call, asked)),
         );
         let parked = std::mem::take(&mut ended.awaiting).into_values().flatten();
         for parked in parked {
@@ -580,13 +580,7 @@ impl Core {
         self.hosted.anchors.clear();
         for (call, barrier) in placed {
             self.hosted.barriers.push((call, barrier));
-            if let Some(at) = self
-                .hosted
-                .placing
-                .iter()
-                .position(|asked| asked.call == call)
-            {
-                let asked = self.hosted.placing.swap_remove(at);
+            if let Some(asked) = self.hosted.placing.remove(&call) {
                 self.hosted.deferred.push((asked, barrier));
             }
         }
