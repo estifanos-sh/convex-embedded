@@ -218,7 +218,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   land; a push sent again from an earlier epoch is refused and its write lands once
  *   (`epochs.ts`).
  * - `foreign`: a store synced with one deployment opened against another empties and replays its
- *   outbox there, each write landing once, with no reconnect loop (`foreign.ts`).
+ *   outbox there, each write landing once, with no reconnect loop, as does one that read a fresh
+ *   deployment before its own write stamped it (`foreign.ts`).
  * - `terminal`: a push answer the device cannot take ends replication with its typed code, reported
  *   once, with no reconnect for it; writes stay kept and land once the network's return meets the
  *   deployment anew (`terminal.ts`).

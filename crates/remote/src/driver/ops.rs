@@ -43,6 +43,10 @@ pub(crate) enum Waiter {
     /// The `embedded:pull identity` read a refusal of a reset makes when no identity read is
     /// outstanding: the stamp may have moved since the last answer, which said no reset runs.
     Stamp,
+    /// The `embedded:pull identity` read kept subscribed while the store holds the epoch before
+    /// the first stamp, so the stamp its own push or hold makes arrives as an answer naming the
+    /// first epoch (docs/spec/sync/reset.md, Adopted).
+    Epoch,
 }
 
 /// What a host operation's completion continues.
@@ -125,8 +129,8 @@ pub struct Operations {
     host: BTreeMap<OpId, Host>,
     /// Each lane holds at most one round trip, so this is as long as the lanes are many.
     queries: Vec<(SubscriberId, Waiter)>,
-    /// The identity reads answered `resetting`, each subscribed with the stamp of that answer
-    /// until a newer one comes.
+    /// The identity reads answered `resetting`, or kept for the first stamp's epoch, each
+    /// subscribed with the stamp of that answer until a newer one comes.
     parked: Vec<(SubscriberId, Waiter, u64)>,
     /// The round trips the deployment refused while its state is reset to this build's contract,
     /// in request order, each sent again once an identity read answers that no reset runs.
@@ -443,6 +447,23 @@ impl Operations {
                 .queries
                 .iter()
                 .any(|(_, waiter)| matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp))
+    }
+
+    /// Whether an identity read is kept subscribed for the first stamp's epoch.
+    pub(crate) fn watching(&self) -> bool {
+        self.parked
+            .iter()
+            .any(|(_, waiter, _)| matches!(waiter, Waiter::Epoch))
+    }
+
+    /// The identity read kept for the first stamp's epoch, taken off the table: a read asked anew
+    /// subscribes afresh, never answered by a result taken under an identity since replaced.
+    pub(crate) fn unwatch(&mut self) -> Option<SubscriberId> {
+        let at = self
+            .parked
+            .iter()
+            .position(|(_, waiter, _)| matches!(waiter, Waiter::Epoch))?;
+        Some(self.parked.swap_remove(at).0)
     }
 
     /// The held round trips, taken off the table in request order: an identity read answered that

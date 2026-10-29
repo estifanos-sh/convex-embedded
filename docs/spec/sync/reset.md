@@ -229,7 +229,9 @@ emptying: what it replicated before the stamp is what the stamped state holds, s
 fresh deployment do not empty when their first write or hold stamps it. The identity answer says
 whether its epoch is that first one (`first`); one a reset began is met as another epoch, so a
 store that read none before a stamp and a reset after it empties. A push naming no epoch is such a
-store's, which the first epoch takes and a reset's refuses (Pushed).
+store's, which the first epoch takes and a reset's refuses (Pushed). Such a store keeps its identity read subscribed
+until an answer names an epoch, so the stamp its own write or hold makes reaches it as that read's
+next answer, and a store opened against another deployment after it meets another epoch.
 
 ## Accepted
 

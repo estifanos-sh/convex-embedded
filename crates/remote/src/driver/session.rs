@@ -705,6 +705,9 @@ impl Session {
     }
 
     fn read(&mut self, waiter: Waiter) -> RemoteResult<()> {
+        if let Some(watched) = self.ops.unwatch() {
+            self.base.unsubscribe(watched);
+        }
         self.query(
             waiter,
             protocol::pull_function()?,

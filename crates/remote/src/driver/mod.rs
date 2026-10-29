@@ -23,7 +23,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use storage::EmbeddedStore;
+use storage::{EmbeddedStore, Epoch};
 
 use crate::{
     config::RemoteConfig,
@@ -1002,13 +1002,21 @@ impl RemoteDriver {
                     None => break,
                 },
             };
-            if matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp)
-                && Session::resetting(results.get(&subscriber))
-            {
+            let identity = matches!(
+                waiter,
+                Waiter::Identity { .. } | Waiter::Stamp | Waiter::Epoch
+            );
+            if identity && Session::resetting(results.get(&subscriber)) {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
+                let first = !parked || matches!(waiter, Waiter::Epoch);
+                let waiter = if matches!(waiter, Waiter::Epoch) {
+                    Waiter::Stamp
+                } else {
+                    waiter
+                };
                 self.session.ops.park(subscriber, waiter, stamp);
                 let refused = std::mem::take(&mut self.reset_refused);
-                if !parked || refused || Session::stalled(results.get(&subscriber)) {
+                if first || refused || Session::stalled(results.get(&subscriber)) {
                     self.session.reset()?;
                 }
                 continue;
@@ -1021,12 +1029,22 @@ impl RemoteDriver {
                     continue;
                 }
             }
-            if matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp)
-                && self.session.epoch_moved(results.get(&subscriber))?
-            {
+            if identity && self.session.epoch_moved(results.get(&subscriber))? {
                 return Err(RemoteError::Epoch);
             }
-            let Some(result) = self.session.base.take(subscriber) else {
+            // docs/spec/sync/reset.md, Adopted
+            let kept = identity
+                && !self.session.ops.watching()
+                && self.session.epoch()? == Some(Epoch::Before);
+            let result = if kept {
+                let stamp = results.stamp(&subscriber).unwrap_or_default();
+                let result = results.get(&subscriber).cloned();
+                self.session.ops.park(subscriber, Waiter::Epoch, stamp);
+                result
+            } else {
+                self.session.base.take(subscriber)
+            };
+            let Some(result) = result else {
                 continue;
             };
             self.continued(waiter, result, None, tick)?;
@@ -1088,8 +1106,8 @@ impl RemoteDriver {
             Waiter::Reset => self.reset_answered(&result, tick),
             // While the session authenticates in place, the host's identity read is outstanding
             // and sends the held round trips once it answers which partition they belong to.
-            Waiter::Stamp if self.authenticating => {}
-            Waiter::Stamp => self.session.resend()?,
+            Waiter::Stamp | Waiter::Epoch if self.authenticating => {}
+            Waiter::Stamp | Waiter::Epoch => self.session.resend()?,
             Waiter::Identity { call } => {
                 let answer = Session::identity_answer(&result);
                 let leaving = self.authenticating

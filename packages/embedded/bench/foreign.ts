@@ -8,11 +8,13 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import type { Epoch } from "../../../docs/spec/sync/reset.md";
+import type { Adopted, Epoch } from "../../../docs/spec/sync/reset.md";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
 const rows = makeFunctionReference<"query">("resets:rows");
+const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
+const issue = makeFunctionReference<"query">("local/linear:get");
 
 /** How many writes the device makes offline, which its outbox carries to the other deployment. */
 const OFFLINE = 3;
@@ -31,6 +33,10 @@ type Kinds = { run: string; text: string; count: number };
  * online and idle, its watch answering B's rows, and connects at most twice (its first connection
  * and the one after the reopen), never again while it settles, a write after and a hosted edit of
  * B's reach it.
+ *
+ * Before that, while B is fresh, a store first replicates B, reading its state before the first
+ * stamp, and its own write stamps it ({@link Adopted}); opened against A, whose epoch is another,
+ * it empties: the device-only row it wrote while it replicated B is gone.
  */
 export class ForeignCheck {
   constructor(
@@ -40,7 +46,7 @@ export class ForeignCheck {
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
-    let stage = "open";
+    let stage = "before";
     const guard = setTimeout(() => {
       console.error(
         `foreign: stalled past its guard at ${stage}, after ${JSON.stringify(failures)}`,
@@ -66,6 +72,53 @@ export class ForeignCheck {
     const texts = (held: unknown): string[] =>
       (Array.isArray(held) ? (held as Kinds[]) : []).map((row) => row.text).sort();
 
+    const before = `${run}:before`;
+    const beforePath = join(stores, `foreign-${run}`, "before.db");
+    let first = new Replica(beforePath, this.foreign);
+    await first.open(true);
+    const [local] = (await first.mutation(insertIssues, {
+      rows: [
+        {
+          key: `foreign-${run}`,
+          team: "t",
+          state: "s",
+          assignee: "a",
+          priority: 1,
+          sortOrder: 1,
+          title: "of fresh b",
+          description: "",
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      ],
+    })) as string[];
+    await first.mutation(seed, { run: before, n: 0, text: "on fresh b" });
+    const heldFresh = await bounded(
+      "the row written on fresh B to reach the device's watch",
+      first
+        .until(rows, { run: before }, (answer) => texts(answer).includes("on fresh b"))
+        .then(() => true),
+    );
+    await bounded(
+      "the device to settle on fresh B",
+      first.idle().then(() => true),
+    );
+    await first.close();
+    first = new Replica(beforePath, url);
+    await first.open(true);
+    await bounded(
+      "the device first on fresh B to settle on A",
+      first.idle().then(() => true),
+    );
+    const keptFresh = (await first.query(issue, { id: local })) !== null;
+    await first.destroy();
+    if (heldFresh !== true) failures.push("before: the device never held its row on fresh B");
+    if (keptFresh)
+      failures.push(
+        `before: the store that read fresh B before its first stamp, opened against A, keeps the device-only row it wrote there`,
+      );
+
+    stage = "open";
     // B holds state of its own before the device meets it: its component is stamped.
     await onB.mutation(seed, { run: `${run}:b`, n: 0, text: "b's own" });
 
