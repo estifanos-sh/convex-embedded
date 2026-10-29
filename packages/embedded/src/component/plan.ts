@@ -248,15 +248,17 @@ export class Plan {
       const ids = new Writers();
       let written = 0;
       let spared = 0;
+      let grown = 0;
       let minted = 0;
-      const fits = (bytes: number, kept: number, count: number): boolean => {
+      const fits = (bytes: number, kept: number, count: number, more: number): boolean => {
         const all = Logged.prefix(count) + bytes;
-        return Logged.row(all, all - kept) <= LIMITS.documentBytes;
+        return Logged.row(all, all - kept, more) <= LIMITS.documentBytes;
       };
       const take = (edit: Edit, size: number): void => {
         edits.push(edit);
         written += size;
         spared += Logged.spared(text, edit);
+        grown += Logged.grown(edit);
         minted += edit.minted;
       };
       for (;;) {
@@ -265,14 +267,21 @@ export class Plan {
         const edit = Plan.#framed(step.edit, edits.length);
         const size = Bytes.encode((bytes) => edit.write(bytes, ids)).length;
         const count = edits.length + 1;
-        if (fits(written + size, spared + Logged.spared(text, edit), count)) {
+        if (
+          fits(
+            written + size,
+            spared + Logged.spared(text, edit),
+            count,
+            grown + Logged.grown(edit),
+          )
+        ) {
           take(edit, size);
           if (carried === undefined) next += 1;
           carried = undefined;
           continue;
         }
-        const split = this.#split(step, edit, size, text, (bytes, kept) =>
-          fits(written + bytes, spared + kept, count),
+        const split = this.#split(step, edit, size, text, (bytes, kept, more) =>
+          fits(written + bytes, spared + kept, count, grown + more),
         );
         if (split !== undefined) {
           take(split.head, split.size);
@@ -286,7 +295,7 @@ export class Plan {
       }
       const changes = resolvedBytes(edits);
       const all = Logged.prefix(edits.length) + written;
-      if (changes.length !== all || Logged.row(all, all - spared) > LIMITS.documentBytes)
+      if (changes.length !== all || Logged.row(all, all - spared, grown) > LIMITS.documentBytes)
         Plan.#invariant("a planned write measured apart from its bytes");
       out.push({ changes, clock: start.first, minted });
     }
@@ -302,7 +311,7 @@ export class Plan {
     edit: Edit,
     size: number,
     text: boolean,
-    room: (bytes: number, kept: number) => boolean,
+    room: (bytes: number, kept: number, grown: number) => boolean,
   ): { readonly head: Edit; readonly size: number; readonly tail: Step } | undefined {
     const form = edit.form;
     if (form.kind === "text" && form.edit.kind === "insert") {
@@ -322,7 +331,7 @@ export class Plan {
             ? 4
             : 3 + Plan.#utf8(low);
         const held = Logged.prefix(bytes + width) + bytes + width;
-        if (!room(fixed + held, text ? held - 1 : 0)) break;
+        if (!room(fixed + held, text ? held - 1 : 0, 0)) break;
         bytes += width;
         at += high ? 2 : 1;
         count += 1;
@@ -351,7 +360,8 @@ export class Plan {
       let count = 0;
       let bytes = 0;
       for (const width of sizes) {
-        if (!room(fixed + Logged.prefix(count + 1) + bytes + width, 0)) break;
+        if (!room(fixed + Logged.prefix(count + 1) + bytes + width, 0, Logged.items(count + 1)))
+          break;
         bytes += width;
         count += 1;
       }

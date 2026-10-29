@@ -16,7 +16,8 @@ Counter:
 Logged:
   rule: >-
     A record's write of a field is one row of its batch's log page, one Convex document: its entry
-    and edits, a text's inserted text held once. A write whose row, every key and envelope counted,
+    and edits, a text's inserted text held once, a placement's items each keyed in the entry. A
+    write whose row, every key and envelope counted,
     could pass `documentBytes` alone on a page is `limitExceeded`, checked on authoring and on the
     deployment's compile of a run or hosted write, before `Fits`.
   from: [Fits, runtime/limits/documents.Document]

@@ -1,14 +1,15 @@
 //! A record's write of one field as the deployment logs it (docs/spec/runtime/limits/fields.yaml,
 //! Logged): one row of its batch's log page, which is one Convex document, measured as Convex
 //! measures it (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none
-//! larger than the edits they place) and the record's edits, a text's insert texts left to the
-//! entry. A write whose row could pass `documentBytes` on a page of its own is refused when it is
-//! authored, on the device and in the deployment's compile alike. `src/sequence/logged.ts` is the
-//! same.
+//! larger than the edits they place but a placement's, whose items each carry their key) and the
+//! record's edits, a text's insert texts left to the entry. A write whose row could pass
+//! `documentBytes` on a page of its own is refused when it is authored, on the device and in the
+//! deployment's compile alike. `src/sequence/logged.ts` is the same.
 
 use value::Limits;
 
 use crate::error::Error;
+use crate::v2::list::ListEdit;
 use crate::v2::text::TextEdit;
 use crate::v2::{Edit, EditForm};
 
@@ -73,6 +74,12 @@ const ROW: u64 = OBJECT
 /// old-form ops; its ops' count and bytes are the edits'.
 const ENTRY: u64 = 8 + WRITER + 8 + (1 + WRITER + 8) + (1 + 32) + 1;
 
+/// What an item of a placement takes in the entry past its value, at most: its tag, its key's
+/// writer slot (a record's edits name fewer than 2^14 writers, `recordCommands` and three ids an
+/// edit) and its key's clock step from the last the message spelled for the writer (a zigzag of
+/// less than 2^54, eight bytes).
+const ITEM: u64 = 1 + 2 + 8;
+
 /// The bytes a length prefix of `len` takes.
 fn prefix(len: u64) -> u64 {
     let mut bytes = 1;
@@ -92,15 +99,21 @@ impl Logged {
     pub fn check(text: bool, edits: &[Edit]) -> Result<(), Error> {
         let written = u64::try_from(crate::op::Edits::resolved_size(edits)).unwrap_or(u64::MAX);
         let mut kept = written;
-        if text {
-            for edit in edits {
-                if let EditForm::Text(TextEdit::Insert { text, .. }) = &edit.form {
-                    let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let mut grown = 0u64;
+        for edit in edits {
+            match &edit.form {
+                EditForm::Text(TextEdit::Insert { text: inserted, .. }) if text => {
+                    let len = u64::try_from(inserted.len()).unwrap_or(u64::MAX);
                     kept = kept.saturating_sub(prefix(len) + len - 1);
                 }
+                EditForm::List(ListEdit::Place { values, .. }) => {
+                    let count = u64::try_from(values.len()).unwrap_or(u64::MAX);
+                    grown = grown.saturating_add(count.saturating_mul(ITEM));
+                }
+                _ => {}
             }
         }
-        let row = PAGE + ROW + ENTRY + written.saturating_add(kept);
+        let row = PAGE + ROW + ENTRY + written.saturating_add(kept).saturating_add(grown);
         if row > Limits::DOCUMENT_BYTES as u64 {
             return Err(Error::limit(format!(
                 "a record's write of a field is more than {} bytes as the log keeps it",

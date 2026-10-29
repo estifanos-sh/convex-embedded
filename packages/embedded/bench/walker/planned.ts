@@ -58,7 +58,46 @@ function allocated(): number {
   return stats.total_allocated_bytes;
 }
 
+const LIST: Kind = {
+  kind: "map",
+  fields: [
+    ["items", { kind: "list", item: { kind: "map", fields: [["text", { kind: "text" }]] } }],
+  ],
+};
+
 export class PlannedCost {
+  /**
+   * The writes of a plan of `n` items each holding a text of 6,000 characters (the first write
+   * ends inside a text, the placement before it) that the deployment's log page refuses: a write
+   * the plan packed to its measure of the log row places or is refused whole, and the next finds
+   * its containers missing.
+   */
+  static async refused(this: void, n: number): Promise<number> {
+    const deployment = new Deployment();
+    const hosted = new Hosted(FIELD, LIST);
+    await deployment.run("start", (ctx: MutationCtx) =>
+      new Writes(ctx.db).start(FIELD, LIST, PLACE),
+    );
+    const items = Array.from({ length: n }, (_, at) => ({ text: "y".repeat(6_000) + at }));
+    let refused = 0;
+    for (const write of Plan.of({ items }, LIST, hosted.writer, 0)) {
+      try {
+        await deployment.run("place", async (ctx: MutationCtx) => {
+          const doc = await ctx.db
+            .query("heads")
+            .withIndex("by_field", (q) => q.eq("field", FIELD))
+            .unique();
+          if (doc === null) throw new Error("no head");
+          await hosted.place(ctx, doc, write.changes, write.clock, write.minted, undefined);
+        });
+      } catch {
+        refused += 1;
+        break;
+      }
+    }
+    return refused;
+  }
+
   static async place(this: void, n: number): Promise<Placed> {
     const deployment = new Deployment();
     const hosted = new Hosted(FIELD, KIND);

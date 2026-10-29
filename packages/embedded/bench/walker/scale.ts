@@ -356,6 +356,15 @@ export class Scale {
         small: count(plannedFew),
         large: count(plannedMany),
       });
+    gates.push({
+      item: "C10",
+      name: "planned dense write refused",
+      unit: "plans a write of which the log page refuses",
+      n: 40,
+      small: await PlannedCost.refused(40),
+      large: await PlannedCost.refused(100),
+      bound: 0,
+    });
     const [headFew, headMany] = [await CompositeCost.head(200), await CompositeCost.head(2_000)];
     const [textFew, textMany] = [await MarkRead.head(100), await MarkRead.head(1_000)];
     gates.push(

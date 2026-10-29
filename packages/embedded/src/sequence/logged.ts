@@ -2,7 +2,8 @@
  * A record's write of one field as the deployment logs it ({@link LoggedLaw}): one row of its
  * batch's log page, which is one Convex document, measured as Convex measures it
  * (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none larger than the
- * edits they place) and the record's edits, a text's insert texts left to the entry. A write whose
+ * edits they place but a placement's, whose items each carry their key) and the record's edits, a
+ * text's insert texts left to the entry. A write whose
  * row could pass `documentBytes` on a page of its own is refused when it is authored, on the
  * device and in the deployment's compile alike. `crates/sequence/src/logged.rs` is the same.
  */
@@ -73,6 +74,14 @@ const ROW =
  */
 const ENTRY = 8 + WRITER + 8 + (1 + WRITER + 8) + (1 + 32) + 1;
 
+/**
+ * What an item of a placement takes in the entry past its value, at most: its tag, its key's
+ * writer slot (a record's edits name fewer than 2^14 writers, `recordCommands` and three ids an
+ * edit) and its key's clock step from the last the message spelled for the writer (a zigzag of
+ * less than 2^54, eight bytes).
+ */
+const ITEM = 1 + 2 + 8;
+
 const encoder = new TextEncoder();
 
 export class Logged {
@@ -87,8 +96,20 @@ export class Logged {
    * What the log row of a record's write of one field takes, on a page of its own: `written`, its
    * edits' bytes, and `kept`, those bytes but what the entry alone holds.
    */
-  static row(this: void, written: number, kept: number): number {
-    return PAGE + ROW + ENTRY + written + kept;
+  static row(this: void, written: number, kept: number, grown: number): number {
+    return PAGE + ROW + ENTRY + written + kept + grown;
+  }
+
+  /** The bytes the entry's ops for `edit` take past the edit: a placement's items' keys. */
+  static grown(this: void, edit: Edit): number {
+    return edit.form.kind === "list" && edit.form.edit.kind === "place"
+      ? Logged.items(edit.form.edit.values.length)
+      : 0;
+  }
+
+  /** What `count` items of a placement take in the entry past their values. */
+  static items(this: void, count: number): number {
+    return count * ITEM;
   }
 
   /** The bytes of `edit` a text's (`text`) row leaves to the entry: an insert's text but one. */
@@ -106,8 +127,12 @@ export class Logged {
   static check(this: void, text: boolean, edits: readonly Edit[], changes: Uint8Array): void {
     const written = changes.length;
     let kept = written;
-    for (const edit of edits) kept -= Logged.spared(text, edit);
-    if (Logged.row(written, kept) > LIMITS.documentBytes)
+    let grown = 0;
+    for (const edit of edits) {
+      kept -= Logged.spared(text, edit);
+      grown += Logged.grown(edit);
+    }
+    if (Logged.row(written, kept, grown) > LIMITS.documentBytes)
       throw new EmbeddedInadmissibleError("limitExceeded", {
         message: `a record's write of a field is more than ${LIMITS.documentBytes} bytes as the log keeps it`,
       });
