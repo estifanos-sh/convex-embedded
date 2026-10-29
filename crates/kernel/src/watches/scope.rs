@@ -147,6 +147,7 @@ impl Scope {
     pub(super) fn write(&mut self, whole: bool) -> RemoteScope {
         if whole {
             self.sent.clear();
+            self.landed.clear();
             self.dirty.extend(self.pulls.keys().cloned());
         }
         let mut scope = RemoteScope::default();
