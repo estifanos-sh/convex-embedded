@@ -169,6 +169,7 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   ): Promise<{ readonly version: Version; readonly root: Uint8Array }> {
     const store = reach.store;
     store.stamp(seq);
+    await reach.run((field) => field.stage(store, new Hashes()));
     const { tops, root } = await reach.run((field) => {
       const hashes = new Hashes();
       const tops = field.persist(store, hashes);

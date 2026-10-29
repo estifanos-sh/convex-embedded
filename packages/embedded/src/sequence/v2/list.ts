@@ -103,6 +103,11 @@ export class Miss {
     readonly key: Id | undefined,
     /** What the tree's stale items read too, read with it so the work runs again once for them. */
     readonly also: readonly Miss[] = [],
+    /**
+     * Nodes whose retraction walk (`List.walk`) the work reads too: read after it, a step of every
+     * walk a round, so the work runs again once for the walks rather than once a step.
+     */
+    readonly walks: readonly Id[] = [],
   ) {}
 
   static list(this: void, container: number, parent: Id | undefined): Miss {
@@ -117,9 +122,9 @@ export class Miss {
     return new Miss(container, "every", undefined, undefined);
   }
 
-  /** This miss, read with `also`. */
-  with(also: readonly Miss[]): Miss {
-    return new Miss(this.container, this.kind, this.parent, this.key, also);
+  /** This miss, read with `also` and the walks of `walks`. */
+  with(also: readonly Miss[], walks: readonly Id[] = this.walks): Miss {
+    return new Miss(this.container, this.kind, this.parent, this.key, also, walks);
   }
 
   /** The miss a tree's `EmbeddedUnloadedError` carries, or `undefined` for any other error. */
@@ -263,6 +268,8 @@ export class List {
   /** The placements a purge took out since the open, which no run files any more. */
   #purged = new Slots<Keyed>();
   #gone = new Ids();
+  /** A gather (`#gather`) runs: a miss is raised bare, the gather adding what the stale items read. */
+  #gathering = false;
 
   constructor(
     readonly container: number,
@@ -340,11 +347,19 @@ export class List {
   }
 
   /**
-   * Signal `miss`, with what a root over the stale items reads too: each one's sibling list, its
-   * run of keys and the sibling list holding it, so the work runs again once for all of them, not
-   * once each.
+   * Signal `miss`, with what a root over the stale items reads too, so the work runs again once
+   * for all of them, not once each; bare while a gather (`#gather`) collects it.
    */
   #miss(miss: Miss): never {
+    if (this.#gathering) throw new EmbeddedUnloadedError(miss);
+    throw new EmbeddedUnloadedError(miss.with(this.#stalled(miss)));
+  }
+
+  /**
+   * What a root over the stale items reads but `miss`: each one's sibling list, its run of keys and
+   * the sibling list holding it.
+   */
+  #stalled(miss: Miss): Miss[] {
     const also = new Map<string, Miss>();
     const want = (held: Miss): void => {
       if (held.name !== miss.name) also.set(held.name, held);
@@ -362,7 +377,101 @@ export class List {
       )
         want(Miss.list(this.container, run.parent));
     }
-    throw new EmbeddedUnloadedError(miss.with([...also.values()]));
+    return [...also.values()];
+  }
+
+  /**
+   * Run `probe` on each of `items`, a paged tree gathering the misses each raises rather than
+   * stopping at the first, and signal them together, with what the stale items read and the walks
+   * of `walks` (`Miss.walks`): the work runs again once for every read it names before reading
+   * any. Another signal is raised only when no miss is.
+   */
+  #gather<T>(items: Iterable<T>, probe: (item: T) => void, walks: readonly Id[] = []): void {
+    if (!this.#paged) {
+      for (const item of items) probe(item);
+      return;
+    }
+    const misses = new Map<string, Miss>();
+    let other: unknown;
+    this.#gathering = true;
+    try {
+      for (const item of items)
+        try {
+          probe(item);
+        } catch (error) {
+          const miss = Miss.decode(error);
+          if (miss !== undefined) misses.set(miss.name, miss);
+          else if (error instanceof EmbeddedUnloadedError) other ??= error;
+          else throw error;
+        }
+    } finally {
+      this.#gathering = false;
+    }
+    const [first, ...rest] = misses.values();
+    if (first === undefined) {
+      if (other !== undefined) throw other;
+      return;
+    }
+    for (const held of this.#stalled(first)) if (!misses.has(held.name)) rest.push(held);
+    throw new EmbeddedUnloadedError(first.with(rest, walks));
+  }
+
+  /** Whether `node` is retracted, when the list holds it: a walk's read, its answer unused. */
+  #walked(node: Id): void {
+    if (this.holds(node)) this.retracted(node);
+  }
+
+  /**
+   * The signals the retraction walks of `nodes` raise, each walk's first, gathered: none once
+   * every walk reads only what the list holds.
+   */
+  walk(nodes: readonly Id[]): EmbeddedUnloadedError[] {
+    const out: EmbeddedUnloadedError[] = [];
+    this.#gathering = true;
+    try {
+      for (const node of nodes)
+        try {
+          this.#walked(node);
+        } catch (error) {
+          if (!(error instanceof EmbeddedUnloadedError)) throw error;
+          out.push(error);
+        }
+    } finally {
+      this.#gathering = false;
+    }
+    return out;
+  }
+
+  /**
+   * Signal together what placing `edits` reads that a paged tree has yet to, before any is placed:
+   * the sibling lists they place into, the placements they move or retract, and at the head
+   * (`head`) the retraction walks the laws take from each node they place under or move. An item
+   * `fresh` names is minted by the same record, which no list stands under yet.
+   */
+  reads(edits: readonly ListEdit[], fresh: (item: Id) => boolean, head: boolean): void {
+    if (!this.#paged) return;
+    const probes: (() => void)[] = [];
+    const walks = new Map<string, Id>();
+    const into = (parent: Id | undefined, left: Id | undefined): void => {
+      if (parent !== undefined && fresh(parent)) return;
+      if (parent !== undefined) probes.push(() => this.#slot(parent));
+      if (left !== undefined && !fresh(left))
+        probes.push(() => this.list(parent)?.order.locate(left));
+      if (head && parent !== undefined) walks.set(parent.key, parent);
+    };
+    for (const edit of edits)
+      if (edit.kind === "place") into(edit.parent, edit.left);
+      else if (edit.kind === "retract") probes.push(() => this.#find(edit.range.first));
+      else {
+        if (!fresh(edit.item)) {
+          probes.push(() => this.#find(edit.leaves));
+          if (head) walks.set(edit.item.key, edit.item);
+        }
+        into(edit.parent, edit.left);
+      }
+    const nodes = [...walks.values()];
+    for (const node of nodes) probes.push(() => this.#walked(node));
+    this.#gather(probes, (probe) => probe(), nodes);
   }
 
   /** An item minted after the version a paged tree opened: no sibling list there stands under it. */
@@ -969,9 +1078,10 @@ export class List {
     }
     const wanted: (readonly [Id, boolean, boolean])[] = [];
     if (placing.seq < FOLD) {
-      for (const item of settle.placed)
+      this.#gather(settle.placed, (item) => {
         if (prior.has(item.key) || this.retracted(item) !== undefined)
           wanted.push([item, true, false]);
+      });
       for (const item of settle.retracted) wanted.push([item, true, false]);
     }
     for (const [item] of settle.moved) wanted.push([item, false, true]);

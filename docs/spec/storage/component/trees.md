@@ -40,7 +40,10 @@ the run entry the directory files for it (`path ‖ 0x03 ‖ first`). A list or 
 tree has not read is a signal its caller reads, with every other the step reached, before retrying
 the step, never an empty list: a holder lookup, a move's cycle check up the parents, a placement
 under a node and a locate each signal, and a walk of every item (a render, a reset, a reclaim) reads
-the rest of the tree first. A list the tree made since it was read, and a key a purge took, signal
+the rest of the tree first. A batch's placements read every list and run their edits name, and
+every ancestor a settle walks, in one signal, the reader chasing a walk's next level without
+running the step again; a write files its containers before its directory, so the directory's
+persist reads every row a changed group holds unread in one signal. A list the tree made since it was read, and a key a purge took, signal
 nothing. A version's lists name each sibling list holding history by its directory key, so a pass
 over history restores only those, its overrides and marks theirs rather than its order's; a sweep
 returns them by path and parent, never in the order the tree read them.

@@ -14,6 +14,8 @@
  */
 import { getHeapStatistics } from "node:v8";
 
+import type { Value } from "convex/values";
+
 import { Hasher } from "../../src/lib/digest";
 import { Plan, type Planned } from "../../src/component/plan";
 import { Hosted } from "../../src/component/sequenced/hosted";
@@ -56,6 +58,20 @@ function allocated(): number {
   if (!("total_allocated_bytes" in stats) || typeof stats.total_allocated_bytes !== "number")
     throw new Error("this Node counts no allocated bytes");
   return stats.total_allocated_bytes;
+}
+
+/** A tree of nodes that hold only their children. */
+const BARE: Kind = {
+  kind: "map",
+  fields: [["blocks", { kind: "tree", item: { kind: "map", fields: [] } }]],
+};
+const FANOUT = 4;
+
+/** The costliest write of a plan: the nodes it places, the digests it takes and its runs. */
+export interface Largest {
+  readonly nodes: number;
+  readonly hashes: number;
+  readonly runs: number;
 }
 
 const LIST: Kind = {
@@ -125,6 +141,60 @@ export class PlannedCost {
         })
       ).spent;
     await place(first);
+    const before = allocated();
+    const { out: spent, hashes, runs } = await PlannedCost.#counted(() => place(second));
+    const pages = Math.max(spent.documentsWritten, 1);
+    return {
+      hashes: Math.round(hashes / pages),
+      bytes: Math.round((allocated() - before) / pages),
+      runs,
+      documents: spent.documentsRead,
+      read: spent.bytesRead,
+      written: spent.documentsWritten,
+    };
+  }
+
+  /**
+   * The costliest write of the plan that places a tree of `n` nodes again, each node holding only
+   * its children and every node four, so its records are its placements, bounded by
+   * `recordCommands` and the log row (`Plan`), and its pages the field's directory and sibling
+   * lists. Counted for each write are the digests it takes and the times it runs work on the field;
+   * the write taking the most digests is the costliest. Its work a node it places holds at `10n`
+   * when what a write does is what it places, and grows where a write's work grows with the field
+   * it lands on.
+   */
+  static async largest(this: void, n: number): Promise<Largest> {
+    const deployment = new Deployment();
+    const hosted = new Hosted(FIELD, BARE);
+    await deployment.run("start", (ctx: MutationCtx) =>
+      new Writes(ctx.db).start(FIELD, BARE, PLACE),
+    );
+    const nodes = Array.from({ length: n }, () => ({ children: new Array<Value>() }));
+    for (const [at, node] of nodes.entries())
+      if (at > 0) nodes[Math.floor((at - 1) / FANOUT)]?.children.push(node);
+    let out: Largest = { nodes: 0, hashes: 0, runs: 0 };
+    for (const write of Plan.of({ blocks: nodes.slice(0, 1) }, BARE, hosted.writer, 0)) {
+      const { hashes, runs } = await PlannedCost.#counted(
+        async () =>
+          await deployment.run("place", async (ctx: MutationCtx) => {
+            const doc = await ctx.db
+              .query("heads")
+              .withIndex("by_field", (q) => q.eq("field", FIELD))
+              .unique();
+            if (doc === null) throw new Error("no head");
+            await hosted.place(ctx, doc, write.changes, write.clock, write.minted, undefined);
+          }),
+      );
+      if (hashes > out.hashes) out = { nodes: write.minted, hashes, runs };
+    }
+    return out;
+  }
+
+  /** What `work` spends in digests taken and runs of work on a field, and what it answers. */
+  static async #counted<T>(
+    this: void,
+    work: () => Promise<T>,
+  ): Promise<{ readonly out: T; readonly hashes: number; readonly runs: number }> {
     const finish = Hasher.prototype.finish;
     let hashes = 0;
     Hasher.prototype.finish = function (this: Hasher): Uint8Array {
@@ -147,18 +217,9 @@ export class PlannedCost {
           ]);
         },
       });
-    const before = allocated();
     try {
-      const spent = await place(second);
-      const pages = Math.max(spent.documentsWritten, 1);
-      return {
-        hashes: Math.round(hashes / pages),
-        bytes: Math.round((allocated() - before) / pages),
-        runs,
-        documents: spent.documentsRead,
-        read: spent.bytesRead,
-        written: spent.documentsWritten,
-      };
+      const out = await work();
+      return { out, hashes, runs };
     } finally {
       Hasher.prototype.finish = finish;
       for (const [verb, held] of verbs)

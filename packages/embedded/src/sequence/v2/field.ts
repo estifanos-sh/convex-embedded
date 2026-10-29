@@ -12,6 +12,7 @@ import {
   EmbeddedInadmissibleError,
   EmbeddedInvalidArgumentError,
   EmbeddedInvariantError,
+  EmbeddedUnloadedError,
 } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
@@ -32,7 +33,7 @@ import { Lane } from "./lane";
 import { type Keyed, List, Miss, Settle, type Sibling, UNWRITTEN, written } from "./list";
 import type { Mint } from "./mint";
 import type { Run } from "./run";
-import { Edit, type EditForm, type KeyedEdit, Op } from "./ops";
+import { Edit, type EditForm, type KeyedEdit, type ListEdit, Op } from "./ops";
 import { Ids, type Order } from "./order";
 import { decodeRoots, encodeRoots, readRoots } from "./roots";
 import { Starts } from "../starts";
@@ -43,6 +44,7 @@ import {
   type Locator,
   type Nodes,
   type Page,
+  Need,
   Pages,
   type Position,
 } from "./store";
@@ -311,6 +313,8 @@ export class Field implements Base {
   #listed = false;
   /** The reclaims taken over every container (`reclaim`), kept beside the tops (`lists`). */
   #reclaims = Aliases.empty;
+  /** The directory entries a persist's containers wrote (`stage`), filed by the next `persist`. */
+  #staged: (readonly [Uint8Array, Uint8Array | undefined, boolean])[] = [];
 
   constructor(
     readonly kind: Kind,
@@ -331,6 +335,7 @@ export class Field implements Base {
     out.#lazy = this.#lazy;
     out.#listed = this.#listed;
     out.#reclaims = this.#reclaims;
+    out.#staged = [...this.#staged];
     out.#holding = new Map(
       Array.from(this.#holding, ([hex, { writer, handles }]) => [
         hex,
@@ -479,10 +484,27 @@ export class Field implements Base {
         at = at === undefined ? undefined : this.#child(at, step);
         if (at === undefined) want(path.slice(0, end));
       }
+      const kind = Schema.at(this.kind, path)?.kind;
+      if (at === undefined && (kind === "list" || kind === "tree")) {
+        const key = Field.#sibling(path, undefined);
+        keys.set(named(key), key);
+      }
     }
     return this.#directory.unloaded(
       Array.from(keys.values(), (sought) => (key: Uint8Array) => Values.bytes(key, sought) < 0),
     );
+  }
+
+  /**
+   * Signal together the directory pages a lookup of each entry of `keys` steps into unloaded, so
+   * a step reading many entries runs again once a level, not once an entry.
+   */
+  #entries(keys: readonly Uint8Array[]): void {
+    if (this.#lazy === undefined || keys.length === 0) return;
+    const [first, ...also] = this.#directory.unloaded(
+      keys.map((sought) => (key: Uint8Array) => Values.bytes(key, sought) < 0),
+    );
+    if (first !== undefined) throw new EmbeddedUnloadedError(Need.page(first, also));
   }
 
   #held(handle: number): Node {
@@ -614,6 +636,7 @@ export class Field implements Base {
    * each at its container's path.
    */
   place(edits: readonly Edit[], placing: Placing, mint: Mint): (readonly [Path, Placed])[] {
+    this.#reads(edits, placing, mint);
     const op = { next: 0 };
     const settles = new Map<number, Settle>();
     const out: (readonly [Path, Placed])[] = [];
@@ -624,6 +647,29 @@ export class Field implements Base {
     }
     this.#settle(settles, placing, op, out);
     return out;
+  }
+
+  /**
+   * Signal together what each paged tree `edits` place into reads (`List.reads`), before any is
+   * placed: a container under an item the record mints is one no list holds yet.
+   */
+  #reads(edits: readonly Edit[], placing: Placing, mint: Mint): void {
+    if (this.#lazy === undefined) return;
+    const { writer, clock } = mint;
+    const fresh = (item: Id): boolean => item.writer.equals(writer) && item.clock >= clock;
+    const lists = new Map<number, ListEdit[]>();
+    for (const edit of edits) {
+      if (edit.form.kind !== "list") continue;
+      if (edit.path.some((step) => "item" in step && fresh(step.item))) continue;
+      const handle = this.#handle(edit.path);
+      const held = lists.get(handle);
+      if (held === undefined) lists.set(handle, [edit.form.edit]);
+      else held.push(edit.form.edit);
+    }
+    for (const [handle, held] of lists) {
+      const body = this.#held(handle).body;
+      if (body.kind === "list") body.list.reads(held, fresh, placing.seq < FOLD);
+    }
   }
 
   #one(
@@ -775,12 +821,21 @@ export class Field implements Base {
     }
     const slots = new Map<string, Uint8Array>();
     const body = held.body;
-    if (body.kind === "list")
-      for (const item of body.list.stale()) {
+    if (body.kind === "list") {
+      const stale = body.list.stale();
+      if (Schema.item(held.kind)?.kind !== "value")
+        this.#entries(
+          stale.flatMap((item) =>
+            this.#child(handle, { item }) === undefined
+              ? [Bytes.encode((out) => Field.#entry(out, child(held.path, { item })))]
+              : [],
+          ),
+        );
+      for (const item of stale) {
         const at = this.#item(handle, item);
         if (at !== undefined) slots.set(item.key, this.#slot(at, hashes));
       }
-    else if (body.kind === "map")
+    } else if (body.kind === "map")
       for (const key of body.map.stale()) {
         const at = this.#key(handle, key);
         if (at === undefined) return invariant("a nested key the map does not hold");
@@ -1098,8 +1153,25 @@ export class Field implements Base {
    * containers as they pack its entries.
    */
   persist(nodes: Nodes, hashes: Hashes): Uint8Array {
+    this.stage(nodes, hashes);
+    for (const [key, data, once] of this.#staged) this.#file(key, data, once);
+    this.#staged = [];
+    const top = this.#directory.persist(nodes, hashes);
+    return Bytes.encode((out) => {
+      Codec.option(out, top, (held) => held.write(out));
+      out.u32(this.#next);
+    });
+  }
+
+  /**
+   * The containers' part of `persist`: their pages written and the entries naming them staged for
+   * the directory, which the next `persist` files and writes. A persist runs again for each
+   * directory page its rows bring in unloaded, and a field staged apart runs only the directory's
+   * part again, its containers hashed and written once.
+   */
+  stage(nodes: Nodes, hashes: Hashes): void {
     this.root(hashes);
-    const entries: (readonly [Uint8Array, Uint8Array | undefined, boolean])[] = [];
+    const entries = this.#staged;
     const lazy = this.#lazy;
     const next = { next: Math.max(this.#next, lazy?.next ?? 0) };
     const view = (item: Item | undefined): Uint8Array =>
@@ -1200,12 +1272,6 @@ export class Field implements Base {
     }
     this.#next = next.next;
     if (lazy !== undefined) lazy.next = Math.max(lazy.next, next.next);
-    for (const [key, data, once] of entries) this.#file(key, data, once);
-    const top = this.#directory.persist(nodes, hashes);
-    return Bytes.encode((out) => {
-      Codec.option(out, top, (held) => held.write(out));
-      out.u32(this.#next);
-    });
   }
 
   /** The key of the directory's top page a field's tops name: none while the directory is inline. */
@@ -1542,6 +1608,18 @@ export class Field implements Base {
     }
     this.#next = Math.max(this.#next, cursor.next);
     lazy.next = Math.max(lazy.next, cursor.next);
+  }
+
+  /**
+   * The signals the retraction walks `miss` names (`Miss.walks`) raise in its paged tree, each
+   * walk's first: none once every walk reads only what the tree holds.
+   */
+  walk(miss: Miss): EmbeddedUnloadedError[] {
+    const path = this.#lazy?.trees.get(miss.container);
+    if (path === undefined || miss.walks.length === 0) return [];
+    const body = this.#held(this.#handle(path)).body;
+    if (body.kind !== "list") return invariant("a paged tree that is no list");
+    return body.list.walk(miss.walks);
   }
 
   /**

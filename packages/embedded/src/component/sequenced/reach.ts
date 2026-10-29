@@ -113,30 +113,31 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /** Read what `error` signals for, when it is a signal; one asked for twice breaks. */
   async #signalled(error: unknown): Promise<boolean> {
-    const lookup = Lookup.decode(error);
-    const need = Need.decode(error);
-    const miss = Miss.decode(error);
-    const missing = error instanceof Missing ? error.key : undefined;
-    const named =
-      lookup !== undefined
-        ? `id ${lookup.id.writer.hex}:${lookup.id.clock}`
-        : need !== undefined
-          ? `${need.kind} ${need.key?.key ?? need.position.key}`
-          : miss !== undefined
-            ? miss.name
-            : missing === undefined
-              ? undefined
-              : `whole ${missing.key}`;
+    const named = Reach.#named(error);
     if (named === undefined) return false;
     if (named === this.#last) {
       throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
     }
     this.#last = named;
+    const lookup = Lookup.decode(error);
+    const need = Need.decode(error);
+    const miss = Miss.decode(error);
     if (lookup !== undefined) await this.ids.fetch(lookup.id);
     else if (need !== undefined) await this.#load(need);
     else if (miss !== undefined) await this.#page(miss);
-    else if (missing !== undefined) await this.#whole(missing);
+    else if (error instanceof Missing) await this.#whole(error.key);
     return true;
+  }
+
+  /** What signal `error` asks for, by name: none for an error that is no signal. */
+  static #named(this: void, error: unknown): string | undefined {
+    const lookup = Lookup.decode(error);
+    if (lookup !== undefined) return `id ${lookup.id.writer.hex}:${lookup.id.clock}`;
+    const need = Need.decode(error);
+    if (need !== undefined) return `${need.kind} ${need.key?.key ?? need.position.key}`;
+    const miss = Miss.decode(error);
+    if (miss !== undefined) return miss.name;
+    return error instanceof Missing ? `whole ${error.key.key}` : undefined;
   }
 
   /**
@@ -156,23 +157,72 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
         throw new EmbeddedInvariantError("sequencer: a directory page read again");
       keys = next;
     }
-    for (const each of misses) {
-      let last: string | undefined;
-      for (;;) {
+    for (const each of misses) await this.#paged(each);
+    await this.#walk(misses.filter((each) => each.walks.length > 0));
+  }
+
+  /**
+   * Read what the retraction walks `misses` name read (`Miss.walks`), a step of every walk a
+   * round, until each reads only what the field holds: the work then runs again once for all of
+   * them, not once a step. A signal a walk raises again breaks.
+   */
+  async #walk(misses: readonly Miss[]): Promise<void> {
+    const asked = new Set<string>();
+    for (;;) {
+      const signals: unknown[] = [];
+      for (const miss of misses)
         try {
-          this.field.page(each);
-          break;
+          signals.push(...this.field.walk(miss));
         } catch (error) {
-          const need = Need.decode(error);
-          const missing = error instanceof Missing ? error.key : undefined;
-          const named = need?.key?.key ?? need?.position.key ?? missing?.key;
-          if (named === undefined) throw error;
-          if (named === last)
-            throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
-          last = named;
-          if (need !== undefined) await this.#load(need);
-          else if (missing !== undefined) await this.#whole(missing);
+          if (Reach.#named(error) === undefined) throw error;
+          signals.push(error);
         }
+      if (signals.length === 0) return;
+      const round = new Map<string, unknown>();
+      for (const signal of signals) {
+        const named = Reach.#named(signal);
+        if (named === undefined || asked.has(named))
+          throw new EmbeddedInvariantError(
+            `sequencer: a walk's ${named ?? "read"} asked for again`,
+          );
+        round.set(named, signal);
+      }
+      const found: Miss[] = [];
+      const keys: Key[] = [];
+      for (const [named, signal] of round) {
+        asked.add(named);
+        const lookup = Lookup.decode(signal);
+        const need = Need.decode(signal);
+        const miss = Miss.decode(signal);
+        if (miss !== undefined) found.push(miss);
+        else if (need?.key !== undefined) keys.push(need.key);
+        else if (need !== undefined) await this.#load(need);
+        else if (lookup !== undefined) await this.ids.fetch(lookup.id);
+        else if (signal instanceof Missing) await this.#whole(signal.key);
+      }
+      const [first, ...rest] = found;
+      if (first !== undefined) await this.#page(first.with(rest, []));
+      const [key, ...also] = keys;
+      if (key !== undefined) await this.#load(Need.page(key, also));
+    }
+  }
+
+  /** Read what `each` names off the directory, any page it still lacks read before it is read again. */
+  async #paged(each: Miss): Promise<void> {
+    let last: string | undefined;
+    for (;;) {
+      try {
+        this.field.page(each);
+        return;
+      } catch (error) {
+        const need = Need.decode(error);
+        const missing = error instanceof Missing ? error.key : undefined;
+        const named = need?.key?.key ?? need?.position.key ?? missing?.key;
+        if (named === undefined) throw error;
+        if (named === last) throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
+        last = named;
+        if (need !== undefined) await this.#load(need);
+        else if (missing !== undefined) await this.#whole(missing);
       }
     }
   }

@@ -15,7 +15,7 @@ import { ListCost } from "./lists";
 import { MarkRead } from "./markread";
 import { NamesCost } from "./names";
 import { OverlapCost } from "./overlaps";
-import { type Placed, PlannedCost } from "./planned";
+import { type Largest, type Placed, PlannedCost } from "./planned";
 import { QueueCost } from "./queue";
 import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
@@ -355,6 +355,26 @@ export class Scale {
         n: 800,
         small: count(plannedFew),
         large: count(plannedMany),
+      });
+    const [largestFew, largestMany] = [
+      await PlannedCost.largest(1_000),
+      await PlannedCost.largest(10_000),
+    ];
+    for (const [name, unit, count] of [
+      [
+        "largest planned write hashes",
+        "digests per node the costliest write places",
+        (cost: Largest) => Math.round(cost.hashes / Math.max(cost.nodes, 1)),
+      ],
+      ["largest planned write runs", "runs of work on the field", (cost: Largest) => cost.runs],
+    ] as const)
+      gates.push({
+        item: "C10",
+        name,
+        unit,
+        n: 1_000,
+        small: count(largestFew),
+        large: count(largestMany),
       });
     gates.push({
       item: "C10",

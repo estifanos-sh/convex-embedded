@@ -1390,9 +1390,9 @@ export class View {
   }
 
   #persist(nodes: Nodes, hashes: Hashes, budget: number): Item | undefined {
-    this.digest(hashes);
     const top = this.#top;
     if (top !== undefined) this.#check(top, budget);
+    this.digest(hashes);
     for (const key of this.#gone) nodes.retire(key);
     this.#gone = [];
     for (const key of this.#dropped) nodes.drop(key);
@@ -1569,19 +1569,34 @@ export class View {
     return out;
   }
 
-  /** Raise the `Need` of the first level-0 page a group `#store` writes would bring in unloaded. */
-  #check(slot: Slot, budget: number): void {
-    const held = slot.held;
-    if (!(held instanceof Block) || held.stored !== undefined) return;
-    if (held.level === 0) return;
-    if (held.level > 1) {
-      for (const child of held.items) this.#check(child, budget);
-      return;
+  /**
+   * Raise one `Need` for every level-0 page the groups `#store` writes would bring in unloaded, each
+   * row once, so a persist runs again once for all of them rather than once a page: a group's
+   * bounds are its pages' sizes, which an unloaded page's item holds.
+   */
+  #check(top: Slot, budget: number): void {
+    const keys = new Map<string, Key>();
+    const stack = [top];
+    for (;;) {
+      const slot = stack.pop();
+      if (slot === undefined) break;
+      const held = slot.held;
+      if (!(held instanceof Block) || held.stored !== undefined || held.level === 0) continue;
+      if (held.level > 1) {
+        stack.push(...held.items);
+        continue;
+      }
+      for (const group of this.#groups(held.items, budget))
+        if (group.kept === undefined)
+          for (const block of group.blocks) {
+            const need = block.need;
+            if (need === undefined) continue;
+            if (need.key === undefined) throw new EmbeddedUnloadedError(need);
+            keys.set(need.key.key, need.key);
+          }
     }
-    for (const group of this.#groups(held.items, budget))
-      if (group.kept === undefined)
-        for (const block of group.blocks)
-          if (block.need !== undefined) throw new EmbeddedUnloadedError(block.need);
+    const [first, ...also] = keys.values();
+    if (first !== undefined) throw new EmbeddedUnloadedError(Need.page(first, also));
   }
 
   /**
