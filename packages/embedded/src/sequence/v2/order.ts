@@ -323,7 +323,15 @@ export class Order {
   }
 
   get total(): number {
-    return this.#tree.total().total;
+    return this.#sum.total;
+  }
+
+  /** The tree's summary: its top's while its root stands unloaded, as `crates/sequence` holds it. */
+  get #sum(): Summary {
+    const top = this.#top;
+    return top !== undefined && !this.#tree.loaded(nodeSlot(this.#tree.root))
+      ? top.summary
+      : this.#tree.total();
   }
 
   /** The writer whose own `run` is: its author, or the writer a reclaim moved its frame to. */
@@ -332,7 +340,7 @@ export class Order {
   }
 
   get visible(): number {
-    return this.#tree.total().visible;
+    return this.#sum.visible;
   }
 
   /** Nodes walks stepped onto so far. */
