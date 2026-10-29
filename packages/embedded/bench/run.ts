@@ -1039,8 +1039,10 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
  * Hold the deployment's path for fields of other kinds to its devices (`walker/composite.ts`) over
  * the histories that once parted them: every device must end on the head. A plain list's item a
  * Head'ed record retracted, which a later record of its writer moved across a reclaim, took no
- * value on a list opened from its pages until the move carried it. Then a cut call's fold past a
- * record of another field (`Simulation.handed`), which once failed `kinds` untyped.
+ * value on a list opened from its pages until the move carried it. Two writers' 392 steps of ids
+ * (seed 3): once a placed record left the head its own copy of a list's order, a leaf a later
+ * record asked for filled the version's copy, and the record asked for it again. Then a cut call's
+ * fold past a record of another field (`Simulation.handed`), which once failed `kinds` untyped.
  */
 const composites = async (runner: string): Promise<void> => {
   const seeds = Kinds.HISTORIES.map(([seed]) => String(seed));
@@ -1063,7 +1065,18 @@ const composites = async (runner: string): Promise<void> => {
     ["--no-warnings", runner, "v2", "kinds3", "ids", "3", "60", "2", "1", "4", "7"],
     { EMBEDDED_DIVERGE: "3", EMBEDDED_RECLAIM: "4" },
   );
-  const output = (await Promise.all([...histories, reclaimed])).join("");
+  const refilled = workspace.capture("node", [
+    "--no-warnings",
+    runner,
+    "v2",
+    "kinds3",
+    "ids",
+    "2",
+    "392",
+    "32",
+    "3",
+  ]);
+  const output = (await Promise.all([...histories, reclaimed, refilled])).join("");
   const failures = output
     .split("\n")
     .filter((line) => line.trim() !== "")

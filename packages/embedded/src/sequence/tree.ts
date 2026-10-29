@@ -15,7 +15,8 @@
  *
  * A slot can stand unloaded: its parent already holds its sum and tag, so every count is right
  * without it, and a read or write that steps into it throws `EmbeddedUnloadedError` with what its
- * owner gave to name it. Loading fills it in place and changes no answer.
+ * owner gave to name it. Loading fills it and changes no answer; like a write it copies a slot a
+ * clone shares first, since the children a node's load takes are this tree's slots alone.
  * `crates/sequence/src/tree.rs` is the same tree.
  */
 import { EmbeddedUnloadedError } from "../lib/error";
@@ -269,8 +270,7 @@ export class Tree<U, S, T, K> {
   fill(leaf: number, units: U[]): void {
     const held = this.#leaves.get(leaf);
     if (held.need === undefined) return;
-    held.units = units;
-    held.need = undefined;
+    this.#leaves.set(leaf, new Leaf(units, held.parent, held.dirty, this.#owner, undefined));
     for (const unit of units) this.#index.set(this.kind.key(unit), leaf);
   }
 
@@ -292,11 +292,10 @@ export class Tree<U, S, T, K> {
         ? this.#allocLeaf(new Leaf<U>([], node, false, this.#owner, need))
         : this.#allocNode(new Node<S, T>([], [], [], node, false, false, this.#owner, need)),
     );
-    held.children = children;
-    held.sums = sums;
-    held.tags = tags;
-    held.leaves = leaves;
-    held.need = undefined;
+    this.#nodes.set(
+      node,
+      new Node(children, sums, tags, held.parent, leaves, held.dirty, this.#owner, undefined),
+    );
     return children;
   }
 

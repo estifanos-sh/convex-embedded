@@ -249,8 +249,8 @@ interface Lazy {
    * clone a load signal cut short leaves what it read for the next one (`Restored`).
    */
   readonly restored: Map<string, Restored>;
-  /** The same containers by the page container a load names. */
-  readonly opened: Map<number, Container>;
+  /** The path of the container each page container's pages fill, by that page container. */
+  readonly opened: Map<number, Path>;
   /**
    * The next page container no clone of the field took: each takes from it, so a container one
    * restored and another takes up holds a number no other of them gave out.
@@ -1402,7 +1402,7 @@ export class Field implements Base {
       this.#directory.load(Pages.view(page), key);
       return;
     }
-    const body = this.#lazy?.opened.get(key.position.container);
+    const body = this.#opened(key.position.container);
     if (body?.kind === "text") body.text.load(page, key);
     else if (body?.kind === "list") body.list.load(page, key);
     else if (body?.kind === "map") body.map.view.load(Pages.view(page), key);
@@ -1412,12 +1412,27 @@ export class Field implements Base {
   /** Whether the directory or the container a position names holds its page loaded. */
   knows(position: Position): boolean {
     if (position.tree === "directory") return this.#directory.knows(position);
-    const body = this.#lazy?.opened.get(position.container);
+    const body = this.#opened(position.container);
     if (body?.kind === "text") return body.text.knows(position);
     if (body?.kind === "list") return body.list.knows(position);
     if (body?.kind === "map") return body.map.view.knows(position);
     if (body?.kind === "set") return body.set.view.knows(position);
     return false;
+  }
+
+  /**
+   * The container whose trees read pages under page container `container`: the one this field
+   * holds at its path, its own copy once a change made one, else the version's every clone
+   * restores. A load fills the trees the field's work reads, never a copy it no longer reads.
+   */
+  #opened(container: number): Container | undefined {
+    const lazy = this.#lazy;
+    const path = lazy?.opened.get(container);
+    if (lazy === undefined || path === undefined) return undefined;
+    let at = this.#nodes.length === 0 ? undefined : 0;
+    for (const step of path) at = at === undefined ? undefined : this.#child(at, step);
+    if (at !== undefined) return this.#held(at).body;
+    return lazy.restored.get(named(Bytes.encode((out) => Field.#entry(out, path))))?.body;
   }
 
   /**
@@ -1498,7 +1513,7 @@ export class Field implements Base {
     const restore = (parent: Id | undefined): void => {
       const name = named(Field.#sibling(path, parent));
       const made = this.#sibled(lazy.nodes, list, path, parent, cursor);
-      if (made !== null) lazy.opened.set(made.order.container, body);
+      if (made !== null) lazy.opened.set(made.order.container, path);
       if (!lazy.versioned.has(name)) lazy.versioned.set(name, made?.copy(PRISTINE) ?? null);
     };
     if (miss.kind === "list") restore(miss.parent);
@@ -1669,7 +1684,7 @@ export class Field implements Base {
       made = this.#made(nodes, kind, path, data.subarray(1), lazy?.listed.get(name));
       if (lazy !== undefined) {
         lazy.restored.set(name, made);
-        for (const container of Field.#containers(made.body)) lazy.opened.set(container, made.body);
+        for (const container of Field.#containers(made.body)) lazy.opened.set(container, path);
       }
     }
     this.#next = Math.max(this.#next, made.next);
