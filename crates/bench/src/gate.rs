@@ -89,8 +89,7 @@ impl Harness {
     /// Runs `function` until it settles or awaits an effect.
     fn start(&mut self, function: &str, kind: Kind, args: &[u8]) -> Result<RunId, String> {
         self.runs += 1;
-        self.stub.paged = false;
-        self.stub.query = matches!(kind, Kind::Query);
+        self.stub.frames = vec![matches!(kind, Kind::Query).then_some(false)];
         let id = RunId(self.runs);
         let run = Run {
             id,

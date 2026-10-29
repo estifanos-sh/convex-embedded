@@ -97,11 +97,9 @@ pub(crate) struct Stub {
     pub(crate) trace: Option<Vec<Traced>>,
     /// The Convex path of the function the harness runs, which its metadata names.
     pub(crate) function: String,
-    /// Whether the run is a query: Convex allows one paginated query to a query function, and any
-    /// number to a mutation.
-    pub(crate) query: bool,
-    /// Whether the run read a page.
-    pub(crate) paged: bool,
+    /// The functions now running, outermost first. A query function holds whether it read a page,
+    /// itself or through a query it called, since Convex allows it one; a mutation holds none.
+    pub(crate) frames: Vec<Option<bool>>,
 }
 
 fn text(value: &str) -> Value {
@@ -190,7 +188,31 @@ fn expression(value: &Value) -> Result<Expression, String> {
     }
 }
 
+const MULTIPLE_PAGES: &str = "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.";
+
 impl Stub {
+    /// Whether the function now running is a query that read its page already.
+    fn spent(&self) -> bool {
+        self.frames.last() == Some(&Some(true))
+    }
+
+    fn spend(&mut self) {
+        if let Some(Some(paged)) = self.frames.last_mut() {
+            *paged = true;
+        }
+    }
+
+    /// Ends the function now running: a query that read a page spends its caller's one.
+    fn unnest(&mut self) -> Result<(), String> {
+        if self.frames.pop() == Some(Some(true)) {
+            if self.spent() {
+                return Err(MULTIPLE_PAGES.to_owned());
+            }
+            self.spend();
+        }
+        Ok(())
+    }
+
     /// A stub whose new rows are created at `now_ms`.
     pub(crate) fn new(now_ms: f64) -> Self {
         Self {
@@ -353,10 +375,10 @@ impl Stub {
                 ])
             }
             op::PAGE => {
-                if self.query && self.paged {
-                    return Err("This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.".to_owned());
+                if self.spent() {
+                    return Err(MULTIPLE_PAGES.to_owned());
                 }
-                self.paged = true;
+                self.spend();
                 let query = field(argument, "query").ok_or("a page names its query")?;
                 let rows = self.run_query(query)?;
                 let from = match field(argument, "cursor") {
@@ -396,6 +418,8 @@ impl Stub {
             op::DEPLOYMENT_METADATA => object(vec![("name", text("device"))]),
             op::SNAPSHOT => Value::Int64(0),
             op::NEST => {
+                self.frames
+                    .push((string(argument, "kind") == Some("query")).then_some(false));
                 self.savepoints
                     .push((self.rows.clone(), self.tables.clone()));
                 object(vec![
@@ -411,9 +435,11 @@ impl Stub {
             }
             op::UNNEST => {
                 self.savepoints.pop();
+                self.unnest()?;
                 field(argument, "result").cloned().unwrap_or(Value::Null)
             }
             op::REWIND => {
+                self.frames.pop();
                 if let Some((rows, tables)) = self.savepoints.pop() {
                     self.rows = rows;
                     self.tables = tables;
