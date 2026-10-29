@@ -342,6 +342,16 @@ impl Driver {
         self.engine.resident().map_err(|error| self.failed(error))
     }
 
+    /// The key buffers kept between operations, and the bytes they hold.
+    #[cfg(feature = "bench")]
+    pub(crate) fn spared(&self) -> (u64, u64) {
+        let spare = self.spare.lock();
+        (
+            spare.len() as u64,
+            spare.iter().map(|bytes| bytes.capacity() as u64).sum(),
+        )
+    }
+
     /// What reads cost the engine so far.
     pub(crate) fn counters(&self) -> lsm::Counters {
         self.engine.counters()

@@ -28,7 +28,7 @@ pub(crate) mod schedules;
 pub(crate) mod search;
 pub(crate) mod table;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::{Bound, ControlFlow};
 
 use crate::error::StorageError;
@@ -103,6 +103,8 @@ pub(crate) struct Keys<'t> {
     writable: bool,
     /// The buffers of keys its reads and writes are done with, each the next key's.
     spare: RefCell<Vec<Vec<u8>>>,
+    /// The keys it built in a buffer of `spare`'s: what it hands back is at most as many.
+    taken: Cell<usize>,
 }
 
 impl<'t> Keys<'t> {
@@ -121,12 +123,18 @@ impl<'t> Keys<'t> {
             generation,
             writable,
             spare: RefCell::new(spare),
+            taken: Cell::new(0),
         }
     }
 
-    /// The buffers it holds for keys, for the next keyspaces over the store to build in.
+    /// The buffers it holds for keys, for the next keyspaces over the store to build in: no more
+    /// than the keys it built in them. A key built elsewhere (a prefix's clone, a key of no
+    /// keyspace's own) comes back to `spare` too, so what an operation hands on is bounded by its
+    /// own keys, never by the rows it touched.
     pub(crate) fn spare(self) -> Vec<Vec<u8>> {
-        self.spare.into_inner()
+        let mut spare = self.spare.into_inner();
+        spare.truncate(self.taken.get());
+        spare
     }
 
     /// A key in the keyspace named by `space`, in a buffer an earlier key left.
@@ -143,6 +151,7 @@ impl<'t> Keys<'t> {
 
     /// A buffer an earlier key left, or a new one.
     pub(crate) fn spare_take(&self) -> Vec<u8> {
+        self.taken.set(self.taken.get() + 1);
         self.spare.borrow_mut().pop().unwrap_or_default()
     }
 
@@ -165,6 +174,7 @@ impl<'t> Keys<'t> {
             generation,
             writable: false,
             spare: RefCell::new(spare),
+            taken: Cell::new(0),
         }
     }
 

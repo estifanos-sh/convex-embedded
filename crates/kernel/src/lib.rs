@@ -620,6 +620,14 @@ impl Core {
         self.store.maintenance().counters().operations
     }
 
+    /// The key buffers the store keeps between operations, and the bytes they hold, which the
+    /// scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_spared(&self) -> (u64, u64) {
+        self.store.maintenance().spared()
+    }
+
     /// The watch runs the core took so far, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]

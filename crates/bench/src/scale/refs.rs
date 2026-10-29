@@ -4,7 +4,8 @@
 //! - `pulled row`: a page of `n` rows lands, each naming the row before it and the first naming a
 //!   row the page does not carry: the bytes the store holds a row once it lands (each keyspace's
 //!   share printed), and a row's share of the allocations, engine operations and file bytes the
-//!   landing spends.
+//!   landing spends, and the key buffers the store keeps for its next operations once the page
+//!   has landed, which more rows do not grow.
 //! - `rekey`: one row inserted offline and `k` rows a later offline mutation inserted naming it,
 //!   then the insert's settlement answering the row's hosted id: its allocations and engine
 //!   operations, at `k` and `10k` references (linear), and at `k` with `n` and `10n` unrelated
@@ -209,6 +210,8 @@ pub(crate) struct Landed {
     pub(crate) allocations: u64,
     pub(crate) operations: u64,
     pub(crate) written: u64,
+    /// The key buffers the store keeps once the page has landed.
+    pub(crate) spared: u64,
 }
 
 fn landed(dir: &Path, n: usize) -> Result<Landed, StorageError> {
@@ -240,6 +243,7 @@ fn landed(dir: &Path, n: usize) -> Result<Landed, StorageError> {
         allocations: usage.blocks / rows,
         operations: operations / rows,
         written: written / rows,
+        spared: store.maintenance().spared().0,
     })
 }
 
@@ -552,6 +556,18 @@ pub(crate) fn run(dir: &Path) -> Result<bool, StorageError> {
     ] {
         held &= super::flat("ids", name, unit, 1_000, at, at_m);
     }
+    println!(
+        "refs: key buffers kept after a pulled page of 1000 and 10000 rows: {} and {}",
+        small.spared, large.spared
+    );
+    held &= super::flat(
+        "ids",
+        "pulled page",
+        "key buffers kept",
+        1_000,
+        small.spared,
+        large.spared,
+    );
     let (few, many) = (rekeyed(dir, 16, 0)?, rekeyed(dir, 160, 0)?);
     held &= super::linear(
         "ids",

@@ -12,7 +12,9 @@
 //!
 //! A keystroke builds the key of every row and field it reads or writes, and spells and reads
 //! back the deployment ids those rows hold, so the path is counted alone too: `n` and `10n` ids
-//! spelled, read back and built into a field's key allocate once a key and nothing else.
+//! spelled, read back and built into a field's key allocate once a key and nothing else. The key
+//! buffers the store keeps between operations are counted after `k` and `10k` keystrokes, which
+//! leave as many.
 //!
 //! A keystroke's outbox append is counted alone too, into a row whose body is `n` and `10n`
 //! bytes: typed into the body, and into the title beside it. An append reads nothing back and
@@ -51,6 +53,8 @@ struct Typed {
     publishes: u64,
     published: u64,
     micros: u128,
+    /// The key buffers the store keeps once the keystrokes end, and the bytes they hold.
+    spared: (u64, u64),
 }
 
 /// The value the last answer handed `watch` holds.
@@ -154,6 +158,7 @@ fn typed(
             })
             .sum(),
         micros,
+        spared: driven.core.store_spared(),
     })
 }
 
@@ -317,6 +322,26 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         let typed = typed(pack, &dir.join("unwatched"), size, false, keystrokes)?;
         report("no page watched", size, &typed, keystrokes);
     }
+    let (few, many) = (
+        typed(pack, &dir.join("few"), n, true, keystrokes)?,
+        typed(pack, &dir.join("many"), n, true, 10 * keystrokes)?,
+    );
+    println!(
+        "typing key buffers kept, {keystrokes} and {} keystrokes: {} and {} buffers of {} and {} bytes",
+        10 * keystrokes,
+        few.spared.0,
+        many.spared.0,
+        few.spared.1,
+        many.spared.1,
+    );
+    pass &= super::flat(
+        "Typing",
+        "key buffers the store keeps across keystrokes",
+        "buffers",
+        u64::from(keystrokes),
+        few.spared.0,
+        many.spared.0,
+    );
     let small = typed(pack, &dir.join("n"), n, true, keystrokes)?;
     let large = typed(pack, &dir.join("10n"), 10 * n, true, keystrokes)?;
     report("every page watched", n, &small, keystrokes);

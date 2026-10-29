@@ -75,6 +75,12 @@ impl Maintenance<'_> {
         self.store.driver.held()
     }
 
+    /// The key buffers the store keeps between operations, and the bytes they hold.
+    #[cfg(feature = "bench")]
+    pub fn spared(&self) -> (u64, u64) {
+        self.store.driver.spared()
+    }
+
     /// The commits the engine attempted since it opened, counted for the gates that hold a path
     /// to the commits it makes.
     #[cfg(feature = "bench")]
