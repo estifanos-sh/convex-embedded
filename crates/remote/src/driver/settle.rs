@@ -19,6 +19,8 @@ pub(super) struct Settlement<'a> {
     pub answer: &'a RecordAnswer,
     pub hosted_ms: u64,
     pub committed_at: Option<f64>,
+    /// Where each field the answer's `heads` names that the device follows is filed.
+    pub heads: Vec<(String, String, String)>,
 }
 
 impl Settlement<'_> {
@@ -44,12 +46,11 @@ impl Settlement<'_> {
             },
         };
         let now = session.clock.now_ms();
-        let envelope = self.envelope;
         let answer = self.answer;
         let committed_at = self.committed_at;
         let observed = session.observed();
         let settled = session.store.write(|store| {
-            let queued = envelope;
+            let queued = self.envelope;
             let projections = authoritative_projections(store, queued, answer, now, committed_at)?;
             let outcome = match code {
                 None => {
@@ -85,6 +86,7 @@ impl Settlement<'_> {
                     now_ms: now,
                     outcome,
                     record: Some(record),
+                    heads: self.heads.clone(),
                     observed,
                 })?)
         })?;

@@ -229,8 +229,8 @@ pub(crate) struct PushLane {
     /// Each field a merged or Head'ed record of the replica writes, with the capability its answer
     /// handed and the record's counter, for the feeds to follow until the record resolves.
     owned: Vec<(String, Capability, u64)>,
-    /// The fields of each record the settles since the last call answered, which the feeds wake
-    /// for and release on.
+    /// The fields of each record the settles since the last call answered, and those a Head'ed
+    /// one's run queued beyond them, which the feeds wake for and release on.
     settled: BTreeSet<String>,
 }
 
@@ -299,7 +299,11 @@ impl PushLane {
     /// not write leaves its answer at the front for the next turn, so a record the deployment
     /// answered is never sent again for want of a local write. A pin is kept only as the
     /// deployment took it: a refused first pin is not held, and its field is disclosed again.
-    pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    pub(crate) fn settle(
+        &mut self,
+        session: &mut Session,
+        feeds: &Feeds,
+    ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if !self.receive(session, &mut tick)? {
             return Ok(tick);
@@ -356,6 +360,7 @@ impl PushLane {
                     answer: &answer,
                     hosted_ms,
                     committed_at,
+                    heads: feeds.followed(&answer.heads),
                 }
                 .write(session),
             };
@@ -365,6 +370,7 @@ impl PushLane {
                     self.owned.extend(answer.owned(sent.counter));
                     if answer.outcome != Outcome::Clock {
                         self.settled.extend(sent.fields.iter().cloned());
+                        self.settled.extend(answer.heads.iter().cloned());
                     }
                 }
                 Err(error) => {
@@ -399,12 +405,34 @@ impl PushLane {
         // split at a record boundary.
         stopped |= !call.sent.is_empty();
         self.remainder |= stopped;
-        self.call = None;
-        self.unpinned.append(&mut self.blocked);
-        match reclaimed.map_or(Ok(()), |through| self.reclaimed(session, through)) {
+        match self.ended(session, reclaimed) {
             Ok(()) => Ok(tick),
             Err(error) => self.failed(tick, error),
         }
+    }
+
+    /// The call's answers are settled: the records it carried that they did not admit go again,
+    /// and a reclaimed or acked answer marks the replica.
+    fn ended(&mut self, session: &Session, reclaimed: Option<u64>) -> RemoteResult<()> {
+        let sent = self
+            .call
+            .take()
+            .map_or_else(VecDeque::new, |call| call.sent);
+        self.unpinned.append(&mut self.blocked);
+        reclaimed.map_or(Ok(()), |through| self.reclaimed(session, through))?;
+        Self::again(session, &sent)
+    }
+
+    /// The records `sent` a call carried that its answer did not admit go again: none committed,
+    /// so no snapshot waits for them (docs/spec/fields/feeds.yaml, Snapshot).
+    fn again(session: &Session, sent: &VecDeque<Sent>) -> RemoteResult<()> {
+        if sent.is_empty() {
+            return Ok(());
+        }
+        let counters = sent.iter().map(|sent| sent.counter).collect::<Vec<_>>();
+        session
+            .store
+            .write(move |store| Ok(store.fields().again(&counters)?))
     }
 
     /// A reclaimed or acked answer named counter `through`: the store marks its replica so.
@@ -439,9 +467,13 @@ impl PushLane {
                     .failed(&call.sent, !call.pins.is_empty(), reason);
                 self.unpinned
                     .extend(call.pins.drain(..).map(|pin| pin.field));
+                let again = Self::again(session, &call.sent);
                 self.call = None;
                 self.retry = Retry::Waiting;
-                return Ok(false);
+                return match again {
+                    Err(error) if !error.is_transient() => Err(error),
+                    _ => Ok(false),
+                };
             }
             result @ FunctionResult::ConvexError(_) => {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result))

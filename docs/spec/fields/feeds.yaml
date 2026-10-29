@@ -64,7 +64,10 @@ Unrevoked:
 Snapshot:
   rule: >-
     A field installs a snapshot when its feed cannot continue its seq: never held, collected past
-    it, held at 0 under a later disclosure, or with no entry past it under a later capability.
+    it, held at 0 under a later disclosure, or with no entry past it under a later capability. A
+    snapshot opens only while no record of the replica is on a call whose answer it has not taken: a
+    Head it names may be placed before the open lands, which only its answer tells. A record a call
+    carried that its answer did not admit (rolled back, cut or out of order) is not waited for.
   from: [Feed, principles.Cost]
 
 Install:

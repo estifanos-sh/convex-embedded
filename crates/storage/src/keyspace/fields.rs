@@ -432,13 +432,23 @@ impl Keys<'_> {
         identity: &str,
         through: u64,
     ) -> Result<bool, StorageError> {
+        Ok(self
+            .field_unanswered_first(identity)?
+            .is_some_and(|first| first <= through))
+    }
+
+    /// The counter of the oldest record held whose push has not answered it.
+    pub(crate) fn field_unanswered_first(
+        &self,
+        identity: &str,
+    ) -> Result<Option<u64>, StorageError> {
         let prefix = self.scoped(Table::FieldUnanswered, identity)?;
         let mut first = None;
         self.range(prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             first = Some(be(fields.fixed(8)?)?);
             Ok(false)
         })?;
-        Ok(first.is_some_and(|first| first <= through))
+        Ok(first)
     }
 
     /// The counter of the oldest record the replica holds unresolved.

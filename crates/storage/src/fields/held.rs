@@ -67,18 +67,27 @@ impl Held {
         }
     }
 
-    /// How many of this replica's records are pending in the field.
+    /// How many of this replica's records are pending in the field: its own, and those whose
+    /// Head's entry it waits for (`Meta::heads`).
     pub(crate) fn pending(&self) -> u64 {
-        self.records().count()
+        self.records().count() + self.meta().heads.len() as u64
+    }
+
+    /// Whether the field holds a record of this replica's own write its feed has not brought back.
+    pub(crate) fn ahead(&self) -> bool {
+        self.records().count() > 0
     }
 
     /// The counters of this replica's records pending in the field, oldest first: a walk of
-    /// all of them.
+    /// all of them, and those whose Head's entry it waits for.
     pub(crate) fn counters(
         &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<Vec<u64>, StorageError> {
-        self.records_mut().counters(keys, prefix)
+        let mut counters = self.records_mut().counters(keys, prefix)?;
+        counters.extend_from_slice(&self.meta().heads);
+        counters.sort_unstable();
+        Ok(counters)
     }
 
     /// Whether a snapshot of the field is being installed: its staged pages stand on the stage

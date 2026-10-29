@@ -75,7 +75,11 @@ Follow:
     sealed at the write's seq (minting the secret, sealing fields held unsealed), and in its
     transaction pins each at that seq where none is held; the replica follows the field until the
     record resolves, then releases it unless a held page discloses it, and a field a later record of
-    the push detached keeps the record's entry until the device resolves it.
+    the push detached keeps the record's entry until the device resolves it. A Head'ed record's
+    answer also names `heads`: the fields its run queued a Head entry in beyond those the record
+    writes, excluding fields the push started, kept on its receipt so a resend answers them alike.
+    The device waits for that entry only in a field it follows under a page's capability, and
+    follows, pins and holds no other.
   from: [Capability, fields/feeds.HeldFields, fields/pins.Carried]
   checked: [unread]
 

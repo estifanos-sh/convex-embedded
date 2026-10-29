@@ -107,7 +107,7 @@ impl Pending {
     }
 }
 
-/// What a field keeps beside its pages and records: fixed size.
+/// What a field keeps beside its pages and records: fixed size, but for `heads`.
 #[derive(Clone, Debug)]
 pub(crate) struct Meta {
     pub(crate) kind: Kind,
@@ -151,6 +151,10 @@ pub(crate) struct Meta {
     /// second (docs/spec/storage/fields/overlay.md, Rewritten).
     pub(crate) past: u64,
     pub(crate) weight: u64,
+    /// The counters of this replica's records whose run the deployment Head'ed with an entry in
+    /// this field the record does not write: each waits for the entry its Head places here
+    /// (docs/spec/sync/push.yaml, Settles). Empty but while such an answer waits.
+    pub(crate) heads: Vec<u64>,
 }
 
 /// An overlay as the store holds it: the canonical version it folds the pending records on, the
@@ -197,7 +201,17 @@ impl Meta {
             overlay: None,
             past: 0,
             weight: 0,
+            heads: Vec::new(),
         }
+    }
+
+    /// Whether record `counter` waits in the field for its Head's entry, which it no longer does.
+    pub(crate) fn headed(&mut self, counter: u64) -> bool {
+        let Some(at) = self.heads.iter().position(|held| *held == counter) else {
+            return false;
+        };
+        self.heads.swap_remove(at);
+        true
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -225,6 +239,10 @@ impl Meta {
         });
         out.u64(self.past);
         out.u64(self.weight);
+        out.count(self.heads.len());
+        for counter in &self.heads {
+            out.u64(*counter);
+        }
         out.finish()
     }
 
@@ -255,6 +273,9 @@ impl Meta {
         })?;
         let past = reader.u64()?;
         let weight = reader.u64()?;
+        let heads = (0..reader.count()?)
+            .map(|_| reader.u64())
+            .collect::<Result<_, _>>()?;
         reader.finish()?;
         Ok(Self {
             kind,
@@ -274,6 +295,7 @@ impl Meta {
             overlay,
             past,
             weight,
+            heads,
         })
     }
 }

@@ -11,6 +11,7 @@ import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
+import type { Settles } from "../../../docs/spec/sync/push.yaml";
 import type { Epoch } from "../../../docs/spec/sync/reset.md";
 
 const create = makeFunctionReference<"mutation">("papers:create");
@@ -39,7 +40,9 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * its text, and B's watch must answer the same, each within `EMBEDDED_CHECKS_SETTLE_MS`. Then the
  * deployment's state is stamped with another contract while both stand open, and A types on into
  * new blocks: its reset ran under the store, which must land those writes and converge again
- * ({@link Epoch}). Last, A inserts into a paper it holds nothing of and types into the block the
+ * ({@link Epoch}), though the first answer Heading a replayed record is lost with its socket
+ * (`tamper.ts`, `answer`): the resend's answer from the receipt must hold A's idle until the Head
+ * is placed ({@link Settles}). Last, A inserts into a paper it holds nothing of and types into the block the
  * deployment answered before any page delivers it ({@link Unheld}). It writes `PREFIX.backend.SCALE.blocks.json` and exits 1 when red.
  */
 export class BlocksCheck {
@@ -171,6 +174,7 @@ export class BlocksCheck {
     ]);
 
     stage = "reset";
+    await a.tamper("answer");
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     const fifth = String(await a.mutation(insert, { paper, after: null, text: "" }));
     const typed = await typing(fifth, "", "after the reset");
@@ -178,6 +182,8 @@ export class BlocksCheck {
     await typing(sixth, "", "and still typing");
     ids.push(fifth, sixth);
     const reset = await converged(["after the reset", "and still typing"]);
+    const lost = await a.tamper(null);
+    if (lost !== 1) failures.push(`${stage}: ${lost} Head'ed answers lost, not 1`);
 
     stage = "unheld";
     const other = String(await hosted.mutation(create, { run }));
@@ -219,6 +225,7 @@ export class BlocksCheck {
       ids,
       settled,
       reset,
+      lost,
       unheld,
       answers: answers.length,
       check: { pass: failures.length === 0, failures },

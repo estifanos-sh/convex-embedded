@@ -266,6 +266,11 @@ class DeviceHost implements ThreadHost {
           open: () => events.open(),
           gone: (reason) => events.gone(reason),
           message: async (received) => {
+            if (this.tamper.lost(received)) {
+              events.gone("the push's answer was lost");
+              line.close(1000, "the push's answer was lost");
+              return;
+            }
             for (const text of this.tamper.order(this.tamper.frame(received), withheld)) {
               told("received", text);
               await events.message(text);

@@ -1,0 +1,843 @@
+//! `headwait`: a record whose run the deployment Head'ed in a field it does not write, the driver
+//! fed inputs as a host would and a deployment played in process
+//! (docs/spec/sync/push.yaml, `Settles`; docs/spec/fields/disclosure.yaml, `Follow`).
+//!
+//! The device queues a mutation that writes no collaborative field, record `c`. The deployment's
+//! run of it writes the note's field all the same, so it answers `head` and names the field in
+//! `heads`; its Head entry is placed later, by the sequencer.
+//!
+//! - `followed`: the note's page holds the field, its feed followed. Right after the answer the
+//!   device still holds `c`, waiting (one settlement); once the feed brings the entry Head'ed for
+//!   `c`, it holds none, and the field reads the Head's value.
+//! - `unheld`: the answer names a field no page disclosed. The device holds nothing of `c` at once,
+//!   and no frame it sends after names that field (Principle 6).
+//! - `snapshot`: the field's feed answers past what the device holds, so it owes a snapshot,
+//!   while the push of `c` is on the wire. No snapshot opens until the push is answered;
+//!   the open then names `c`, and the snapshot that holds `c` resolves it.
+//! - `released`: the note's page is released while `c` waits in its field. The field's feed stays
+//!   subscribed, and the field held, until the entry arrives; then both leave.
+//! - `early`: the feed brings the entry before the answer; it waits for the answer, then resolves
+//!   `c`.
+//! - `reopened`: the store reopens under a fresh driver while `c` waits; the entry still resolves it.
+//! - `reclaimed`: a call answers `c` Head'ed, the next record `reclaimed` and the last
+//!   `out-of-order`, while the field owes a snapshot. The replica sends nothing until it rotates,
+//!   which waits for `c`; the snapshot opens, since no record the call carried may have committed
+//!   unanswered, and resolves `c`.
+//!
+//! Each count prints one `gate` line.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use remote::{Command, Effect, Input, Operations, RemoteDriver, RemoteScope, RemoteSubscription};
+use sequence::v2::{self, Hashes, Mint, Placing, FOLD};
+use sequence::{Diff, Entry, Writer};
+use storage::{
+    EmbeddedStore, Epoch, Field, FieldAt, RunEffects, RunFinish, RunPush, RunStart, Value,
+};
+use value::Object;
+
+use super::driver::base64;
+use crate::fixture::device::schema;
+
+const ROW: &str = "r0";
+const HELD: &str = "notes-r0-body";
+const UNHELD: &str = "notes-r9-body";
+const CAP: &str = "00112233445566778899aabbccddeeff";
+const WRITTEN: &str = "h";
+static TEXT: sequence::Kind = sequence::Kind::Text;
+
+fn field() -> Field<'static> {
+    Field::new(FieldAt::new("notes", ROW, "body"), HELD.as_bytes(), &TEXT)
+}
+
+fn subscription(function: &str) -> RemoteSubscription {
+    RemoteSubscription {
+        pull_fn: function.to_owned(),
+        pull_args: Value::Object(Object::new()),
+        result_cache_key: function.to_owned(),
+        cursor: None,
+        end: None,
+    }
+}
+
+fn scope(hold: &[&str], release: &[&str]) -> Command {
+    Command::Scope(RemoteScope {
+        hold: hold.iter().map(|function| subscription(function)).collect(),
+        release: release
+            .iter()
+            .map(|function| subscription(function))
+            .collect(),
+    })
+}
+
+const fn pull() -> Command {
+    Command::Pull {
+        local_progress: false,
+    }
+}
+
+/// The deployment the driver speaks to: the note's page discloses the field at seq 1; a push of
+/// records and a snapshot's `open` are held until the case answers them; every other call, a
+/// push of pins alone among them, is granted.
+struct Played {
+    driver: RemoteDriver,
+    store: Arc<EmbeddedStore>,
+    socket: u32,
+    version: (u32, u64),
+    pages: u32,
+    /// The push calls on the wire that carry records, each its request id and the pins it
+    /// carries.
+    pushes: Vec<(u64, usize)>,
+    /// The snapshot opens on the wire, each its request id and its request.
+    opens: Vec<(u64, serde_json::Value)>,
+    /// Each field's feed subscription, by `fieldRef`.
+    feeds: BTreeMap<String, u64>,
+    /// The subscriptions the driver removed.
+    removed: Vec<u64>,
+    /// Every frame the driver sent.
+    sent: Vec<String>,
+    ended: Option<String>,
+}
+
+impl Played {
+    /// A driver over a fresh store under `dir/name`, connected to a deployment holding the note's
+    /// page. The device holds the field from its start (seq 0, read), so its feed is followed
+    /// once the page lands.
+    fn open(dir: &Path, name: &str) -> Result<Self, String> {
+        let path = dir.join(name);
+        std::fs::remove_dir_all(&path).ok();
+        std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+        let store_path = path.join("store").to_string_lossy().into_owned();
+        let inputs =
+            crate::fixture::inputs::Inputs::open(&store_path).map_err(|error| error.to_string())?;
+        let mut entropy = value::Entropy::new(inputs.entropy);
+        let store = Arc::new(
+            EmbeddedStore::open(&store_path, "", "", entropy.read(), value::Time::ZERO)
+                .map_err(|error| error.to_string())?,
+        );
+        (|| {
+            store.migration().prepare(&schema())?;
+            store.deployment().epoch_write(&Epoch::Before)?;
+            store.fields().create(&field())
+        })()
+        .map_err(|error| error.to_string())?;
+        Self::attach(store, entropy.read())
+    }
+
+    /// A driver over `store` that ended, opened again: as a host reopens it, it holds the note's
+    /// page again over a fresh socket.
+    fn reopen(self) -> Result<Self, String> {
+        let Self { driver, store, .. } = self;
+        drop(driver);
+        Self::attach(store, [7; 32])
+    }
+
+    fn attach(store: Arc<EmbeddedStore>, entropy: [u8; 32]) -> Result<Self, String> {
+        let config = remote::RemoteConfig::new(
+            remote::DeploymentUrl::parse("http://127.0.0.1:9")
+                .map_err(|error| error.to_string())?,
+        );
+        let mut driver = RemoteDriver::open(
+            config,
+            Arc::clone(&store),
+            value::Entropy::new(entropy),
+            value::Time::ZERO,
+            Operations::default(),
+        )
+        .map_err(|error| error.to_string())?;
+        driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 1,
+                command: scope(&["notes:get"], &[]),
+            },
+        );
+        driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 2,
+                command: pull(),
+            },
+        );
+        let socket =
+            super::driver::connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+        driver.input(
+            value::Time::ZERO,
+            Input::Connected {
+                socket,
+                result: Ok(()),
+            },
+        );
+        let mut played = Self {
+            driver,
+            store,
+            socket,
+            version: (0, 0),
+            pages: 0,
+            pushes: Vec::new(),
+            opens: Vec::new(),
+            feeds: BTreeMap::new(),
+            removed: Vec::new(),
+            sent: Vec::new(),
+            ended: None,
+        };
+        played.drain()?;
+        Ok(played)
+    }
+
+    /// Queues a mutation that writes no collaborative field, record `c`, and lets the driver send
+    /// its push: it answers the replica's writer and `c` as the wire counts it.
+    fn queue(&mut self) -> Result<(Writer, u64), String> {
+        self.touch("touch")?;
+        self.call(10, pull());
+        self.drain()?;
+        if self.pushes.is_empty() {
+            return Err("the driver sent no push for the mutation".to_owned());
+        }
+        self.record()
+    }
+
+    /// Queues a mutation that writes no collaborative field, under `mutation_id`, unsent.
+    fn touch(&self, mutation_id: &str) -> Result<(), String> {
+        let run = self.store.run();
+        (|| {
+            run.start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: mutation_id.to_owned(),
+                    function: "notes:touch".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                }),
+            })?;
+            run.finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })
+        })()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    fn feed(&mut self, text: &str) {
+        self.driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket: self.socket,
+                text,
+            },
+        );
+    }
+
+    fn call(&mut self, call: u64, command: Command) {
+        self.driver
+            .input(value::Time::ZERO, Input::Call { call, command });
+    }
+
+    /// Answers every frame the driver sends until it sends none.
+    fn drain(&mut self) -> Result<(), String> {
+        loop {
+            let mut frames = Vec::new();
+            for effect in self.driver.effects() {
+                match effect {
+                    Effect::Send { frame, .. } => frames.push(frame),
+                    Effect::Ended(Err(exit)) => self.ended = Some(exit.message),
+                    _ => {}
+                }
+            }
+            if frames.is_empty() {
+                return Ok(());
+            }
+            for frame in frames {
+                self.answer(&frame)?;
+                self.sent.push(frame);
+            }
+        }
+    }
+
+    fn page() -> String {
+        format!(
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"op":"put","table":"notes","rowId":"{ROW}","plainHash":"h","fields":{{}}}}],"merge":[{{"table":"notes","rowId":"{ROW}","field":"body","kind":"text","ref":"{HELD}","seq":1,"cap":"{CAP}"}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
+        )
+    }
+
+    fn transition(&mut self, query_set: u32, updates: &[String]) {
+        let (set, ts) = self.version;
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{query_set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+            super::driver::timestamp(ts),
+            super::driver::timestamp(ts + 1),
+            updates.join(",")
+        );
+        self.version = (query_set, ts + 1);
+        self.feed(&text);
+    }
+
+    fn answer(&mut self, frame: &str) -> Result<(), String> {
+        let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
+        match frame["type"].as_str() {
+            Some("ModifyQuerySet") => {
+                let new = u32::try_from(frame["newVersion"].as_u64().unwrap_or(0)).unwrap_or(0);
+                let mut updates = Vec::new();
+                for modification in frame["modifications"].as_array().into_iter().flatten() {
+                    let query = modification["queryId"].as_u64().unwrap_or(0);
+                    if modification["type"] == "Remove" {
+                        self.removed.push(query);
+                        continue;
+                    }
+                    let request = &modification["args"][0]["request"];
+                    match request["kind"].as_str() {
+                        Some("watch") => {
+                            let id = request["pageId"].as_str().unwrap_or("");
+                            updates.push(format!(
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"merge":[],"files":[]}},"logLines":[]}}"#
+                            ));
+                        }
+                        Some("open") => {
+                            let opens = request["opens"].as_array().map_or(0, Vec::len);
+                            updates.push(format!(
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                                vec![Self::page(); opens].join(","),
+                                vec![r#"{"pages":[{"at":0}]}"#; opens].join(",")
+                            ));
+                        }
+                        Some("feed") => {
+                            let field = request["field"].as_str().unwrap_or("").to_owned();
+                            self.feeds.insert(field, query);
+                        }
+                        _ => {}
+                    }
+                }
+                self.transition(new, &updates);
+            }
+            Some("Mutation") => {
+                let request = &frame["args"][0]["request"];
+                let id = frame["requestId"].as_u64().unwrap_or(0);
+                let result = match request["kind"].as_str() {
+                    Some("batch") => {
+                        let pins = request["pins"].as_array().map_or(0, Vec::len);
+                        if request["records"]
+                            .as_array()
+                            .is_some_and(|records| !records.is_empty())
+                        {
+                            self.pushes.push((id, pins));
+                            return Ok(());
+                        }
+                        format!(
+                            r#"{{"answers":[],"pinned":[{}]}}"#,
+                            vec!["null"; pins].join(",")
+                        )
+                    }
+                    Some("open") => {
+                        self.opens.push((id, request.clone()));
+                        return Ok(());
+                    }
+                    Some("close") if request.get("holds").is_some() => {
+                        r#"{"closed":[null]}"#.to_owned()
+                    }
+                    Some("hold") => {
+                        let held = request["registration"]["groups"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|_| {
+                                self.pages += 1;
+                                format!(r#"{{"pageId":"pg{}"}}"#, self.pages)
+                            })
+                            .collect::<Vec<_>>();
+                        format!(r#"{{"held":[{}]}}"#, held.join(","))
+                    }
+                    Some("remove") => r#"{"pages":[]}"#.to_owned(),
+                    Some("close") => {
+                        let closed = request["pageIds"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
+                            .collect::<Vec<_>>();
+                        format!(r#"{{"pages":[{}]}}"#, closed.join(","))
+                    }
+                    _ => "{}".to_owned(),
+                };
+                self.feed(&format!(
+                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The push on the wire answered: record `counter` Head'ed, its run having queued a Head entry
+    /// in each of `heads`.
+    fn head(&mut self, counter: u64, heads: &[&str]) -> Result<(), String> {
+        self.answered(&[Self::headed(counter, heads)])
+    }
+
+    /// One record's answer: `counter` Head'ed, naming `heads`.
+    fn headed(counter: u64, heads: &[&str]) -> String {
+        let heads = heads
+            .iter()
+            .map(|field| format!(r#""{field}""#))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"outcome":"head","seq":0,"readyThrough":{counter},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}},"heads":[{heads}]}}"#
+        )
+    }
+
+    /// The push on the wire answered with `answers`, one per record from its first.
+    fn answered(&mut self, answers: &[String]) -> Result<(), String> {
+        if self.pushes.is_empty() {
+            return Err("no push is on the wire".to_owned());
+        }
+        let (id, pins) = self.pushes.remove(0);
+        self.feed(&format!(
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{}],"pinned":[{}]}}}}"#,
+            answers.join(","),
+            vec!["null"; pins].join(",")
+        ));
+        self.drain()
+    }
+
+    /// The snapshot open on the wire answered with the head of the deployment's field, holding
+    /// `writer`'s record `counter`; whether one was on the wire.
+    fn install(&mut self, writer: Writer, counter: u64) -> Result<bool, String> {
+        let Some((id, _)) = self.opens.pop() else {
+            return Ok(false);
+        };
+        let (_, pages, tops, root, _) =
+            crate::fixture::deployment::Deployment::new().snapshot(writer);
+        let pages = pages
+            .iter()
+            .map(|page| format!(r#"{{"$bytes":"{}"}}"#, base64(page)))
+            .collect::<Vec<_>>();
+        let opened = format!(
+            r#"{{"opened":[{{"hold":"h1","seq":1,"root":{{"$bytes":"{}"}},"tops":{{"$bytes":"{}"}},"count":{},"held":[{{"low":{counter},"high":{counter}}}],"capability":{{"seq":1,"cap":"{CAP}"}},"page":{{"pages":[{}],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#,
+            base64(&root),
+            base64(&tops),
+            pages.len(),
+            pages.join(",")
+        );
+        self.feed(&format!(
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{opened}}}"#
+        ));
+        self.drain()?;
+        Ok(true)
+    }
+
+    /// The held field's feed answered with `entry`.
+    fn entry(&mut self, entry: &Entry) -> Result<(), String> {
+        self.fed(
+            &format!(r#"{{"$bytes":"{}"}}"#, base64(&entry.encode())),
+            entry.seq,
+        )
+    }
+
+    /// The held field's feed answered with `entries`, reaching `seq`, under the capability of
+    /// seq 1.
+    fn fed(&mut self, entries: &str, seq: u64) -> Result<(), String> {
+        let query = *self
+            .feeds
+            .get(HELD)
+            .ok_or("the field's feed was never asked for")?;
+        let value = format!(
+            r#"{{"entries":[{entries}],"heads":[],"seq":{seq},"capability":{{"seq":1,"cap":"{CAP}"}},"kept":0,"named":[]}}"#
+        );
+        let query_set = self.version.0;
+        self.transition(
+            query_set,
+            &[format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+            )],
+        );
+        self.drain()
+    }
+
+    /// Whether the field's feed subscription is still on the session.
+    fn following(&self) -> bool {
+        self.feeds
+            .get(HELD)
+            .is_some_and(|query| !self.removed.contains(query))
+    }
+
+    /// The records the device holds whose push answered and whose entries it waits for.
+    fn settlements(&self) -> Result<usize, String> {
+        Ok(self
+            .store
+            .remote()
+            .pending()
+            .read()
+            .map_err(|error| error.to_string())?
+            .settlements)
+    }
+
+    /// The replica's writer and record `c`'s counter as the wire counts it.
+    fn record(&self) -> Result<(Writer, u64), String> {
+        let fields = self.store.fields();
+        let replica = fields.replica().map_err(|error| error.to_string())?;
+        let writer = replica.writer.ok_or("the replica holds no writer")?;
+        let records = fields.records().map_err(|error| error.to_string())?;
+        let [authored] = records.as_slice() else {
+            return Err(format!(
+                "the device holds {} records, not one",
+                records.len()
+            ));
+        };
+        if !authored.record.fields.is_empty() {
+            return Err("the queued mutation's record writes a field".to_owned());
+        }
+        Ok((writer, authored.record.counter.saturating_sub(replica.base)))
+    }
+}
+
+/// The entry Head'ed for `writer`'s record `counter` at seq 1 of an empty text: its run inserted
+/// `WRITTEN`, under the record's Head writer, with the root it leaves.
+fn headed(writer: Writer, counter: u64) -> Result<Entry, String> {
+    let author = Writer::head(writer, counter);
+    let mut head = crate::fixture::device::text();
+    let edits = (|| {
+        let mut b = head.clone();
+        let shown = b.render()?;
+        let changes = Diff::text_changes(
+            (
+                b.scalars(),
+                std::iter::once(shown.as_str()),
+                std::iter::once(shown.as_str()),
+            ),
+            WRITTEN,
+        )?;
+        let folding = Placing {
+            writer,
+            base: 0,
+            pin: 0,
+            seq: FOLD + 1,
+            own: true,
+            names: false,
+        };
+        b.resolve(changes, &folding, &mut Mint::new(author, 0))
+    })()
+    .map_err(|error| error.to_string())?;
+    let placing = Placing {
+        writer,
+        base: 0,
+        pin: 0,
+        seq: 1,
+        own: true,
+        names: true,
+    };
+    let mut op = 0;
+    let mut ops = Vec::new();
+    for edit in &edits {
+        let placed = head
+            .place(edit, &placing, &mut op)
+            .map_err(|error| error.to_string())?;
+        ops.extend(placed.into_iter().map(|placed| v2::Op {
+            path: Vec::new(),
+            form: placed.op,
+        }));
+    }
+    let root = head
+        .root(&mut Hashes::default())
+        .map_err(|error| error.to_string())?;
+    Ok(Entry {
+        seq: 1,
+        writer: author,
+        counter: 0,
+        head_of: Some((writer, counter)),
+        refused: None,
+        root: Some(root),
+        resolved: ops,
+    })
+}
+
+/// One gate's line: a count the case expects to equal `expected`.
+fn report(item: &str, name: &str, unit: &str, at: i64, expected: i64) -> bool {
+    let pass = at == expected;
+    println!(
+        "{}",
+        super::gate(
+            item,
+            name,
+            unit,
+            (1, 1),
+            (at, at),
+            &format!("= {expected}"),
+            pass
+        )
+    );
+    pass
+}
+
+fn count(value: usize) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn followed(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-followed")?;
+    let (writer, counter) = played.queue()?;
+    played.head(counter, &[HELD])?;
+    let mut held = report(
+        "P1",
+        "head wait: answered, its entry not placed",
+        "settlements",
+        count(played.settlements()?),
+        1,
+    );
+    played.entry(&headed(writer, counter)?)?;
+    held &= report(
+        "P1",
+        "head wait: its entry placed",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    );
+    let read = played.store.fields().read(&field());
+    held &= report(
+        "P1",
+        "head wait: the field reads the Head",
+        "reads of the Head's value",
+        i64::from(matches!(&read, Ok(Value::String(text)) if text == WRITTEN)),
+        1,
+    );
+    if let Some(ended) = &played.ended {
+        println!("head wait: the driver ended: {ended}");
+        held = false;
+    }
+    Ok(held)
+}
+
+fn unheld(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-unheld")?;
+    let (_, counter) = played.queue()?;
+    let before = played.sent.len();
+    played.head(counter, &[UNHELD])?;
+    let mut held = report(
+        "P2",
+        "head wait: a field not held",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    );
+    let named = played.sent[before..]
+        .iter()
+        .filter(|frame| frame.contains(UNHELD))
+        .count();
+    held &= report(
+        "P2",
+        "head wait: a field not held, never asked for",
+        "frames naming it",
+        count(named),
+        0,
+    );
+    Ok(held && played.ended.is_none())
+}
+
+fn snapshot(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-snapshot")?;
+    let (writer, counter) = played.queue()?;
+    // A feed answer that names no entry though its capability reaches past the seq the device
+    // holds: the field owes a snapshot.
+    played.fed("", 0)?;
+    let mut held = report(
+        "P3",
+        "head wait: a snapshot owed while a push is unanswered",
+        "snapshot opens",
+        count(played.opens.len()),
+        0,
+    );
+    played.head(counter, &[HELD])?;
+    let named = played.opens.first().is_some_and(|(_, request)| {
+        request["fields"][0]["pending"]
+            .as_array()
+            .is_some_and(|runs| {
+                runs.iter().any(|run| {
+                    run["low"].as_u64().is_some_and(|low| low <= counter)
+                        && run["high"].as_u64().is_some_and(|high| high >= counter)
+                })
+            })
+    });
+    held &= report(
+        "P3",
+        "head wait: the open once answered names the record",
+        "opens naming it",
+        i64::from(named),
+        1,
+    );
+    if !played.install(writer, counter)? {
+        return Ok(false);
+    }
+    held &= report(
+        "P3",
+        "head wait: the snapshot holding the record",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    );
+    if let Some(ended) = &played.ended {
+        println!("head wait: the driver ended: {ended}");
+        held = false;
+    }
+    Ok(held)
+}
+
+fn released(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-released")?;
+    let (writer, counter) = played.queue()?;
+    played.head(counter, &[HELD])?;
+    played.call(3, scope(&[], &["notes:get"]));
+    played.call(4, pull());
+    played.drain()?;
+    let store = Arc::clone(&played.store);
+    let kept = played.following() && store.fields().held(&field()).unwrap_or(false);
+    let mut held = report(
+        "P4",
+        "head wait: released while the record waits",
+        "feeds kept",
+        i64::from(kept),
+        1,
+    );
+    played.entry(&headed(writer, counter)?)?;
+    let gone = !played.following() && !store.fields().held(&field()).unwrap_or(true);
+    held &= report(
+        "P4",
+        "head wait: released once its entry is placed",
+        "feeds released",
+        i64::from(gone),
+        1,
+    );
+    held &= report(
+        "P4",
+        "head wait: released, its entry placed",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    );
+    Ok(held && played.ended.is_none())
+}
+
+fn early(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-early")?;
+    let (writer, counter) = played.queue()?;
+    played.entry(&headed(writer, counter)?)?;
+    played.head(counter, &[HELD])?;
+    let mut held = report(
+        "P5",
+        "head wait: its entry placed before the answer",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    );
+    let read = played.store.fields().read(&field());
+    held &= report(
+        "P5",
+        "head wait: its entry placed before the answer, the field reads the Head",
+        "reads of the Head's value",
+        i64::from(matches!(&read, Ok(Value::String(text)) if text == WRITTEN)),
+        1,
+    );
+    Ok(held && played.ended.is_none())
+}
+
+fn reopened(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-reopened")?;
+    let (writer, counter) = played.queue()?;
+    played.head(counter, &[HELD])?;
+    let mut played = played.reopen()?;
+    let mut held = report(
+        "P6",
+        "head wait: reopened while the record waits",
+        "settlements",
+        count(played.settlements()?),
+        1,
+    );
+    played.entry(&headed(writer, counter)?)?;
+    held &= report(
+        "P6",
+        "head wait: reopened, its entry placed",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    );
+    Ok(held && played.ended.is_none())
+}
+
+/// A copy of the store pushed under the replica: of one call's three records the first is
+/// answered from the copy's receipt, Head'ed, waiting in the field, the second `reclaimed`, and
+/// the third `out-of-order`, admitted nothing. The replica sends nothing until it rotates, which
+/// waits for the first's Head entry; the field owes a snapshot, which must open, since no record
+/// on the wire may have committed.
+fn reclaimed(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-reclaimed")?;
+    for mutation in ["touch-0", "touch-1", "touch-2"] {
+        played.touch(mutation)?;
+    }
+    played.call(10, pull());
+    played.drain()?;
+    let fields = played.store.fields();
+    let base = fields.replica().map_err(|error| error.to_string())?.base;
+    let counters = fields
+        .records()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(|authored| authored.record.counter.saturating_sub(base))
+        .collect::<Vec<_>>();
+    let [first, second, _] = counters.as_slice() else {
+        return Err(format!(
+            "the device holds {} records, not 3",
+            counters.len()
+        ));
+    };
+    let (first, second) = (*first, *second);
+    played.fed("", 0)?;
+    played.answered(&[
+        Played::headed(first, &[HELD]),
+        format!(r#"{{"outcome":"reclaimed","seq":0,"readyThrough":{second},"rows":[]}}"#),
+        format!(r#"{{"outcome":"out-of-order","seq":0,"readyThrough":{second},"rows":[]}}"#),
+    ])?;
+    let mut held = report(
+        "P7",
+        "head wait: reclaimed, the rest admitted nothing",
+        "snapshot opens",
+        count(played.opens.len()),
+        1,
+    );
+    let writer = played
+        .store
+        .fields()
+        .replica()
+        .map_err(|error| error.to_string())?
+        .writer
+        .ok_or("the replica holds no writer")?;
+    let installed = played.install(writer, first)?;
+    held &= report(
+        "P7",
+        "head wait: reclaimed, the snapshot holding the record",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    ) && installed;
+    if let Some(ended) = &played.ended {
+        println!("head wait: the driver ended: {ended}");
+        held = false;
+    }
+    Ok(held)
+}
+
+pub(super) fn run(dir: &Path) -> Result<bool, String> {
+    let followed = followed(dir)?;
+    let unheld = unheld(dir)?;
+    let snapshot = snapshot(dir)?;
+    let released = released(dir)?;
+    let early = early(dir)?;
+    let reopened = reopened(dir)?;
+    let reclaimed = reclaimed(dir)?;
+    Ok(followed && unheld && snapshot && released && early && reopened && reclaimed)
+}

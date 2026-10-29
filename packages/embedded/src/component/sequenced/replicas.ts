@@ -206,6 +206,7 @@ export class Replicas {
       handle,
       ...(receipt.effects === undefined ? {} : { effects: receipt.effects }),
       ...(receipt.error === undefined ? {} : { error: receipt.error }),
+      ...(receipt.heads === undefined ? {} : { heads: receipt.heads }),
     };
   }
 
@@ -234,11 +235,17 @@ export class Replicas {
   }
 
   /**
-   * Settle the admitted record: its receipt joins those in flight, those its device acknowledged
-   * since the last settle retire, and its counter is ready. The writer's first settles its
+   * Settle the admitted record: its receipt joins those in flight, keeping the fields a Head'ed
+   * record's run queued beyond those it writes (`heads`) so a resend is answered alike, those its
+   * device acknowledged since the last settle retire, and its counter is ready. The writer's first settles its
    * admission row and files it under its root (`Ancestry`).
    */
-  async settle(outcome: Settled, effects?: Effects, error?: Refused): Promise<Answered> {
+  async settle(
+    outcome: Settled,
+    effects?: Effects,
+    error?: Refused,
+    heads: readonly string[] = [],
+  ): Promise<Answered> {
     const { record, push } = this.claimed;
     const receipt: Receipt = {
       counter: record.counter,
@@ -247,6 +254,7 @@ export class Replicas {
       seq: -1,
       ...(effects === undefined ? {} : { effects }),
       ...(error === undefined ? {} : { error }),
+      ...(heads.length === 0 ? {} : { heads: [...heads] }),
     };
     const hex = this.writer.hex;
     const kept = error?.data === undefined ? receipt : await this.#bounded(hex, receipt);

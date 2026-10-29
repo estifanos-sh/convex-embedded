@@ -811,7 +811,7 @@ impl Txn<'_> {
                 let prefix = Self::prefix(keys, &identity, place)?;
                 if txn
                     .take(keys, touched, &identity, place, &prefix)?
-                    .is_some_and(|held| held.pending() > 0)
+                    .is_some_and(|held| held.ahead())
                 {
                     return Ok(true);
                 }
@@ -1029,6 +1029,21 @@ impl Txn<'_> {
         self.fields_run(&mut |_, keys, _| keys.field_unanswered_through(&identity, through))
     }
 
+    /// Whether a record the replica sent awaits its push's answer: records go in counter order,
+    /// and every record a call carried that its answer did not admit goes again
+    /// ([`Self::fields_again`], `Clock`), so the oldest unanswered one tells.
+    pub(crate) fn fields_awaiting(&self) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            let Some(first) = keys.field_unanswered_first(&identity)? else {
+                return Ok(false);
+            };
+            Ok(keys
+                .field_record_read(&identity, first)?
+                .is_some_and(|unsent| unsent.status == Status::Sent))
+        })
+    }
+
     /// Keeps the floors queued mutation `mutation`'s reads fold (its envelope's `bases`): its run
     /// read every field it names at the seq its commit found it at, and the deployment's `B` there
     /// folds the records the field held pending then, each from its own floor, whether or not they
@@ -1115,6 +1130,24 @@ impl Txn<'_> {
                 }
                 unsent.status = Status::Sent;
                 keys.field_record_write(&identity, &unsent)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Records the deployment admitted none of though a call carried them: no longer sent, so no
+    /// snapshot waits for their answer (docs/spec/fields/feeds.yaml, Snapshot).
+    pub(crate) fn fields_again(&self, counters: &[u64]) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            for &counter in counters {
+                let Some(mut unsent) = keys.field_record_read(&identity, counter)? else {
+                    continue;
+                };
+                if unsent.status == Status::Sent && !unsent.answered {
+                    unsent.status = Status::Again;
+                    keys.field_record_write(&identity, &unsent)?;
+                }
             }
             Ok(())
         })
@@ -1444,11 +1477,14 @@ impl Txn<'_> {
     }
 
     /// A push's answer for one record, and for a merge whose entries have not all landed what
-    /// its archive reads should the deployment write it a Head after all (`kept`).
+    /// its archive reads should the deployment write it a Head after all (`kept`). A Head'ed
+    /// record also waits in each field of `heads`, which its run queued a Head entry in beyond
+    /// those it writes, for that entry (docs/spec/sync/push.yaml, Settles).
     pub(crate) fn fields_settle(
         &self,
         answer: &Answer,
         kept: Option<&crate::fields::Kept>,
+        heads: &[Owned],
     ) -> Result<(), StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
@@ -1466,6 +1502,25 @@ impl Txn<'_> {
                     unsent.answered = true;
                     if matches!(answer, Answer::Merge { .. }) {
                         unsent.kept = kept.cloned();
+                    }
+                    if matches!(answer, Answer::Head { .. }) {
+                        let mut staged = Writes::default();
+                        for place in heads {
+                            let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                            let Some(held) =
+                                txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                            else {
+                                continue;
+                            };
+                            let meta = held.meta_mut();
+                            if meta.heads.contains(&counter) {
+                                continue;
+                            }
+                            meta.heads.push(counter);
+                            held.finish((keys, &prefix), &mut staged)?;
+                            unsent.left = unsent.left.saturating_add(1);
+                        }
+                        staged.apply(keys);
                     }
                     if unsent.left == 0 {
                         keys.field_record_delete(&identity, &unsent)?;

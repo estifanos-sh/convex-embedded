@@ -113,6 +113,10 @@ pub(crate) struct Feeds {
     /// deployment's record under this writer and counter is this store's only the answer tells.
     /// The answer stays unread until then, and the push lane sends meanwhile.
     waiting: BTreeSet<String>,
+    /// The fields whose snapshot waits for every record this replica sent to be answered: a Head
+    /// one names may place in the field before the open lands, which only the answer tells
+    /// (docs/spec/fields/feeds.yaml, Snapshot). The push lane sends meanwhile.
+    behind: BTreeSet<String>,
     /// The fields whose snapshot the deployment refused to open under the capability named (its
     /// log moved past it before the open landed): each opens again once a page discloses it
     /// under another.
@@ -164,7 +168,7 @@ impl Feeds {
 
     /// Whether a field's feed answer or snapshot waits for a record's push to be answered.
     pub(crate) fn waiting(&self) -> bool {
-        !self.waiting.is_empty()
+        !self.waiting.is_empty() || !self.behind.is_empty()
     }
 
     /// Whether the feeds stand rebuilt from what the store holds.
@@ -221,6 +225,28 @@ impl Feeds {
         session
             .store
             .read(move |store| Ok(store.fields().pin(&place.field())?))
+    }
+
+    /// Where each of `references` is filed, of those the device follows under a page's
+    /// capability past seq 0: its feed is subscribed, or its snapshot owed. A Head'ed record waits
+    /// only in those for the entries its run queued beyond the fields it writes, and follows no
+    /// other (docs/spec/fields/disclosure.yaml, Follow).
+    pub(crate) fn followed(&self, references: &[String]) -> Vec<(String, String, String)> {
+        references
+            .iter()
+            .filter_map(|reference| {
+                let feed = self.held.get(reference)?;
+                let live = feed.subscriber.is_some() || self.due.contains(reference);
+                let sealed = feed
+                    .capability
+                    .as_ref()
+                    .is_some_and(|capability| capability.seq > 0);
+                (live && sealed).then(|| {
+                    let place = &feed.place;
+                    (place.table.clone(), place.row.clone(), place.field.clone())
+                })
+            })
+            .collect()
     }
 
     /// Whether a field waits for its snapshot.
@@ -728,6 +754,7 @@ impl Feeds {
     fn cleared(&mut self, reference: &str) {
         self.due.remove(reference);
         self.looking.remove(reference);
+        self.behind.remove(reference);
     }
 
     /// Follow `reference`'s feed from the seq the device holds, under its newest capability.
@@ -903,9 +930,10 @@ impl Feeds {
     }
 
     /// Starts the snapshot of every field that waits for one and is not being installed; no batch
-    /// is authored meanwhile. A field whose snapshot would name a record whose push is unanswered
-    /// waits for that answer, and one the deployment refused under the capability it holds waits
-    /// for a page to disclose another.
+    /// is authored meanwhile. Every one waits while a record this replica sent is unanswered, a
+    /// field whose snapshot would name a record whose push is unanswered waits for that answer,
+    /// and one the deployment refused under the capability it holds waits for a page to disclose
+    /// another.
     pub(crate) fn install(
         &mut self,
         session: &mut Session,
@@ -917,6 +945,11 @@ impl Feeds {
                 self.looking.insert(reference.clone());
             }
         }
+        let awaiting = (!self.looking.is_empty() || !self.behind.is_empty())
+            && session.store.read(|store| Ok(store.fields().awaiting()?))?;
+        if !awaiting {
+            self.looking.append(&mut self.behind);
+        }
         let due = self
             .looking
             .iter()
@@ -924,6 +957,11 @@ impl Feeds {
             .cloned()
             .collect::<Vec<_>>();
         for reference in due {
+            if awaiting {
+                self.looking.remove(&reference);
+                self.behind.insert(reference);
+                continue;
+            }
             if self.unanswered(session, &reference)? {
                 self.looking.remove(&reference);
                 self.waiting.insert(reference);

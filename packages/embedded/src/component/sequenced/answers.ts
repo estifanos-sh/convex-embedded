@@ -57,6 +57,7 @@ export const receiptValidator = v.object({
   seq: v.number(),
   effects: v.optional(effectsValidator),
   error: v.optional(errorValidator),
+  heads: v.optional(v.array(v.string())),
 });
 export type Receipt = Infer<typeof receiptValidator>;
 
@@ -90,6 +91,11 @@ export const answerValidator = v.object({
    * until the record resolves, whether or not a page discloses the field.
    */
   follow: v.optional(v.array(v.object({ field: v.string(), seq: v.number(), cap: v.string() }))),
+  /**
+   * For a Head'ed record, each field its run queued a Head entry in that the record does not
+   * write and the push did not start, by `fieldRef` ({@link Follow}).
+   */
+  heads: v.optional(v.array(v.string())),
 });
 export type Answered = Infer<typeof answerValidator>;
 

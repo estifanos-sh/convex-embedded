@@ -40,8 +40,10 @@ Stub:
 Settles:
   rule: >-
     Each answer settles its mutation then its record in one store transaction: a record leaves only
-    once answered and, if merged, once the feed brings its entries.
+    once answered and, if merged or Head'ed, once the feed of each field it waits in brings its
+    entry: each it wrote, and each other its Head queued that the device follows.
   from: [principles.NoLoss]
+  checked: [blocks]
 
 Lost:
   rule: >-

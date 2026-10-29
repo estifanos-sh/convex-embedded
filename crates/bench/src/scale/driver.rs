@@ -53,6 +53,9 @@
 //!   opens one socket again and leaves the authentication's read waiting, the session kept. A
 //!   mutation of the host's asked for before the new provider's token is in goes only after
 //!   that token's `Authenticate`.
+//! - `headwait`: a record Head'ed in a field it does not write (`headwait.rs`): the device
+//!   reads idle only once the Head's entry is placed in each field it follows, and opens no
+//!   snapshot while a push is unanswered.
 //! - `hosted`: `n` of the host's subscriptions to one deployment query of a few hundred rows, its
 //!   result arriving once: the allocations, bytes allocated and peak bytes of the transition, and
 //!   the bytes the driver keeps afterwards, stay those of one result whatever `n` is, and a
@@ -1025,8 +1028,12 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
 
 /// A sync timestamp as the endpoint spells it: its eight little-endian bytes in base64.
 pub(super) fn timestamp(ts: u64) -> String {
+    base64(&ts.to_le_bytes())
+}
+
+/// `bytes` in base64, as Convex's JSON spells bytes (`{"$bytes": ...}`) and timestamps.
+pub(super) fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes = ts.to_le_bytes();
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
         let word = chunk.iter().enumerate().fold(0_u32, |word, (at, byte)| {
@@ -2637,13 +2644,15 @@ pub(crate) fn run() -> ExitCode {
         let begun = begun(&dir)?;
         let reopened = super::reopened::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?;
+        let headed = super::headwait::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
             && dispatched
             && begun
             && reopened
-            && rewatched)
+            && rewatched
+            && headed)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

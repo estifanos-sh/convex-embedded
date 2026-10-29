@@ -18,12 +18,17 @@ import { record } from "../../src/lib/record";
  * - `{ mutation }`: each call of the deployment's mutation `mutation` never leaves the device, as
  *   `pushes`, and each identity answer the device has taken in is counted beside them (the
  *   `epochs` check).
+ * - `answer`: the first answer of an `embedded:push` that Heads a record and names the fields its
+ *   Head waits in never reaches the device, its socket dying with it: the device sends the push
+ *   again on its next connection, which the deployment answers from the record's receipt (the
+ *   `blocks` check).
  */
 export type Breaks =
   | "rows"
   | "members"
   | "pushes"
   | "unnamed"
+  | "answer"
   | { members: string }
   | { mutation: string };
 
@@ -72,6 +77,8 @@ export class Tamper {
   poison: string | null = null;
   /** The frames altered or held back. */
   tampered = 0;
+  /** `answer` lost its one answer. */
+  private lostOne = false;
   /** An identity answer arrived in a transition whose last chunk has not (`delivered`). */
   private identifying = false;
 
@@ -103,12 +110,25 @@ export class Tamper {
     if (this.speaks === "device") return this.swap(text);
     if (this.speaks === "rotated") return this.rotate(text);
     const breaks = this.breaks;
-    if (breaks === null || breaks === "pushes" || breaks === "unnamed") return text;
+    if (breaks === null || breaks === "pushes" || breaks === "unnamed" || breaks === "answer")
+      return text;
     if (typeof breaks === "object" && "mutation" in breaks) return text;
     const frame: unknown = JSON.parse(text);
     if (!this.alter(frame, breaks)) return text;
     this.tampered += 1;
     return JSON.stringify(frame);
+  }
+
+  /** Whether `text`, received, is the answer `answer` loses: the first, and only once. */
+  lost(text: string): boolean {
+    if (this.breaks !== "answer" || this.lostOne) return false;
+    const frame = record(JSON.parse(text));
+    if (frame?.type !== "MutationResponse" || frame.success !== true) return false;
+    const answers = record(frame.result)?.answers;
+    if (!Array.isArray(answers) || !answers.some(headed)) return false;
+    this.lostOne = true;
+    this.tampered += 1;
+    return true;
   }
 
   /**
@@ -309,4 +329,10 @@ function foreign(value: unknown): boolean {
     } else found = foreign(field) || found;
   }
   return found;
+}
+
+/** Whether `answer`, one record's of a push, Heads it and names the fields its Head waits in. */
+function headed(answer: unknown): boolean {
+  const fields = record(answer);
+  return fields?.outcome === "head" && Array.isArray(fields.heads) && fields.heads.length > 0;
 }

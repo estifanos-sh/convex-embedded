@@ -46,8 +46,8 @@ Head:
     Otherwise the run's writes stand: each field's compile, minted under the record's Head writer
     (`0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))`) from clock 0, never renamed, is
     placed on the writer's branch as that writer's own, an entry carrying `headOf` (writer, counter),
-    one per written field (empty where `B` stands), and the device archives what it showed as a
-    `rejected` revision once the entry lands.
+    one per written field (empty where `B` stands), the answer naming those the record did not
+    carry, and the device archives what it showed as a `rejected` revision once the entry lands.
   from: [principles.Convex, principles.NoLoss]
   checked: [head]
 

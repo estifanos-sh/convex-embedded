@@ -1101,7 +1101,7 @@ impl Composite {
         }
         if let Some((of, counter)) = entry.head_of.filter(|(of, _)| *of == writer) {
             let floor = self.records.holding(counter).map(|held| held.pin);
-            if floor.is_some() {
+            if floor.is_some() || self.meta.headed(counter) {
                 own.push(counter);
             }
             self.fold(author);
@@ -1344,6 +1344,8 @@ impl Composite {
         for counter in held {
             if self.records.pending(keys, prefix, *counter)?.is_some() {
                 self.records.remove((keys, prefix, staged), *counter)?;
+                out.push(*counter);
+            } else if self.meta.headed(*counter) {
                 out.push(*counter);
             }
         }

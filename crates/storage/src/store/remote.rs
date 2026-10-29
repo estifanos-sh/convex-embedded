@@ -471,7 +471,7 @@ impl Txn<'_> {
             settlement.now_ms,
         )?);
         if let Some(answer) = &settlement.record {
-            self.fields_settle(answer, kept.as_ref())?;
+            self.fields_settle(answer, kept.as_ref(), &settlement.heads)?;
         }
         let (settled, gone): (Vec<_>, &[crate::types::RemoteRowTarget]) = match &settlement.outcome
         {

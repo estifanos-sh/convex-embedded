@@ -653,6 +653,10 @@ pub struct RemoteSettlementWrite {
     /// the transaction that settles the mutation: a record answered and its mutation not, or
     /// the reverse, is never what a crash leaves.
     pub record: Option<sequence::Answer>,
+    /// Where each field a Head'ed record's run queued a Head entry in beyond those it writes is
+    /// filed (table, row, field), of those the device follows: the record waits in each for that
+    /// entry.
+    pub heads: Vec<(String, String, String)>,
     /// The newest deployment timestamp the session had seen when it settled the mutation, at or
     /// past every `db.vars.commitTs` the rows it lands carry.
     pub observed: Option<i64>,

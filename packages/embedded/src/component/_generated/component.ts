@@ -883,6 +883,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           follow?: Array<{ cap: string; field: string; seq: number }>;
           handle?: string;
+          heads?: Array<string>;
           outcome:
             | "merge"
             | "head"
@@ -1097,6 +1098,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             follow?: Array<{ cap: string; field: string; seq: number }>;
             handle?: string;
+            heads?: Array<string>;
             outcome:
               | "merge"
               | "head"
@@ -1225,6 +1227,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           follow?: Array<{ cap: string; field: string; seq: number }>;
           handle?: string;
+          heads?: Array<string>;
           outcome:
             | "merge"
             | "head"

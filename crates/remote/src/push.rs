@@ -636,6 +636,9 @@ pub struct RecordAnswer {
     /// For a merged or Head'ed record, each field it writes, by `fieldRef`, with the capability
     /// its replica follows the field under until the record resolves.
     pub follow: Vec<(String, Capability)>,
+    /// For a Head'ed record, each field its run queued a Head entry in that the record does not
+    /// write and its push did not start, by `fieldRef` (docs/spec/fields/disclosure.yaml, Follow).
+    pub heads: Vec<String>,
 }
 
 impl RecordAnswer {
@@ -691,6 +694,7 @@ impl RecordAnswer {
                 "error",
                 "rows",
                 "follow",
+                "heads",
             ],
         )?;
         let outcome = wire.string("outcome")?;
@@ -714,24 +718,8 @@ impl RecordAnswer {
             .transpose()?;
         let effects = wire.present("effects");
         let authoritative = each(wire.array("rows")?, AuthoritativeChange::decode)?;
-        let follow = match wire.present("follow") {
-            None => Vec::new(),
-            Some(Value::Array(items)) => each(items, |field| {
-                let mut field = Fields::exact(field, "followed field", &["field", "seq", "cap"])?;
-                Ok((
-                    field.string("field")?,
-                    Capability {
-                        seq: field.count("seq")?,
-                        cap: field.string("cap")?,
-                    },
-                ))
-            })?,
-            Some(_) => {
-                return Err(RemoteError::protocol(
-                    "embedded:push record answer's follow is not an array",
-                ))
-            }
-        };
+        let follow = Self::follow(wire.present("follow"))?;
+        let heads = Self::heads(wire.present("heads"))?;
         let mut answer = Self {
             outcome: Outcome::None,
             ready_through,
@@ -744,9 +732,15 @@ impl RecordAnswer {
             revisions: std::sync::Arc::new([]),
             authoritative,
             follow,
+            heads,
         };
         if let Some(effects) = effects {
             answer.effects(effects)?;
+        }
+        if !answer.heads.is_empty() && outcome != "head" {
+            return Err(RemoteError::protocol(
+                "embedded:push record answer names heads for a record not Head'ed",
+            ));
         }
         answer.outcome = match (outcome.as_str(), error) {
             ("merge", None) => Outcome::Merge,
@@ -767,6 +761,43 @@ impl RecordAnswer {
             }
         };
         Ok(answer)
+    }
+
+    /// The fields a merged or Head'ed record writes, each with the capability its replica follows
+    /// it under.
+    fn follow(wire: Option<Value>) -> RemoteResult<Vec<(String, Capability)>> {
+        match wire {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => each(items, |field| {
+                let mut field = Fields::exact(field, "followed field", &["field", "seq", "cap"])?;
+                Ok((
+                    field.string("field")?,
+                    Capability {
+                        seq: field.count("seq")?,
+                        cap: field.string("cap")?,
+                    },
+                ))
+            }),
+            Some(_) => Err(RemoteError::protocol(
+                "embedded:push record answer's follow is not an array",
+            )),
+        }
+    }
+
+    /// The fields a Head'ed record's run queued a Head entry in beyond those it writes.
+    fn heads(wire: Option<Value>) -> RemoteResult<Vec<String>> {
+        match wire {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => each(items, |field| match field {
+                Value::String(field) => Ok(field),
+                _ => Err(RemoteError::protocol(
+                    "embedded:push record answer's heads names a field that is not a string",
+                )),
+            }),
+            Some(_) => Err(RemoteError::protocol(
+                "embedded:push record answer's heads is not an array",
+            )),
+        }
     }
 
     /// A refused record's code: a handler's rejection keeps the `ConvexError` data it threw,

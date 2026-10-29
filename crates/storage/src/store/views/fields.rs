@@ -176,6 +176,11 @@ impl Fields<'_> {
         self.store.lock().fields_behind(through)
     }
 
+    /// Whether a record the replica sent awaits its push's answer.
+    pub fn awaiting(&self) -> Result<bool, StorageError> {
+        self.store.lock().fields_awaiting()
+    }
+
     /// The records the replica's push answered, then the next `limit` of [`Self::records`], from
     /// counter `from`, each
     /// not in flight as it goes now, at the seq it was authored on. None is marked sent:
@@ -188,6 +193,12 @@ impl Fields<'_> {
     /// marked sent.
     pub fn send(&self, sent: &[&Record]) -> Result<(), StorageError> {
         self.store.lock().fields_send(sent)
+    }
+
+    /// Records of `counters` a call carried whose answer admitted none of them (rolled back, cut,
+    /// or out of order): each goes again, as one the deployment never held.
+    pub fn again(&self, counters: &[u64]) -> Result<(), StorageError> {
+        self.store.lock().fields_again(counters)
     }
 
     /// Every field held under a capability a page disclosed, which the replica follows again
@@ -230,7 +241,7 @@ impl Fields<'_> {
     /// and every record after it mint again past `clock`, and sends them again at the next
     /// batch.
     pub fn settle(&self, answer: &Answer) -> Result<(), StorageError> {
-        self.store.lock().fields_settle(answer, None)
+        self.store.lock().fields_settle(answer, None, &[])
     }
 
     pub fn seq(&self, field: &Field<'_>) -> Result<u64, StorageError> {

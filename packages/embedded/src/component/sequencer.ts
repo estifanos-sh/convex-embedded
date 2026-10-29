@@ -396,7 +396,15 @@ export const enqueue = mutation({
       const entry = entries[at];
       if (entry !== undefined && started.has(queued.field)) await batch.start(queued.field, entry);
     }
-    return await follow(await replicas.settle(compiled.outcome, args.effects));
+    const decoder = new TextDecoder();
+    const carried = new Set(replicas.record.fields.map(({ field }) => decoder.decode(field)));
+    const heads =
+      compiled.outcome === "head"
+        ? compiled.queued
+            .map(({ field }) => field)
+            .filter((field) => !carried.has(field) && !started.has(field))
+        : [];
+    return await follow(await replicas.settle(compiled.outcome, args.effects, undefined, heads));
   },
 });
 
