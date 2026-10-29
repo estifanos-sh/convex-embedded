@@ -112,6 +112,10 @@ final class Body {
   @ObservationIgnored private var reading = false
   /// Whether the pages of blocks answered since the last read.
   @ObservationIgnored private var paged = false
+  /// Whether every intent sent has landed since the last read: the editor shows the rows its
+  /// inputs held back while typing, from that read's answer, not from `rows`, which can predate the
+  /// last write (`docs/spec/mutations/settlement.yaml, Answered`).
+  @ObservationIgnored private var drained = false
 
   private struct Intent {
     let name: String
@@ -244,7 +248,8 @@ final class Body {
     }
     drain = nil
     saving = false
-    answered?([])
+    drained = true
+    answer()
   }
 
   /// Holds the id `id` answers until it answers another: a block made here is filed under its
@@ -325,10 +330,11 @@ final class Body {
     }
     let reordered = order != top
     for id in rows.keys where next[id] == nil { moved.insert(id) }
-    guard !moved.isEmpty || reordered || !loaded else {
+    guard !moved.isEmpty || reordered || !loaded || drained else {
       changed?()
       return
     }
+    drained = false
     rows = next
     top = order
     queue.removeAll { intent in

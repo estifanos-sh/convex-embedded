@@ -210,7 +210,10 @@ class Body(
 
         init {
             title.committed = { since -> committed?.invoke(since) }
-            title.settled = { row?.let(::read) }
+            // The pages hold the last write's answer once it resolves (docs/spec/mutations/settlement.yaml,
+            // Answered), but [row] is only what the last read took, which can predate it: laying it would
+            // move the caret back and write the next keystroke over an older text.
+            title.settled = { answer() }
         }
 
         /** The field now shows [next]: written as the block's next edit. */
