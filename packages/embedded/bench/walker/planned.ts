@@ -5,15 +5,16 @@
  * deployment (`deployment.ts`). The plan's first write places the nodes and the first texts, its
  * second the last `TEXTS`, every text spread evenly over the page, so the second write reaches more
  * pages of a larger page. Counted for the second write are the digests it takes (`Hasher.finish`)
- * and the bytes V8 allocates while it runs, each per document it writes, and the documents and
- * bytes it reads. A write that runs its work again for each page it reads takes more digests a page
- * written the more pages it reads.
+ * and the bytes V8 allocates while it runs, each per document it writes, the times it runs work on
+ * the field (`Reach`), and the documents and bytes it reads. A write that runs its work again for
+ * each page it reads takes more runs, and more digests a page written, the more pages it reads.
  */
 import { getHeapStatistics } from "node:v8";
 
 import { Hasher } from "../../src/lib/digest";
 import { Plan, type Planned } from "../../src/component/plan";
 import { Hosted } from "../../src/component/sequenced/hosted";
+import { Reach } from "../../src/component/sequenced/reach";
 import { Writes } from "../../src/component/sequenced/writes";
 import type { MutationCtx } from "../../src/component/server";
 import type { Kind } from "../../src/sequence/schema";
@@ -25,6 +26,8 @@ export interface Placed {
   readonly hashes: number;
   /** Bytes allocated per document written. */
   readonly bytes: number;
+  /** Times it ran work on the field, a run cut by a page it read counted again. */
+  readonly runs: number;
   readonly documents: number;
   readonly read: number;
   readonly written: number;
@@ -42,6 +45,7 @@ const PLACE = { table: "kinds", rowId: "k1", field: "page" };
 /** The texts a plan's first write places beside the page's nodes: its record's other commands. */
 const FIRST = 255;
 const TEXTS = 25;
+const VERBS = ["run", "trial", "read", "fit"] as const;
 
 /** V8's bytes allocated since the process started. */
 function allocated(): number {
@@ -85,6 +89,22 @@ export class PlannedCost {
       hashes += 1;
       return finish.call(this);
     };
+    let runs = 0;
+    const verbs = VERBS.map((verb) => [verb, Reach.prototype[verb]] as const);
+    for (const [verb, held] of verbs)
+      Object.defineProperty(Reach.prototype, verb, {
+        configurable: true,
+        writable: true,
+        value(this: Reach, work: (field: never) => unknown, ...rest: never[]) {
+          return Reflect.apply(held, this, [
+            (field: never) => {
+              runs += 1;
+              return work(field);
+            },
+            ...rest,
+          ]);
+        },
+      });
     const before = allocated();
     try {
       const spent = await place(second);
@@ -92,12 +112,19 @@ export class PlannedCost {
       return {
         hashes: Math.round(hashes / pages),
         bytes: Math.round((allocated() - before) / pages),
+        runs,
         documents: spent.documentsRead,
         read: spent.bytesRead,
         written: spent.documentsWritten,
       };
     } finally {
       Hasher.prototype.finish = finish;
+      for (const [verb, held] of verbs)
+        Object.defineProperty(Reach.prototype, verb, {
+          configurable: true,
+          writable: true,
+          value: held,
+        });
     }
   }
 }

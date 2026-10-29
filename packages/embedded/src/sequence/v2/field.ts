@@ -54,6 +54,7 @@ import type { Nesting } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Claimed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Json } from "../../../../../docs/spec/storage/component/rendered.md";
+import type { History } from "../../../../../docs/spec/storage/component/trees.md";
 
 /** A container's content. */
 export type Container =
@@ -1282,11 +1283,12 @@ export class Field implements Base {
   /**
    * What a store keeps beside the field's tops for `lazy`: its reclaims, then every history
    * container's sequences' overrides and own-authored-delete marks by their order's page container,
-   * by its directory key: `aliases count (lp(key) count (u32(container) lists)*)*`.
+   * by its directory key: `aliases count (lp(key) count (u32(container) lists)*)*`. A settled
+   * container is not named, so the next write's pass over history never restores it ({@link History}).
    */
   lists(): Uint8Array {
     this.#indexed();
-    const handles = this.#history.keys();
+    const handles = this.#history.keys().filter((handle) => !this.#settled(handle));
     return Bytes.encode((out) => {
       this.#reclaims.write(out);
       out.count(handles.length);

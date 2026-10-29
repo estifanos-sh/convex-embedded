@@ -336,6 +336,7 @@ export class Scale {
     for (const [name, unit, count] of [
       ["planned write hashes", "digests a document written", (cost: Placed) => cost.hashes],
       ["planned write bytes", "bytes allocated a document written", (cost: Placed) => cost.bytes],
+      ["planned write runs", "runs of work on the field", (cost: Placed) => cost.runs],
     ] as const)
       gates.push({
         item: "C10",

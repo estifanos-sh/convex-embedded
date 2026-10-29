@@ -37,7 +37,8 @@ A tree's lists, a rich text's trees and a plain list's view are read whole.
 ## History
 
 A history container's overrides and marks are its `lists`', so a pass over history restores only the
-containers they name.
+containers they name. They name only a container holding history (a tombstone, a dropped run, an
+override or a mark): a settled one is left out, so a write restores none its last write settled.
 
 ## Cost
 
