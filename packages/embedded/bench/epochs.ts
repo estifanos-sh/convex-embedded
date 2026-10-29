@@ -160,8 +160,6 @@ export class EpochsCheck {
         check();
       }),
     );
-    // Every watch reads the deployment's copy while the store replicates, a device-only one too,
-    // so what the store kept is read once the mismatch has cleared.
     const mismatched = await a.query(issue, { id: kept }).then(
       () => "answered",
       (error: unknown) => code(error),
@@ -184,6 +182,8 @@ export class EpochsCheck {
     rotated.replicated = ((await a.query(rows, { run })) as Kinds[]).length;
     if (replicationCode !== MISMATCH)
       failures.push(`${stage}: replication read ${replicationCode}, not ${MISMATCH}`);
+    if (mismatched !== "answered")
+      failures.push(`${stage}: a device-only query answered ${mismatched} during the mismatch`);
     if (!rotated.local) failures.push(`${stage}: the store lost its device-only row`);
     if (rotated.replicated !== 1)
       failures.push(`${stage}: the store holds ${rotated.replicated} replicated rows, not 1`);

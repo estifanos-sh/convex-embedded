@@ -16,8 +16,9 @@ Connected:
 
 Mismatch:
   rule: >-
-    On `EMBEDDED_PROTOCOL_MISMATCH` every hosted watch, and every watch, call and mutation of the
-    deployment's own, answers that error, never the store's rows, until an identity is accepted.
+    On `EMBEDDED_PROTOCOL_MISMATCH` every hosted watch (a replicated function's, never a device-only
+    one's, which reads the store alone), and every watch, call and mutation of the deployment's own,
+    answers that error, never the store's rows, until an identity is accepted.
   from: [principles.Typed, principles.Deterministic]
   checked: [mismatch]
 

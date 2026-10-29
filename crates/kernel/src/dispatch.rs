@@ -226,7 +226,11 @@ impl Core {
             Stand::Provider { provider } => provider,
             Stand::Any | Stand::Partition { .. } => 0,
         };
-        let hosted = self.configured();
+        let hosted = self.configured()
+            && !self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| handlers.local(&request.name));
         self.watch(CoreInput::Watch {
             watch,
             provider,
