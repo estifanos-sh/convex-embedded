@@ -227,6 +227,7 @@ impl Row {
                         orders: sum.orders + tally.orders,
                         reads: sum.reads + tally.reads,
                         fetched: sum.fetched + tally.fetched,
+                        sizes: sum.sizes + tally.sizes,
                     }
                 })
             }),

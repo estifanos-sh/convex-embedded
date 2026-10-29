@@ -5,7 +5,9 @@
 //! - `grown`: `n` and `10n` round trips of a replicated write (its call, then its `settled`), a
 //!   host's step after each: the writes that grow a file stay under one in a hundred round trips,
 //!   the appends landing in the zeros a step wrote ahead of them and compaction waiting for a
-//!   reserve's worth of dead bytes (`Reserve`, `Compact`). Its truncates are printed beside them.
+//!   reserve's worth of dead bytes (`Reserve`, `Compact`). Its truncates are printed beside them,
+//!   and the times a file was asked its size, which no write makes: the count of a write that
+//!   grows a file keeps the size its writes left.
 //! - `fence`: one fence after a commit that wrote a row and a call, and one after an arena's
 //!   order: one sync (on Apple, one flush of the device's cache) whatever files it orders
 //!   (docs/spec/storage/durability.md, Fence).
@@ -42,7 +44,14 @@ fn grown(n: usize) -> Result<bool, String> {
             true
         )
     );
-    Ok(pass)
+    Ok(super::flat(
+        "F2",
+        "outbox file size asks",
+        "asks",
+        rounds.0,
+        small.2,
+        large.2,
+    ) && pass)
 }
 
 fn fenced() -> Result<bool, String> {

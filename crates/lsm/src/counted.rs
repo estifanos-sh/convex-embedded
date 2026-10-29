@@ -67,6 +67,8 @@ pub struct Tally {
     pub reads: u64,
     /// Bytes the reads asked for.
     pub fetched: u64,
+    /// Times the file was asked its size, by the store or to count an extend.
+    pub sizes: u64,
 }
 
 impl Tally {
@@ -82,6 +84,7 @@ impl Tally {
             orders: self.orders - before.orders,
             reads: self.reads - before.reads,
             fetched: self.fetched - before.fetched,
+            sizes: self.sizes - before.sizes,
         }
     }
 }
@@ -94,9 +97,10 @@ const SYNCS: usize = 4;
 const ORDERS: usize = 5;
 const READS: usize = 6;
 const FETCHED: usize = 7;
+const SIZES: usize = 8;
 
 /// The counters of every class.
-pub struct Counts([[AtomicU64; 8]; 5]);
+pub struct Counts([[AtomicU64; 9]; 5]);
 
 impl Default for Counts {
     fn default() -> Self {
@@ -107,7 +111,7 @@ impl Default for Counts {
 impl Counts {
     #[must_use]
     pub const fn new() -> Self {
-        Self([const { [const { AtomicU64::new(0) }; 8] }; 5])
+        Self([const { [const { AtomicU64::new(0) }; 9] }; 5])
     }
 
     /// Each class's tally so far, in [`Class::ALL`]'s order.
@@ -124,6 +128,7 @@ impl Counts {
                 orders: at(ORDERS),
                 reads: at(READS),
                 fetched: at(FETCHED),
+                sizes: at(SIZES),
             }
         })
     }
@@ -143,7 +148,13 @@ struct CountedFile {
     file: Arc<dyn File>,
     class: Class,
     counts: &'static Counts,
+    /// The file's size as its writes and truncates left it, [`UNKNOWN`] until the first learns
+    /// it from the file: asking the file on every write would count a `fstat` the store never
+    /// makes.
+    size: AtomicU64,
 }
+
+const UNKNOWN: u64 = u64::MAX;
 
 impl Counted {
     #[must_use]
@@ -158,6 +169,7 @@ impl Counted {
             file,
             class,
             counts,
+            size: AtomicU64::new(UNKNOWN),
         })
     }
 }
@@ -200,13 +212,20 @@ impl File for CountedFile {
     }
 
     fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
-        let size = self.file.size()?;
+        let mut size = self.size.load(Ordering::Relaxed);
+        if size == UNKNOWN {
+            self.counts.add(self.class, SIZES, 1);
+            size = self.file.size()?;
+        }
+        let end = at + bytes.len() as u64;
         self.counts.add(self.class, WRITES, 1);
         self.counts.add(self.class, BYTES, bytes.len() as u64);
-        if at + bytes.len() as u64 > size {
+        if end > size {
             self.counts.add(self.class, EXTENDS, 1);
         }
-        self.file.write(at, bytes)
+        self.file.write(at, bytes)?;
+        self.size.store(size.max(end), Ordering::Relaxed);
+        Ok(())
     }
 
     fn sync(&self) -> Result<(), Error> {
@@ -220,11 +239,14 @@ impl File for CountedFile {
     }
 
     fn size(&self) -> Result<u64, Error> {
+        self.counts.add(self.class, SIZES, 1);
         self.file.size()
     }
 
     fn truncate(&self, size: u64) -> Result<(), Error> {
         self.counts.add(self.class, TRUNCATES, 1);
-        self.file.truncate(size)
+        self.file.truncate(size)?;
+        self.size.store(size, Ordering::Relaxed);
+        Ok(())
     }
 }

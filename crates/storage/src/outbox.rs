@@ -1308,9 +1308,9 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
 
 /// The growth probe: `n` round trips of a replicated write, each a call and then its `settled`,
 /// with a host's step after each writing the zeros it calls for. Answers the writes that grew the
-/// current file and the truncates, over every round trip.
+/// current file, the truncates, and the times a file was asked its size, over every round trip.
 #[cfg(feature = "bench")]
-pub fn grown(n: usize) -> Result<(u64, u64), StorageError> {
+pub fn grown(n: usize) -> Result<(u64, u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
     let names = names("grown");
@@ -1341,7 +1341,7 @@ pub fn grown(n: usize) -> Result<(u64, u64), StorageError> {
         outbox.reserve()?;
     }
     let tally = counts.read()[lsm::counted::Class::Outbox as usize];
-    Ok((tally.extends, tally.truncates))
+    Ok((tally.extends, tally.truncates, tally.sizes))
 }
 
 /// The typing probe's keystrokes, which its caller measures.
