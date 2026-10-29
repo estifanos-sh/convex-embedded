@@ -3,6 +3,8 @@
 //! the deployment's own functions and tables the pack names, which the device never runs or holds.
 
 use runtime::Kind;
+use std::cell::OnceCell;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use storage::StorageError;
 use value::{Validator, Value};
@@ -35,12 +37,16 @@ pub(crate) struct Function {
     pub(crate) kind: Kind,
     pub(crate) internal: bool,
     pub(crate) placement: Placement,
-    /// The declared arguments' validator.
+    /// Where its description lies among the registry's.
+    at: usize,
+    declared: OnceCell<Declared>,
+}
+
+/// A function's declared validators, compiled, and where each types ids.
+pub(crate) struct Declared {
     pub(crate) args: Option<Validator>,
     pub(crate) returns: Option<Validator>,
-    /// Where the declared arguments carry ids.
     pub(crate) walk: Option<storage::walk::Walk>,
-    /// Where the declared return value carries ids.
     pub(crate) returns_walk: Option<storage::walk::Walk>,
 }
 
@@ -119,18 +125,14 @@ impl Registry {
                 Some("local") => Placement::Local,
                 _ => Placement::Replicated,
             };
-            let (args, walk) = declared(&item, name, "args", "exportArgs")?;
-            let (returns, returns_walk) = declared(&item, name, "returns", "exportReturns")?;
             functions.insert(
                 name.to_owned(),
                 Function {
                     kind,
                     internal: item.get("internal").and_then(Value::as_bool) == Some(true),
                     placement,
-                    walk,
-                    returns_walk,
-                    args,
-                    returns,
+                    at: held.len(),
+                    declared: OnceCell::new(),
                 },
             );
             held.push(item);
@@ -145,6 +147,34 @@ impl Registry {
 
     pub(crate) fn get(&self, name: &str) -> Option<&Function> {
         self.functions.get(name)
+    }
+
+    /// The validators `function` declares, compiled by the first call that reads them: the
+    /// packer refused a pack whose validators a deployment would refuse, so an install compiles
+    /// none of a function no call reaches.
+    pub(crate) fn declared<'r>(
+        &self,
+        function: &'r Function,
+    ) -> Result<&'r Declared, StorageError> {
+        if let Some(declared) = function.declared.get() {
+            return Ok(declared);
+        }
+        let Value::Array(items) = &self.described else {
+            return Err(malformed());
+        };
+        let item = items.get(function.at).ok_or_else(malformed)?;
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(malformed)?;
+        let (args, walk) = declared(item, name, "args", "exportArgs")?;
+        let (returns, returns_walk) = declared(item, name, "returns", "exportReturns")?;
+        Ok(function.declared.get_or_init(|| Declared {
+            args,
+            returns,
+            walk,
+            returns_walk,
+        }))
     }
 
     /// Whether `table` is the deployment's own, which no device function reads.

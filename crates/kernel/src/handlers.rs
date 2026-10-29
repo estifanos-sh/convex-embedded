@@ -38,7 +38,7 @@ use value::{Entropy, Hex, Limits, Object, Time, Value};
 use crate::files::Urls;
 
 use self::ids::Ids;
-use self::registry::{canonical, Function, Placement, Registry};
+use self::registry::{canonical, Declared, Function, Placement, Registry};
 use self::session::{fault, thrown_name, typed, unsupported, Env, Fault, Requested, Session};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
@@ -667,7 +667,7 @@ impl Handlers {
     /// validator.
     fn arguments(
         store: &EmbeddedStore,
-        function: &Function,
+        declared: &Declared,
         call: &Call<'_>,
     ) -> Result<(Value, Vec<u8>), Refused> {
         let mut args = Value::decode(call.args).map_err(|_| {
@@ -684,7 +684,7 @@ impl Handlers {
             .into());
         }
         ids::filed(store, &mut args).map_err(typed)?;
-        if let Some(walk) = &function.walk {
+        if let Some(walk) = &declared.walk {
             let query = call.kind == Kind::Query;
             let mut unmapped = None;
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
@@ -714,7 +714,7 @@ impl Handlers {
                 });
             }
         }
-        if let Some(validator) = &function.args {
+        if let Some(validator) = &declared.args {
             if let Some(refusal) = validator.refusal(&args, "args", &|table| {
                 store.id().hosted().number(table).ok().flatten()
             }) {
@@ -751,8 +751,11 @@ impl Handlers {
             return Ran::failed(message);
         }
         let placement = function.placement;
-        let id_paths = function.walk.as_ref();
-        let (args, bytes) = match Self::arguments(cx.store, function, call) {
+        let declared = match self.registry.declared(function) {
+            Ok(declared) => declared,
+            Err(error) => return Ran::failed(typed(error)),
+        };
+        let (args, bytes) = match Self::arguments(cx.store, declared, call) {
             Ok(args) => args,
             Err(refused) => {
                 return Ran {
@@ -762,7 +765,7 @@ impl Handlers {
             }
         };
         let mut paths = Vec::new();
-        if let Some(walk) = id_paths {
+        if let Some(walk) = &declared.walk {
             walk.references(&args, "", &mut paths);
         }
         paths.sort();
@@ -1026,10 +1029,15 @@ impl Handlers {
                 Err(_) => return Err(invariant()),
             }
         }
-        let returns = self
-            .registry
-            .get(name)
-            .and_then(|function| function.returns.as_ref());
+        let returns = match self.registry.get(name) {
+            Some(function) => self
+                .registry
+                .declared(function)
+                .map_err(|_| invariant())?
+                .returns
+                .as_ref(),
+            None => None,
+        };
         let mut decoded = None;
         if let Some(validator) = returns {
             let Ok(value) = Value::decode(bytes) else {
@@ -1261,8 +1269,9 @@ impl Handlers {
                         ))
                     }
                 })
-                .and_then(|()| {
-                    Self::arguments(cx.store, function, call).map_err(|refused| refused.fault)
+                .and_then(|()| self.registry.declared(function).map_err(typed))
+                .and_then(|declared| {
+                    Self::arguments(cx.store, declared, call).map_err(|refused| refused.fault)
                 })
                 .map(|args| (args, function.placement)),
         };

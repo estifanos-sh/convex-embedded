@@ -109,7 +109,7 @@ impl Session<'_, '_> {
         if name == LIST {
             self.lineage(&mut args)?;
         }
-        if let Some(validator) = &function.args {
+        if let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.args {
             if let Some(refusal) = validator.refusal(&args, "args", &|table| {
                 self.env.store.id().hosted().number(table).ok().flatten()
             }) {
@@ -271,7 +271,7 @@ impl Session<'_, '_> {
             }
         }
         if let Some(function) = self.env.registry.get(&frame.name) {
-            if let Some(validator) = &function.returns {
+            if let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.returns {
                 if let Some(refusal) = validator.refusal(&result, "return value", &|table| {
                     self.env.store.id().hosted().number(table).ok().flatten()
                 }) {

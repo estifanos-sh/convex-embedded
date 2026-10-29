@@ -15,12 +15,10 @@ impl Handlers {
         let queued = !carried.is_empty();
         for call in carried {
             let mut id_paths = Vec::new();
-            if let Some(walk) = self
-                .registry
-                .get(canonical(&call.path))
-                .and_then(|function| function.walk.as_ref())
-            {
-                walk.references(&call.args, "", &mut id_paths);
+            if let Some(function) = self.registry.get(canonical(&call.path)) {
+                if let Some(walk) = &self.registry.declared(function)?.walk {
+                    walk.references(&call.args, "", &mut id_paths);
+                }
             }
             id_paths.sort();
             id_paths.dedup();

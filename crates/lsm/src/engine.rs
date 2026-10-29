@@ -260,6 +260,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether `io` holds a store named `name`: the file of its manifest, which a delete takes
+    /// first.
+    pub fn holds(io: &dyn Io, name: &str) -> Result<bool, Error> {
+        io.has(&format!("{name}.manifest"))
+    }
+
     /// Opens the store named `name`: its newest manifest, the segments it names, and the valid
     /// prefix of its log.
     #[cfg(feature = "bench")]

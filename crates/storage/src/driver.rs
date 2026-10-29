@@ -67,6 +67,10 @@ const CACHE: usize = 32 * 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const SLOTS: usize = 48;
 
+/// The name of the store's engine in its pool, which names no path: a store's pool copied to
+/// another path, as a crash image is, opens as the same store.
+const STORE: &str = "store";
+
 /// Bytes of engine work one frame of a host's step budget stands for.
 pub(crate) const FRAME: u64 = 2048;
 
@@ -103,19 +107,19 @@ struct Open {
 }
 
 impl Driver {
-    pub(crate) fn open(path: &str, outbox: Outbox) -> Result<Self, StorageError> {
+    pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
         if path.starts_with(":memory:") {
-            return Self::named(&io, Self::name(path), outbox);
+            return Self::named(&io, Self::name(path), Self::outbox(path, false)?);
         }
-        // The pool is the store's alone, so its files are named for no path: a store's pool
-        // copied to another path, as a crash image is, opens as the same store.
-        Self::named(&io, "store", outbox)
+        let proved = lsm::Engine::holds(io.as_ref(), STORE).map_err(engine)?;
+        let outbox = Self::outbox(path, proved)?;
+        Self::named(&io, STORE, outbox)
     }
 
     /// The outbox's two files beside the store at `path`; they lie outside the pool, so nothing
-    /// the engine writes can reach them.
-    pub(crate) fn outbox(path: &str) -> Result<Outbox, StorageError> {
+    /// the engine writes can reach them. `proved` is whether the pool holds the store's manifest.
+    fn outbox(path: &str, proved: bool) -> Result<Outbox, StorageError> {
         let [first, second] = if path.starts_with(":memory:") {
             let memory = lsm::MemoryIo::new();
             let [first, second] = crate::outbox::names(Self::name(path));
@@ -124,26 +128,26 @@ impl Driver {
                 lsm::Io::open(&memory, &second).map_err(engine)?,
             ]
         } else {
-            Self::outbox_files(path)?
+            Self::outbox_files(path, proved)?
         };
         Outbox::open([Self::counted(first), Self::counted(second)])
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn outbox_files(path: &str) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+    fn outbox_files(path: &str, _proved: bool) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
         let [first, second] = crate::outbox::names(path);
         Ok([crate::opfs::file(&first)?, crate::opfs::file(&second)?])
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn outbox_files(path: &str) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+    fn outbox_files(path: &str, proved: bool) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
         let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
         let [first, second] = crate::outbox::names(Self::name(path));
-        let opened = files.files(&[&first, &second]).map_err(engine)?;
-        // A file an earlier run created is named durably only once its directory syncs, which a
-        // crash may have cut short: the outbox, read first at every open, syncs it.
-        files.names_sync().map_err(engine)?;
-        opened
+        let outbox = files.files(&[&first, &second]).map_err(engine)?;
+        if proved {
+            files.named();
+        }
+        outbox
             .try_into()
             .map_err(|_| StorageError::Invariant("the outbox is two files".to_owned()))
     }
@@ -166,7 +170,7 @@ impl Driver {
             return Ok(());
         }
         if let Ok(io) = Self::pool(path) {
-            lsm::Engine::delete(io.as_ref(), "store").map_err(engine)?;
+            lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
         }
         Self::remove(Self::slots(path))
     }
@@ -177,7 +181,7 @@ impl Driver {
             return Ok(());
         }
         if let Ok(io) = crate::opfs::pool(path) {
-            lsm::Engine::delete(io.as_ref(), "store").map_err(engine)?;
+            lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
         }
         crate::opfs::wipe(path)
     }
@@ -243,6 +247,12 @@ impl Driver {
             lsm::Error::Corrupt { .. } => StorageError::Layout(error.to_string()),
             other => engine(other),
         })?;
+        // A slot's header is written only after the sync that named every slot of the pool, and
+        // slots are made only where none is, which a delete or wipe leaves only after it took the
+        // manifest: a pool holding one has every slot named durably.
+        if lsm::Engine::holds(&pool, STORE).map_err(engine)? {
+            files.named();
+        }
         Ok(Arc::new(pool))
     }
 
@@ -264,7 +274,7 @@ impl Driver {
     pub(crate) fn delete(path: &str) -> Result<(), StorageError> {
         // The manifest goes first, so a delete cut short leaves a pool that opens empty.
         if let Ok(io) = Self::pool(path) {
-            lsm::Engine::delete(io.as_ref(), "store").map_err(engine)?;
+            lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
         }
         Self::remove(Self::slots(path).chain(crate::outbox::names(path)))
     }
@@ -812,7 +822,7 @@ impl Driver {
 #[cfg(feature = "bench")]
 pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
     let path = ":memory:fenced";
-    let driver = Driver::open(path, Driver::outbox(path)?)?;
+    let driver = Driver::open(path)?;
     driver.begin_setup()?;
     if let Some(txn) = driver.open.lock().txn.as_mut() {
         txn.write(b"fenced".to_vec(), vec![1]);

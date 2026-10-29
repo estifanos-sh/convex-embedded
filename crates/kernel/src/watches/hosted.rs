@@ -565,7 +565,10 @@ impl Watches {
             }
         }
         let name = registry::canonical(&entry.request.name);
-        let Some(function) = lens.registry.and_then(|registry| registry.get(name)) else {
+        let Some((registry, function)) = lens
+            .registry
+            .and_then(|registry| Some((registry, registry.get(name)?)))
+        else {
             return Ok(None);
         };
         if function.placement == Placement::Local {
@@ -580,7 +583,8 @@ impl Watches {
             return Ok(None);
         }
         let mut touched = BTreeSet::new();
-        let formed = self.form(watch, function.walk.as_ref(), &mut touched);
+        let walk = registry.declared(function)?.walk.as_ref();
+        let formed = self.form(watch, walk, &mut touched);
         // A watch's arguments and boundary name the same rows whatever their mappings, so it
         // stays filed under them until it closes; one not formed waits on their mapping.
         self.file(watch, touched);
@@ -982,6 +986,14 @@ impl Watches {
     /// (docs/spec/fields/disclosure.yaml, Manifest); offline it answers from the store.
     fn shown(&mut self, watch: Watch, bytes: Vec<u8>, reads: &Reads, served: Served) -> Shown {
         let online = self.online();
+        // Whether the run was served under a subscription, read before a page end it pins lets
+        // that go to be formed again at the end: a first page is held all the same
+        // (docs/spec/queries/watches.yaml, Online).
+        let held = self
+            .watched
+            .get(&watch)
+            .and_then(|entry| entry.view.described.as_ref())
+            .is_some_and(|described| described.held.is_some());
         self.pin(watch, reads, &served);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Shown::Loading;
@@ -992,11 +1004,6 @@ impl Watches {
             (false, Cover::Uncovered) => Cover::Uncovered,
             (false, _) => Cover::Covered,
         };
-        let held = entry
-            .view
-            .described
-            .as_ref()
-            .is_some_and(|described| described.held.is_some());
         if online
             && (reads.waiting
                 || (!served.complete && held)
@@ -1220,10 +1227,15 @@ impl Watches {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(None);
         };
-        let returns = lens
-            .registry
-            .and_then(|registry| registry.get(registry::canonical(&entry.request.name)))
-            .and_then(|function| function.returns_walk.as_ref());
+        let returns = match lens.registry.and_then(|registry| {
+            Some((
+                registry,
+                registry.get(registry::canonical(&entry.request.name))?,
+            ))
+        }) {
+            Some((registry, function)) => registry.declared(function)?.returns_walk.as_ref(),
+            None => None,
+        };
         match retained.reconstruct(returns) {
             // A field the result names is held at another seq: the copy is read once it reaches it.
             Ok(None) => Ok(None),

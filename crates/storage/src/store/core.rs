@@ -129,7 +129,7 @@ impl EmbeddedStore {
             let mut entropy = value::Entropy::new(seed);
             let opened = {
                 let _guard = operation_lock.lock();
-                Driver::open(path, Driver::outbox(path)?)
+                Driver::open(path)
             };
             let store = opened.map(|driver| Self {
                 lease: Guarded::new(entropy.uuid()),
