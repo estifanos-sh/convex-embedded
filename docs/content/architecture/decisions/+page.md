@@ -393,6 +393,13 @@ below and `crates/runtime/quickjs/json.patch`. The patches make it answer as Con
   ten times as long. His inlined equality and float comparisons measured no win on our code and
   were left out; his global variables as closure references measured at most 1.9% even as a
   ceiling and were not ported.
+- The pack compiler specialises the code it writes (`crates/runtime/quickjs/specialise.patch`): a
+  definite-initialisation pass drops every temporal-dead-zone check it proves, a local's or an
+  argument's property read and a comparison with its branch each become one opcode, Math's
+  number functions are called in place while `Math` still holds them, and a global read hits a
+  per-context slot cache. Counted in instructions: an editing trace's replay 32.54 G to 28.88 G
+  (11.3% fewer) and a three-writer race 150.49 G to 137.58 G (8.6% fewer), on top of the ports
+  above.
 - `JSON.stringify` writes keys, strings and numbers straight into its output, reads a plain
   object's keys and values from its shape, and keeps its cycle stack in C; `JSON.parse` builds an
   object from the shape the previous object at its depth took while the keys follow it, and
