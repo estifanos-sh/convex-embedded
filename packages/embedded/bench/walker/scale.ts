@@ -295,6 +295,16 @@ export class Scale {
       ],
       ["hosted append hashes", "digests taken", (cost: Appended) => cost.hashes],
       [
+        "hosted append write restores",
+        "item containers the write restored",
+        (cost: Appended) => cost.written.restores,
+      ],
+      [
+        "hosted append write hashes",
+        "digests the write took",
+        (cost: Appended) => cost.written.hashes,
+      ],
+      [
         "hosted append bytes",
         "bytes allocated per item of the list",
         (cost: Appended) => cost.bytes,

@@ -28,6 +28,8 @@ import { Deployment, Spent } from "./deployment";
 export interface Appended {
   readonly restores: number;
   readonly hashes: number;
+  /** The restores and digests of the write alone, after the read handed the value over. */
+  readonly written: { readonly restores: number; readonly hashes: number };
   /** Bytes allocated per item of the list. */
   readonly bytes: number;
   /** Documents the read and the write read, as Convex counts them. */
@@ -75,6 +77,7 @@ export class HostedCost {
     const finish = Hasher.prototype.finish;
     let restores = 0;
     let hashes = 0;
+    let after = { restores: 0, hashes: 0 };
     Mapping.open = (view, nested) => {
       restores += 1;
       return open(view, nested);
@@ -96,11 +99,13 @@ export class HostedCost {
           ),
       );
       spent.add(reading);
+      const [restored, hashed] = [restores, hashes];
       const { result: placed, spent: writing } = await deployment.run("write", (ctx: MutationCtx) =>
         hosted.write(ctx, read, written, false, undefined),
       );
       spent.add(writing);
       if (!placed) throw new Error("the append placed nothing");
+      after = { restores: restores - restored, hashes: hashes - hashed };
     } finally {
       Mapping.open = open;
       Hasher.prototype.finish = finish;
@@ -108,6 +113,7 @@ export class HostedCost {
     return {
       restores,
       hashes,
+      written: after,
       bytes: Math.round((allocated() - before) / n),
       documents: spent.documentsRead,
       read: spent.bytesRead,
