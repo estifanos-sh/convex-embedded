@@ -2,7 +2,6 @@ import type { Infer, Value } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { EmbeddedInadmissibleError, EmbeddedInvalidArgumentError } from "../lib/error";
-import { Limit, type Metric, type Usage } from "../lib/limit";
 import { internal } from "./_generated/api";
 import { Kept } from "./kept";
 import { Meter } from "./meter";
@@ -11,6 +10,7 @@ import type { declaredValidator } from "./schema";
 import { Hosted } from "./sequenced/hosted";
 import { type Handles, Search } from "./sequenced/search";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import { Slice } from "./slice";
 import type { Passed } from "../../../../docs/spec/search/handles.yaml";
 import type {
   Cost,
@@ -29,13 +29,15 @@ import type {
 export type Declared = Infer<typeof declaredValidator>;
 
 /**
- * Every table holding state a wire contract wrote, heads first, so a field a slice has begun reads
- * as gone to every path that finds it by its head, its value kept as it goes (`Kept`). The rows a
- * contract does not shape stay: a row's lineage (`insertions`, `mints`, `minters`, and its lineage
- * in `rendered`), the revisions, the deployment's secret (`keys`), the row-sync era and the
- * driver's row (`sequencers`).
+ * Every table holding state a wire contract wrote: detached markers first, each with its field's
+ * head and kept value, which its row's deletion was collecting; then heads, so a field a slice has
+ * begun reads as gone to every path that finds it by its head, its value kept as it goes (`Kept`).
+ * The rows a contract does not shape stay: a row's lineage (`insertions`, `mints`, `minters`, and
+ * its lineage in `rendered`), the revisions, the deployment's secret (`keys`), the row-sync era and
+ * the driver's row (`sequencers`).
  */
 const CLEARED = [
+  "detached",
   "heads",
   "plans",
   "searchDuties",
@@ -43,7 +45,6 @@ const CLEARED = [
   "rendered",
   "floors",
   "sweeps",
-  "detached",
   "owed",
   "snapshots",
   "pins",
@@ -140,8 +141,7 @@ export class Reset {
 
   /**
    * Writes `declared` on the stamp of a reset under way, and schedules a slice again when it has
-   * stalled: every slice after it places by the release whose call this is ({@link DeclaredLaw}),
-   * spending half what the one that failed could ({@link Cost}).
+   * stalled: every slice after it places by the release whose call this is ({@link DeclaredLaw}).
    */
   static async revive(
     this: void,
@@ -151,54 +151,60 @@ export class Reset {
   ): Promise<void> {
     const row = await ctx.db.query("contracts").first();
     if (row === null || !row.resetting) return;
-    if (await Reset.stalled(ctx.db)) {
-      await ctx.db.patch("contracts", row._id, { halved: (row.halved ?? 0) + 1 });
-      await Reset.start(ctx, handles, declared);
-    } else await ctx.db.patch("contracts", row._id, { declared });
+    if (await Reset.stalled(ctx.db)) await Reset.start(ctx, handles, declared);
+    else await ctx.db.patch("contracts", row._id, { declared });
   }
 
   /**
    * One slice; the last stamps the state current. Each table is walked by one query, deleting as
    * it reads: a query begun again after deletes in the same transaction would scan again every row
-   * they removed. A slice's first step runs whatever it costs, so every slice moves the reset on;
-   * every later one runs only while the meter holds back what it spends ({@link Cost}): a keep or
-   * a write the most one before it of the slice spent, and a keep's or a plan's writes exactly.
+   * they removed. Every step runs while the slice holds back what it spends ({@link Cost}): a keep
+   * or a write the most a step before it of the slice spent, a keep's or a plan's writes exactly.
    */
   async step(): Promise<void> {
     const ctx = this.ctx;
     const row = await ctx.db.query("contracts").first();
     if (row === null || !row.resetting) return;
     const meter = new Meter(ctx);
+    const slice = new Slice(meter);
     const kept = new Kept(ctx);
-    let fresh = true;
-    const spared = Reset.#spared(await meter.residual(), row.halved ?? 0);
-    const holds = async (need: Partial<Usage>): Promise<boolean> =>
-      fresh ||
-      (await meter.shortfall(Meter.plus(Meter.plus(Meter.STEP, spared), need))) === undefined;
     if (row.restoring !== CURRENT_WIRE_CONTRACT_ID) {
       const search = new Search(ctx, this.handles);
-      let most: Partial<Usage> = {};
-      for await (const head of ctx.db.query("heads")) {
-        if (!(await holds(most)) || !(await Reset.#searched(meter, search, head)))
-          return await this.#next();
-        const before = await meter.used();
-        const value = await this.#keepable(kept, head);
-        if (value !== undefined) {
-          const json = Kept.json(value);
-          if (!(await holds(Kept.need(json)))) return await this.#next();
-          await kept.keep(head, json);
+      for await (const marker of ctx.db.query("detached")) {
+        if (!(await slice.room())) return await this.#next();
+        await kept.drop(marker.field);
+        const head = await ctx.db
+          .query("heads")
+          .withIndex("by_field", (q) => q.eq("field", marker.field))
+          .unique();
+        if (head !== null) {
+          if (!(await Reset.#searched(meter, search, head))) return await this.#next();
+          await ctx.db.delete("heads", head._id);
         }
-        await ctx.db.delete("heads", head._id);
-        most = Meter.most(most, before, await meter.used());
-        fresh = false;
+        await ctx.db.delete("detached", marker._id);
+        slice.moved();
       }
-      for (const table of CLEARED.slice(1))
+      for await (const head of ctx.db.query("heads")) {
+        if (!(await slice.holds()) || !(await Reset.#searched(meter, search, head)))
+          return await this.#next();
+        const moved = await slice.run(async () => {
+          const keeping = await this.#keepable(kept, head);
+          if (keeping !== undefined) {
+            const json = Kept.json(keeping.value);
+            if (!(await slice.holds(Kept.need(json)))) return false;
+            await kept.keep(head, json, keeping.held);
+          }
+          await ctx.db.delete("heads", head._id);
+          return true;
+        });
+        if (!moved) return await this.#next();
+      }
+      for (const table of CLEARED.slice(2))
         for await (const doc of Reset.#query(ctx.db, table)) {
-          if (!(await Reset.#searched(meter, search, doc))) return await this.#next();
-          // The row a detached marker names is gone: no reset places its value again.
-          if (table === "detached" && "field" in doc) await kept.drop(doc.field);
+          if (!(await slice.room()) || !(await Reset.#searched(meter, search, doc)))
+            return await this.#next();
           await ctx.db.delete(table, doc._id);
-          fresh = false;
+          slice.moved();
         }
       await ctx.db.patch("contracts", row._id, { restoring: CURRENT_WIRE_CONTRACT_ID });
     }
@@ -209,9 +215,8 @@ export class Reset {
       declared.set(field.table, fields);
     }
     const attempt = await Kept.attempt(ctx.db);
-    let most: Partial<Usage> = {};
     for await (const header of kept.open(attempt)) {
-      if (!fresh && (await meter.spent())) return await this.#next();
+      if (!(await slice.room())) return await this.#next();
       const { table, rowId, name } = header;
       const target = name === undefined ? undefined : declared.get(table ?? "")?.get(name);
       if (
@@ -226,42 +231,43 @@ export class Reset {
           "EMBEDDED_INVALID_ARGUMENT",
           `the release declares no collaborative field ${table ?? ""}.${name ?? ""}`,
         );
-        fresh = false;
+        slice.moved();
         continue;
       }
       const search = target.searched ? { table, id: rowId, field: name } : undefined;
       if (!(await kept.planning(header.ref))) {
-        if (!(await holds({ bytesRead: header.bytes ?? 0 }))) return await this.#next();
-        let writes: Planned[];
-        try {
-          const writer = new Hosted(header.ref, target.kind).writer;
-          writes = Plan.of(await kept.read(header), target.kind, writer, header.clock ?? 0);
-        } catch (error) {
-          if (
-            !(
-              error instanceof EmbeddedInadmissibleError ||
-              error instanceof EmbeddedInvalidArgumentError
+        if (!(await slice.holds({ bytesRead: header.bytes ?? 0 }))) return await this.#next();
+        const planned = await slice.run(async () => {
+          let writes: Planned[];
+          try {
+            const writer = new Hosted(header.ref, target.kind).writer;
+            writes = Plan.of(await kept.read(header), target.kind, writer, header.clock ?? 0);
+          } catch (error) {
+            if (
+              !(
+                error instanceof EmbeddedInadmissibleError ||
+                error instanceof EmbeddedInvalidArgumentError
+              )
             )
-          )
-            throw error;
-          await kept.refuse(header, attempt, error.code, error.message);
-          fresh = false;
-          continue;
-        }
-        if (writes.length === 0) await kept.start(header, target.kind, search);
-        const bytes = writes.reduce((sum, write) => sum + write.changes.length, 0);
-        if (!(await holds({ bytesWritten: bytes, documentsWritten: writes.length })))
-          return await this.#next();
-        await kept.plan(header.ref, writes);
-        fresh = false;
+              throw error;
+            await kept.refuse(header, attempt, error.code, error.message);
+            return false;
+          }
+          if (writes.length === 0) await kept.start(header, target.kind, search);
+          const bytes = writes.reduce((sum, write) => sum + write.changes.length, 0);
+          if (!(await slice.holds({ bytesWritten: bytes, documentsWritten: writes.length })))
+            return undefined;
+          await kept.plan(header.ref, writes);
+          return true;
+        });
+        if (planned === undefined) return await this.#next();
+        if (!planned) continue;
       }
       for await (const write of kept.planned(header.ref)) {
-        if (!(await holds(search === undefined ? most : Meter.plus(most, Meter.CALL))))
-          return await this.#next();
-        const before = await meter.used();
-        await kept.place(header, target.kind, search, write, this.handles);
-        most = Meter.most(most, before, await meter.used());
-        fresh = false;
+        if (!(await slice.holds(search === undefined ? {} : Meter.CALL))) return await this.#next();
+        await slice.run(
+          async () => await kept.place(header, target.kind, search, write, this.handles),
+        );
       }
       await kept.drop(header.ref);
     }
@@ -271,36 +277,24 @@ export class Reset {
     });
   }
 
-  /** What a slice after `halved` failures leaves unspent of `left`, what it began with. */
-  static #spared(this: void, left: Usage, halved: number): Partial<Usage> {
-    const spared: Partial<Record<Metric, number>> = {};
-    for (const metric of Limit.METRICS) spared[metric] = left[metric] - left[metric] / 2 ** halved;
-    return spared;
-  }
-
   async #next(): Promise<void> {
     await Reset.start(this.ctx, this.handles);
   }
 
   /**
-   * The value to keep as `head` goes ({@link KeptLaw}), or none: for a field whose row's deletion
-   * is collecting it, whose value kept unplaced goes with it; and one whose kept value a restore
-   * under way is placing, which is placed again from its start.
+   * The value to keep as `head` goes ({@link KeptLaw}) and whether a value is kept for its field
+   * already, or none for a field whose kept value a restore under way is placing, which is placed
+   * again from its start.
    */
-  async #keepable(kept: Kept, head: Doc<"heads">): Promise<Value | undefined> {
+  async #keepable(
+    kept: Kept,
+    head: Doc<"heads">,
+  ): Promise<{ readonly value: Value; readonly held: boolean } | undefined> {
     if (head.table === undefined) return undefined;
-    const db = this.ctx.db;
-    const detached = await db
-      .query("detached")
-      .withIndex("by_field", (q) => q.eq("field", head.field))
-      .first();
-    if (detached !== null) {
-      await kept.drop(head.field);
-      return undefined;
-    }
     const header = await kept.header(head.field);
     if (header !== null && header.tried === "") return undefined;
-    return await kept.render(head);
+    const value = await kept.render(head);
+    return value === undefined ? undefined : { value, held: header !== null };
   }
 
   /**

@@ -26,9 +26,10 @@ been canceled or gone, rerunning as that job's state moves.
 
 ## Begin
 
-On each such answer a device sends `embedded:push` `reset`, which begins the reset or reschedules its
-slice, and keeps its identity read subscribed until it answers otherwise, when the last slice moves
-the stamp.
+On its identity read's first such answer, and on each `stalled` one after, a device sends
+`embedded:push` `reset`, which begins the reset or reschedules its slice, and keeps its identity
+read subscribed until it answers otherwise, when the last slice moves the stamp: a `resetting`
+answer after a `stalled` one is the slice its own call scheduled running.
 
 ## Unreached
 
@@ -43,10 +44,10 @@ same read, with no cursor.
 
 ## Cleared
 
-It clears, heads first, each head's value kept as it goes (Kept), every table a contract shaped: the
-sequenced fields' heads, the plans placing kept values (Planned), rendered values and starts, floors,
-sweeps, detached markers (and with each the value kept for its field, whose row is gone), what refused
-handles left owed, snapshot holds, pins, queue and its names, records, placements, log pages,
+It clears, detached markers first, each with its field's head and the value kept for it, whose row
+is gone, then heads, each head's value kept as it goes (Kept), every table a contract shaped: the
+detached markers, the sequenced fields' heads, the plans placing kept values (Planned), rendered
+values and starts, floors, sweeps, what refused handles left owed, snapshot holds, pins, queue and its names, records, placements, log pages,
 versions, standing tracks, fold cursors and spaces, id index, retirement entries and pages; each
 writer's admission, receipts and ancestry; every replica's pages, members and redemptions; uploads;
 every pass's marker; and the joins.
@@ -137,14 +138,15 @@ Opaque), is refused, and ends a rejected revision with its code kept on its devi
 ## Cost
 
 A slice's first step runs whatever it costs, so each slice moves the reset on; every later one runs
-only while the meter holds back what it spends past `Meter.STEP`: a keep the most one before it of
-the slice spent, and what its kept rows write; a plan the kept value's bytes read and its writes'
-bytes written; a write the most one before it of the slice spent and, for a searched text, a nested
-call's load (`Meter.CALL`). A write costs what it places and the pages it reaches, so the meter
-bounds a slice by what Convex counts. Its time no meter counts: a slice past Convex's time limit
-fails, leaving the reset stalled, and the call that schedules it again halves what every later slice
-of that reset spends, as a failing batch runs again half as large (fields/sequencer.yaml, Halve),
-until a slice is its first step alone.
+only while the slice holds back, past `Meter.STEP` and under the line at which Convex warns of a
+transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), what it spends:
+a keep the most a step before it of the slice spent, and what its kept rows write; a plan the kept
+value's bytes read and its writes' bytes written; a write the most a step before it spent, and for a
+searched text a nested call's load (`Meter.CALL`); a delete a whole document read and written. A
+write costs what it places and the pages it reaches (fields/cost.yaml, Linear), so the meter bounds a
+slice by what Convex counts alone, no clock and no rate of its own, and its steps after the first
+cross none of Convex's limits; no slice runs again smaller. A first step past a limit alone fails each time it is scheduled, and the reset stays
+stalled (Identity).
 
 ## Searched
 

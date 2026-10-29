@@ -981,20 +981,21 @@ impl RemoteDriver {
         while self.ended.is_none() {
             let pages = self.rows.reaches(&self.session);
             let results = self.session.base.latest_results();
-            let Some((subscriber, waiter)) = self
-                .session
-                .ops
-                .unparked(results)
-                .or_else(|| self.session.ops.ready(results, pages))
-            else {
-                break;
+            let (subscriber, waiter, parked) = match self.session.ops.unparked(results) {
+                Some((subscriber, waiter)) => (subscriber, waiter, true),
+                None => match self.session.ops.ready(results, pages) {
+                    Some((subscriber, waiter)) => (subscriber, waiter, false),
+                    None => break,
+                },
             };
             if matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp)
                 && Session::resetting(results.get(&subscriber))
             {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
                 self.session.ops.park(subscriber, waiter, stamp);
-                self.session.reset()?;
+                if !parked || Session::stalled(results.get(&subscriber)) {
+                    self.session.reset()?;
+                }
                 continue;
             }
             if matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp)

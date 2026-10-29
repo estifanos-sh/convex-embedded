@@ -600,8 +600,8 @@ export class ResetCheck {
     check(queryCode === MISMATCH, `a hosted query during the reset answered ${queryCode}`);
     check(mutationCode === MISMATCH, `a hosted mutation during the reset answered ${mutationCode}`);
     check(
-      heldSent.identities === (heldLate > 0 ? 2 : 1) && heldSent.resets === 2 + failed(heldSlices),
-      `the reviving device read its identity ${heldSent.identities} times after ${heldLate} late refusals and sent ${heldSent.resets} resets for ${failed(heldSlices)} failed slices, not one for the stalled answer, one for the running one and one for each failed slice`,
+      heldSent.identities === (heldLate > 0 ? 2 : 1) && heldSent.resets === 1 + failed(heldSlices),
+      `the reviving device read its identity ${heldSent.identities} times after ${heldLate} late refusals and sent ${heldSent.resets} resets for ${failed(heldSlices)} failed slices, not one for the stalled answer and one for each failed slice`,
     );
     check(heldSlices.length >= 1, "no slice ran after the held reset was begun again");
     check(

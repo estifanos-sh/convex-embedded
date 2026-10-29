@@ -2,7 +2,7 @@
  * The quadratics audit's gates on the TypeScript side: each runs one shape at `n` and `10n` and is
  * flat when what it counts at `10n` is at most twice what it counts at `n`. The overrides gate
  * reads the traces `crates/bench/src/merge/parity.rs scale <dir>` writes into `dir`; the hosted
- * append's (C9) are `walker/hosted.ts`'s. Each gate is one `gate` line, its JSON as
+ * append's (C9) are `walker/hosted.ts`'s, the planned write's (C10) `walker/planned.ts`'s. Each gate is one `gate` line, its JSON as
  * `run.ts --race scale` reads it.
  */
 import { Simulation } from "./component";
@@ -15,6 +15,7 @@ import { ListCost } from "./lists";
 import { MarkRead } from "./markread";
 import { NamesCost } from "./names";
 import { OverlapCost } from "./overlaps";
+import { type Placed, PlannedCost } from "./planned";
 import { QueueCost } from "./queue";
 import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
@@ -327,6 +328,22 @@ export class Scale {
         n: 800,
         small: count(hostedFew, 800),
         large: count(hostedMany, 8_000),
+      });
+    const [plannedFew, plannedMany] = [
+      await PlannedCost.place(800),
+      await PlannedCost.place(8_000),
+    ];
+    for (const [name, unit, count] of [
+      ["planned write hashes", "digests a document written", (cost: Placed) => cost.hashes],
+      ["planned write bytes", "bytes allocated a document written", (cost: Placed) => cost.bytes],
+    ] as const)
+      gates.push({
+        item: "C10",
+        name,
+        unit,
+        n: 800,
+        small: count(plannedFew),
+        large: count(plannedMany),
       });
     const [headFew, headMany] = [await CompositeCost.head(200), await CompositeCost.head(2_000)];
     const [textFew, textMany] = [await MarkRead.head(100), await MarkRead.head(1_000)];

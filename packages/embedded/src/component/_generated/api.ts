@@ -81,6 +81,7 @@ import type * as sequenced_tracks from "../sequenced/tracks.js";
 import type * as sequenced_writes from "../sequenced/writes.js";
 import type * as sequencer from "../sequencer.js";
 import type * as server from "../server.js";
+import type * as slice from "../slice.js";
 import type * as stamp from "../stamp.js";
 import type * as time from "../time.js";
 import type * as uploads from "../uploads.js";
@@ -166,6 +167,7 @@ const fullApi: ApiFromModules<{
   "sequenced/writes": typeof sequenced_writes;
   sequencer: typeof sequencer;
   server: typeof server;
+  slice: typeof slice;
   stamp: typeof stamp;
   time: typeof time;
   uploads: typeof uploads;

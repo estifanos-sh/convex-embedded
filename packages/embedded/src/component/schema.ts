@@ -22,7 +22,7 @@ import type { Refused } from "../../../../docs/spec/search/handles.yaml";
 import type { Mark } from "../../../../docs/spec/search/versions.yaml";
 import type { Branches, Expiry } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Admission, Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Clock, Counter, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Head } from "../../../../docs/spec/storage/component/heads.md";
 import type { Copy } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
@@ -42,7 +42,7 @@ export const declaredValidator = v.array(
 /**
  * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies ({@link Copy}),
  * the id index ({@link Ids}) and pages ({@link Pages}); overrides and floors ({@link Branches},
- * {@link Expiry}), each writer's admission and receipts ({@link Admission}, {@link Resend}), the
+ * {@link Expiry}), each writer's admission ({@link Counter}, {@link Clock}) and receipts ({@link Resend}), the
  * rows replicas inserted offline ({@link Carried}), a text's fold cursors ({@link Cursor}) and
  * reclaim ancestry ({@link Pairs}); `searchMarks` holds {@link Mark}, `owed` what {@link Refused}
  * records, `kept` a reset's values ({@link KeptLaw}), in the layout a release hands the next
@@ -584,8 +584,6 @@ export default defineSchema({
     restoring: v.optional(v.string()),
     /** While resetting: the collaborative fields the latest `reset` call's release declares. */
     declared: v.optional(declaredValidator),
-    /** While resetting: how many slices failed, each halving what every later one spends. */
-    halved: v.optional(v.number()),
   }),
 
   /**

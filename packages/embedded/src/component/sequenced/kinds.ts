@@ -169,11 +169,14 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   ): Promise<{ readonly version: Version; readonly root: Uint8Array }> {
     const store = reach.store;
     store.stamp(seq);
-    const { tops, lists, root } = await reach.run((field) => {
+    const { tops, root } = await reach.run((field) => {
       const hashes = new Hashes();
       const tops = field.persist(store, hashes);
-      return { tops, lists: field.lists(), root: field.root(hashes) };
+      return { tops, root: field.root(hashes) };
     });
+    // Apart from the persist: the containers `lists` restores are read a page at a time, and each
+    // read would run the persist again.
+    const lists = await reach.run((field) => field.lists());
     await store.flush();
     const version = { seq, tops, lists, pages: pages + store.rows };
     await db.insert("versions", {

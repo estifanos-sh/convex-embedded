@@ -720,6 +720,12 @@ impl Session {
         matches!(result, Some(FunctionResult::Value(value)) if value.get("resetting").is_some_and(|resetting| *resetting != Value::Null))
     }
 
+    /// Whether `embedded:pull identity` answered that the reset's slice ended without scheduling
+    /// the next (docs/spec/sync/reset.md, Begin).
+    pub(crate) fn stalled(result: Option<&FunctionResult>) -> bool {
+        matches!(result, Some(FunctionResult::Value(value)) if value.get("resetting").and_then(Value::as_str) == Some("stalled"))
+    }
+
     /// Whether an identity read that says no reset runs names another epoch than the store
     /// replicated: a reset ran under it (docs/spec/sync/reset.md, Epoch). Only an answer of a
     /// contract this build speaks names an epoch of its state: one of another contract leaves the

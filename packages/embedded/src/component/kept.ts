@@ -74,14 +74,15 @@ export class Kept {
   }
 
   /**
-   * Keep `json`, the Convex JSON of the value `head` renders, in place of any value an earlier
-   * reset kept unplaced for its field: what its field holds now is newer. Its restore mints past
-   * the clock its hosted writer reached, so no id it mints is one that writer minted before.
+   * Keep `json`, the Convex JSON of the value `head` renders, in place of the value an earlier
+   * reset kept unplaced for its field when one is `held`: what its field holds now is newer. Its
+   * restore mints past the clock its hosted writer reached, so no id it mints is one that writer
+   * minted before.
    */
-  async keep(head: Doc<"heads">, json: string): Promise<void> {
+  async keep(head: Doc<"heads">, json: string, held: boolean): Promise<void> {
     const { table, rowId, name } = head;
     const db = this.ctx.db;
-    await this.drop(head.field);
+    if (held) await this.drop(head.field);
     const admission = await db
       .query("admissions")
       .withIndex("by_writer", (q) => q.eq("writer", new Hosted(head.field, undefined).writer.hex))
