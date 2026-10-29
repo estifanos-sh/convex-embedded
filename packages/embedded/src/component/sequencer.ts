@@ -74,7 +74,7 @@ import type { Head as HeadLaw } from "../../../../docs/spec/fields/merge.yaml";
 import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
-import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Absent, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 
 // The sequencer's functions: the push, the driver that places every
@@ -842,8 +842,9 @@ export const disclose = query({
  * capability for `identity` a page that reads it discloses ({@link Disclose}). A field it does
  * not build answers its seq only while it stands at 0, its kind's empty value, which discloses
  * nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A
- * field with no head yet stands at seq 0, and has a capability once the deployment holds a secret,
- * which the first field to start makes. Each row reads its lineage and starts in one index range no
+ * required field with no head yet stands at seq 0, and has a capability once the deployment holds a
+ * secret, which the first field to start makes; an optional one no write has started is absent, and
+ * left out ({@link Absent}). Each row reads its lineage and starts in one index range no
  * batch writes, and each field it builds in one more, which every placement that moves the field
  * rewrites: so a page re-runs when a field its run read moves, and for no other field but its
  * start. It renders the rows in order, a row's fields together, and answers the prefix it took:
@@ -893,26 +894,38 @@ export const render = query({
       const lineage = held.lineage ?? rowId;
       const answer = {
         lineage,
-        fields: await Promise.all(
-          fields.map(async ({ field, kind }) => {
-            const started = held.started.get(field);
-            if (!builds.has(field) && started !== undefined) return { field, ref: started };
-            const shown = !builds.has(field)
-              ? undefined
-              : Texts.of(kind) === undefined
-                ? await rendered.shown(table, rowId, field)
-                : await Texts.shown(ctx.db, table, rowId, field);
-            const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
-            const seq = shown?.seq ?? 0;
-            return {
-              field,
-              ref,
-              seq,
-              ...(capabilities === undefined ? {} : { cap: capabilities.cap(identity, ref, seq) }),
-              ...(shown === undefined ? {} : { value: shown.value }),
-            };
-          }),
-        ),
+        fields: (
+          await Promise.all(
+            fields.map(async ({ field, kind, optional }) => {
+              const started = held.started.get(field);
+              if (!builds.has(field) && started !== undefined) return { field, ref: started };
+              const shown = !builds.has(field)
+                ? undefined
+                : Texts.of(kind) === undefined
+                  ? await rendered.shown(table, rowId, field)
+                  : await Texts.shown(ctx.db, table, rowId, field);
+              if (
+                optional === true &&
+                started === undefined &&
+                (builds.has(field)
+                  ? shown === undefined
+                  : !(await new Fields(ctx.db).has(table, rowId, field)))
+              )
+                return undefined;
+              const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
+              const seq = shown?.seq ?? 0;
+              return {
+                field,
+                ref,
+                seq,
+                ...(capabilities === undefined
+                  ? {}
+                  : { cap: capabilities.cap(identity, ref, seq) }),
+                ...(shown === undefined ? {} : { value: shown.value }),
+              };
+            }),
+          )
+        ).filter((answered) => answered !== undefined),
       };
       most = Meter.most(most, before, await meter.used());
       const size = DocumentSize.value(answer);

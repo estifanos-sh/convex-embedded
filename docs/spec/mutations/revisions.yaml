@@ -96,8 +96,9 @@ Patch:
     A restore patches the value over the row, or deletes it: plain fields it lacks are cleared,
     collaborative fields it lacks left, and each collaborative value it holds is the record's write,
     diffed against `B`, merging with what landed since; a savepoint holds every field as a read
-    renders it, an empty or unwritten collaborative field as its empty value, and restores the same.
-  from: [Restore, fields/merge.Head]
+    renders it, an empty or unwritten required collaborative field as its empty value and an absent
+    optional one not at all (fields/disclosure.yaml, Absent), and restores the same.
+  from: [Restore, fields/merge.Head, fields/disclosure.Absent]
 
 Items:
   rule: >-

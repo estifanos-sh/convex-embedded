@@ -135,12 +135,17 @@ export const baseValidator = v.object({
 });
 export type Based = Infer<typeof baseValidator>;
 
-/** Rows whose collaborative fields a handler reads, each field with its declared kind. */
+/**
+ * Rows whose collaborative fields a handler reads, each field with its declared kind, and whether
+ * a row may lack it.
+ */
 export const rowsValidator = v.array(
   v.object({
     table: v.string(),
     rowId: v.string(),
-    fields: v.array(v.object({ field: v.string(), kind: v.optional(v.any()) })),
+    fields: v.array(
+      v.object({ field: v.string(), kind: v.optional(v.any()), optional: v.optional(v.boolean()) }),
+    ),
   }),
 );
 export type Rows = Infer<typeof rowsValidator>;

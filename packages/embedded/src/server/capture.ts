@@ -394,14 +394,21 @@ export class Capture implements HostedWriter, Reader {
       }
       if (this.disclosure === undefined) return materialized;
       const handed = { ...materialized };
-      this.disclosure.watch(table, [handed], watched);
+      const held = this.#syncs.get(key)?.fields;
+      let holds = watched;
+      if (held !== undefined && held.length < declared.length) {
+        const fields = new Set(held.map(({ field }) => field));
+        holds = watched.filter(({ field }) => fields.has(field));
+      }
+      this.disclosure.watch(table, [handed], holds);
       return handed;
     });
   }
 
   /**
    * A row's sync state as its page carries it: its lineage, and each field's ref, seq and cap, a
-   * field with no head yet at seq 0, with no cap while the deployment holds no secret, and a field
+   * required field with no head yet at seq 0, with no cap while the deployment holds no secret, an
+   * optional one left out, and a field
    * the run did not build, once it has started, by its ref alone.
    */
   static #sync(read: Row | undefined) {

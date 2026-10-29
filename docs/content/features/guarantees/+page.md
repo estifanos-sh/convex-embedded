@@ -156,8 +156,11 @@ every query after it reads its write.
 A query discloses exactly what its handler reads. A page discloses, for each collaborative field
 its run reads, the field's seq and a capability, the deployment's keyed seal of the caller's
 identity, the field and that seq; a field's feed and snapshot answer only a caller showing a
-capability minted for it at or past the field's floor. A field at seq 0, one no write has started
-included, holds its kind's empty value, which discloses nothing the schema does not, so every page
+capability minted for it at or past the field's floor. An optional field no write has started is
+absent, as Convex holds an optional field no write set: no page discloses it, the device holds
+nothing of it, and every read, online or offline, answers the row without it. A required field at
+seq 0, one no write has started included, holds its kind's empty value, which discloses nothing the
+schema does not, so every page
 holding its row discloses it at seq 0, read or not, with no capability while the deployment holds
 no secret. Once the field starts, a page whose run does not read it discloses it lazily again,
 and the device drops the empty value it held, so it is never read as that value. A field no held page discloses is held only as its manifest, never as its empty value:

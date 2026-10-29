@@ -13,7 +13,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Forwarded, Manifest, Started, Zero } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Absent, Forwarded, Started, Zero } from "../../../docs/spec/fields/disclosure.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -23,6 +23,7 @@ const list = makeFunctionReference<"query">("notes:list");
 const stats = makeFunctionReference<"query">("sequencer:stats");
 const card = makeFunctionReference<"mutation">("cards:seed");
 const cardOne = makeFunctionReference<"query">("cards:one");
+const cardSet = makeFunctionReference<"mutation">("cards:note");
 
 /** Characters each rewrite holds: past `copyRebase`'s span bytes, as the `pins` check's. */
 const BULK = 4096;
@@ -54,8 +55,10 @@ const REWRITES = 3;
  *
  * 6. `absent`: online, the device inserts a card whose optional note no write sets, and a
  *    device-only query reads the note absent before the card lands. The deployment inserts
- *    another, and hosted queries hold both: each query, hosted or device-only, answers and never
- *    loads for an optional field no write set ({@link Manifest}).
+ *    another, and the device's queries hold both: the deployment's query, the held one, the
+ *    device-only one, each offline and again reopened, answers the note absent and never loads
+ *    ({@link Absent}). A note written later, on the device to one card and on the deployment to
+ *    the other, starts the field and reads back everywhere.
  *
  * 0. `owned`: offline, the device inserts a note and types into its plain text, which no page
  *    reads. Back online, its record merges and the device follows the field under the
@@ -244,44 +247,105 @@ export class UnreadCheck {
 
     stage = "absent";
     /**
-     * The first answer of `n`'s card through `reference`, `undefined` when it loads past the
-     * settle; `strict` requires the note absent.
+     * The first answer of `n`'s card through `run`, `undefined` when it loads past the settle,
+     * each held to `note`: `null` where the field is absent.
      */
     const answers = async (
       what: string,
-      reference: FunctionReference<"query">,
-      n: number,
-      strict: boolean,
+      run: (answer: (value: unknown) => void) => () => void,
+      note: string | null,
     ) => {
       let stop = () => {};
       const answer = await Promise.race([
-        new Promise<{ note: string | null } | null>((resolve) => {
-          stop = device.watch<{ note: string | null } | null>(reference, { n }, resolve);
+        new Promise<unknown>((resolve) => {
+          stop = run(resolve);
         }),
         new Promise<undefined>((resolve) => setTimeout(resolve, settleMs)),
       ]);
-      if (answer === undefined)
-        failures.push(`absent: ${what} of a card with no note loaded for ${settleMs} ms`);
-      else if (strict && answer?.note !== null)
-        failures.push(`absent: ${what} answered ${JSON.stringify(answer)}, not an absent note`);
+      if (answer === undefined) failures.push(`absent: ${what} loaded for ${settleMs} ms`);
+      else if (JSON.stringify(answer) !== JSON.stringify({ note }))
+        failures.push(`absent: ${what} answered ${JSON.stringify(answer)}, not ${note}`);
       return stop;
     };
+    const watching =
+      (reference: FunctionReference<"query">, n: number) => (answer: (value: unknown) => void) =>
+        device.watch<unknown>(reference, { n }, answer);
+    const once = (read: () => Promise<unknown>) => (answer: (value: unknown) => void) => {
+      void read().then(answer, (error: unknown) =>
+        answer(`refused ${String(error).slice(0, 200)}`),
+      );
+      return () => {};
+    };
+    const deployment = (n: number) => once(() => hosted.query(cardOne, { n }));
     const mine = 2 ** 40 + Number.parseInt(run, 16) * 2;
     const deployed = mine + 1;
+    const cards = [mine, deployed];
     await device.mutation(card, { n: mine });
     await hosted.mutation(card, { n: deployed });
     (
-      await answers("a device-only query of its card before it lands", files.cardNote, mine, true)
+      await answers(
+        "a device-only query of its card before it lands",
+        watching(files.cardNote, mine),
+        null,
+      )
     )();
-    // The deployment answers an unstarted optional note "", where the device holds it absent.
-    const holds = [
-      await answers("a hosted query", cardOne, mine, false),
-      await answers("a hosted query", cardOne, deployed, false),
-    ];
+    for (const n of cards) await answers(`a held query of card ${n}`, watching(cardOne, n), null);
     await idle("holding both cards");
-    for (const n of [mine, deployed])
-      (await answers("a device-only query of a held card", files.cardNote, n, false))();
-    for (const stop of holds) stop();
+    for (const n of cards) {
+      (await answers(`the deployment's query of card ${n}`, deployment(n), null))();
+      (await answers(`a device-only query of held card ${n}`, watching(files.cardNote, n), null))();
+    }
+    await device.close();
+    await device.open(false);
+    for (const n of cards)
+      for (const reference of [cardOne, files.cardNote])
+        (
+          await answers(
+            `offline, a query of card ${n}`,
+            once(() => device.query(reference, { n })),
+            null,
+          )
+        )();
+    await device.close();
+    await device.open(true);
+    await idle("reopened holding both cards");
+    for (const n of cards)
+      (
+        await answers(
+          `reopened, a device-only query of card ${n}`,
+          watching(files.cardNote, n),
+          null,
+        )
+      )();
+    /** `write`, its refusal a failure of the stage. */
+    const writes = async (what: string, write: () => Promise<unknown>) => {
+      try {
+        await write();
+      } catch (error) {
+        failures.push(`absent: ${what} was refused: ${String(error).slice(0, 200)}`);
+      }
+    };
+    await writes("the device's note", () => device.mutation(cardSet, { n: mine, note: "m" }));
+    await writes("the deployment's note", () =>
+      hosted.mutation(cardSet, { n: deployed, note: "d" }),
+    );
+    await idle("after both notes were written");
+    for (const [n, note] of [
+      [mine, "m"],
+      [deployed, "d"],
+    ] as const) {
+      (await answers(`the deployment's query of card ${n} once written`, deployment(n), note))();
+      const seen = await Promise.race([
+        device.until<{ note: string | null } | null>(
+          cardOne,
+          { n },
+          (answer) => answer?.note === note,
+        ),
+        new Promise<undefined>((resolve) => setTimeout(resolve, settleMs)),
+      ]);
+      if (seen === undefined)
+        failures.push(`absent: card ${n} never read its written note on the device`);
+    }
 
     stage = "base0";
     const based = await hold();

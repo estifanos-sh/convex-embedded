@@ -189,10 +189,18 @@ export class Heads implements Source {
     return out;
   }
 
-  /** The rows of `table` as a component read asks for them: every collaborative field, with its kind. */
+  /**
+   * The rows of `table` as a component read asks for them: every collaborative field, with its kind
+   * and whether a row may lack it.
+   */
   static rows(this: void, installation: Installation, table: string, rowIds: readonly string[]) {
     const kinds = installation.kinds.get(table) ?? new Map<string, Kind>();
-    const fields = [...kinds].map(([field, kind]) => ({ field, kind }));
+    const declared = installation.mergeFields.get(table);
+    const fields = [...kinds].map(([field, kind]) => ({
+      field,
+      kind,
+      ...(declared?.get(field)?.optional === true ? { optional: true } : {}),
+    }));
     return rowIds.map((rowId) => ({ table, rowId, fields }));
   }
 

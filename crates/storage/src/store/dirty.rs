@@ -184,7 +184,7 @@ impl Txn<'_> {
                 Ok(value) => value,
                 Err(refusal @ StorageError::FieldPending(_)) => {
                     let held = self.fields_held(&table.name, id, &field.field)?;
-                    // docs/spec/fields/disclosure.yaml, Manifest
+                    // docs/spec/fields/disclosure.yaml, Absent
                     if field.optional && !held {
                         continue;
                     }

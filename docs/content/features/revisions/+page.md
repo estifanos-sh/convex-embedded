@@ -38,7 +38,8 @@ export const list = replicated.query({
 Every helper takes `ctx` first and the row's `Id<table>`:
 
 - `create(ctx, id)` keeps the row's values as they stand, collaborative ones as a read renders
-  them (an empty or never-written field is kept as its empty value). A revision is named by the
+  them (an empty or never-written required field is kept as its empty value, and an optional one
+  no write has set is kept absent). A revision is named by the
   hash of that state, so one state of a row is kept once and has one `revId` on the device and
   the deployment.
 - `list(ctx, id, paginationOpts)` returns a `PaginationResult` of the row's revisions, newest

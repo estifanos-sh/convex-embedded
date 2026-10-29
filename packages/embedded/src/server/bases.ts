@@ -1,6 +1,7 @@
 import type { Based, Read, Rows } from "../component/sequenced/answers";
 import { Heads, type Row, type Source } from "./heads";
 import type { Installation } from "./installation";
+import type { Absent } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Reads } from "../../../../docs/spec/fields/merge.yaml";
 
 /** One field's `B` as a mutation read it: its `fieldRef`, and the base it compiles against. */
@@ -64,8 +65,13 @@ export class Bases implements Source {
       for (const row of await this.fetch(batch)) this.#take(row);
   }
 
+  /**
+   * Each of `rowIds`' lineage and fields as a mutation reads them, an optional field no write has
+   * started left out ({@link Absent}).
+   */
   async read(table: string, rowIds: readonly string[]): Promise<ReadonlyMap<string, Row>> {
     const kinds = this.installation.kinds.get(table);
+    const definitions = this.installation.mergeFields.get(table);
     const declared = [...(kinds?.keys() ?? [])];
     await this.#fields(table, new Map(rowIds.map((rowId) => [rowId, declared])));
     const out = new Map<string, Row>();
@@ -76,7 +82,8 @@ export class Bases implements Source {
         lineage: row.lineage,
         fields: declared.flatMap((field) => {
           const held = row.fields.get(field);
-          return held === undefined
+          return held === undefined ||
+            (held.base.token === "" && definitions?.get(field)?.optional === true)
             ? []
             : [{ field, ref: held.ref, value: Heads.value(held.base) }];
         }),

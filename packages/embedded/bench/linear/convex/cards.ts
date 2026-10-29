@@ -32,3 +32,16 @@ export const one = replicated.query({
     return card === null ? null : { note: card.note ?? null };
   },
 });
+
+/** Card `n`'s note set to `note`. */
+export const note = replicated.mutation({
+  args: { n: v.number(), note: v.string() },
+  handler: async (ctx, { n, note }) => {
+    const card = await ctx.db
+      .query("cards")
+      .withIndex("by_n", (q) => q.eq("n", n))
+      .first();
+    if (card !== null) await ctx.db.patch(card._id, { note });
+    return null;
+  },
+});

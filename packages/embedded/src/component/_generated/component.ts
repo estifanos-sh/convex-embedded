@@ -663,7 +663,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { join: string };
           rows: Array<{
-            fields: Array<{ field: string; kind?: any }>;
+            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
             rowId: string;
             table: string;
           }>;
@@ -927,7 +927,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           rows: Array<{
-            fields: Array<{ field: string; kind?: any }>;
+            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
             rowId: string;
             table: string;
           }>;
@@ -1063,7 +1063,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             record: ArrayBuffer;
             rows: Array<{
-              fields: Array<{ field: string; kind?: any }>;
+              fields: Array<{ field: string; kind?: any; optional?: boolean }>;
               rowId: string;
               table: string;
             }>;
@@ -1237,7 +1237,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           built: Array<string>;
           identity?: string;
           rows: Array<{
-            fields: Array<{ field: string; kind?: any }>;
+            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
             rowId: string;
             table: string;
           }>;

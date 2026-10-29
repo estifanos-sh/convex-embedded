@@ -42,14 +42,23 @@ Capability:
     at or past the log's floor.
   from: [principles.Authorization]
 
+Absent:
+  rule: >-
+    An optional field no write has started is absent, as Convex holds an optional field no write
+    set: no read builds it, no page discloses it, the device holds nothing of it and a handler's row
+    has no key for it, on the deployment and the device, online, offline and reopened. A write of a
+    value starts it as any field starts; a required field is never absent.
+  from: [principles.Convex, principles.Deterministic]
+  checked: [unread]
+
 Zero:
   rule: >-
-    A seq-0 field, unstarted included, is its kind's empty value (a field starts in its first
-    write's transaction), so every page of its row discloses it, read or not, sealed only once the
+    A required seq-0 field, unstarted included, is its kind's empty value (a field starts in its
+    first write's transaction), so every page of its row discloses it, read or not, sealed only once the
     first field to start makes the deployment's secret. The device holds it empty, pins it at 0 once
     sealed (a base-0 record merges with the log a pin keeps), and follows no feed of it: the field's
     start reruns every page of its row, which discloses the seq it reached.
-  from: [Capability, fields/feeds.HeldFields]
+  from: [Capability, Absent, fields/feeds.HeldFields]
   checked: [unread]
 
 Started:
@@ -75,10 +84,9 @@ Manifest:
     A query reading a manifest-only field loads while connected, its page disclosing it (a call is a
     watch's first answer), and a query of the device alone that caught the refusal and returned loads
     as one that threw it, showing no stand-in that later swaps; offline it is refused
-    `EMBEDDED_FIELD_PENDING`. An optional field no write set, of which the store holds nothing, is
-    absent, not manifest-only: a query reading it answers it absent, online or offline, and never
-    loads.
-  from: [principles.Deterministic, principles.Typed]
+    `EMBEDDED_FIELD_PENDING`. An absent field is not manifest-only: a query reading it answers it
+    absent and never loads.
+  from: [Absent, principles.Deterministic, principles.Typed]
   checked: [unread]
 
 Forwarded:
