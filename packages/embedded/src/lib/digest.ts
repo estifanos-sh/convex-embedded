@@ -95,7 +95,8 @@ export class Hasher {
     return this;
   }
 
-  finish(): Uint8Array {
+  /** The digest, written into `into` (32 bytes) when one is handed. */
+  finish(into?: Uint8Array): Uint8Array {
     const bitLength = this.#length * 8;
     const pending = this.#pending;
     const view = this.#pendingView();
@@ -109,9 +110,8 @@ export class Hasher {
     view.setUint32(BLOCK - 4, bitLength >>> 0);
     this.#block(view, 0);
     this.#held = 0;
-    const inner = this.#digest();
-    if (this.#outer === undefined) return inner;
-    return this.#outer.copy().fixed(inner).finish();
+    if (this.#outer === undefined) return this.#digest(into);
+    return this.#outer.copy().fixed(this.#digest()).finish(into);
   }
 
   #pendingView(): DataView {
@@ -123,8 +123,7 @@ export class Hasher {
     return new Hasher(Domain.FILE);
   }
 
-  #digest(): Uint8Array {
-    const out = new Uint8Array(32);
+  #digest(out: Uint8Array = new Uint8Array(32)): Uint8Array {
     const words = this.#words;
     for (let index = 0; index < 8; index += 1) {
       const word = words[index] ?? 0;

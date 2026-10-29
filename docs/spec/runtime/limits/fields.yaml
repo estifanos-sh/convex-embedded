@@ -23,12 +23,21 @@ Logged:
   from: [Fits, runtime/limits/documents.Document]
   checked: [large]
 
+Items:
+  rule: >-
+    A record's write of one field places at most `arrayItems` (8192) list or tree items, as many as
+    one Convex array holds; a write past it is `limitExceeded`, checked with `Logged`. Every item a
+    placement makes is a node the deployment's component holds in its function's memory (64 MB,
+    Convex's), where an item of a container kind is a container too, and one array's worth of them
+    fits it with margin; Convex lets a document hold many arrays, whose items together do not.
+  from: [principles.OnePath, principles.Convex, Logged]
+
 Batch:
   rule: >-
-    A batch places records while its log page fits `documentBytes`, its drops' runs cut to the room
-    left; a first record still over it (only a split interval can be) is refused as a Head writing
-    nothing.
-  from: [Logged, principles.NoLoss]
+    A batch places records while its log page fits `documentBytes` and the items they place stay
+    within `arrayItems` (`Items`), its drops' runs cut to the room left; a first record still over
+    the page (only a split interval can be) is refused as a Head writing nothing.
+  from: [Logged, Items, principles.NoLoss]
 
 Feed:
   rule: >-

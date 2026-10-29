@@ -98,7 +98,7 @@ export class Mapping {
   /** Its plain keys' values, read off its leaves when first asked (`plain`). */
   #plain: Map<string, Value> | undefined;
   /** Nested keys whose leaf must be rebuilt before a root is read. */
-  #stale = new Set<string>();
+  #stale: Set<string> | undefined;
 
   constructor(
     public view: View,
@@ -109,12 +109,11 @@ export class Mapping {
   /** A map whose schema declares `nested` keys, each with its kind's tag. */
   static of(this: void, container: number, nested: ReadonlyMap<string, number>): Mapping {
     const map = new Mapping(new View(container), nested);
-    map.#plain = new Map();
     for (const key of nested.keys()) {
       const name = named(key);
       const [at] = find(map.view, name, spelled);
       map.view.replace(at, at, [new Row(name, 1, new Uint8Array(0), undefined)]);
-      map.#stale.add(key);
+      map.touch(key);
     }
     return map;
   }
@@ -123,13 +122,13 @@ export class Mapping {
   clone(): Mapping {
     const out = new Mapping(this.view.clone(), this.nested);
     out.#plain = this.#plain === undefined ? undefined : new Map(this.#plain);
-    out.#stale = new Set(this.#stale);
+    out.#stale = this.#stale === undefined ? undefined : new Set(this.#stale);
     return out;
   }
 
   /** A nested key's container changed: its leaf names the container's root. */
   touch(key: string): void {
-    this.#stale.add(key);
+    (this.#stale ??= new Set()).add(key);
   }
 
   #put(key: string, bytes: Uint8Array, value: Value | undefined): void {
@@ -178,13 +177,13 @@ export class Mapping {
    * the map's root, `H(root, 0x05 ‖ tree(L))`.
    */
   root(slots: ReadonlyMap<string, Uint8Array>, hashes: Hashes): Uint8Array {
-    for (const key of this.#stale) {
+    for (const key of this.#stale ?? []) {
       const bytes = new Grammar().byte(0x05).lp(encoder.encode(key));
       const slot = slots.get(key);
       if (slot !== undefined) bytes.raw(slot);
       this.#put(key, bytes.bytes, undefined);
     }
-    this.#stale = new Set();
+    this.#stale = undefined;
     return Digest.root(new Grammar().byte(0x05).raw(this.view.digest(hashes)));
   }
 
@@ -211,7 +210,7 @@ export class Mapping {
 
   /** The nested keys whose leaves a root must rebuild. */
   stale(): string[] {
-    return [...this.#stale];
+    return [...(this.#stale ?? [])];
   }
 
   /** The index of the leaf `key` names, or of the place it would take. */

@@ -45,6 +45,9 @@ export interface Leaf {
 /** A value digest's bytes. */
 const DIGEST = 32;
 
+/** A slab of digests `Hashes` keeps: a page of memory, 128 digests. */
+const SLAB = 4096;
+
 /**
  * Where a grammar puts a leaf's key within its bytes, as Rust's `KEY_AT`: after their tag (a map
  * key's), after a tag and a length (a set member's), at their start (a directory entry).
@@ -62,8 +65,8 @@ export class Row implements Leaf {
   #level: number | undefined;
   #bytes: Uint8Array | undefined;
   /**
-   * Its bytes but the value digest of its data that ends them, once known; `trimmed` says whether
-   * they end with one.
+   * Its bytes but the value digest of its data that ends them, for a row a packed page holds; once
+   * known, `trimmed` says whether the others' end with one.
    */
   #head: Uint8Array | undefined;
   #trimmed: boolean | undefined;
@@ -126,11 +129,14 @@ export class Row implements Leaf {
 
   /** Its bytes but the value digest of its data that ends them, when they end with one. */
   get head(): Uint8Array | undefined {
+    if (this.#head !== undefined) return this.#head;
     if (this.#trimmed === undefined) {
-      this.#head = Row.trim(this);
-      this.#trimmed = this.#head !== undefined;
+      const head = Row.trim(this);
+      this.#trimmed = head !== undefined;
+      return head;
     }
-    return this.#head;
+    const bytes = this.bytes;
+    return this.#trimmed ? bytes.subarray(0, bytes.length - DIGEST) : undefined;
   }
 
   /** `leaf`'s bytes but the value digest of its data that ends them, when they end with one. */
@@ -436,10 +442,27 @@ export type Changed =
     }
   | { readonly kind: "leaf"; readonly at: number; readonly before: Leaf; readonly leaf: Leaf };
 
-/** Leaves and pages hashed. */
+/**
+ * Leaves and pages hashed, the hash a pass takes every digest in, and the slab it keeps them in: a
+ * digest a slot keeps is a view of the slab, not an array of its own, which would weigh seven
+ * times its 32 bytes.
+ */
 export class Hashes {
   leaves = 0;
   pages = 0;
+  readonly hasher = new Hasher(Domain.VISIBLE_LEAF);
+  #slab = new Uint8Array(0);
+  #at = 0;
+
+  /** Room for the next digest the pass keeps. */
+  digest(): Uint8Array {
+    if (this.#at === this.#slab.length) {
+      this.#slab = new Uint8Array(SLAB);
+      this.#at = 0;
+    }
+    this.#at += DIGEST;
+    return this.#slab.subarray(this.#at - DIGEST, this.#at);
+  }
 }
 
 /**
@@ -519,18 +542,18 @@ const NONE: readonly Slot[] = [];
 export class View {
   #top: Slot | undefined;
   /** Keys of rows the tree stopped holding, retired at the next persist. */
-  #gone: Key[] = [];
+  #gone: Key[] | undefined;
   /** Subtrees the tree stopped holding without loading them, dropped at the next persist. */
-  #dropped: Key[] = [];
+  #dropped: Key[] | undefined;
   /** What the pages this view may change in place carry as their owner. */
   #owner: object = {};
   /**
    * Every page that stood unloaded, by its stored page's position (a group's level-0 pages in
    * order): loading fills them in place, for every clone.
    */
-  #where = new Map<string, Block[]>();
+  #where: Map<string, Block[]> | undefined;
   /** Group rows a level-0 page left, retired by the next persist unless a group stands on them. */
-  #loose = new Map<string, Key>();
+  #loose: Map<string, Key> | undefined;
   /** What `#pageAt` and `#region` answer beside the page or items: its first leaf, the weight before it, the end of a region. */
   #start = 0;
   #weight = 0;
@@ -539,8 +562,6 @@ export class View {
   #spare: Block | undefined;
   /** The page `#take` took last. */
   #took: Block | undefined;
-  /** The hash every leaf, level and page digest is taken in, made when first needed. */
-  #hashing: Hasher | undefined;
   /** A changed level-0 page's encoded size, measured once a persist: its grouping and its row read it. */
   #sizes: Map<Block, number> | undefined;
 
@@ -555,18 +576,13 @@ export class View {
     return new View(container, tree);
   }
 
-  #hasher(): Hasher {
-    this.#hashing ??= new Hasher(Domain.VISIBLE_LEAF);
-    return this.#hashing;
-  }
-
   /** The same tree, its pages shared until either view changes them. */
   clone(): View {
     const out = new View(this.container, this.tree);
     out.#top = this.#top?.copy();
-    out.#gone = [...this.#gone];
-    out.#dropped = [...this.#dropped];
-    out.#loose = new Map(this.#loose);
+    out.#gone = this.#gone === undefined ? undefined : [...this.#gone];
+    out.#dropped = this.#dropped === undefined ? undefined : [...this.#dropped];
+    out.#loose = this.#loose === undefined ? undefined : new Map(this.#loose);
     out.#where = this.#where;
     this.#owner = {};
     return out;
@@ -999,7 +1015,8 @@ export class View {
     const top = this.#top?.held;
     const old = top instanceof Block ? top.level : undefined;
     const total = this.leaves;
-    const hasher = this.#hasher();
+    // A view keeps no hash of its own: a field holds a view a container, thousands of them small.
+    const hasher = new Hasher(Domain.VISIBLE_LEAF);
     let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf, this.#level(leaf, hasher), this.tree));
     let low = from;
     let high = to;
@@ -1075,8 +1092,8 @@ export class View {
   #leave(block: Block): void {
     const stored = block.stored;
     if (stored === undefined) return;
-    if (block.level === 0) this.#loose.set(stored.key, stored);
-    else this.#gone.push(stored);
+    if (block.level === 0) (this.#loose ??= new Map()).set(stored.key, stored);
+    else (this.#gone ??= []).push(stored);
   }
 
   /** A subtree the tree stops holding, every row of it retired. */
@@ -1088,7 +1105,7 @@ export class View {
       if (block.stored === undefined) continue;
       if (block.need !== undefined) {
         if (block.level === 0) this.#leave(block);
-        else this.#dropped.push(block.stored);
+        else (this.#dropped ??= []).push(block.stored);
         continue;
       }
       this.#leave(block);
@@ -1212,10 +1229,10 @@ export class View {
       const digests: Uint8Array[] = [];
       for (const child of block.slots) digests.push(this.#fill(child, hashes));
       hashes.pages += 1;
-      digest = Digest.page(block.level, digests, this.#hasher());
+      digest = Digest.page(block.level, digests, hashes.hasher, hashes.digest());
     } else {
       hashes.leaves += 1;
-      digest = Digest.leaf(held.bytes, this.#hasher());
+      digest = Digest.leaf(held.bytes, hashes.hasher, hashes.digest());
     }
     slot.digest = digest;
     return digest;
@@ -1393,14 +1410,14 @@ export class View {
     const top = this.#top;
     if (top !== undefined) this.#check(top, budget);
     this.digest(hashes);
-    for (const key of this.#gone) nodes.retire(key);
-    this.#gone = [];
-    for (const key of this.#dropped) nodes.drop(key);
-    this.#dropped = [];
+    for (const key of this.#gone ?? []) nodes.retire(key);
+    this.#gone = undefined;
+    for (const key of this.#dropped ?? []) nodes.drop(key);
+    this.#dropped = undefined;
     const stands = new Set<string>();
     const out = top === undefined ? undefined : this.#store(nodes, top, budget, stands);
-    for (const [name, key] of this.#loose) if (!stands.has(name)) nodes.retire(key);
-    this.#loose = new Map();
+    for (const [name, key] of this.#loose ?? []) if (!stands.has(name)) nodes.retire(key);
+    this.#loose = undefined;
     return out;
   }
 
@@ -1464,8 +1481,8 @@ export class View {
    * pages change.
    */
   forget(into: Nodes | undefined): void {
-    const keys = new Map<string, Key>(this.#loose);
-    for (const key of this.#gone) keys.set(key.key, key);
+    const keys = new Map<string, Key>(this.#loose ?? []);
+    for (const key of this.#gone ?? []) keys.set(key.key, key);
     const stack: Slot[] = this.#top === undefined ? [] : [this.#top];
     for (;;) {
       const slot = stack.pop();
@@ -1475,14 +1492,14 @@ export class View {
       if (held.stored !== undefined) keys.set(held.stored.key, held.stored);
       if (held.level > 0) for (const child of held.items) stack.push(child);
     }
-    const dropped = this.#dropped;
+    const dropped = this.#dropped ?? [];
     if (keys.size === 0 && dropped.length === 0) return;
     this.#owner = {};
     this.#top = this.#top === undefined ? undefined : this.#unstored(this.#top);
-    this.#gone = [];
-    this.#loose = new Map();
-    this.#dropped = [];
-    this.#where = new Map();
+    this.#gone = undefined;
+    this.#loose = undefined;
+    this.#dropped = undefined;
+    this.#where = undefined;
     if (into === undefined) return;
     for (const key of keys.values()) into.retire(key);
     for (const key of dropped) into.drop(key);
@@ -1665,7 +1682,7 @@ export class View {
     const key = nodes.write(new ViewPage(this.#position(0, first.anchor), items, counts));
     blocks.forEach((block, at) => {
       if (block.stored !== undefined && block.stored.key !== key.key)
-        this.#loose.set(block.stored.key, block.stored);
+        (this.#loose ??= new Map()).set(block.stored.key, block.stored);
       block.stored = key;
       block.bytes = sizes[at] as number;
       block.group = blocks.length;
@@ -1698,7 +1715,8 @@ export class View {
         this.#owner,
         Need.page(node.key),
       );
-      this.#where.set(position.key, [...(this.#where.get(position.key) ?? []), block]);
+      const where = (this.#where ??= new Map());
+      where.set(position.key, [...(where.get(position.key) ?? []), block]);
       held = block;
     } else held = node.leaf;
     const reach =
@@ -1708,7 +1726,7 @@ export class View {
 
   /** Fill the unloaded page at `key`'s position with its row. Nothing any read answers changes. */
   load(page: ViewPage, key: Key): void {
-    const blocks = this.#where.get(key.position.key);
+    const blocks = this.#where?.get(key.position.key);
     if (blocks === undefined || blocks[0]?.need === undefined) return;
     const counts = page.blocks ?? [page.items.length];
     if (counts.length !== blocks.length)
@@ -1731,7 +1749,7 @@ export class View {
 
   /** Whether the tree holds the page at a position loaded. */
   knows(position: Position): boolean {
-    const blocks = this.#where.get(position.key);
+    const blocks = this.#where?.get(position.key);
     return blocks !== undefined && blocks.every((block) => block.need === undefined);
   }
 }

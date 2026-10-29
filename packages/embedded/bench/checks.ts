@@ -146,7 +146,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   replay's spend predicted, is applied by the deployment, and the next larger is refused on the
  *   device `limitExceeded` (`ceiling.ts`).
  * - `hosted-list`: a client's direct call appends to a list of 1,000 to 8,192 items, each append
- *   applied within the deployment's limits, its wall time reported (`hostedlist.ts`).
+ *   applied within the deployment's limits, its wall time reported; then one write of a list of
+ *   8,192 items and one of a tree of 8,192 nodes are applied, and one placing an item past them is
+ *   refused `limitExceeded` (`hostedlist.ts`).
  * - `parts`: a list field whose value crosses a Convex document's bytes while its JSON stays
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
  * - `unread`: a field held empty at seq 0 that a hosted write starts and no page reads leaves the

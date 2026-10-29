@@ -98,6 +98,30 @@ export const grow = replicated.mutation({
   },
 });
 
+/**
+ * A row of `run` whose nested list holds `list` items and whose tree holds `tree` nodes, inserted in
+ * one hosted write: the `hosted-list` check's largest write.
+ */
+export const fill = replicated.mutation({
+  args: { run: v.string(), list: v.number(), tree: v.number() },
+  handler: async (ctx, { run, list, tree }) => {
+    await ctx.db.insert("kinds", {
+      run,
+      text: "",
+      rich: { text: "", marks: [] },
+      count: 0,
+      set: [],
+      map: {},
+      nested: {
+        list: Array.from({ length: list }, (_, at) => ({ n: at, v: at % 250 })),
+        tree: Array.from({ length: tree }, (_, at) => ({ v: at, children: [] })),
+      },
+      page: {},
+    });
+    return null;
+  },
+});
+
 /** The run's row, whole: what a device holds and what its checks compare. */
 export const get = replicated.query({
   args: { run: v.string() },

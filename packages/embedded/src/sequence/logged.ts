@@ -4,13 +4,14 @@
  * (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none larger than the
  * edits they place but a placement's, whose items each carry their key) and the record's edits, a
  * text's insert texts left to the entry. A write whose
- * row could pass `documentBytes` on a page of its own is refused when it is authored, on the
- * device and in the deployment's compile alike. `crates/sequence/src/logged.rs` is the same.
+ * row could pass `documentBytes` on a page of its own, or that places more items than one Convex
+ * array holds ({@link Items}), is refused when it is authored, on the device and in the
+ * deployment's compile alike. `crates/sequence/src/logged.rs` is the same.
  */
 import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import type { Edit } from "./v2/ops";
-import type { Logged as LoggedLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Items, Logged as LoggedLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /** A key and its terminator, as a document holds it. */
 const key = (name: string): number => name.length + 1;
@@ -102,8 +103,13 @@ export class Logged {
 
   /** The bytes the entry's ops for `edit` take past the edit: a placement's items' keys. */
   static grown(this: void, edit: Edit): number {
+    return Logged.items(Logged.placed(edit));
+  }
+
+  /** The list or tree items `edit` places. */
+  static placed(this: void, edit: Edit): number {
     return edit.form.kind === "list" && edit.form.edit.kind === "place"
-      ? Logged.items(edit.form.edit.values.length)
+      ? edit.form.edit.values.length
       : 0;
   }
 
@@ -121,18 +127,22 @@ export class Logged {
 
   /**
    * Refuses `edits`, a record's write of one field of a text (`text`) or another kind, whose log
-   * row could pass `documentBytes`: `limitExceeded`, naming the bound. `changes` is their
-   * `resolvedBytes`, which the caller keeps.
+   * row could pass `documentBytes`, or which places more than `arrayItems` items: `limitExceeded`,
+   * naming the bound. `changes` is their `resolvedBytes`, which the caller keeps.
    */
   static check(this: void, text: boolean, edits: readonly Edit[], changes: Uint8Array): void {
     const written = changes.length;
     let kept = written;
-    let grown = 0;
+    let placed = 0;
     for (const edit of edits) {
       kept -= Logged.spared(text, edit);
-      grown += Logged.grown(edit);
+      placed += Logged.placed(edit);
     }
-    if (Logged.row(written, kept, grown) > LIMITS.documentBytes)
+    if (placed > LIMITS.arrayItems)
+      throw new EmbeddedInadmissibleError("limitExceeded", {
+        message: `a record's write of a field places more than ${LIMITS.arrayItems} items`,
+      });
+    if (Logged.row(written, kept, Logged.items(placed)) > LIMITS.documentBytes)
       throw new EmbeddedInadmissibleError("limitExceeded", {
         message: `a record's write of a field is more than ${LIMITS.documentBytes} bytes as the log keeps it`,
       });

@@ -288,7 +288,9 @@ page under it is applied by the deployment, the write a page over it is refused 
 the device, docs/spec/runtime/limits/transactions.yaml, Predicted, `bench/ceiling.ts`), `hosted-list` (a
 client's direct call appends 10 items to a list of 1,000, 2,000, 4,000 and 8,182 items, the last
 ending on Convex's 8,192 array items: each append applied within the deployment's limits, its wall
-time reported, docs/spec/fields/hosted.yaml, Write, `bench/hostedlist.ts`), `unions` (a table declared by a union
+time reported, docs/spec/fields/hosted.yaml, Write; then one hosted write of a list of 8,192 items and
+one of a tree of 8,192 nodes applied within the component's memory, and one placing an item past
+them refused `limitExceeded`, docs/spec/runtime/limits/fields.yaml, Items, `bench/hostedlist.ts`), `unions` (a table declared by a union
 of objects: a device's writes of each member, online and offline, replayed by the deployment, a row
 no member holds refused online by the deployment in Convex's words and offline on the device
 `EMBEDDED_INVALID_ARGUMENT`, and the indexes on a member's id and field answering alike,

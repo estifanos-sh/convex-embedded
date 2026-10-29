@@ -101,9 +101,9 @@ const start = (domain: Domain, hasher: Hasher | undefined): Hasher =>
   hasher === undefined ? new Hasher(domain) : hasher.reset(domain);
 
 export class Digest {
-  /** `H(leaf, leaf bytes)`, in `hasher` when one is handed. */
-  static leaf(bytes: Uint8Array, hasher?: Hasher): Uint8Array {
-    return start(Domain.VISIBLE_LEAF, hasher).fixed(bytes).finish();
+  /** `H(leaf, leaf bytes)`, in `hasher` and written `into` when they are handed. */
+  static leaf(bytes: Uint8Array, hasher?: Hasher, into?: Uint8Array): Uint8Array {
+    return start(Domain.VISIBLE_LEAF, hasher).fixed(bytes).finish(into);
   }
 
   /** `⌊clz256(H(level, key))/5⌋`, capped at 51: the content-defined boundary a key makes. */
@@ -140,8 +140,16 @@ export class Digest {
     return Math.min(Math.floor(zeros / 5), LEVEL_CAP);
   }
 
-  /** `H(page, u8(level) ‖ u32be(count) ‖ child digests)`, in `hasher` when one is handed. */
-  static page(level: number, digests: readonly Uint8Array[], hasher?: Hasher): Uint8Array {
+  /**
+   * `H(page, u8(level) ‖ u32be(count) ‖ child digests)`, in `hasher` and written `into` when they
+   * are handed.
+   */
+  static page(
+    level: number,
+    digests: readonly Uint8Array[],
+    hasher?: Hasher,
+    into?: Uint8Array,
+  ): Uint8Array {
     const count = digests.length;
     const head = Uint8Array.of(
       level,
@@ -152,7 +160,7 @@ export class Digest {
     );
     const out = start(Domain.VISIBLE_PAGE, hasher).fixed(head);
     for (const digest of digests) out.fixed(digest);
-    return out.finish();
+    return out.finish(into);
   }
 
   /** `tree(L) = H(tree, u8(top) ‖ digest(top))`, `tree(∅) = H(tree, 0xFF)`. */

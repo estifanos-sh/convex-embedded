@@ -189,7 +189,7 @@ class Node {
   /** Changed since it was last written, and so every container above it. */
   unsaved = true;
   /** Its root as last read; none for a restored node, whose root is read when first asked. */
-  root: Uint8Array | undefined = new Uint8Array(32);
+  root: Uint8Array | undefined;
   /** What it renders, kept once read; never kept for one that holds a list. */
   shown: Value | undefined;
   /** Whether its directory entry holds its pages (`Inline`). */
@@ -200,8 +200,8 @@ class Node {
     readonly kind: Kind,
     public body: Container,
     readonly parent: readonly [number, Link] | undefined,
-    /** A map's nested keys' containers. */
-    public keys: Map<string, number>,
+    /** A map's nested keys' containers, none until it holds one. */
+    public keys: Map<string, number> | undefined,
     /** The field that may change it in place. */
     public owner: object,
   ) {}
@@ -212,7 +212,7 @@ class Node {
       this.kind,
       copied(this.body),
       this.parent,
-      new Map(this.keys),
+      this.keys === undefined ? undefined : new Map(this.keys),
       owner,
     );
     out.dirty = this.dirty;
@@ -271,6 +271,9 @@ interface Restored {
   readonly root: Uint8Array | undefined;
   readonly next: number;
 }
+
+/** A map's nested keys when it has none: one for every such map, which none changes. */
+const UNNESTED: ReadonlyMap<string, number> = new Map();
 
 /** No overrides and no marks. */
 const UNLISTED: Lists = [[], []];
@@ -346,7 +349,11 @@ export class Field implements Base {
     return out;
   }
 
-  static #nested(this: void, fields: readonly (readonly [string, Kind])[]): Map<string, number> {
+  static #nested(
+    this: void,
+    fields: readonly (readonly [string, Kind])[],
+  ): ReadonlyMap<string, number> {
+    if (fields.length === 0) return UNNESTED;
     return new Map(fields.map(([key, nested]) => [key, Schema.tag(nested)]));
   }
 
@@ -384,10 +391,10 @@ export class Field implements Base {
     }
     if (parent !== undefined) {
       const [above, link] = parent;
-      if ("key" in link) this.#node(above).keys.set(link.key, handle);
+      if ("key" in link) this.#nests(above).set(link.key, handle);
       else this.#items.set(link.item, handle);
     }
-    this.#nodes.push(new Node(path, kind, body, parent, new Map(), this.#owner));
+    this.#nodes.push(new Node(path, kind, body, parent, undefined, this.#owner));
     this.#changed.set(handle, 1);
     if (kind.kind === "map")
       for (const [key, nested] of kind.fields)
@@ -431,7 +438,7 @@ export class Field implements Base {
   /** The container of map `handle`'s nested key `key`. */
   #key(handle: number, key: string): number | undefined {
     const node = this.#held(handle);
-    return node.keys.get(key) ?? this.#restored(child(node.path, { key }));
+    return node.keys?.get(key) ?? this.#restored(child(node.path, { key }));
   }
 
   /** Every nested key's container of map `handle`, each restored. */
@@ -440,7 +447,7 @@ export class Field implements Base {
     if (this.#lazy !== undefined && node.kind.kind === "map")
       for (const [key, nested] of node.kind.fields)
         if (nested.kind !== "value") this.#key(handle, key);
-    return [...this.#held(handle).keys];
+    return [...(this.#held(handle).keys ?? [])];
   }
 
   /** The container of list `handle`'s item `item`. */
@@ -452,7 +459,7 @@ export class Field implements Base {
 
   /** The container a step from `handle` reaches, when the field holds it: none restored. */
   #child(handle: number, step: Path[number]): number | undefined {
-    if ("key" in step) return this.#held(handle).keys.get(step.key);
+    if ("key" in step) return this.#held(handle).keys?.get(step.key);
     const at = this.#items.floor(step.item);
     const link = at === undefined ? undefined : this.#nodes.get(at).parent;
     return link !== undefined &&
@@ -509,6 +516,13 @@ export class Field implements Base {
 
   #held(handle: number): Node {
     return this.#nodes.get(handle);
+  }
+
+  /** Map `handle`'s nested keys' containers, its own to change. */
+  #nests(handle: number): Map<string, number> {
+    const node = this.#node(handle);
+    node.keys ??= new Map();
+    return node.keys;
   }
 
   /** Node `handle`, this field's own to change. */
@@ -816,7 +830,7 @@ export class Field implements Base {
     const held = this.#held(handle);
     if (!held.dirty) {
       // A clean node changes nowhere, so its root is the version's for every clone that shares it.
-      held.root ??= Field.#digest(held.kind, held.body, new Map(), hashes);
+      held.root ??= Field.#kept(Field.#digest(held.kind, held.body, new Map(), hashes), hashes);
       return held.root;
     }
     const slots = new Map<string, Uint8Array>();
@@ -842,10 +856,17 @@ export class Field implements Base {
         slots.set(key, this.#slot(at, hashes));
       }
     const node = this.#node(handle);
-    const root = Field.#digest(node.kind, node.body, slots, hashes);
+    const root = Field.#kept(Field.#digest(node.kind, node.body, slots, hashes), hashes);
     node.dirty = false;
     node.root = root;
     return root;
+  }
+
+  /** `root` in the pass's slab, which a node keeps (`Hashes.digest`). */
+  static #kept(this: void, root: Uint8Array, hashes: Hashes): Uint8Array {
+    const kept = hashes.digest();
+    kept.set(root);
+    return kept;
   }
 
   /** A container's root, its stale items' or nested keys' slots in `slots` (`#slot`). */
@@ -1781,7 +1802,7 @@ export class Field implements Base {
     let parent: readonly [number, Link] | undefined;
     if (step !== undefined && above !== undefined) {
       if ("key" in step) {
-        this.#node(above).keys.set(step.key, handle);
+        this.#nests(above).set(step.key, handle);
         parent = [above, { key: step.key }];
       } else {
         this.#items.set(step.item, handle);
@@ -1793,7 +1814,7 @@ export class Field implements Base {
       kind,
       made.body,
       parent,
-      new Map(),
+      undefined,
       lazy === undefined ? this.#owner : PRISTINE,
     );
     node.unsaved = false;

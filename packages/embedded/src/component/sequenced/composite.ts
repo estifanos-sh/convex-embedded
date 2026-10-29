@@ -12,6 +12,7 @@ import {
   type Path,
 } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
+import { Logged } from "../../sequence/logged";
 import { Codec } from "../../sequence/v2/codec";
 import { Field } from "../../sequence/v2/field";
 import { FOLD } from "../../sequence/v2/integrate";
@@ -346,20 +347,24 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       ),
     );
     // The batch's log page is one document: each record is placed on a copy, and one whose row
-    // would carry the page past Convex's bound waits for the next batch, the head keeping the ones
-    // before it. A first record that cannot fit alone is refused.
+    // would carry the page past Convex's bound, or the batch's items past one array's
+    // (docs/spec/runtime/limits/fields.yaml, Items), waits for the next batch, the head keeping the
+    // ones before it. A first record that cannot fit alone is refused.
     const placed: Row[] = [];
     let bytes = Log.page(doc.field);
+    let items = 0;
     for (const [at, { record, refused }] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
-      const row =
+      const fit =
         refused !== undefined
           ? undefined
           : await head.fit(
               (field) => Composite.#place(field, record, doc.seq + at + 1),
-              (held) => bytes + Log.row(held) <= LIMITS.documentBytes,
+              (held) =>
+                bytes + Log.row(held.row) <= LIMITS.documentBytes &&
+                (at === 0 || items + held.items <= LIMITS.arrayItems),
             );
-      if (row === undefined) {
+      if (fit === undefined) {
         const first = waiting[0];
         if (at === 0 && first !== undefined) {
           const failure = first.refused ?? Rows.limited;
@@ -371,8 +376,9 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
         }
         break;
       }
-      bytes += Log.row(row);
-      placed.push(row);
+      bytes += Log.row(fit.row);
+      items += fit.items;
+      placed.push(fit.row);
     }
     const rows: Row[] = [];
     let seq = doc.seq;
@@ -489,15 +495,22 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /** Place `record` at `seq`: its entry as the log keeps it. */
-  static #place(this: void, head: Field, record: Placing, seq: number): Row {
+  /** `record` placed on `head`: its log row, and the list or tree items it placed. */
+  static #place(
+    this: void,
+    head: Field,
+    record: Placing,
+    seq: number,
+  ): { readonly row: Row; readonly items: number } {
     const writer = new Writer(Bytes.of(record.writer));
     const pin = record.pin ?? record.base;
     const of = record.merged ? undefined : { writer, counter: record.counter };
     const mint = Composite.#mint(record);
     const author = mint.writer;
     const clock = mint.clock;
+    const edits = decodeResolved(Bytes.of(record.changes));
     const placed = head.place(
-      decodeResolved(Bytes.of(record.changes)),
+      edits,
       { writer, base: record.base, pin, seq, own: true, names: true },
       mint,
     );
@@ -510,7 +523,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       root: undefined,
       resolved: placed.map(([path, held]) => new Op(path, held.op)),
     });
-    return {
+    const row = {
       seq,
       base: record.base,
       writer: Bytes.buffer(author.bytes),
@@ -523,5 +536,6 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       clock,
       entry: Bytes.buffer(entry),
     };
+    return { row, items: edits.reduce((sum, edit) => sum + Logged.placed(edit), 0) };
   }
 }
