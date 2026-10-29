@@ -182,7 +182,7 @@ export class Reset {
           await ctx.db.delete("heads", head._id);
         }
         await ctx.db.delete("detached", marker._id);
-        slice.moved();
+        await slice.moved();
       }
       for await (const head of ctx.db.query("heads")) {
         if (!(await slice.holds()) || !(await Reset.#searched(meter, search, head)))
@@ -204,7 +204,7 @@ export class Reset {
           if (!(await slice.room()) || !(await Reset.#searched(meter, search, doc)))
             return await this.#next();
           await ctx.db.delete(table, doc._id);
-          slice.moved();
+          await slice.moved();
         }
       await ctx.db.patch("contracts", row._id, { restoring: CURRENT_WIRE_CONTRACT_ID });
     }
@@ -231,7 +231,7 @@ export class Reset {
           "EMBEDDED_INVALID_ARGUMENT",
           `the release declares no collaborative field ${table ?? ""}.${name ?? ""}`,
         );
-        slice.moved();
+        await slice.moved();
         continue;
       }
       const search = target.searched ? { table, id: rowId, field: name } : undefined;

@@ -92,6 +92,24 @@ interface Kinds {
   tree: unknown[];
 }
 
+/** The counts a reset step is admitted on and spends, as its log line reports them. */
+type Counts = Record<(typeof COUNTED)[number], number>;
+
+const COUNTED = [
+  "databaseQueries",
+  "documentsRead",
+  "bytesRead",
+  "documentsWritten",
+  "bytesWritten",
+] as const;
+
+/** One step of a slice: what it was admitted on, and what it spent. */
+interface Step {
+  step: string;
+  admitted: Counts;
+  spent: Counts;
+}
+
 /** One slice of a reset, as the function log reports its execution. */
 interface Slice {
   documentsRead: number;
@@ -99,8 +117,11 @@ interface Slice {
   documentsWritten: number;
   bytesWritten: number;
   ms: number;
+  /** Convex's own count of the slice's CPU, which its limit is on. */
+  userMs: number;
   /** Past Convex's time limit: the device's next identity read revives the reset once for it. */
   failed: boolean;
+  steps: Step[];
 }
 
 /** What one device's session sent: its identity reads and the resets it began. */
@@ -550,6 +571,13 @@ export class ResetCheck {
       `the device read its identity ${detectSent.identities} times and began ${detectSent.resets} resets after ${detectLate} late refusals and ${failed(detected)} failed slices, not once each, once more for the late ones and a reset for each failed slice`,
     );
     check(detected.length >= 2, `the reset ran in ${detected.length} slices, not several`);
+    const overspent = [detected, rotationSlices, schemaSlices, heldSlices].flatMap((slices) =>
+      ResetCheck.overspent(slices),
+    );
+    check(
+      overspent.length === 0,
+      `${overspent.length} reset steps spent past what they were admitted on: ${JSON.stringify(overspent.slice(0, 8))}`,
+    );
     check(
       mixed.length === 0,
       `a hosted watch answered ${mixed.length} mixes of old and reset state`,
@@ -659,9 +687,20 @@ export class ResetCheck {
           documentsWritten: sum.documentsWritten + slice.documentsWritten,
           bytesWritten: sum.bytesWritten + slice.bytesWritten,
           ms: sum.ms + slice.ms,
+          userMs: Math.max(sum.userMs, slice.userMs),
+          steps: sum.steps + slice.steps.length,
           failed: sum.failed + (slice.failed ? 1 : 0),
         }),
-        { documentsRead: 0, bytesRead: 0, documentsWritten: 0, bytesWritten: 0, ms: 0, failed: 0 },
+        {
+          documentsRead: 0,
+          bytesRead: 0,
+          documentsWritten: 0,
+          bytesWritten: 0,
+          ms: 0,
+          userMs: 0,
+          steps: 0,
+          failed: 0,
+        },
       );
     const row: Measured = {
       browser: "node",
@@ -688,8 +727,14 @@ export class ResetCheck {
         answersSeen: seen.length,
         slices: detected,
         total: total(detected),
+        kinds: ResetCheck.kinds(detected),
       },
-      rotation: { midway: landedMidway, slices: rotationSlices, total: total(rotationSlices) },
+      rotation: {
+        midway: landedMidway,
+        slices: rotationSlices,
+        total: total(rotationSlices),
+        kinds: ResetCheck.kinds(rotationSlices),
+      },
       survivor: {
         named,
         restored: restoredItems,
@@ -705,12 +750,14 @@ export class ResetCheck {
         again: againAfter,
         slices: schemaSlices,
         total: total(schemaSlices),
+        kinds: ResetCheck.kinds(schemaSlices),
       },
       held: {
         sent: { identities: heldSent.identities, resets: heldSent.resets },
         late: heldLate,
         slices: heldSlices,
         total: total(heldSlices),
+        kinds: ResetCheck.kinds(heldSlices),
       },
       standing: { sent: { identities: standingSent.identities, resets: standingSent.resets } },
       check: { pass: failures.length === 0, failures },
@@ -830,8 +877,77 @@ export class ResetCheck {
           documentsWritten: Number(usage.databaseWriteDocuments ?? 0),
           bytesWritten: Number(usage.databaseWriteBytes ?? 0),
           ms: Math.round(Number(event.executionTime ?? 0) * 1000),
+          userMs: Math.round(Number(event.userExecutionTime ?? 0) * 1000),
           failed: event.error !== null && event.error !== undefined,
+          steps: ResetCheck.steps(event.logLines),
         };
       });
+  }
+
+  /** The steps a slice's log lines report (`reset <step> {admitted, spent}`). */
+  static steps(this: void, lines: unknown): Step[] {
+    const messages = (Array.isArray(lines) ? lines : []).flatMap((line) => {
+      const held = record(line)?.messages;
+      return Array.isArray(held) ? held.map(String) : [];
+    });
+    return messages.flatMap((message) => {
+      const found = /^'?reset (\w+) (\{.*\})'?$/.exec(message);
+      if (found === null) return [];
+      const parsed = record(JSON.parse(found[2] ?? "{}"));
+      const counts = (held: unknown): Counts => {
+        const fields = record(held) ?? {};
+        return ResetCheck.counts((metric) => Number(fields[metric] ?? 0));
+      };
+      return [
+        { step: found[1] ?? "", admitted: counts(parsed?.admitted), spent: counts(parsed?.spent) },
+      ];
+    });
+  }
+
+  static counts(this: void, of: (metric: (typeof COUNTED)[number]) => number): Counts {
+    return {
+      databaseQueries: of("databaseQueries"),
+      documentsRead: of("documentsRead"),
+      bytesRead: of("bytesRead"),
+      documentsWritten: of("documentsWritten"),
+      bytesWritten: of("bytesWritten"),
+    };
+  }
+
+  /** Every step of `slices` that spent past what it was admitted on, with the metrics it passed. */
+  static overspent(this: void, slices: readonly Slice[]): { slice: number; step: Step }[] {
+    return slices.flatMap((slice, at) =>
+      slice.steps
+        .filter((step) => COUNTED.some((metric) => step.spent[metric] > step.admitted[metric]))
+        .map((step) => ({ slice: at, step })),
+    );
+  }
+
+  /**
+   * Per step kind: how many ran, and the largest each metric spent and was admitted on, and the
+   * least of admitted over spent (`ratio`) where it spent any.
+   */
+  static kinds(this: void, slices: readonly Slice[]): Record<string, unknown> {
+    const kinds = new Map<
+      string,
+      { count: number; spent: Counts; admitted: Counts; ratio: Counts }
+    >();
+    for (const { step, admitted, spent } of slices.flatMap((slice) => slice.steps)) {
+      const held = kinds.get(step) ?? {
+        count: 0,
+        spent: ResetCheck.counts(() => 0),
+        admitted: ResetCheck.counts(() => 0),
+        ratio: ResetCheck.counts(() => Infinity),
+      };
+      held.count += 1;
+      for (const metric of COUNTED) {
+        held.spent[metric] = Math.max(held.spent[metric], spent[metric]);
+        held.admitted[metric] = Math.max(held.admitted[metric], admitted[metric]);
+        if (spent[metric] > 0)
+          held.ratio[metric] = Math.min(held.ratio[metric], admitted[metric] / spent[metric]);
+      }
+      kinds.set(step, held);
+    }
+    return Object.fromEntries(kinds);
   }
 }

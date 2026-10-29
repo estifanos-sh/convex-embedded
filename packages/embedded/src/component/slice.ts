@@ -18,6 +18,9 @@ export class Slice {
 
   #fresh = true;
   #most: Partial<Usage> = {};
+  /** What the next step was admitted on, and what the transaction had spent before it. */
+  #admitted: Partial<Usage> = {};
+  #mark: Usage | undefined;
 
   constructor(private readonly meter: Meter) {}
 
@@ -30,6 +33,8 @@ export class Slice {
    * the slice's first.
    */
   async holds(need: Partial<Usage> = {}): Promise<boolean> {
+    this.#mark ??= await this.meter.used();
+    this.#admitted = this.#fresh ? {} : Meter.plus(this.#most, need);
     if (this.#fresh) return true;
     const reserve = Meter.plus(Meter.plus(Slice.HELD, this.#most), need);
     return (await this.meter.shortfall(reserve)) === undefined;
@@ -51,12 +56,30 @@ export class Slice {
     const before = await this.meter.used();
     const done = await step();
     this.#most = Meter.most(this.#most, before, await this.meter.used());
-    this.#fresh = false;
+    await this.moved();
     return done;
   }
 
   /** Count a step not measured: the slice has moved the reset on. */
-  moved(): void {
+  async moved(): Promise<void> {
     this.#fresh = false;
+    const used = await this.meter.used();
+    const mark = this.#mark ?? used;
+    const admitted = Object.fromEntries(
+      Slice.#REPORTED.map((metric) => [metric, this.#admitted[metric] ?? 0]),
+    );
+    const spent = Object.fromEntries(
+      Slice.#REPORTED.map((metric) => [metric, used[metric] - mark[metric]]),
+    );
+    console.log(`reset step ${JSON.stringify({ admitted, spent })}`);
+    this.#mark = used;
   }
+
+  static readonly #REPORTED = [
+    "databaseQueries",
+    "documentsRead",
+    "bytesRead",
+    "documentsWritten",
+    "bytesWritten",
+  ] as const;
 }
