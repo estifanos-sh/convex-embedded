@@ -13,7 +13,7 @@ use base64::Engine as _;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 pub use serde_json::value::RawValue as Raw;
 pub use serde_json::Value as Json;
-use value::Value;
+use value::{Object, Value};
 
 use crate::StorageError;
 
@@ -241,20 +241,23 @@ pub fn write(value: &Value, out: &mut String) {
             }
             out.push(']');
         }
-        Value::Object(fields) => {
-            out.push('{');
-            for (index, (key, field)) in fields.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                string(out, key);
-                out.push(':');
-                write(field, out);
-            }
-            out.push('}');
-        }
+        Value::Object(fields) => write_object(fields, out),
         Value::CommitTs => out.push_str(r#"{"$commitTs":null}"#),
     }
+}
+
+/// Appends the Convex JSON of the object `fields`, as [`write()`] writes an object value.
+pub(crate) fn write_object(fields: &Object, out: &mut String) {
+    out.push('{');
+    for (index, (key, field)) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        string(out, key);
+        out.push(':');
+        write(field, out);
+    }
+    out.push('}');
 }
 
 /// Appends `text` as a JSON string, as [`write()`] writes a string value.

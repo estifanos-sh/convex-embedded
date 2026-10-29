@@ -225,6 +225,8 @@ impl Row {
                         truncates: sum.truncates + tally.truncates,
                         syncs: sum.syncs + tally.syncs,
                         orders: sum.orders + tally.orders,
+                        reads: sum.reads + tally.reads,
+                        fetched: sum.fetched + tally.fetched,
                     }
                 })
             }),

@@ -13,6 +13,12 @@
 //! A keystroke builds the key of every row and field it reads or writes, and spells and reads
 //! back the deployment ids those rows hold, so the path is counted alone too: `n` and `10n` ids
 //! spelled, read back and built into a field's key allocate once a key and nothing else.
+//!
+//! A keystroke's outbox append is counted alone too, into a row whose body is `n` and `10n`
+//! bytes: typed into the body, and into the title beside it. An append reads nothing back and
+//! allocates a count of blocks the row's size does not move; into the title it allocates bytes
+//! the body does not move, and into the body the bytes of the field it rewrites
+//! (docs/spec/storage/outbox.md, Append).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -216,6 +222,75 @@ fn edited(rows: u32) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// What `keystrokes` keystrokes into a row whose body is `size` bytes cost the outbox's appends,
+/// typed into its title when `title`: bytes read back, allocations, bytes allocated and bytes
+/// written, per keystroke.
+fn appended(size: usize, title: bool) -> Result<[u64; 4], String> {
+    let keystrokes = 20;
+    let mut usage = None;
+    let typed = storage::typed(size, keystrokes, title, &mut |appends| {
+        let (used, appended) = HEAP.measure(appends);
+        usage = Some(used);
+        appended
+    })
+    .map_err(|error| error.to_string())?;
+    let usage = usage.ok_or("the probe measured nothing")?;
+    let per = |total: u64| total / keystrokes as u64;
+    Ok([
+        per(typed.fetched),
+        per(usage.blocks),
+        per(usage.allocated),
+        per(typed.written),
+    ])
+}
+
+fn outboxed() -> Result<bool, String> {
+    let n = 16 * 1024;
+    let mut pass = true;
+    for (title, shape) in [(false, "into a body"), (true, "into a title beside a body")] {
+        let (small, large) = (appended(n, title)?, appended(10 * n, title)?);
+        println!(
+            "typing outbox {shape}, {n} and {} bytes: {} and {} bytes read, {} and {} allocations, {} and {} bytes allocated, {} and {} bytes written per keystroke",
+            10 * n,
+            small[0],
+            large[0],
+            small[1],
+            large[1],
+            small[2],
+            large[2],
+            small[3],
+            large[3],
+        );
+        let n = n as u64;
+        pass &= super::none(
+            "Typing",
+            &format!("outbox bytes read per keystroke {shape}"),
+            "bytes",
+            n,
+            small[0],
+            large[0],
+        );
+        pass &= super::flat(
+            "Typing",
+            &format!("outbox allocations per keystroke {shape}"),
+            "allocations",
+            n,
+            small[1],
+            large[1],
+        );
+        let bytes = if title { super::flat } else { super::linear };
+        pass &= bytes(
+            "Typing",
+            &format!("outbox bytes allocated per keystroke {shape}"),
+            "bytes",
+            n,
+            small[2],
+            large[2],
+        );
+    }
+    Ok(pass)
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let ids = 10_000;
     let (few, many) = (keyed(ids)?, keyed(10 * ids)?);
@@ -227,6 +302,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         few,
         many,
     );
+    pass &= outboxed()?;
     let rows = 1_000;
     pass &= super::flat(
         "Typing",

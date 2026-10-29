@@ -64,6 +64,9 @@ pub struct Tally {
     pub truncates: u64,
     pub syncs: u64,
     pub orders: u64,
+    pub reads: u64,
+    /// Bytes the reads asked for.
+    pub fetched: u64,
 }
 
 impl Tally {
@@ -77,6 +80,8 @@ impl Tally {
             truncates: self.truncates - before.truncates,
             syncs: self.syncs - before.syncs,
             orders: self.orders - before.orders,
+            reads: self.reads - before.reads,
+            fetched: self.fetched - before.fetched,
         }
     }
 }
@@ -87,9 +92,11 @@ const EXTENDS: usize = 2;
 const TRUNCATES: usize = 3;
 const SYNCS: usize = 4;
 const ORDERS: usize = 5;
+const READS: usize = 6;
+const FETCHED: usize = 7;
 
 /// The counters of every class.
-pub struct Counts([[AtomicU64; 6]; 5]);
+pub struct Counts([[AtomicU64; 8]; 5]);
 
 impl Default for Counts {
     fn default() -> Self {
@@ -100,7 +107,7 @@ impl Default for Counts {
 impl Counts {
     #[must_use]
     pub const fn new() -> Self {
-        Self([const { [const { AtomicU64::new(0) }; 6] }; 5])
+        Self([const { [const { AtomicU64::new(0) }; 8] }; 5])
     }
 
     /// Each class's tally so far, in [`Class::ALL`]'s order.
@@ -115,6 +122,8 @@ impl Counts {
                 truncates: at(TRUNCATES),
                 syncs: at(SYNCS),
                 orders: at(ORDERS),
+                reads: at(READS),
+                fetched: at(FETCHED),
             }
         })
     }
@@ -185,6 +194,8 @@ impl Io for Counted {
 
 impl File for CountedFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.counts.add(self.class, READS, 1);
+        self.counts.add(self.class, FETCHED, buffer.len() as u64);
         self.file.read(at, buffer)
     }
 
