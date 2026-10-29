@@ -18,6 +18,7 @@ const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const text = makeFunctionReference<"query">("notes:text");
 const push = makeFunctionReference<"mutation">("embedded:push");
+const pull = makeFunctionReference<"query">("embedded:pull");
 const stats = makeFunctionReference<"query">("sequencer:stats");
 const disclose = makeFunctionReference<"query">("sequencer:disclose");
 
@@ -104,12 +105,17 @@ export class PinsCheck {
     const replicaId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
       byte.toString(16).padStart(2, "0"),
     ).join("");
+    // A push names the epoch of the deployment's embedded state it replicates, as identity answers it.
+    const { epoch } = (await hosted.query(pull, {
+      request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
+    })) as { epoch?: string };
     const pin = async (pins: unknown[]): Promise<Answer[]> =>
       (
         (await hosted.mutation(push, {
           request: {
             kind: "batch",
             deployment: url,
+            epoch: epoch ?? null,
             replicaId,
             replicaRoot: replicaId,
             runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
