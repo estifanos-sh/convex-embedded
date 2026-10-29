@@ -28,6 +28,7 @@ import { Named } from "./named";
 import { type Handles, Search } from "./search";
 import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
+import { Store } from "./store";
 import { Tops } from "./tops";
 import type { Merged, Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -182,13 +183,17 @@ export class Place {
     return [...out.values()];
   }
 
-  /** A hosted write's record, placed at the head in its mutation's own transaction. */
-  async hosted(doc: Head, record: Placing): Promise<void> {
+  /**
+   * A hosted write's record, placed at the head in its mutation's own transaction: the loads a
+   * signal ran its placement again for.
+   */
+  async hosted(doc: Head, record: Placing): Promise<number> {
     const head = await Descent.open(this.ctx.db, doc, [new Writer(Bytes.of(record.writer))]);
     const seq = doc.seq + 1;
     const edits = decodeResolved(Bytes.of(record.changes));
     const row = await head.run((text) => Place.#place(text, record, edits, seq));
     await this.#publish(doc, head, { seq, rows: [row] }, undefined, doc.droppedAt);
+    return head.signals;
   }
 
   /**
@@ -303,7 +308,7 @@ export class Place {
     const pages = (doc.pages ?? 0) + store.pages;
     const rich = text.rich !== undefined;
     await Tops.write(db, doc.field, seq, encoded, pages, rich);
-    await head.standing.persist(db, text);
+    const tracks = await head.standing.persist(db, text);
     await db.insert("logPages", {
       field: doc.field,
       first: doc.seq + 1,
@@ -315,6 +320,8 @@ export class Place {
       seq,
       roots: encoded,
       pages,
+      stored: Store.plus(Store.plus(doc.stored, store.stored), tracks),
+      shown: Store.plus(doc.shown, store.shown),
       ...(swept === undefined ? {} : { swept }),
       droppedAt,
     });

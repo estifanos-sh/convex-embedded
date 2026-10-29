@@ -16,7 +16,8 @@ keys from a root and reads no range a batch writes.
 ## Ids
 
 The id index (`ids`, for every order any version writes) is a row per writer's bucket of clocks at one
-level, naming each piece's page, so an id at a version is one read a level.
+level, naming each piece's page, so an id at a version is one read a level; a placement reads each
+bucket once, an empty level too, and its flush writes the bucket from that read.
 
 ## Retired
 

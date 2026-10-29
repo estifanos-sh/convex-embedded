@@ -420,7 +420,7 @@ export class Simulation {
           roots,
           { overrides: [], marks: [] },
           rich,
-          new Ids(ctx.db, FIELD, doc.seq),
+          new Ids(store, doc.seq),
           standing,
         );
         const stack = Store.tops(roots).filter((key) => key.position.tree === "order");

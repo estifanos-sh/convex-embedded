@@ -28,6 +28,8 @@ export class Writes extends Fields {
   /** Whether this call has made sure of the driver row and secret every field shares. */
   #shared = false;
 
+  static readonly #none = { rows: 0, bytes: 0 };
+
   /**
    * Start a field of `kind` (a text when absent) at `place`, once: its head at seq 0, empty, and
    * the driver row and secret every field shares. A text a search index names keeps where its
@@ -79,6 +81,8 @@ export class Writes extends Fields {
         name: place.field,
         roots: Bytes.buffer(encodeRoots(empty)),
         pages: 0,
+        stored: Writes.#none,
+        shown: Writes.#none,
       });
       await Tops.write(
         this.db,
@@ -94,10 +98,11 @@ export class Writes extends Fields {
       const { version } = await Kinds.write(
         this.db,
         field,
-        new Reach(store, new Ids(this.db, field, 0), empty),
+        new Reach(store, new Ids(store, 0), empty),
         0,
         0,
       );
+      const shown = await new Rendered(this.db).start(place, field, empty.json());
       await this.db.insert("heads", {
         ...head,
         kind,
@@ -107,8 +112,12 @@ export class Writes extends Fields {
         tops: Bytes.buffer(version.tops),
         lists: Bytes.buffer(version.lists),
         pages: version.pages,
+        stored: {
+          rows: store.stored.rows + shown.rows,
+          bytes: store.stored.bytes + shown.bytes,
+        },
+        shown,
       });
-      await new Rendered(this.db).start(place, field, empty.json());
     }
     if (this.#shared) return;
     this.#shared = true;

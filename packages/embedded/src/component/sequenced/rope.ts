@@ -3,6 +3,7 @@ import { advance, scalars } from "../../sequence/text/delta";
 import type { Spliced } from "../../sequence/v2/field";
 import type { Doc, Id, MutationCtx } from "../server";
 import type { Place } from "./rendered";
+import { type Count, Store } from "./store";
 
 /** One field's rendered document. */
 export type Node = Extract<Doc<"rendered">, { part: number }>;
@@ -21,6 +22,8 @@ export type Body =
 
 interface Slot {
   readonly id: Id<"rendered"> | undefined;
+  /** The stored node's size, as read: none for a node not stored yet. */
+  readonly size: number;
   body: Body;
   dirty: boolean;
 }
@@ -173,7 +176,7 @@ function composed(a: readonly number[], b: readonly number[]): number[] {
 export class Rope {
   readonly #slots = new Map<number, Slot>();
   /** The stored nodes this rope's splices took out, by part, deleted at `write`. */
-  readonly #gone = new Map<number, Id<"rendered">>();
+  readonly #gone = new Map<number, { readonly id: Id<"rendered">; readonly size: number }>();
   #next: number;
   /** Whether every stored node is read. */
   #whole = false;
@@ -209,7 +212,8 @@ export class Rope {
 
   /** A field no document holds yet, empty: a text, or a value written as its Convex JSON. */
   static fresh(this: void, db: MutationCtx["db"], place: Place, ref: string, json: boolean): Rope {
-    return new Rope(db, place, ref, json, 0, { id: undefined, body: { text: "" }, dirty: true }, 1);
+    const root = { id: undefined, size: 0, body: { text: "" }, dirty: true };
+    return new Rope(db, place, ref, json, 0, root, 1);
   }
 
   /** The string the nodes of one field hold, from its root, each node by its part. */
@@ -383,9 +387,18 @@ export class Rope {
     return "text" in body ? scalars(body.text) : body.counts.reduce((sum, n) => sum + n, 0);
   }
 
-  /** Write the nodes the splices changed, the root at `seq`, and delete those they took out. */
-  async write(seq: number): Promise<void> {
-    const writes: Promise<unknown>[] = [...this.#gone.values()].map((id) => this.db.delete(id));
+  /**
+   * Write the nodes the splices changed, the root at `seq`, and delete those they took out: what
+   * that adds to the nodes stored, less what it takes out.
+   */
+  async write(seq: number): Promise<Count> {
+    let rows = 0;
+    let bytes = 0;
+    const writes: Promise<unknown>[] = [...this.#gone.values()].map(({ id, size }) => {
+      rows -= 1;
+      bytes -= size;
+      return this.db.delete(id);
+    });
     for (const [part, slot] of this.#slots) {
       if (!slot.dirty && part !== 0) continue;
       const doc = {
@@ -407,11 +420,14 @@ export class Rope {
               shapes: [...slot.body.shapes],
             }),
       };
+      bytes += Store.size(doc) - slot.size;
+      if (slot.id === undefined) rows += 1;
       writes.push(
         slot.id === undefined ? this.db.insert("rendered", doc) : this.db.replace(slot.id, doc),
       );
     }
     await Promise.all(writes);
+    return { rows, bytes };
   }
 
   /** `part` with `del` scalars at `at` replaced by `text`: the entries that stand for it now. */
@@ -568,12 +584,12 @@ export class Rope {
   #forget(part: number): void {
     const slot = this.#slots.get(part);
     this.#slots.delete(part);
-    if (slot?.id !== undefined) this.#gone.set(part, slot.id);
+    if (slot?.id !== undefined) this.#gone.set(part, { id: slot.id, size: slot.size });
   }
 
   #put(part: number, body: Body): void {
     const slot = this.#slots.get(part);
-    if (slot === undefined) this.#slots.set(part, { id: undefined, body, dirty: true });
+    if (slot === undefined) this.#slots.set(part, { id: undefined, size: 0, body, dirty: true });
     else {
       slot.body = body;
       slot.dirty = true;
@@ -599,7 +615,7 @@ export class Rope {
   }
 
   static #stored(this: void, node: Node): Slot {
-    return { id: node._id, body: Rope.body(node), dirty: false };
+    return { id: node._id, size: Store.size(node), body: Rope.body(node), dirty: false };
   }
 
   static #entries(this: void, body: Exclude<Body, { text: string }>): Entry[] {

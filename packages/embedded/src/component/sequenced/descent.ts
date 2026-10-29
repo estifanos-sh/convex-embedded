@@ -24,6 +24,8 @@ import type { Pages as PagesLaw } from "../../../../../docs/spec/storage/compone
 export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
   /** The last load signalled, so a placement asking for one twice breaks rather than spins. */
   #last: string | undefined;
+  /** The signals loaded: each runs the work it cut short again. */
+  signals = 0;
 
   constructor(
     readonly store: Store<D>,
@@ -46,7 +48,7 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
     if (doc.roots === undefined)
       throw new EmbeddedInvariantError("sequencer: a text with no roots");
     const store = new Store(db, doc.field, "", doc.seq);
-    const ids = new Ids(db, doc.field, doc.seq);
+    const ids = new Ids(store, doc.seq);
     const text = Text.open(
       0,
       decodeRoots(Bytes.of(doc.roots)),
@@ -185,10 +187,15 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
         : need === undefined
           ? undefined
           : `${need.kind} ${need.key?.key ?? need.position.key}`;
-    if (named === undefined) return await this.standing.fetch(error);
+    if (named === undefined) {
+      const fetched = await this.standing.fetch(error);
+      if (fetched) this.signals += 1;
+      return fetched;
+    }
     if (named === this.#last)
       throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
     this.#last = named;
+    this.signals += 1;
     if (lookup !== undefined) await this.ids.fetch(lookup.id);
     else if (need !== undefined) await this.#load(need);
     return true;

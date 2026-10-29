@@ -6,7 +6,9 @@ import type { Run } from "../../sequence/v2/run";
 import { Key, type Nodes, type Page, Position } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
 import { ViewPage } from "../../sequence/v2/view";
-import type { Id, MutationCtx, QueryCtx } from "../server";
+import { DocumentSize } from "../../lib/size";
+import { LIMITS } from "../../lib/limits";
+import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes as Buffers } from "./bytes";
 import { type Filed, type Piece, Segments } from "./segments";
 import type { Pages } from "../../../../../docs/spec/storage/component/versions.md";
@@ -31,6 +33,21 @@ interface Held {
   readonly own: boolean;
 }
 
+/** Rows and their bytes as Convex counts them. */
+export interface Count {
+  readonly rows: number;
+  readonly bytes: number;
+}
+
+/**
+ * An `ids` bucket's rows this store has met: the newest at or below the version it reads (`null`
+ * when none is), and the one it wrote.
+ */
+interface Bucket {
+  read?: Doc<"ids"> | null;
+  written?: { readonly id: Id<"ids">; readonly pieces: ArrayBuffer; readonly size: number };
+}
+
 /**
  * A text's pages as the engine reads and writes them ({@link Pages}): each node
  * version is a row at its tree position (`orderPages`, `viewPages`), written at the seq `from` of
@@ -42,7 +59,7 @@ interface Held {
  */
 export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   /** Rows a retirement entry names at most: well within a document's bound. */
-  static readonly #CHUNK = 8192;
+  static readonly CHUNK = 8192;
   readonly #rows = new Map<string, Held>();
   /** Pages this version wrote, by key, until `flush` inserts them. */
   readonly #written = new Map<string, Page>();
@@ -52,10 +69,20 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   readonly #drops: Key[] = [];
   /** The shared rows and `ids` rows this version replaced, until `flush` journals them. */
   readonly #journal: Id<Table | "ids">[] = [];
+  /** The `ids` buckets met, by writer, level and bucket: each row read once, `Ids` and `flush` alike. */
+  readonly #buckets = new Map<string, Bucket>();
+  /** The version the store was opened at: the one its `ids` reads are of. */
+  readonly #opened: number;
   /** How many stored view pages the last `flush` added to the version, less those it retired. */
   pages = 0;
   /** How many stored pages of every tree the last `flush` added to the version, less those it retired. */
   rows = 0;
+  /**
+   * What the last `flush` added to the rows the version reaches (its pages and `ids` rows), less
+   * what it retired, and to its view pages alone (a text's rendered copy).
+   */
+  stored: Count = { rows: 0, bytes: 0 };
+  shown: Count = { rows: 0, bytes: 0 };
   /** Documents read and written, and bytes read. */
   reads = 0;
   bytes = 0;
@@ -78,7 +105,51 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
      * written once, so a frame's page is the row's.
      */
     private readonly seeded: ReadonlyMap<string, Page> = new Map(),
-  ) {}
+  ) {
+    this.#opened = version;
+  }
+
+  /** `held` and `delta` together, or nothing while `held` was never counted. */
+  static plus(this: void, held: Count | undefined, delta: Count): Count | undefined {
+    return held === undefined
+      ? undefined
+      : { rows: held.rows + delta.rows, bytes: held.bytes + delta.bytes };
+  }
+
+  /** A stored row's size, as Convex counts what it reads and writes of it. */
+  static size(this: void, row: Record<string, unknown>): number {
+    return DocumentSize.measure(row, LIMITS.longestId);
+  }
+
+  /**
+   * The newest row of an `ids` bucket at or below `version`, or `null`: read once a bucket at the
+   * version the store was opened at, an empty level remembered too. A batch writes rows only past
+   * its head, so the newest at or below it is the newest but for the one this store wrote.
+   */
+  async bucket(
+    writer: string,
+    level: number,
+    bucket: number,
+    version: number,
+  ): Promise<Doc<"ids"> | null> {
+    const key = `${writer}:${level}:${bucket}`;
+    const held = version === this.#opened ? this.#buckets.get(key) : undefined;
+    if (held?.read !== undefined) return held.read;
+    const row = await this.db
+      .query("ids")
+      .withIndex("by_field_and_writer_and_level_and_bucket_and_from", (q) =>
+        q
+          .eq("field", this.field)
+          .eq("writer", writer)
+          .eq("level", level)
+          .eq("bucket", bucket)
+          .lte("from", version),
+      )
+      .order("desc")
+      .first();
+    if (version === this.#opened) this.#buckets.set(key, { ...held, read: row });
+    return row;
+  }
 
   /** The seq every later write is stamped with. */
   stamp(version: number): void {
@@ -211,16 +282,32 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     this.#drops.push(key);
   }
 
-  /** The row `key` names: the one read, or found by its key. */
-  async #row(key: Key): Promise<{ id: Id<Table>; own: boolean }> {
+  /** The row `key` names, and its size: the one read, or found by its key. */
+  async #row(key: Key): Promise<{ id: Id<Table>; own: boolean; size: number }> {
     const held = this.#rows.get(key.key);
-    if (held !== undefined) return held;
     const under = key.version < FOLD ? this.under : undefined;
-    const row = await this.#find(under ?? this.space, key);
+    const space = under ?? this.space;
+    if (held !== undefined) return { ...held, size: this.#size(key, space, held.data.byteLength) };
+    const row = await this.#find(space, key);
     if (row === null)
       throw new EmbeddedInvariantError(`sequencer: no page row at ${key.key} of ${this.field}`);
-    return { id: row._id, own: under === undefined };
+    return {
+      id: row._id,
+      own: under === undefined,
+      size: this.#size(key, space, row.data.byteLength),
+    };
   }
+
+  /** The size of the page row at `key` in `space` holding `data` bytes. */
+  #size(key: Key, space: string, data: number): number {
+    const position = Store.#position(key.position);
+    return (
+      Store.size({ field: this.field, space, position, from: key.version, data: Store.#none }) +
+      data
+    );
+  }
+
+  static readonly #none = new ArrayBuffer(0);
 
   /**
    * Retire a row this version no longer reaches: the shared tree's are named in the version's
@@ -228,26 +315,32 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
    * reads the shared tree it stands on and never changes it; its own rows are its cursor's alone,
    * read by nothing once replaced, so they go.
    */
-  async #retire(this: Store<MutationCtx["db"]>, key: Key): Promise<void> {
-    const { id, own } = await this.#row(key);
+  async #retire(this: Store<MutationCtx["db"]>, key: Key): Promise<number> {
+    const { id, own, size } = await this.#row(key);
     if (this.under !== undefined) {
-      if (!own) return;
+      if (!own) return 0;
       this.writes += 1;
       await this.db.delete(id);
     } else this.#journal.push(id);
+    return size;
   }
 
   /**
    * Retire the subtree at `key`, which the trees dropped without loading (view pages alone): how
    * many rows it retired.
    */
-  async #drop(this: Store<MutationCtx["db"]>, key: Key): Promise<number> {
-    if (this.under !== undefined && key.version < FOLD) return 0;
+  async #drop(this: Store<MutationCtx["db"]>, key: Key): Promise<Count> {
+    if (this.under !== undefined && key.version < FOLD) return { rows: 0, bytes: 0 };
     const page = await this.fetch(key);
-    let count = 1;
-    for (const child of Store.children(page)) count += await this.#drop(child);
-    await this.#retire(key);
-    return count;
+    let rows = 1;
+    let bytes = 0;
+    for (const child of Store.children(page)) {
+      const dropped = await this.#drop(child);
+      rows += dropped.rows;
+      bytes += dropped.bytes;
+    }
+    bytes += await this.#retire(key);
+    return { rows, bytes };
   }
 
   /**
@@ -262,8 +355,8 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     this: Store<MutationCtx["db"]>,
     before: ReadonlyMap<string, { readonly position: Position; readonly runs: readonly Run[] }>,
     after: ReadonlyMap<string, { readonly position: Position; readonly runs: readonly Run[] }>,
-  ): Promise<void> {
-    if (this.space !== "") return;
+  ): Promise<Count> {
+    if (this.space !== "") return { rows: 0, bytes: 0 };
     const pieces = (runs: readonly Run[] | undefined) =>
       Segments.of(runs ?? []).flatMap((segment) => Segments.pieces(segment));
     const named = (piece: Piece) => `${piece.writer}:${piece.level}:${piece.clock}:${piece.len}`;
@@ -289,34 +382,43 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       for (const piece of holds) if (!old.has(named(piece))) change(piece, bytes, true);
       for (const piece of held) if (!now.has(named(piece))) change(piece, bytes, false);
     }
+    let rows = 0;
+    let bytes = 0;
     for (const { piece, add, remove } of buckets.values()) {
-      const row = await this.db
-        .query("ids")
-        .withIndex("by_field_and_writer_and_level_and_bucket_and_from", (q) =>
-          q
-            .eq("field", this.field)
-            .eq("writer", piece.writer)
-            .eq("level", piece.level)
-            .eq("bucket", piece.bucket),
-        )
-        .order("desc")
-        .first();
+      const key = `${piece.writer}:${piece.level}:${piece.bucket}`;
+      const met = this.#buckets.get(key);
+      const read = await this.bucket(piece.writer, piece.level, piece.bucket, this.#opened);
+      const row =
+        met?.written ??
+        (read === null ? undefined : { id: read._id, pieces: read.pieces, size: Store.size(read) });
       const gone = new Set(remove.map((filed) => Store.#filed(filed)));
-      const kept = (row === null ? [] : Segments.decode(Buffers.of(row.pieces))).filter(
+      const kept = (row === undefined ? [] : Segments.decode(Buffers.of(row.pieces))).filter(
         (filed) => !gone.has(Store.#filed(filed)),
       );
       const filed = [...kept, ...add].sort((a, b) => a.clock - b.clock);
-      this.writes += 1;
-      await this.db.insert("ids", {
+      const doc = {
         field: this.field,
         writer: piece.writer,
         level: piece.level,
         bucket: piece.bucket,
         from: this.version,
         pieces: Buffers.buffer(Segments.encode(filed)),
+      };
+      this.writes += 1;
+      const id = await this.db.insert("ids", doc);
+      const size = Store.size(doc);
+      this.#buckets.set(key, {
+        ...this.#buckets.get(key),
+        written: { id, pieces: doc.pieces, size },
       });
-      if (row !== null) this.#journal.push(row._id);
+      bytes += size;
+      if (row === undefined) rows += 1;
+      else {
+        bytes -= row.size;
+        this.#journal.push(row.id);
+      }
     }
+    return { rows, bytes };
   }
 
   static #filed(this: void, filed: Filed): string {
@@ -337,43 +439,58 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       }
     let views = 0;
     let rows = 0;
+    let bytes = 0;
+    let shown = 0;
     for (const page of this.#written.values()) {
-      const data = page.encode();
-      this.writes += 1;
-      await db.insert(Store.#table(page.position), {
+      const doc = {
         field: this.field,
         space: this.space,
         position: Store.#position(page.position),
         from: this.version,
-        data: Buffers.buffer(data),
-      });
+        data: Buffers.buffer(page.encode()),
+      };
+      this.writes += 1;
+      await db.insert(Store.#table(page.position), doc);
+      const size = Store.size(doc);
       rows += 1;
+      bytes += size;
       if (page.tree === "order") {
         if (page.body.kind === "leaf")
           after.set(page.position.key, { position: page.position, runs: page.body.runs });
-      } else views += 1;
+      } else {
+        views += 1;
+        shown += size;
+      }
     }
     for (const key of this.#retired.values()) {
-      await this.#retire(key);
+      const size = await this.#retire(key);
       rows -= 1;
-      if (key.position.tree !== "order") views -= 1;
+      bytes -= size;
+      if (key.position.tree !== "order") {
+        views -= 1;
+        shown -= size;
+      }
     }
     for (const key of this.#drops) {
       const dropped = await this.#drop(key);
-      views -= dropped;
-      rows -= dropped;
+      views -= dropped.rows;
+      rows -= dropped.rows;
+      bytes -= dropped.bytes;
+      shown -= dropped.bytes;
     }
-    await this.#file(before, after);
+    const filed = await this.#file(before, after);
     this.pages = views;
     this.rows = rows;
+    this.stored = { rows: rows + filed.rows, bytes: bytes + filed.bytes };
+    this.shown = { rows: views, bytes: shown };
     // One entry a version, but for one past a document's bound.
-    for (let at = 0; at < this.#journal.length; at += Store.#CHUNK) {
+    for (let at = 0; at < this.#journal.length; at += Store.CHUNK) {
       this.writes += 1;
       await db.insert("pageRetirements", {
         field: this.field,
         retiredAt: this.version,
-        chunk: at / Store.#CHUNK,
-        pages: this.#journal.slice(at, at + Store.#CHUNK),
+        chunk: at / Store.CHUNK,
+        pages: this.#journal.slice(at, at + Store.CHUNK),
       });
     }
     this.#journal.length = 0;

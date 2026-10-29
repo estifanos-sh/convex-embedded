@@ -7,8 +7,12 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
+import { Meter } from "../src/component/meter";
 import { Lineage } from "../src/component/sequenced/lineage";
+import { Slice as Sliced } from "../src/component/slice";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
+import { Limit } from "../src/lib/limit";
+import { LIMITS } from "../src/lib/limits";
 import { record, text } from "../src/lib/record";
 import { Kinds as KindOf } from "../src/server/kinds";
 import { SearchCopy } from "../src/server/search";
@@ -103,11 +107,23 @@ const COUNTED = [
   "bytesWritten",
 ] as const;
 
-/** One step of a slice: what it was admitted on, and what it spent. */
+/**
+ * One kind of step over a slice, as its log line reports it: how many ran, the sums and largest of
+ * what each was admitted on and spent, the least admitted over spent, and the steps that spent past
+ * their own; a write's, what they placed.
+ */
 interface Step {
   step: string;
+  count: number;
   admitted: Counts;
   spent: Counts;
+  largest: Counts;
+  most: Counts;
+  least: Partial<Counts>;
+  over: number;
+  first: unknown;
+  changes: number;
+  runs: number;
 }
 
 /** One slice of a reset, as the function log reports its execution. */
@@ -578,6 +594,24 @@ export class ResetCheck {
       overspent.length === 0,
       `${overspent.length} reset steps spent past what they were admitted on: ${JSON.stringify(overspent.slice(0, 8))}`,
     );
+    const phases = [detected, rotationSlices, schemaSlices, heldSlices];
+    const unheld = phases.flatMap((slices) => ResetCheck.unheld(slices));
+    check(
+      unheld.length === 0,
+      `${unheld.length} slices spent past their steps' counts and what each holds back: ${JSON.stringify(unheld.slice(0, 4))}`,
+    );
+    const unfit = phases.flatMap((slices) => ResetCheck.unfit(slices));
+    check(
+      unfit.length === 0,
+      `${unfit.length} writes were admitted on more than a fresh slice holds: ${JSON.stringify(unfit.slice(0, 4))}`,
+    );
+    const overplaced = phases.flatMap((slices) =>
+      slices.filter((slice) => ResetCheck.placed(slice).changes > LIMITS.documentBytes),
+    );
+    check(
+      overplaced.length === 0,
+      `${overplaced.length} slices placed more than a document's bytes of changes`,
+    );
     check(
       mixed.length === 0,
       `a hosted watch answered ${mixed.length} mixes of old and reset state`,
@@ -688,7 +722,7 @@ export class ResetCheck {
           bytesWritten: sum.bytesWritten + slice.bytesWritten,
           ms: sum.ms + slice.ms,
           userMs: Math.max(sum.userMs, slice.userMs),
-          steps: sum.steps + slice.steps.length,
+          steps: sum.steps + slice.steps.reduce((ran, step) => ran + step.count, 0),
           failed: sum.failed + (slice.failed ? 1 : 0),
         }),
         {
@@ -728,12 +762,14 @@ export class ResetCheck {
         slices: detected,
         total: total(detected),
         kinds: ResetCheck.kinds(detected),
+        placed: detected.map((slice) => ResetCheck.placed(slice)),
       },
       rotation: {
         midway: landedMidway,
         slices: rotationSlices,
         total: total(rotationSlices),
         kinds: ResetCheck.kinds(rotationSlices),
+        placed: rotationSlices.map((slice) => ResetCheck.placed(slice)),
       },
       survivor: {
         named,
@@ -751,6 +787,7 @@ export class ResetCheck {
         slices: schemaSlices,
         total: total(schemaSlices),
         kinds: ResetCheck.kinds(schemaSlices),
+        placed: schemaSlices.map((slice) => ResetCheck.placed(slice)),
       },
       held: {
         sent: { identities: heldSent.identities, resets: heldSent.resets },
@@ -758,6 +795,7 @@ export class ResetCheck {
         slices: heldSlices,
         total: total(heldSlices),
         kinds: ResetCheck.kinds(heldSlices),
+        placed: heldSlices.map((slice) => ResetCheck.placed(slice)),
       },
       standing: { sent: { identities: standingSent.identities, resets: standingSent.resets } },
       check: { pass: failures.length === 0, failures },
@@ -884,7 +922,7 @@ export class ResetCheck {
       });
   }
 
-  /** The steps a slice's log lines report (`reset <step> {admitted, spent}`). */
+  /** The kinds of step a slice's log lines report (`reset <step> {count, admitted, spent, ...}`). */
   static steps(this: void, lines: unknown): Step[] {
     const messages = (Array.isArray(lines) ? lines : []).flatMap((line) => {
       const held = record(line)?.messages;
@@ -893,13 +931,31 @@ export class ResetCheck {
     return messages.flatMap((message) => {
       const found = /^'?reset (\w+) (\{.*\})'?$/.exec(message);
       if (found === null) return [];
-      const parsed = record(JSON.parse(found[2] ?? "{}"));
+      const parsed = record(JSON.parse(found[2] ?? "{}")) ?? {};
       const counts = (held: unknown): Counts => {
         const fields = record(held) ?? {};
         return ResetCheck.counts((metric) => Number(fields[metric] ?? 0));
       };
+      const least = record(parsed.least) ?? {};
       return [
-        { step: found[1] ?? "", admitted: counts(parsed?.admitted), spent: counts(parsed?.spent) },
+        {
+          step: found[1] ?? "",
+          count: Number(parsed.count ?? 0),
+          admitted: counts(parsed.admitted),
+          spent: counts(parsed.spent),
+          largest: counts(parsed.largest),
+          most: counts(parsed.most),
+          least: Object.fromEntries(
+            COUNTED.filter((metric) => metric in least).map((metric) => [
+              metric,
+              Number(least[metric]),
+            ]),
+          ),
+          over: Number(parsed.over ?? 0),
+          first: parsed.first,
+          changes: Number(parsed.changes ?? 0),
+          runs: Number(parsed.runs ?? 0),
+        },
       ];
     });
   }
@@ -914,39 +970,107 @@ export class ResetCheck {
     };
   }
 
-  /** Every step of `slices` that spent past what it was admitted on, with the metrics it passed. */
+  /** Every kind of step of `slices` some step of which spent past what it was admitted on. */
   static overspent(this: void, slices: readonly Slice[]): { slice: number; step: Step }[] {
     return slices.flatMap((slice, at) =>
-      slice.steps
-        .filter((step) => COUNTED.some((metric) => step.spent[metric] > step.admitted[metric]))
-        .map((step) => ({ slice: at, step })),
+      slice.steps.filter((step) => step.over > 0).map((step) => ({ slice: at, step })),
     );
   }
 
   /**
-   * Per step kind: how many ran, and the largest each metric spent and was admitted on, and the
-   * least of admitted over spent (`ratio`) where it spent any.
+   * Every slice Convex counts as spending past its steps' admitted counts, the rows each step holds
+   * back for the reads before the next one's count (`Slice.AHEAD`), and what the slice holds back
+   * for its last writes and schedule (`Meter.STEP`), with what it spent.
+   */
+  static unheld(
+    this: void,
+    slices: readonly Slice[],
+  ): { slice: number; spent: Counts; held: Counts }[] {
+    return slices.flatMap((slice, at) => {
+      const ran = slice.steps.reduce((sum, step) => sum + step.count, 0);
+      const of = (metric: (typeof COUNTED)[number]) =>
+        slice.steps.reduce((sum, step) => sum + step.admitted[metric], 0) +
+        ran * (Sliced.AHEAD[metric] ?? 0) +
+        (Meter.STEP[metric] ?? 0);
+      const held = ResetCheck.counts(of);
+      const spent = ResetCheck.counts((metric) =>
+        metric === "databaseQueries" ? 0 : slice[metric],
+      );
+      return ran > 0 && COUNTED.some((metric) => spent[metric] > held[metric])
+        ? [{ slice: at, spent, held }]
+        : [];
+    });
+  }
+
+  /**
+   * Every write admitted on more than a fresh slice holds past what it holds back: the largest
+   * restored footprint and one write must fit one, or a fresh slice stalls on it.
+   */
+  static unfit(this: void, slices: readonly Slice[]): Step[] {
+    const fresh = ResetCheck.counts(
+      (metric) => Limit.OF[metric] - (Sliced.HELD[metric] ?? 0) - (Sliced.AHEAD[metric] ?? 0),
+    );
+    return slices.flatMap((slice) =>
+      slice.steps.filter(
+        (step) =>
+          step.step === "place" && COUNTED.some((metric) => step.largest[metric] > fresh[metric]),
+      ),
+    );
+  }
+
+  /** What a slice's writes placed: their changes' bytes, and the placements a signal ran again. */
+  static placed(this: void, slice: Slice): { changes: number; runs: number; writes: number } {
+    return slice.steps.reduce(
+      (sum, step) => ({
+        changes: sum.changes + step.changes,
+        runs: sum.runs + step.runs,
+        writes: sum.writes + (step.step === "place" ? step.count : 0),
+      }),
+      { changes: 0, runs: 0, writes: 0 },
+    );
+  }
+
+  /**
+   * Per step kind over a phase: how many ran and how many spent past their own, the sums of what
+   * they were admitted on and spent, the largest of each, and the least admitted over spent.
    */
   static kinds(this: void, slices: readonly Slice[]): Record<string, unknown> {
     const kinds = new Map<
       string,
-      { count: number; spent: Counts; admitted: Counts; ratio: Counts }
-    >();
-    for (const { step, admitted, spent } of slices.flatMap((slice) => slice.steps)) {
-      const held = kinds.get(step) ?? {
-        count: 0,
-        spent: ResetCheck.counts(() => 0),
-        admitted: ResetCheck.counts(() => 0),
-        ratio: ResetCheck.counts(() => Infinity),
-      };
-      held.count += 1;
-      for (const metric of COUNTED) {
-        held.spent[metric] = Math.max(held.spent[metric], spent[metric]);
-        held.admitted[metric] = Math.max(held.admitted[metric], admitted[metric]);
-        if (spent[metric] > 0)
-          held.ratio[metric] = Math.min(held.ratio[metric], admitted[metric] / spent[metric]);
+      {
+        count: number;
+        over: number;
+        admitted: Counts;
+        spent: Counts;
+        largest: Counts;
+        most: Counts;
+        least: Partial<Counts>;
+        first: unknown;
       }
-      kinds.set(step, held);
+    >();
+    for (const step of slices.flatMap((slice) => slice.steps)) {
+      const held = kinds.get(step.step) ?? {
+        count: 0,
+        over: 0,
+        admitted: ResetCheck.counts(() => 0),
+        spent: ResetCheck.counts(() => 0),
+        largest: ResetCheck.counts(() => 0),
+        most: ResetCheck.counts(() => 0),
+        least: {},
+        first: undefined,
+      };
+      held.count += step.count;
+      held.over += step.over;
+      held.first ??= step.first;
+      for (const metric of COUNTED) {
+        held.admitted[metric] += step.admitted[metric];
+        held.spent[metric] += step.spent[metric];
+        held.largest[metric] = Math.max(held.largest[metric], step.largest[metric]);
+        held.most[metric] = Math.max(held.most[metric], step.most[metric]);
+        const least = step.least[metric];
+        if (least !== undefined) held.least[metric] = Math.min(held.least[metric] ?? least, least);
+      }
+      kinds.set(step.step, held);
     }
     return Object.fromEntries(kinds);
   }

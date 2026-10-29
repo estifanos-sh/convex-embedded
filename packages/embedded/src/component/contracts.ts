@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { Reset } from "./reset";
+import { handedValidator, Reset } from "./reset";
 import { declaredValidator } from "./schema";
 import { Owed } from "./sequenced/owed";
 import { handlesValidator } from "./sequenced/search";
@@ -50,10 +50,10 @@ export const reset = mutation({
 
 /** One slice of the reset (`Reset`). */
 export const step = internalMutation({
-  args: { handles: v.optional(handlesValidator) },
+  args: { handles: v.optional(handlesValidator), handed: v.optional(handedValidator) },
   returns: v.null(),
-  handler: async (ctx, { handles }) => {
-    await new Reset(ctx, handles).step();
+  handler: async (ctx, { handles, handed }) => {
+    await new Reset(ctx, handles).step(handed);
     return null;
   },
 });

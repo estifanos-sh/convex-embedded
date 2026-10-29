@@ -18,6 +18,7 @@ import { Values } from "../sequence/values";
 import { Writers } from "../sequence/v2/codec";
 import { Edit, type EditForm, type ListEdit, MarkEdit, scalars } from "../sequence/v2/ops";
 import { Texts } from "./sequenced/texts";
+import type { Items } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
   Planned as PlannedLaw,
   Undeclared,
@@ -45,7 +46,8 @@ const encoder = new TextEncoder();
  * order Convex's own write of the value on an empty field mints them (a text's scalars; a list's
  * items in one placement, then each item's members; a tree's nodes by parent in pre-order, then
  * their members), packed in order into records each of which its log row and `recordCommands`
- * take, a text's insert or a placement split where the next record's room ends. Every edit names
+ * take, and at most `arrayItems` list or tree items ({@link Items}), a text's insert or a placement
+ * split where the next record's room ends. Every edit names
  * the ids it stands on, so a write reads nothing of its field and costs what it places. A value
  * its declared kind does not hold, or past a bound no split brings it under, is refused before any
  * write ({@link Unplaced}, {@link Undeclared}).
@@ -231,8 +233,8 @@ export class Plan {
   }
 
   /**
-   * The steps packed into records: each takes edits in order while its log row (`Logged`) and
-   * `recordCommands` hold them, measured as they are spelled in it, and the edit that ends it is
+   * The steps packed into records: each takes edits in order while its log row (`Logged`),
+   * `recordCommands` and `arrayItems` ({@link Items}) hold them, measured as they are spelled in it, and the edit that ends it is
    * split where the room ends when it is a text's insert or a placement. An edit no record holds
    * alone is refused `limitExceeded`.
    */
@@ -250,15 +252,25 @@ export class Plan {
       let spared = 0;
       let grown = 0;
       let minted = 0;
-      const fits = (bytes: number, kept: number, count: number, more: number): boolean => {
+      let items = 0;
+      const fits = (
+        bytes: number,
+        kept: number,
+        count: number,
+        more: number,
+        placed: number,
+      ): boolean => {
         const all = Logged.prefix(count) + bytes;
-        return Logged.row(all, all - kept, more) <= LIMITS.documentBytes;
+        return (
+          Logged.row(all, all - kept, more) <= LIMITS.documentBytes && placed <= LIMITS.arrayItems
+        );
       };
       const take = (edit: Edit, size: number): void => {
         edits.push(edit);
         written += size;
         spared += Logged.spared(text, edit);
         grown += Logged.grown(edit);
+        items += Logged.placed(edit);
         minted += edit.minted;
       };
       for (;;) {
@@ -273,6 +285,7 @@ export class Plan {
             spared + Logged.spared(text, edit),
             count,
             grown + Logged.grown(edit),
+            items + Logged.placed(edit),
           )
         ) {
           take(edit, size);
@@ -280,8 +293,8 @@ export class Plan {
           carried = undefined;
           continue;
         }
-        const split = this.#split(step, edit, size, text, (bytes, kept, more) =>
-          fits(written + bytes, spared + kept, count, grown + more),
+        const split = this.#split(step, edit, size, text, (bytes, kept, more, placed) =>
+          fits(written + bytes, spared + kept, count, grown + more, items + placed),
         );
         if (split !== undefined) {
           take(split.head, split.size);
@@ -311,7 +324,7 @@ export class Plan {
     edit: Edit,
     size: number,
     text: boolean,
-    room: (bytes: number, kept: number, grown: number) => boolean,
+    room: (bytes: number, kept: number, grown: number, placed: number) => boolean,
   ): { readonly head: Edit; readonly size: number; readonly tail: Step } | undefined {
     const form = edit.form;
     if (form.kind === "text" && form.edit.kind === "insert") {
@@ -331,7 +344,7 @@ export class Plan {
             ? 4
             : 3 + Plan.#utf8(low);
         const held = Logged.prefix(bytes + width) + bytes + width;
-        if (!room(fixed + held, text ? held - 1 : 0, 0)) break;
+        if (!room(fixed + held, text ? held - 1 : 0, 0, 0)) break;
         bytes += width;
         at += high ? 2 : 1;
         count += 1;
@@ -360,7 +373,14 @@ export class Plan {
       let count = 0;
       let bytes = 0;
       for (const width of sizes) {
-        if (!room(fixed + Logged.prefix(count + 1) + bytes + width, 0, Logged.items(count + 1)))
+        if (
+          !room(
+            fixed + Logged.prefix(count + 1) + bytes + width,
+            0,
+            Logged.items(count + 1),
+            count + 1,
+          )
+        )
           break;
         bytes += width;
         count += 1;

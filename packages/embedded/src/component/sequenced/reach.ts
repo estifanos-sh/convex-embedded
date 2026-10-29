@@ -21,6 +21,8 @@ import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /** The last read signalled, so work asking for one twice breaks rather than spins. */
   #last: string | undefined;
+  /** The signals loaded: each runs the work it cut short again. */
+  signals = 0;
 
   constructor(
     readonly store: Store<D>,
@@ -119,6 +121,7 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
       throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
     }
     this.#last = named;
+    this.signals += 1;
     const lookup = Lookup.decode(error);
     const need = Need.decode(error);
     const miss = Miss.decode(error);

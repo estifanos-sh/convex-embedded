@@ -81,8 +81,8 @@ export class Frame {
    * other read through the version as a step asks for it.
    */
   async open<D extends QueryCtx["db"]>(db: D, field: string, rich: boolean): Promise<Descent<D>> {
-    const ids = new Ids(db, field, this.version);
     const store = new Store(db, field, this.space, this.version, "");
+    const ids = new Ids(store, this.version);
     const text = rich ? Text.rich(0, ids) : new Text(0, ids);
     text.order = Order.open(0, this.top, ids);
     text.order.aliases = this.aliases;

@@ -8,6 +8,7 @@ import type { Outside } from "../../sequence/v2/held";
 import type { Mark, Text } from "../../sequence/v2/text";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes as Buffers } from "./bytes";
+import { type Count, Store } from "./store";
 import { Tracks } from "./tracks";
 import type {
   Outside as OutsideLaw,
@@ -43,6 +44,12 @@ export class Least {
   }
 }
 
+/** A loaded writer's row, and its size. */
+interface Track {
+  readonly id: Id<"tracks">;
+  readonly size: number;
+}
+
 /**
  * A text's standing overrides and own-authored-delete marks as rows of their own
  * ({@link TracksLaw}, {@link OutsideLaw}), a row an entry: a placement loads the writers it places and
@@ -59,7 +66,7 @@ export class Least {
  */
 export class Standing implements Outside {
   /** Each loaded writer's rows, by the entry each holds. */
-  readonly #loaded = new Map<string, Map<string, Id<"tracks">>>();
+  readonly #loaded = new Map<string, Map<string, Track>>();
   readonly #writers = new Map<string, Writer>();
   readonly #named = new Map<string, boolean>();
   #least: number | undefined;
@@ -74,14 +81,14 @@ export class Standing implements Outside {
   async load(text: Text, writers: Iterable<Writer>): Promise<void> {
     for (const writer of writers) {
       if (this.#loaded.has(writer.hex)) continue;
-      const rows = new Map<string, Id<"tracks">>();
+      const rows = new Map<string, Track>();
       this.#loaded.set(writer.hex, rows);
       this.#writers.set(writer.hex, writer);
       // What the writers not loaded hold is asked again: this one's entries are now the text's.
       this.#named.clear();
       this.#least = undefined;
       for await (const row of this.#rows(writer.hex)) {
-        rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), row._id);
+        rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
         if (row.kind === "override") text.overrides.push(Standing.#override(row));
         else text.marks.push(Standing.#mark(row));
       }
@@ -151,7 +158,14 @@ export class Standing implements Outside {
    * Write what the loaded writers' entries became in `text`: a row for each entry the batch
    * added, and none for each it took or renamed away.
    */
-  async persist(db: MutationCtx["db"], text: Text): Promise<void> {
+  async persist(db: MutationCtx["db"], text: Text): Promise<Count> {
+    let count = 0;
+    let bytes = 0;
+    const insert = async (doc: Omit<Doc<"tracks">, "_id" | "_creationTime">) => {
+      await db.insert("tracks", doc);
+      count += 1;
+      bytes += Store.size(doc);
+    };
     const writers = new Map(this.#writers);
     for (const writer of [...text.overrides.writers(), ...text.marks.writers()])
       writers.set(writer.hex, writer);
@@ -162,7 +176,7 @@ export class Standing implements Outside {
       if (rows === undefined) {
         rows = new Map();
         for await (const row of this.#rows(hex))
-          rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), row._id);
+          rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
       }
       const kept = new Set<string>();
       const overrides = text.overrides.of(writer);
@@ -172,7 +186,7 @@ export class Standing implements Outside {
         const key = Standing.#key("override", entry);
         kept.add(key);
         if (rows.has(key)) continue;
-        await db.insert("tracks", {
+        await insert({
           field: this.field,
           writer: hex,
           kind: "override",
@@ -191,7 +205,7 @@ export class Standing implements Outside {
         const key = Standing.#key("mark", entry);
         kept.add(key);
         if (rows.has(key)) continue;
-        await db.insert("tracks", {
+        await insert({
           field: this.field,
           writer: hex,
           kind: "mark",
@@ -200,8 +214,18 @@ export class Standing implements Outside {
           entry: Buffers.buffer(entry),
         });
       }
-      for (const [key, id] of rows) if (!kept.has(key)) await db.delete(id);
+      for (const [key, { id, size }] of rows)
+        if (!kept.has(key)) {
+          await db.delete(id);
+          count -= 1;
+          bytes -= size;
+        }
     }
+    return { rows: count, bytes };
+  }
+
+  static #track(this: void, row: Doc<"tracks">): Track {
+    return { id: row._id, size: Store.size(row) };
   }
 
   /** Whether an entry of a loaded writer is not one this answers for. */

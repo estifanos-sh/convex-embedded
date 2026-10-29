@@ -1286,6 +1286,7 @@ export const retire = internalMutation({
   args: { duty: v.id("searchDuties"), handles: v.optional(handlesValidator) },
   returns: v.null(),
   handler: async (ctx, { duty, handles }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
     let detached: string | undefined;
     try {
       detached = await new Search(ctx, handles).retire(duty);

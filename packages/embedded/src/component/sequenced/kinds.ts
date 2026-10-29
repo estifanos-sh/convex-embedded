@@ -79,7 +79,7 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     views = false,
   ): Promise<Reach<D>> {
     const store = new Store(this.db, this.field, "", version.seq, undefined, pages);
-    const ids = new Ids(this.db, this.field, version.seq);
+    const ids = new Ids(store, version.seq);
     if (views) {
       const directory = Field.directory(version.tops);
       await Kinds.#fetch(store, directory === undefined ? [] : [directory]);

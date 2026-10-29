@@ -98,7 +98,7 @@ export class Texts {
         roots,
         { overrides: [], marks: [] },
         true,
-        new Ids(db, field, seq),
+        new Ids(store, seq),
         new Standing(db, field, seq),
       );
       await Branch.rendered(descent);

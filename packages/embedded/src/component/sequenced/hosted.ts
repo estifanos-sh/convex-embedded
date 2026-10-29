@@ -76,12 +76,13 @@ export class Hosted {
         const value = await Texts.value(db, this.field, doc.seq, roots, false);
         return { ...held, text: typeof value === "string" ? value : "" };
       }
+      const store = new Store(db, this.field, "", doc.seq);
       const descent = await Branch.open(
-        new Store(db, this.field, "", doc.seq),
+        store,
         roots,
         { overrides: [], marks: [] },
         true,
-        new Ids(db, this.field, doc.seq),
+        new Ids(store, doc.seq),
         new Standing(db, this.field, doc.seq),
       );
       const marks = (await Branch.rendered(descent)) ?? [];
@@ -169,6 +170,7 @@ export class Hosted {
   /**
    * Place a record this writer authored as edits of its own (`changes`, minting `minted` ids from
    * `clock`) at the head `doc`: a restore's write, sized to fit when it was planned (`Plan`).
+   * Answers the placements a signal ran again.
    */
   async place(
     ctx: MutationCtx,
@@ -177,13 +179,16 @@ export class Hosted {
     clock: number,
     minted: number,
     handles: Handles | undefined,
-  ): Promise<void> {
+  ): Promise<number> {
     const admission = await this.#admission(ctx.db);
     if (admission !== null && admission.clock !== clock)
       throw new EmbeddedInvariantError("sequencer: a planned write off its writer's clock");
     const counter = (admission?.readyThrough ?? -1) + 1;
     await this.#admit(ctx.db, admission, counter, clock + minted);
-    await new Batch(ctx, handles).hosted(doc, this.#record(counter, doc.seq, clock, changes));
+    return await new Batch(ctx, handles).hosted(
+      doc,
+      this.#record(counter, doc.seq, clock, changes),
+    );
   }
 
   #record(counter: number, base: number, clock: number, changes: Uint8Array): Placing {

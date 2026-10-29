@@ -6,7 +6,10 @@ A collaborative field's head row (`heads`) and the standing entries beside it.
 
 A head holds the field's kind and seq, the row and name it renders under, its version's tops, and
 `pages`, the stored pages a `B` at the head reads whole (a text's view pages; any other kind's every
-page its tops reach).
+page its tops reach); and two counts of rows with their bytes as Convex counts them, kept by each
+placement from the rows it adds and takes out: `stored`, every row its version reaches (its pages,
+`ids` rows, standing tracks and rendered nodes), and `shown`, its rendered copy's (a text's view
+pages, any other kind's rendered nodes), which a reset admits its steps by (sync/reset.md, Cost).
 
 ## Tops
 

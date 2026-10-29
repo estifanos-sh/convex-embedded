@@ -706,6 +706,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId?: string;
                 search?: { field: string; id: string; table: string };
                 seq: number;
+                shown?: { bytes: number; rows: number };
+                stored?: { bytes: number; rows: number };
                 swept?: number;
                 table?: string;
                 tops?: ArrayBuffer;
@@ -849,6 +851,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId?: string;
                 search?: { field: string; id: string; table: string };
                 seq: number;
+                shown?: { bytes: number; rows: number };
+                stored?: { bytes: number; rows: number };
                 swept?: number;
                 table?: string;
                 tops?: ArrayBuffer;
@@ -972,6 +976,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId?: string;
                 search?: { field: string; id: string; table: string };
                 seq: number;
+                shown?: { bytes: number; rows: number };
+                stored?: { bytes: number; rows: number };
                 swept?: number;
                 table?: string;
                 tops?: ArrayBuffer;
@@ -1144,6 +1150,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     rowId?: string;
                     search?: { field: string; id: string; table: string };
                     seq: number;
+                    shown?: { bytes: number; rows: number };
+                    stored?: { bytes: number; rows: number };
                     swept?: number;
                     table?: string;
                     tops?: ArrayBuffer;
@@ -1357,6 +1365,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId?: string;
                 search?: { field: string; id: string; table: string };
                 seq: number;
+                shown?: { bytes: number; rows: number };
+                stored?: { bytes: number; rows: number };
                 swept?: number;
                 table?: string;
                 tops?: ArrayBuffer;

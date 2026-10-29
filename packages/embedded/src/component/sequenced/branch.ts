@@ -266,7 +266,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       space === undefined
         ? new Store(this.db, this.field, "", version.seq)
         : new Store(this.db, this.field, space, version.seq, "");
-    const ids = new Ids(this.db, this.field, version.seq);
+    const ids = new Ids(store, version.seq);
     const standing = new Standing(this.db, this.field, version.seq);
     const empty = { overrides: [], marks: [] };
     const descent = await Branch.open(store, version.roots, empty, version.rich, ids, standing);

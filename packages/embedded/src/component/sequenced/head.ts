@@ -30,6 +30,16 @@ export const headFields = {
    * page its tops reach.
    */
   pages: v.optional(v.number()),
+  /**
+   * The rows its version reaches and their bytes, as Convex counts them: every page of its trees,
+   * its `ids` rows and its rendered copy's nodes. Absent on a head written before it was counted.
+   */
+  stored: v.optional(v.object({ rows: v.number(), bytes: v.number() })),
+  /**
+   * Of those, its rendered copy's, which a read of its value takes whole: a text's view pages, any
+   * other kind's rendered nodes.
+   */
+  shown: v.optional(v.object({ rows: v.number(), bytes: v.number() })),
   /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
   roots: v.optional(v.bytes()),
   /** Any other kind's version tops at its seq (`Field.persist`), whose pages it reads in part. */

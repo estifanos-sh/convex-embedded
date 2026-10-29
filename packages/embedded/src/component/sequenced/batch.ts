@@ -108,11 +108,11 @@ export class Batch {
    * with no queue entry or record row. It collects below the floor only when it writes a new base
    * of the copy, so every other hosted write reads and writes only what moves the field's value
    * (its head row, tree and rendered value) and its own admission row: nothing a push, a pin or a
-   * batch's collection writes.
+   * batch's collection writes. Answers the placements a signal ran again.
    */
-  async hosted(doc: Head, record: Placing, pages?: ReadonlyMap<string, Page>): Promise<void> {
-    if (Batch.text(doc)) await new Place(this.ctx, this.handles).hosted(doc, record);
-    else await Composite.place(this.ctx, doc, Batch.#kind(doc), [{ record }], true, pages);
+  async hosted(doc: Head, record: Placing, pages?: ReadonlyMap<string, Page>): Promise<number> {
+    if (Batch.text(doc)) return await new Place(this.ctx, this.handles).hosted(doc, record);
+    return await Composite.place(this.ctx, doc, Batch.#kind(doc), [{ record }], true, pages);
   }
 
   /**

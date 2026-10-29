@@ -3,6 +3,7 @@ import { type Infer, type JSONValue, jsonToConvex, v, type Value } from "convex/
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { type Node, Rope } from "./rope";
+import type { Count } from "./store";
 import type { Copy, Rope as RopeLaw } from "../../../../../docs/spec/storage/component/rendered.md";
 
 /** The row a field belongs to and the field's name in it: where its rendered value is filed. */
@@ -86,10 +87,10 @@ export class Rendered<D extends Db = Db> {
    * Start the field `ref` names at `place`, at seq 0, as its head starts: `json`, its value as its
    * rendered copy holds it (`Field.json`).
    */
-  async start(this: Rendered<Writer>, place: Place, ref: string, json: string) {
+  async start(this: Rendered<Writer>, place: Place, ref: string, json: string): Promise<Count> {
     const rope = Rope.fresh(this.db, place, ref, true);
     await rope.apply([{ at: 0, del: 0, text: json }]);
-    await rope.write(0);
+    return await rope.write(0);
   }
 
   static #value(this: void, held: string, json: boolean): Value {

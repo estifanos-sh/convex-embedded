@@ -316,7 +316,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     }
     reader.finish();
     const store = new Store(db, name, "", version, undefined, own);
-    const ids = new Ids(db, name, version);
+    const ids = new Ids(store, version);
     return { reach: new Reach(store, ids, Field.lazy(kind, store, tops, lists, ids)), pages: own };
   }
 
@@ -325,7 +325,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * writer's branch or as its Head; then the drops the floor allows as one entry of the
    * deployment's, the purge, one version, one log page and the head row. A hosted write's record
    * leaves no queue entry, and moves no floor but by its mutation's floor pass (`sequencer.write`);
-   * the pages its compile read (`pages`, by key) are not read again ({@link Unplaceable}).
+   * the pages its compile read (`pages`, by key) are not read again ({@link Unplaceable}). Answers
+   * the loads a signal ran a placement again for.
    */
   static async place(
     this: void,
@@ -335,7 +336,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     waiting: readonly Waiting[],
     hosted: boolean,
     pages?: ReadonlyMap<string, Page>,
-  ): Promise<void> {
+  ): Promise<number> {
     const db = ctx.db;
     const meter = new Meter(ctx);
     const version = Kinds.head(doc);
@@ -397,7 +398,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       });
       await db.delete(entry);
     }
-    if (rows.length === 0) return;
+    if (rows.length === 0) return head.signals;
     const floors = await new Floors(db).row(doc.field);
     const kept = floors?.floor ?? 0;
     const floor = hosted
@@ -442,19 +443,23 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       rows: Rows.rooted(rows, root),
     });
     if (doc.seq === 0 && seq > 0) await Rendered.started(db, doc);
+    const rope = await Rope.open(db, doc.field);
+    await rope.render(await head.run((field) => field.edits()));
+    const shown = await rope.write(seq);
+    const stored = head.store.stored;
     await db.patch(doc._id, {
       seq,
       tops: Bytes.buffer(written.tops),
       lists: Bytes.buffer(written.lists),
       pages: written.pages,
+      stored: Store.plus(Store.plus(doc.stored, stored), shown),
+      shown: Store.plus(doc.shown, shown),
     });
-    const rope = await Rope.open(db, doc.field);
-    await rope.render(await head.run((field) => field.edits()));
-    await rope.write(seq);
     if (!hosted && floor > kept) {
       await Floors.move(db, doc.field, floor, floors);
       await Sweeps.wake(ctx, doc.field, floor);
     }
+    return head.signals;
   }
 
   /** Give each record's writer the frame of every writer its root pushed as before a reclaim. */

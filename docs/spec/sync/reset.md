@@ -43,7 +43,7 @@ refused.
 
 The reset is metered mutations, each deleting what its meter allows and scheduling the next until no
 cleared table holds a row and no value is kept to place but those unplaced, finding the rest by the
-same read, with no cursor.
+same read, with no cursor but a plan one slice hands the next (Planned).
 
 ## Cleared
 
@@ -114,15 +114,17 @@ minted on past the clock kept with it in the order a write of the value on an em
 then each item's members; a tree's nodes by parent in pre-order and then their members; a set's
 members; a map's plain members and then its declared ones. Each edit names the ids it stands on, so a
 write reads nothing of the field and costs what it places. The edits are packed in order into writes,
-each holding what its log row (runtime/limits/fields.yaml, Logged) and `recordCommands` hold as it is
+each holding what its log row (runtime/limits/fields.yaml, Logged), `recordCommands` and `arrayItems` (runtime/limits/fields.yaml, Items) hold as it is
 spelled, a text's insert or a placement split where a write's room ends, so no write is refused; the
-plan is held (`plans`) until its last write is placed.
+plan is held (`plans`) until its last write is placed. A value is planned once: a slice that cannot
+hold its plan's writes hands them to the next slice, which holds them first.
 
 ## Unplaced
 
-A value whose shape the release does not hold (Undeclared), that is past `documentBytes` or another
-bound of a value (runtime/limits/fields.yaml, Fits), or holding an edit no write holds alone, is
-refused before any write, so its field holds nothing of it: it stays kept whole, its header naming the
+A value whose shape the release does not hold (Undeclared), that is past `documentBytes` (read from
+its header, before its parts are) or another bound of a value (runtime/limits/fields.yaml, Fits),
+holding an edit no write holds alone, or whose plan's writes pass what a slice that has written
+nothing may write, is refused before any write, so its field holds nothing of it: it stays kept whole, its header naming the
 restore (its contract and reset), the code (`EMBEDDED_INVALID_ARGUMENT`, `EMBEDDED_INADMISSIBLE`) and
 message, and no slice of that restore places it again. A later reset keeps in its place what the
 field then holds, or plans it again under its release's schema when the field holds nothing, and the
@@ -140,18 +142,34 @@ Opaque), is refused, and ends a rejected revision with its code kept on its devi
 
 ## Cost
 
-A slice's first step runs whatever it costs, so each slice moves the reset on; every later one runs
-only while the slice holds back, past `Meter.STEP` and under the line at which Convex warns of a
-transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), what it spends:
-a keep the most a step before it of the slice spent, and what its kept rows write; a plan the kept
-value's bytes read and its writes' bytes written; a write the most a step before it spent, and for a
-searched text a nested call's load (`Meter.CALL`); a delete a whole document read and written; a
-searched text's versions, each with its mark a whole document read and deleted twice over, as many a
-call as the slice holds beside the call's range and load. A
-write costs what it places and the pages it reaches (fields/cost.yaml, Linear), so the meter bounds a
-slice by what Convex counts alone, no clock and no rate of its own, and its steps after the first
-cross none of Convex's limits; no slice runs again smaller. A first step past a limit alone fails each time it is scheduled, and the reset stays
-stalled (Identity).
+Every step of a slice starts only while the slice holds back, past the writes of `Meter.STEP`, the reset's row it reads to end the slice, and under the line at
+which Convex warns of a transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of
+each), what a count read before it says it spends, never what a step before it spent, each row
+a write deletes, patches or replaces read again as Convex reads it: a delete the row it read; a keep its field's rendered copy, which its head counts (storage/component/heads.md, Head: `shown`, a
+rich text's every row), its admission, the header and parts its Convex JSON writes (at most six
+bytes for each byte of a text's copy, a composite's copy itself) and the value kept for it before;
+a plan the kept value's parts, which its header counts, and its refusal; a field's start its head, version, rendered
+root, empty pages and ids, each at most a page (`BUDGET`) beside the names its header holds, and the
+secret and driver rows as read before it, each written when none is yet; a plan's writes, once made, the rows that hold them; a write every row its field's version reaches, which its head counts
+(`stored`), each read, every bucket of its ids probed at each level, and written again, the rendered
+copy it writes read back (its changes once), three times
+its changes (its log row, pages and rendered copy each carry them), a page every `BUDGET` bytes
+of that and a row more in each tree and each level of its ids, its admission, floor and ancestry,
+its head and version each at most its head and what the write adds, its log row, rendered start, its plan's
+row and its retirement entries, and for a searched text a nested call's load (`Meter.CALL`) with the
+version it replaces and the one it writes, each at most the kept value; a searched text's versions,
+each with its mark a whole document read and deleted twice over, as many a call as the slice holds
+beside the call's range and load. Each step holds back too what is read before the next step's
+count is: its loop's next row and the one Convex's stream reads past it, and two rows a count is
+read from, each a whole document. A slice's writes place at most a document's bytes of changes
+between them, whatever re-runs of a placement its loads signal, so a slice's placing costs what one
+write of one document may (fields/cost.yaml, Linear). A slice's first keep runs whatever it costs,
+so a merged value past the line (runtime/limits/fields.yaml, Fits) is kept, as is the value of a
+head written before its rows were counted; any other step that a slice which has moved nothing
+cannot hold back ends that slice failed, and the reset reads `stalled` (Identity): no slice that
+moved nothing schedules the next. Every write fits a fresh slice: the largest field a restore writes
+and one write stay under the line, which the reset check measures. Each kind of step reports, once
+a slice, what its steps were admitted on beside what they spent, which the reset check holds, and no step runs again smaller.
 
 ## Searched
 

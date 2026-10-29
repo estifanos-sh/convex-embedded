@@ -376,7 +376,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
           decodeRoots(Bytes.of(row.roots)),
           Tracks.decode(row.tracks),
           row.rich === true,
-          new Ids(this.db, this.field, version.seq),
+          new Ids(store, version.seq),
           new Standing(this.db, this.field, version.seq),
         );
       },
