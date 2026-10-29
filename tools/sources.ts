@@ -68,6 +68,7 @@ export const SOURCES: Source[] = [
       "crates/runtime/quickjs/set-loc-check.patch",
       "crates/runtime/quickjs/array-slice-splice.patch",
       "crates/runtime/quickjs/specialise.patch",
+      "crates/runtime/quickjs/prototype-marks.patch",
       "crates/runtime/quickjs/json.patch",
     ],
   },

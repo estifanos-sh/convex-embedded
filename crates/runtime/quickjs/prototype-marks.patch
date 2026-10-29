@@ -1,0 +1,16 @@
+QuickJS-ng 0.17.0, applied after specialise.patch and before json.patch: Object.prototype and
+Array.prototype are marked is_prototype at context creation, as Bellard QuickJS does, so a
+small-integer property added to either clears std_array_prototype and push and the array append
+paths leave the fast path.
+
+--- a/quickjs-amalgam.c
++++ b/quickjs-amalgam.c
+@@ -75088,6 +75088,8 @@
+         JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT],
+                                JS_CLASS_ARRAY);
+     ctx->std_array_prototype = true;
++    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])->is_prototype = true;
++    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY])->is_prototype = true;
+ 
+     static const JSShapeProperty array_props[] = {
+         {.atom=JS_ATOM_length,          .flags=JS_PROP_WRITABLE|JS_PROP_LENGTH},

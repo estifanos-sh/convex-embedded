@@ -228,3 +228,28 @@ export const globalNamesOfTheLanguage = query(() =>
     "eval",
   ].map((name) => [name, typeof Reflect.get(globalThis, name)]),
 );
+
+export const indexSetterOnPrototypes = query(() => {
+  const out: unknown[] = [];
+  for (const proto of [Object.prototype, Array.prototype]) {
+    let seen = "unset";
+    Object.defineProperty(proto, "0", {
+      set(value: unknown) {
+        seen = String(value);
+      },
+      configurable: true,
+    });
+    let row: unknown[];
+    try {
+      const pushed: unknown[] = [];
+      const length = pushed.push("a");
+      const appended: unknown[] = [];
+      appended[appended.length] = "b";
+      row = [seen, length, pushed.length, appended.length, Object.hasOwn(pushed, "0")];
+    } finally {
+      Reflect.deleteProperty(proto, "0");
+    }
+    out.push(row);
+  }
+  return out;
+});
