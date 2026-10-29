@@ -134,21 +134,39 @@ pub(crate) struct Feeds {
     owing: BTreeSet<String>,
     /// The number the next snapshot request answers under.
     next: u32,
+    /// The reads whose hold answered, numbered as the rows lane numbered them: a snapshot opened
+    /// ahead of one whose disclosure is not held once its page writes land lets go.
+    decided: BTreeSet<u64>,
 }
 
 /// A snapshot install under way: its field and where the store files it, the capability its open
-/// showed, and the counters of the pending records the open named.
+/// showed, the counters of the pending records the open named, and whether the disclosure that
+/// showed it is held.
 struct Install {
     reference: String,
     capability: Capability,
     place: Place,
     pending: Vec<u64>,
+    disclosing: Disclosing,
+}
+
+/// Where the disclosure an install opened under stands (docs/spec/fields/feeds.yaml, Snapshot).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disclosing {
+    /// Held in the store with the page that discloses it.
+    Held,
+    /// Read, opened beside its hold, the read numbered as the rows lane numbered it.
+    Read(u64),
+    /// Never held: its hold answered and its page writes landed without it.
+    Lost,
 }
 
 /// Which of an install's requests is on the wire.
 enum Step {
     /// `open`.
     Opening,
+    /// `open` answered before the disclosure was held: its answer waits for it.
+    Parked { opened: Value },
     /// A page `read`, from `after`.
     Reading { opened: Opened, after: Vec<u8> },
     /// `close`, with what staging answered: the records the snapshot installed or what did not
@@ -1066,9 +1084,141 @@ impl Feeds {
             capability,
             place,
             pending,
+            disclosing: Disclosing::Held,
         };
         self.asked(install, Step::Opening);
         Ok(())
+    }
+
+    /// Opens the snapshot of each field `merges` discloses that the device holds nothing of, as
+    /// the read `read` that discloses it answered, beside its hold: the open needs the capability
+    /// alone. Its pages are staged only once the disclosure is held. A field whose snapshot would
+    /// name a record whose push is unanswered opens once its disclosure is held, as any other.
+    pub(crate) fn ahead(
+        &mut self,
+        session: &mut Session,
+        merges: &[PullMerge],
+        read: u64,
+    ) -> RemoteResult<()> {
+        if !self.restored() || session.epoch()?.is_none() {
+            return Ok(());
+        }
+        let fresh = merges
+            .iter()
+            .filter_map(|merge| match &merge.disclosed {
+                Disclosed::Sealed(capability)
+                    if capability.seq > 0
+                        && !self.held.contains_key(&merge.reference)
+                        && !self.installs.contains_key(&merge.reference) =>
+                {
+                    Some((merge.reference.clone(), (merge.clone(), capability.clone())))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        let opens = session.store.read(move |store| {
+            let fields = store.fields();
+            if fields.awaiting()? {
+                return Ok(Vec::new());
+            }
+            let base = fields.replica()?.base;
+            let mut opens = Vec::new();
+            for (reference, (merge, capability)) in fresh {
+                let place = Place {
+                    row: local_id_of(store, &merge.table, &merge.id)?,
+                    kind: fields.kind(&merge.table, &merge.field)?,
+                    table: merge.table,
+                    field: merge.field,
+                    reference,
+                };
+                if fields.held(&place.field())? {
+                    continue;
+                }
+                let pending = fields.pending(&place.field())?;
+                if fields.unanswered(&pending)? {
+                    continue;
+                }
+                let pending = pending
+                    .into_iter()
+                    .map(|counter| counter.saturating_sub(base))
+                    .collect();
+                opens.push((place, capability, pending));
+            }
+            Ok(opens)
+        })?;
+        for (place, capability, pending) in opens {
+            let install = Install {
+                reference: place.reference.clone(),
+                capability,
+                place,
+                pending,
+                disclosing: Disclosing::Read(read),
+            };
+            self.asked(install, Step::Opening);
+        }
+        self.send(session)
+    }
+
+    /// The hold of the read `read` answered.
+    pub(crate) fn decided(&mut self, read: u64) {
+        if self
+            .installs
+            .values()
+            .any(|(install, _)| install.disclosing == Disclosing::Read(read))
+        {
+            self.decided.insert(read);
+        }
+    }
+
+    /// Takes up each snapshot opened ahead of its disclosure: one whose field the store now holds
+    /// owing its snapshot goes on as any install, and one whose read's hold answered with no page
+    /// write left `writing` lets go, as a snapshot of a field released meanwhile does.
+    pub(crate) fn landed(
+        &mut self,
+        session: &mut Session,
+        writing: bool,
+    ) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        let ahead = self
+            .installs
+            .iter()
+            .filter_map(|(reference, (install, _))| match install.disclosing {
+                Disclosing::Read(read) => Some((reference.clone(), read)),
+                Disclosing::Held | Disclosing::Lost => None,
+            })
+            .collect::<Vec<_>>();
+        for (reference, read) in ahead {
+            let disclosing = if self.due.contains(&reference) {
+                Disclosing::Held
+            } else if !writing && self.decided.contains(&read) {
+                Disclosing::Lost
+            } else {
+                continue;
+            };
+            let Some((mut install, step)) = self.installs.remove(&reference) else {
+                continue;
+            };
+            install.disclosing = disclosing;
+            if let Some(feed) = self.held.get(&reference) {
+                install.place = feed.place.clone();
+            }
+            match step {
+                Step::Parked { opened } => {
+                    tick.merge(self.opened(session, install, FunctionResult::Value(opened))?);
+                }
+                step => {
+                    self.installs.insert(reference, (install, step));
+                }
+            }
+        }
+        if !writing {
+            self.decided.clear();
+        }
+        self.send(session)?;
+        Ok(tick)
     }
 
     /// Puts every install's owed request on the wire: one request for each step's fields, as
@@ -1102,6 +1252,7 @@ impl Feeds {
                     Snapshot::closes(&opened.hold, &opened.capability.cap),
                     reference,
                 )),
+                Step::Parked { .. } => {}
             }
         }
         let replica = session.replica()?;
@@ -1208,7 +1359,7 @@ impl Feeds {
                 continue;
             };
             tick.merge(match step {
-                Step::Opening => self.opened(session, install, result)?,
+                Step::Opening | Step::Parked { .. } => self.opened(session, install, result)?,
                 Step::Reading { opened, after } => {
                     self.read(session, install, opened, &after, result)?
                 }
@@ -1247,6 +1398,11 @@ impl Feeds {
         let mut tick = RemoteTick::default();
         let opened = match result {
             FunctionResult::Value(opened) => opened,
+            // An open ahead of its disclosure took no hold: the field opens as any other once
+            // its disclosure is held.
+            FunctionResult::ConvexError(_) if install.disclosing != Disclosing::Held => {
+                return Ok(tick);
+            }
             // The log moved past the capability the open showed before it landed: as a refused
             // feed read does, it waits for the page that discloses the field again.
             refused @ FunctionResult::ConvexError(_) => {
@@ -1258,6 +1414,28 @@ impl Feeds {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
             }
         };
+        match install.disclosing {
+            Disclosing::Held => {}
+            Disclosing::Read(_) => {
+                self.installs.insert(
+                    install.reference.clone(),
+                    (install, Step::Parked { opened }),
+                );
+                return Ok(tick);
+            }
+            // docs/spec/fields/feeds.yaml, LetGo
+            Disclosing::Lost => {
+                let (opened, _, _) = Opened::decode(opened, &install.pending)?;
+                self.asked(
+                    install,
+                    Step::Closing {
+                        opened,
+                        staged: None,
+                    },
+                );
+                return Ok(tick);
+            }
+        }
         let (opened, page, named) = Opened::decode(opened, &install.pending)?;
         session
             .store
@@ -1335,6 +1513,7 @@ impl Feeds {
             reference,
             capability,
             place,
+            disclosing,
             ..
         } = install;
         match result {
@@ -1348,7 +1527,7 @@ impl Feeds {
             }
         }
         pushes.wait_for(at);
-        if !self.held.contains_key(&reference) {
+        if disclosing != Disclosing::Held || !self.held.contains_key(&reference) {
             return Ok(tick);
         }
         let Some(installed) = staged else {

@@ -146,7 +146,7 @@ impl Capability {
 }
 
 impl PullMerge {
-    fn decode(value: Value) -> RemoteResult<Self> {
+    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
         let mut wire = Fields::exact(
             value,
             "pull merge",

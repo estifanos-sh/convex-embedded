@@ -317,12 +317,24 @@ enum Asked {
     /// A watching replica's read through `embedded:pull`.
     Read,
     /// The `embedded:page` mutation, holding what `read` answered as of `snapshot` when it read,
-    /// the results then at `seen`.
+    /// the results then at `seen`; the snapshots the read's disclosures opened beside it wait
+    /// under `install` for what the hold lands.
     Hold {
         read: Option<PageRead>,
         snapshot: Option<f64>,
         seen: Option<Timestamp>,
+        install: Option<u64>,
     },
+}
+
+impl Asked {
+    /// The number the snapshots its read opened beside the hold wait under.
+    const fn install(&self) -> Option<u64> {
+        match self {
+            Self::Read => None,
+            Self::Hold { install, .. } => *install,
+        }
+    }
 }
 
 /// What a page request's answer continues.
@@ -571,6 +583,8 @@ pub(crate) struct RowsLane {
     /// The page request on the wire, and the pass it belongs to; a reconcile asked for while one
     /// is under way runs once it ends.
     asking: Option<Asking>,
+    /// The reads answered, each numbering the snapshots its disclosures opened.
+    reads: u64,
     pass: Pass,
     owed: bool,
     /// Each held page whose answer the store refused even after a whole re-read, with the base
@@ -2050,6 +2064,7 @@ impl RowsLane {
                 read: None,
                 snapshot: None,
                 seen: None,
+                install: None,
             }
         };
         self.asking = Some(Asking {
@@ -2087,6 +2102,9 @@ impl RowsLane {
         } else {
             self.front.held();
         }
+        if let Some(install) = step.install() {
+            pulls.feeds.decided(install);
+        }
         let answers = match step {
             Asked::Read => {
                 // A query answers as of the newest transition, which nothing has moved since.
@@ -2096,22 +2114,13 @@ impl RowsLane {
                 };
                 match PageRead::decode(value)? {
                     Answered::Pages(read) => {
-                        if let Then::Open { groups, .. } = &mut then {
-                            *groups = read.groups()?;
-                        }
-                        let hold =
-                            read.hold(&session.config.runtime, replica.as_str(), self.era)?;
-                        session.mutation(Waiter::Page, protocol::page_function()?, hold)?;
-                        self.asking = Some(Asking {
+                        let asking = Asking {
                             replica,
                             then,
-                            step: Asked::Hold {
-                                read: Some(read),
-                                snapshot,
-                                seen: Some(session.base.version().ts),
-                            },
+                            step: Asked::Read,
                             front,
-                        });
+                        };
+                        self.register(session, pulls, asking, read, snapshot)?;
                         return Ok(tick);
                     }
                     Answered::Rebase(era) => {
@@ -2124,6 +2133,7 @@ impl RowsLane {
                 read,
                 snapshot,
                 seen,
+                ..
             } => {
                 // A re-run read each page as it stands now: an answer its watch gave from before
                 // the re-run's commit (a pending page's split) is acted on only once the results
@@ -2175,6 +2185,37 @@ impl RowsLane {
         };
         tick.merge(self.then(session, pulls, then, answers, front)?);
         Ok(tick)
+    }
+
+    /// Holds what `read` answered as of `snapshot` by the request `asking` made, and opens beside
+    /// the hold the snapshot of each field it discloses that the device holds nothing of
+    /// (docs/spec/fields/feeds.yaml, Snapshot).
+    fn register(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        asking: Asking,
+        read: PageRead,
+        snapshot: Option<f64>,
+    ) -> RemoteResult<()> {
+        let mut asking = asking;
+        if let Then::Open { groups, .. } = &mut asking.then {
+            *groups = read.groups()?;
+        }
+        let hold = read.hold(&session.config.runtime, asking.replica.as_str(), self.era)?;
+        session.mutation(Waiter::Page, protocol::page_function()?, hold)?;
+        self.reads += 1;
+        pulls.feeds.ahead(session, &read.merges()?, self.reads)?;
+        self.asking = Some(Asking {
+            step: Asked::Hold {
+                read: Some(read),
+                snapshot,
+                seen: Some(session.base.version().ts),
+                install: Some(self.reads),
+            },
+            ..asking
+        });
+        Ok(())
     }
 
     /// What a hold's `answers` leave to take up, its rows read at `snapshot` with the results at

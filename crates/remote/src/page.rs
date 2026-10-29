@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     codec::{Number, Object},
     fields::Fields,
-    pull::{PullMember, PullMembers, PullPage, PullPart},
+    pull::{PullMember, PullMembers, PullMerge, PullPage, PullPart},
     push::RuntimeWireIdentity,
     sync::Value,
     ConvexArgs, RemoteError, RemoteResult,
@@ -275,6 +275,19 @@ impl PageRead {
                 }
             })
             .collect()
+    }
+
+    /// The merge manifests of every page this read answered.
+    pub(crate) fn merges(&self) -> RemoteResult<Vec<PullMerge>> {
+        let mut merges = Vec::new();
+        for page in &self.pages {
+            if let Some(Value::Array(merge)) = page.get("merge") {
+                for merge in merge {
+                    merges.push(PullMerge::decode(merge.clone())?);
+                }
+            }
+        }
+        Ok(merges)
     }
 
     /// The `embedded:page` request that holds what this read answered.
