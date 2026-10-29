@@ -1054,14 +1054,22 @@ export class Body implements Holder {
     return false;
   }
 
-  /** Moves `id`, with everything under it, beside `target`: before or after it under its parent. */
+  /**
+   * Moves `id`, with everything under it, to the gap before or after `target`: the first child of
+   * the block above the gap when that block's children follow it, else after it beside it, or first
+   * with nothing above; as the Swift and Kotlin editors place a drop. A drop inside its own
+   * children moves nothing.
+   */
   move(id: BlockId, target: BlockId, side: "before" | "after"): void {
-    if (id === target) return;
-    const parent = this.entry(target)?.parent ?? null;
+    const rest = this.entries.get().filter((entry) => entry.id !== id);
+    const at = rest.findIndex((entry) => entry.id === target);
+    if (id === target || at < 0) return;
+    const gap = at + (side === "after" ? 1 : 0);
+    const above = rest[gap - 1];
+    const first = above !== undefined && rest[gap]?.parent === above.id;
+    const parent = first ? above.id : (above?.parent ?? null);
     if (this.#within(id, parent)) return;
-    const siblings = this.#siblings(parent).filter((sibling) => sibling !== id);
-    const at = siblings.indexOf(target);
-    const after = side === "after" ? target : (siblings[at - 1] ?? null);
+    const after = first ? null : (above?.id ?? null);
     void this.#run(() => this.client.mutation(api.blocks.move, { id, parent, after }));
   }
 
