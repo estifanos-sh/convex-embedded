@@ -1,3 +1,4 @@
+import OSLog
 import Observation
 import SwiftUI
 
@@ -5,7 +6,9 @@ import SwiftUI
 /// drive, so a simulator run measures and shows the app without a hand on it:
 /// `-drill measure` opens notes, types, searches and logs the latencies `Perf` saw;
 /// `-drill edit` opens the second newest note and types into it; `-drill search:<words>` searches;
-/// `-drill open:<n>` opens the n-th newest note; `-drill revisions` takes a savepoint and shows the revisions; `-drill offline` types once the
+/// `-drill open:<n>` opens the n-th newest note; `-drill opens:<n>` opens each of the n newest notes
+/// cold, held, released and after an animated back, logging each open's class and load average;
+/// `-drill revisions` takes a savepoint and shows the revisions; `-drill offline` types once the
 /// link drops.
 @MainActor
 enum Drill {
@@ -41,6 +44,8 @@ enum Drill {
       let note = app.open(first.id)
       await until { note.loaded && note.body.tour != nil }
       note.body.tour?(String(step.dropFirst("tour:".count)))
+    } else if step.hasPrefix("opens:") {
+      await opens(app, Int(step.dropFirst("opens:".count)) ?? 20)
     } else if step.hasPrefix("open:") {
       let index = Int(step.dropFirst("open:".count)) ?? 0
       guard app.list.results.indices.contains(index) else { return }
@@ -81,6 +86,47 @@ enum Drill {
       await until { app.found == nil }
     }
     app.perf.report()
+  }
+
+  /// Opens each of the `count` newest notes: cold, again before its reads were let go (`warm`),
+  /// again once every note was let go (`back`), and once more right after an animated back
+  /// (`animated`), logging each open's span, its class and the host's load average.
+  private static func opens(_ app: AppModel, _ count: Int) async {
+    if app.connection.link == .starting { await until { app.connection.link != .starting } }
+    let link = app.connection.link == .online ? "online" : "offline"
+    let log = Logger(subsystem: "dev.convex.embedded.notes", category: "perf")
+    let ids = app.list.results.prefix(count).map(\.id)
+    func sample(_ id: String, _ kind: String, animated: Bool = false) async -> NoteModel {
+      var load = [0.0, 0.0, 0.0]
+      getloadavg(&load, 3)
+      log.notice("opens begin \(id, privacy: .public) \(kind, privacy: .public)")
+      let started = ContinuousClock.now
+      let note = animated ? app.open(id) : still { app.open(id) }
+      await until { note.loaded || note.unavailable != nil }
+      let elapsed = started.duration(to: .now)
+      let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+      log.notice(
+        "opens sample \(link, privacy: .public) \(kind, privacy: .public) \(id, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public) ms load=\(load[0], format: .fixed(precision: 2), privacy: .public) \(note.unavailable ?? "loaded", privacy: .public)"
+      )
+      return note
+    }
+    for id in ids {
+      _ = await sample(id, "cold")
+      still { app.path = [] }
+      let note = await sample(id, "warm")
+      still { app.path = [] }
+      await note.close()
+    }
+    for id in ids {
+      let note = await sample(id, "back")
+      still { app.path = [] }
+      await note.close()
+    }
+    for id in ids {
+      _ = await sample(id, "animated", animated: true)
+      app.path = []
+    }
+    log.notice("opens done")
   }
 
   private static func edit(_ app: AppModel) async {
