@@ -181,6 +181,41 @@ fn keyed(count: u32) -> Result<u64, String> {
     Ok(usage.blocks.saturating_sub(u64::from(count)))
 }
 
+/// A list answer of `rows` rows, the first's title `title`.
+fn listed(rows: u32, title: &str) -> Vec<u8> {
+    Value::Array(
+        (0..rows)
+            .map(|row| {
+                object(vec![
+                    ("_creationTime", Value::Float64(f64::from(row))),
+                    ("_id", Value::String(format!("k{row:031}"))),
+                    (
+                        "title",
+                        Value::String(if row == 0 {
+                            title.to_owned()
+                        } else {
+                            format!("note {row}")
+                        }),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+    .encode()
+}
+
+/// What computing the edits of one keystroke into the first of `rows` rows allocates.
+fn edited(rows: u32) -> Result<u64, String> {
+    let (previous, next) = (listed(rows, "abc"), listed(rows, "abcd"));
+    let (usage, edits) = HEAP.measure(|| kernel::edits(&previous, &next));
+    if edits != Some(1) {
+        return Err(format!(
+            "a keystroke's edits were {edits:?}, not one splice"
+        ));
+    }
+    Ok(usage.blocks)
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let ids = 10_000;
     let (few, many) = (keyed(ids)?, keyed(10 * ids)?);
@@ -191,6 +226,15 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         u64::from(ids),
         few,
         many,
+    );
+    let rows = 1_000;
+    pass &= super::flat(
+        "Typing",
+        "allocations computing a keystroke's edits",
+        "allocations",
+        u64::from(rows),
+        edited(rows)?,
+        edited(10 * rows)?,
     );
     let (n, keystrokes) = (200, 20);
     for size in [n, 10 * n] {

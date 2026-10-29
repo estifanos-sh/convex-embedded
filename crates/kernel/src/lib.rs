@@ -86,6 +86,14 @@ pub fn sync_url(deployment: &str) -> Option<String> {
         .map(|url| url.sync_url())
 }
 
+/// How many edits turn the answer `previous` into `next`, as a publish computes them, for the
+/// gate that counts what computing them costs; `None` when `next` replaces it whole.
+#[cfg(feature = "bench")]
+#[must_use]
+pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
+    edits::between(previous, next).map(|edits| edits.len())
+}
+
 pub struct Core {
     owner: PhantomData<Cell<()>>,
     entropy: Entropy,
