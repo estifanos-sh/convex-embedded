@@ -8,7 +8,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -76,7 +79,13 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -245,10 +254,13 @@ fun BlockItem(
     body: Body,
     entry: Body.Entry,
     dragging: Float,
-    drag: (start: Boolean, delta: Float) -> Unit,
+    lift: (first: Boolean, delta: Float) -> Unit,
     drop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lifting by rememberUpdatedState(lift)
+    val dropping by rememberUpdatedState(drop)
+    val haptics = LocalHapticFeedback.current
     val block = body.block(entry.id) ?: return
     val row = block.row ?: return
     val colors = MaterialTheme.colorScheme
@@ -280,18 +292,38 @@ fun BlockItem(
                 .size(width = 24.dp, height = 36.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .pointerInput(entry.id) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { drag(true, 0f) },
-                        onDrag = { change, amount ->
+                    // One detector decides between a tap and a hold, by the events' own times: a
+                    // separate `clickable` also took a hold released in place as a tap, and on a
+                    // loaded device the long-press timer can run behind the events it times.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val held = awaitLongPressOrCancellation(down.id)
+                        val last = currentEvent.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                        val elapsed = last.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
+                        if (held == null && !(last.pressed && elapsed)) {
+                            if (last.changedToUp() && !last.isConsumed && !elapsed) {
+                                last.consume()
+                                body.select(entry.id)
+                            }
+                            return@awaitEachGesture
+                        }
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        lifting(true, if (held == null) (last.position - down.position).y else 0f)
+                        drag((held ?: last).id) { change ->
+                            lifting(false, change.positionChange().y)
                             change.consume()
-                            drag(false, amount.y)
-                        },
-                        onDragEnd = drop,
-                        onDragCancel = drop,
-                    )
+                        }
+                        currentEvent.changes.forEach { it.consume() }
+                        dropping()
+                    }
                 }
-                .clickable { body.select(entry.id) }
-                .semantics { contentDescription = "Move or select block" },
+                .semantics {
+                    contentDescription = "Move or select block"
+                    onClick("Select block") {
+                        body.select(entry.id)
+                        true
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             Icon(

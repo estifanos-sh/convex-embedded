@@ -36,7 +36,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -84,6 +87,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -416,12 +422,28 @@ private fun Editor(note: NoteModel, app: AppModel) {
     val code = colors.onSurface.copy(alpha = 0.08f)
     LaunchedEffect(dark, link, code) { body.styles = Styles(dark, link, code) }
     val list = rememberLazyListState()
+    val lifted = RoundedCornerShape(12.dp)
     var dragged by remember { mutableFloatStateOf(0f) }
     val head = 4
+    val pending = body.uploads.groupBy { it.after }
+    val start = head + (pending[null]?.size ?: 0)
+    val lift by remember(body, list, start) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val id = body.dragging ?: return@derivedStateOf null
+            val from = body.entries.indexOfFirst { it.id == id }
+            val items = list.layoutInfo.visibleItemsInfo
+            val held = items.firstOrNull { it.index == start + from } ?: return@derivedStateOf null
+            val center = held.offset + held.size / 2 + dragged
+            val shown = items.filter { it.index >= start && it.index < start + body.entries.size && it.index != held.index }
+            val above = shown.lastOrNull { it.offset + it.size / 2 < center }?.index
+                ?: (minOf(held.index, shown.firstOrNull()?.index ?: held.index) - 1)
+            Lift(from, held.size, above - start)
+        }
+    }
     LaunchedEffect(body.focus) {
         val target = body.focus ?: return@LaunchedEffect
         val at = body.entries.indexOfFirst { it.id == target.id }
-        if (at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == target.id }) list.scrollToItem(at + head)
+        if (at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == body.key(target.id) }) list.scrollToItem(at + start)
     }
     LazyColumn(
         state = list,
@@ -458,31 +480,34 @@ private fun Editor(note: NoteModel, app: AppModel) {
         item(key = "rule", contentType = "rule") {
             HorizontalDivider(Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp), color = colors.outlineVariant)
         }
-        val pending = body.uploads.groupBy { it.after }
         pending[null]?.let { uploads -> items(uploads, key = { it.token }) { UploadItem(it, 0) } }
-        items(body.entries, key = { body.key(it.id) }, contentType = { body.block(it.id)?.row?.let { row -> if (row.line) "text" else row.type } ?: "text" }) { entry ->
+        itemsIndexed(body.entries, key = { _, entry -> body.key(entry.id) }, contentType = { _, entry -> body.block(entry.id)?.row?.let { row -> if (row.line) "text" else row.type } ?: "text" }) { index, entry ->
             val moving = body.dragging == entry.id
+            val shift = lift?.let { lift ->
+                when {
+                    index > lift.from && index <= lift.above -> -lift.size
+                    index < lift.from && index > lift.above -> lift.size
+                    else -> 0
+                }
+            } ?: 0
+            val parted by animateIntAsState(shift, label = "parted")
             BlockItem(
                 body = body,
                 entry = entry,
                 dragging = if (moving) dragged else 0f,
-                drag = { start, delta ->
-                    if (start) {
+                lift = { first, delta ->
+                    if (first) {
                         body.dragging = entry.id
-                        dragged = 0f
+                        dragged = delta
                     } else {
                         dragged += delta
                     }
                 },
                 drop = {
-                    val moved = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == entry.id }
-                    if (moved != null && body.dragging == entry.id) {
-                        val center = moved.offset + moved.size / 2 + dragged
-                        val above = list.layoutInfo.visibleItemsInfo
-                            .filter { it.key != entry.id && it.index >= head && it.offset + it.size / 2 < center }
-                            .maxByOrNull { it.offset }
-                            ?.let { item -> body.entries.firstOrNull { it.id == item.key } }
-                        if (moved.index - head != body.entries.indexOf(above) + 1) body.move(entry.id, above)
+                    lift?.let { lift ->
+                        if (body.dragging == entry.id && lift.above != lift.from - 1) {
+                            body.move(entry.id, body.entries.getOrNull(lift.above), body.entries.getOrNull(lift.above + 1))
+                        }
                     }
                     body.dragging = null
                     dragged = 0f
@@ -490,9 +515,11 @@ private fun Editor(note: NoteModel, app: AppModel) {
                 modifier = Modifier
                     .zIndex(if (moving) 1f else 0f)
                     .graphicsLayer {
-                        translationY = if (moving) dragged else 0f
+                        translationY = if (moving) dragged else parted.toFloat()
                         shadowElevation = if (moving) 8.dp.toPx() else 0f
+                        shape = lifted
                     }
+                    .background(if (moving) colors.surfaceContainerLow else Color.Transparent, lifted)
                     .then(if (moving) Modifier else Modifier.animateItem()),
             )
             pending[entry.id]?.forEach { UploadItem(it, entry.depth) }
@@ -722,3 +749,9 @@ private fun origin(origin: String): String =
     }
 
 private val TIME = SimpleDateFormat("MMM d, h:mm:ss a", Locale.getDefault())
+
+/**
+ * A lifted block's drag: the entry it was lifted from, its height, and the entry it would follow
+ * if dropped now (-1 when it would go first). The entries between part by its height to show where.
+ */
+private data class Lift(val from: Int, val size: Int, val above: Int)

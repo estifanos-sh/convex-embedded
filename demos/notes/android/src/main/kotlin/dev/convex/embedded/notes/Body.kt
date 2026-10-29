@@ -561,15 +561,20 @@ class Body(
         }
     }
 
-    /** Moves [id], with every block under it, to just after [after] beside it, or first when it is null. */
-    fun move(id: String, after: Entry?) {
-        if (after?.id == id) return
-        var parent = after?.parent
-        while (parent != null) {
-            if (parent == id) return
-            parent = entry(parent)?.parent
+    /**
+     * Moves [id], with every block under it, to where it was dropped between [above] and [below]:
+     * the first child of [above] when [above]'s children follow it, else just after [above] beside
+     * it, or first when nothing is above. A drop inside its own children moves nothing.
+     */
+    fun move(id: String, above: Entry?, below: Entry?) {
+        val (parent, after) = if (above != null && below?.parent == above.id) above.id to null else above?.parent to above?.id
+        if (after == id) return
+        var up = parent
+        while (up != null) {
+            if (up == id) return
+            up = entry(up)?.parent
         }
-        scope.launch { intent<Unit?>("blocks:move", mapOf("id" to id, "parent" to after?.parent, "after" to after?.id)) }
+        scope.launch { intent<Unit?>("blocks:move", mapOf("id" to id, "parent" to parent, "after" to after)) }
     }
 
     fun select(id: String) {

@@ -40,6 +40,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// Characters typed while a split or merge runs, typed into the block the caret lands in.
   private var held = ""
   private var moving = 0
+  /// Whether a dropped block's move is the next change of order, which the list animates.
+  private var dropped = false
   /// Marks the formatting bar armed at a caret, given to what is typed there next.
   private var armed: [String: JSON] = [:]
   private var typed: NSRange?
@@ -203,7 +205,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         return has != Self.shape(row(id))
       }
       snapshot.reloadItems(reshaped.map(item))
-      source.apply(snapshot, animatingDifferences: false)
+      source.apply(snapshot, animatingDifferences: dropped)
+      dropped = false
       for id in kept where !reshaped.contains(id) { refill(id) }
     }
     if places.isEmpty == false || content.loaded { empty.isHidden = !lines.isEmpty }
@@ -1162,33 +1165,26 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       : UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
   }
 
-  /// A block dropped between two lines: beneath the line above it, as its first child when that
-  /// line's children follow it, else after it in its order.
+  /// A block dropped between two lines: the first child of the line above when that line's
+  /// children follow it, else after it beside it, or first with nothing above; as Android's
+  /// editor places a drop. A drop among its own children moves nothing.
   func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
     guard let destination = coordinator.destinationIndexPath, let item = coordinator.items.first,
-      let id = item.dragItem.localObject as? String
+      let id = item.dragItem.localObject as? String, let from = places[id], destination.item != from
     else { return }
-    var inside: Set<String> = [id]
-    let rest = lines.filter { line in
-      if let parent = line.parent, inside.contains(parent) {
-        inside.insert(line.id)
-        return false
-      }
-      return line.id != id
-    }
+    let rest = lines.filter { $0.id != id }
     let at = min(destination.item, rest.count)
-    let parent: String?
-    let after: String?
-    if at == 0 {
-      (parent, after) = (nil, nil)
-    } else {
-      let above = rest[at - 1]
-      if at < rest.count, rest[at].parent == above.id {
-        (parent, after) = (above.id, nil)
-      } else {
-        (parent, after) = (above.parent, above.id)
-      }
+    let above = at > 0 ? rest[at - 1] : nil
+    let below = at < rest.count ? rest[at] : nil
+    let (parent, after): (String?, String?) =
+      if let above, below?.parent == above.id { (above.id, nil) } else { (above?.parent, above?.id) }
+    var up = parent
+    while let next = up {
+      if next == id { return }
+      up = line(next)?.parent
     }
+    dropped = true
+    coordinator.drop(item.dragItem, toItemAt: destination)
     content.post("blocks:move", [
       "id": .string(id), "parent": parent.map(JSON.string) ?? .null, "after": after.map(JSON.string) ?? .null,
     ])

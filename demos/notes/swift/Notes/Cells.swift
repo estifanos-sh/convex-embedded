@@ -52,6 +52,30 @@ final class BlockTextView: UITextView {
 
 /// A block of text: its marker (bullet, number, checkbox, toggle, quote bar, callout), indented by
 /// its depth, beside its input.
+/// A block's drag handle in the gutter: a long press on it lifts the block, which the collection
+/// view's drag interaction then moves.
+final class Handle: UIImageView {
+  init() {
+    super.init(image: UIImage(systemName: "line.3.horizontal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
+    tintColor = .tertiaryLabel
+    contentMode = .center
+    translatesAutoresizingMaskIntoConstraints = false
+    isAccessibilityElement = false
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  /// Holds the handle in `cell`'s gutter, just before `leading`, centred `offset` below `line`.
+  func place(in cell: UIView, beside leading: NSLayoutXAxisAnchor, on line: NSLayoutYAxisAnchor, offset: CGFloat = 0) {
+    cell.addSubview(self)
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: 22),
+      trailingAnchor.constraint(equalTo: leading, constant: -2),
+      centerYAnchor.constraint(equalTo: line, constant: offset),
+    ])
+  }
+}
+
 final class TextCell: UICollectionViewCell {
   let input = BlockTextView(frame: .zero)
   let marker = UIButton(type: .custom)
@@ -89,7 +113,7 @@ final class TextCell: UICollectionViewCell {
     marker.addAction(UIAction { [weak self] _ in self?.tap?() }, for: .touchUpInside)
     hint.textColor = .placeholderText
     hint.isUserInteractionEnabled = false
-    lead = marker.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20)
+    lead = marker.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28)
     markerWidth = marker.widthAnchor.constraint(equalToConstant: 0)
     markerHeight = marker.heightAnchor.constraint(equalToConstant: 22)
     top = input.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 3)
@@ -111,6 +135,7 @@ final class TextCell: UICollectionViewCell {
       hint.leadingAnchor.constraint(equalTo: input.leadingAnchor, constant: input.textContainerInset.left),
       hint.topAnchor.constraint(equalTo: input.topAnchor, constant: input.textContainerInset.top),
     ])
+    Handle().place(in: contentView, beside: marker.leadingAnchor, on: marker.centerYAnchor)
   }
 
   required init?(coder: NSCoder) { nil }
@@ -139,7 +164,7 @@ final class TextCell: UICollectionViewCell {
     let heading = type == "heading" ? Int(row.props["level"]?.number ?? 1) : 0
     top.constant = [3, 18, 14, 10][min(heading, 3)] + (code || type == "callout" ? 10 : 0)
     bottom.constant = 3 + (code || type == "callout" ? 10 : 0)
-    lead.constant = 20 + CGFloat(line.depth) * 26
+    lead.constant = 28 + CGFloat(line.depth) * 26
     markerHeight.constant = ceil(font.lineHeight)
     chrome.isHidden = type != "callout"
     bar.isHidden = type != "quote"
@@ -251,7 +276,7 @@ final class RuleCell: UICollectionViewCell {
     rule.backgroundColor = .separator
     rule.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(rule)
-    lead = rule.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20)
+    lead = rule.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28)
     let height = contentView.heightAnchor.constraint(equalToConstant: 28)
     height.priority = .init(999)
     NSLayoutConstraint.activate([
@@ -260,6 +285,7 @@ final class RuleCell: UICollectionViewCell {
       rule.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
       rule.heightAnchor.constraint(equalToConstant: 1),
     ])
+    Handle().place(in: contentView, beside: rule.leadingAnchor, on: contentView.centerYAnchor)
     isAccessibilityElement = true
     accessibilityLabel = "Divider"
   }
@@ -271,7 +297,7 @@ final class RuleCell: UICollectionViewCell {
   }
 
   func fill(_ line: Line) {
-    lead.constant = 20 + CGFloat(line.depth) * 26
+    lead.constant = 28 + CGFloat(line.depth) * 26
   }
 }
 
@@ -290,7 +316,7 @@ final class MediaCell: UICollectionViewCell {
     stack.spacing = 6
     stack.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(stack)
-    lead = stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20)
+    lead = stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28)
     let bottom = contentView.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 8)
     bottom.priority = .init(999)
     NSLayoutConstraint.activate([
@@ -298,6 +324,7 @@ final class MediaCell: UICollectionViewCell {
       stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
       stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
     ])
+    Handle().place(in: contentView, beside: stack.leadingAnchor, on: stack.topAnchor, offset: 11)
   }
 
   required init?(coder: NSCoder) { nil }
@@ -317,7 +344,7 @@ final class MediaCell: UICollectionViewCell {
   }
 
   func fill(_ row: BlockRow, _ line: Line, file: (String) -> URL?, loaded: @escaping () -> Void) {
-    lead.constant = 20 + CGFloat(line.depth) * 26
+    lead.constant = 28 + CGFloat(line.depth) * 26
     let address = row.props["url"]?.string ?? ""
     let url = address.hasPrefix(Self.attached) ? file(String(address.dropFirst(Self.attached.count))) : URL(string: address)
     let key = "\(row.id)\(row.props)\(String(describing: row.table))\(url?.absoluteString ?? "")"
