@@ -9,7 +9,6 @@ import type { CallRequest } from "../storage/call";
 import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
 import { Functions } from "./described";
-import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import { Patch, type WatchPatch } from "./patch";
 import type { Transition } from "../lib/transition";
 
@@ -120,7 +119,8 @@ export class Watch {
       options.provider ?? 0,
       this.request(ref, Value.object(args, 1), options),
       options.hosted ??
-        (this.core.remoteEnabled && !Functions.address(ref).startsWith(LOCAL_FUNCTION_PREFIX)),
+        (this.core.remoteEnabled &&
+          this.core.functions.placement(Functions.address(ref)) !== "local"),
     );
     this.subscribers += 1;
     return () => {

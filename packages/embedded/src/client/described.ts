@@ -28,7 +28,16 @@ export class Functions {
 
   /** Whether the pack registers the function `name` calls. */
   has(name: string): boolean {
-    return this.placements.has(name.endsWith(":default") ? name.slice(0, -8) : name);
+    return this.placements.has(Functions.named(name));
+  }
+
+  /** Where the pack runs the function `name`, as the core's registry places it, if it registers it. */
+  placement(name: string): FunctionPlacement | undefined {
+    return this.placements.get(Functions.named(name));
+  }
+
+  private static named(name: string): string {
+    return name.endsWith(":default") ? name.slice(0, -8) : name;
   }
 
   /** The name a reference calls; a component's function is not one the core runs. */
