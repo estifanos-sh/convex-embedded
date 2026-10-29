@@ -3,6 +3,7 @@ import { DocumentSize } from "../../lib/size";
 import type { Meter } from "../meter";
 import type { QueryCtx } from "../server";
 import type { Row } from "./fields";
+import type { Named } from "./lineage";
 
 /** The log's pages: each holds one sequencer batch's entries, in seq order. */
 export class Log {
@@ -52,10 +53,18 @@ export class Log {
    * The entries past `after` as the feed answers them, whole pages so an answer ends at a batch's
    * last entry: the first page always, and each next one while the answer holds at most `limit`
    * entries and twice its page's bytes (its entries, and a Head's record form beside each) stay
-   * within a function's answer, and the transaction can read a whole document more.
+   * within a function's answer, and the transaction can read a whole document more. `named` looks
+   * up the pairs a page's rows introduce, inside the loop, so the meter sees what it reads and the
+   * answer's bytes hold the pairs it carries.
    */
-  async after(after: number, limit: number, meter: Meter): Promise<Row[]> {
+  async after(
+    after: number,
+    limit: number,
+    meter: Meter,
+    named: (rows: readonly Row[]) => Promise<Named[]>,
+  ): Promise<{ rows: Row[]; named: Named[] }> {
     const out: Row[] = [];
+    const pairs = new Map<string, Named>();
     let bytes = 0;
     for await (const page of this.#pages(after)) {
       const rows = page.rows.filter((row) => row.seq > after);
@@ -66,10 +75,12 @@ export class Log {
       )
         break;
       out.push(...rows);
-      bytes += size;
+      const found = await named(rows);
+      for (const pair of found) pairs.set(pair.lineage, pair);
+      bytes += size + DocumentSize.value(found);
       if (await meter.spent()) break;
     }
-    return out;
+    return { rows: out, named: [...pairs.values()] };
   }
 
   /**

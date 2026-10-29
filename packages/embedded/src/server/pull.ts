@@ -190,6 +190,7 @@ export class Pull {
         after: args.after,
         limit: args.limit,
         seq: args.seq,
+        ids: this.installation.idFields,
         ...(args.cap === undefined ? {} : { cap: args.cap }),
         ...(identity === undefined ? {} : { identity }),
       });

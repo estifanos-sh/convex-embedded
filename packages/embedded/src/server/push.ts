@@ -707,6 +707,7 @@ export class Push {
     const opened = await ctx.runMutation(this.installation.component.sequencer.open, {
       writer: Writer.replica(request.replicaId).bytes.slice().buffer,
       fields: request.fields,
+      ids: this.installation.idFields,
       ...(identity === undefined ? {} : { identity }),
       ...(await this.installation.search.handed()),
     });

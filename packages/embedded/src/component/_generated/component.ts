@@ -898,6 +898,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           cap?: string;
           field: string;
           identity?: string;
+          ids: Array<{ field: string; table: string }>;
           limit: number;
           seq: number;
         },
@@ -1015,6 +1016,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           handles?: { retire: string; version: string };
           identity?: string;
+          ids: Array<{ field: string; table: string }>;
           writer: ArrayBuffer;
         },
         Array<

@@ -72,8 +72,8 @@ export class Lineage {
 
   /**
    * The hosted id each lineage id names, or `null` for one no replay has inserted yet. Each insert
-   * of a minted id files its row in the `mints` page of its counter: a value naming a thousand rows
-   * reads a page per 32 counters, not a row each.
+   * of a minted id files its row in the `mints` page of its counter, so that page alone answers for
+   * it, found or not: a value naming a thousand rows reads a page per 32 counters, not a row each.
    */
   async hosted(rows: readonly { table: string; lineage: string }[]): Promise<(string | null)[]> {
     const found = new Map<string, string>();
@@ -125,7 +125,7 @@ export class Lineage {
     };
     await Promise.all(
       rows
-        .filter((row) => !found.has(key(row)))
+        .filter((row) => minted(row.lineage) === undefined && !found.has(key(row)))
         .map(async (row) => {
           const insertion = await this.db
             .query("insertions")
@@ -138,6 +138,7 @@ export class Lineage {
     );
     return rows.map((row) => found.get(key(row)) ?? null);
   }
+
   /**
    * The pairs of the minted ids `values` hold anywhere, each a lineage some replay inserted
    * ({@link NamedLaw}): the deployment's walk keeps those its field's validator types `v.id`.
@@ -162,6 +163,11 @@ export class Lineage {
     });
   }
 
+  /** Whether the field `doc` heads is one of `ids`, so may hold a minted id. */
+  static typed(this: void, ids: IdFields, doc: { table?: string; name?: string } | null): boolean {
+    return ids.some(({ table, field }) => table === doc?.table && field === doc.name);
+  }
+
   /** The values an entry's ops place, assign, add or mark: every value it introduces. */
   static introduced(this: void, entry: Uint8Array): unknown[] {
     return decodeEntry(entry).resolved.flatMap(({ form }): unknown[] => {
@@ -182,6 +188,10 @@ export class Lineage {
 /** A pair a feed answer or an opened snapshot names: a hosted id and its row's minted lineage. */
 export const namedValidator = v.object({ table: v.string(), id: v.string(), lineage: v.string() });
 export type Named = Infer<typeof namedValidator>;
+
+/** The collaborative fields whose validator types `v.id` anywhere in them: where pairs are looked up. */
+export const idFieldsValidator = v.array(v.object({ table: v.string(), field: v.string() }));
+export type IdFields = Infer<typeof idFieldsValidator>;
 
 /** Row lineage as a replay's inserts write it. */
 export class Insertions extends Lineage {

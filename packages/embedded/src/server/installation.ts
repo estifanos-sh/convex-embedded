@@ -14,6 +14,7 @@ class Derived {
   readonly placements: EmbeddedSchemaPlacements;
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly walks: ReadonlyMap<string, Walk>;
+  readonly idFields: { table: string; field: string }[];
   readonly searched: ReadonlyMap<string, ReadonlySet<string>>;
   readonly filters: ReadonlyMap<string, ReadonlySet<string>>;
   readonly versioned: ReadonlyMap<string, ReadonlyMap<string, string>>;
@@ -43,6 +44,11 @@ class Derived {
     );
     this.walks = new Map(
       storeSchema.tables.map((table) => [table.name, Walk.compile(table.document)]),
+    );
+    this.idFields = [...this.mergeFields].flatMap(([table, fields]) =>
+      [...fields.keys()]
+        .filter((field) => this.walks.get(table)?.declares(field))
+        .map((field) => ({ table, field })),
     );
     this.searched = SearchCopy.searched(storeSchema);
     this.filters = SearchCopy.filters(storeSchema);
@@ -108,6 +114,11 @@ export class Installation {
   /** Where each replicated table's values hold ids, compiled once from its document validator. */
   get walks(): ReadonlyMap<string, Walk> {
     return this.derived.walks;
+  }
+
+  /** The collaborative fields whose validator types `v.id` anywhere in them. */
+  get idFields(): { table: string; field: string }[] {
+    return this.derived.idFields;
   }
 
   /**

@@ -101,7 +101,10 @@ before the entries or snapshot land, so a value renders the hosted id whether or
 holds the row; a lineage it minted names the row it holds under it, and one no replay inserted names
 a missing row. Values hold lineage ids, so a value written before its rows settled resolves alike.
 A pair is a fact that never changes, kept until its partition's generation ends: one per id the
-device received in a row, an entry or a snapshot.
+device received in a row, an entry or a snapshot. The deployment looks pairs up only for a field whose
+validator types `v.id`, so an open or a feed of any other reads no rendered value and no filing; a
+feed's lookups are metered with its pages, which end where the transaction holds no more room, and
+an open of a field that writes a rendered value, every kind but a text, finds it at the head's seq.
 
 ## Cost
 

@@ -27,6 +27,8 @@
  *   spends, as `walker/failover.ts` does;
  * - `ingress` counts the input buffers and text moves `n` and `10n` turns of one frame each
  *   spend, as `walker/ingress.ts` does (H3, H10);
+ * - `opens` counts what opening a snapshot of a list of `n` and `10n` items spends, as
+ *   `walker/opens.ts` does (C10);
  * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
  * - `wasi <bench.wasm> <argument>...` runs the Rust half (`bench merge parity <argument>...`) built
  *   for `wasm32-wasip1`, so the walker compiled for a 32-bit WebAssembly target is held to the same
@@ -48,6 +50,7 @@ import { CloneCost } from "./walker/clones";
 import { AuthSwitchCost } from "./walker/authswitch";
 import { FailoverCost } from "./walker/failover";
 import { IngressCost } from "./walker/ingress";
+import { OpenCost } from "./walker/opens";
 import { Scale } from "./walker/scale";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -111,6 +114,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "ingress") {
   const { lines, flat } = await IngressCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "opens") {
+  const { lines, flat } = await OpenCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "frames") {

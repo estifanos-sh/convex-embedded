@@ -39,7 +39,13 @@ import { Kinds } from "./sequenced/kinds";
 import { Floors } from "./sequenced/floors";
 import { Folds } from "./sequenced/folds";
 import { Hosted } from "./sequenced/hosted";
-import { Insertions, Lineage, namedValidator } from "./sequenced/lineage";
+import {
+  type IdFields,
+  idFieldsValidator,
+  Insertions,
+  Lineage,
+  namedValidator,
+} from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
 import { Rows } from "./sequenced/rows";
 import { Owns } from "./sequenced/owns";
@@ -955,6 +961,7 @@ export const feed = query({
     limit: v.number(),
     seq: v.number(),
     cap: v.optional(v.string()),
+    ids: idFieldsValidator,
   },
   returns: v.object({
     entries: v.array(v.bytes()),
@@ -965,7 +972,7 @@ export const feed = query({
     named: v.array(namedValidator),
     place: v.optional(placeValidator),
   }),
-  handler: async (ctx, { field, identity, after, limit, seq, cap }) => {
+  handler: async (ctx, { field, identity, after, limit, seq, cap, ids }) => {
     await new Stamp(ctx.db).ensure();
     // A field with no head yet answers nothing past seq 0 until its start, which this read's range
     // holds, so the feed runs again then.
@@ -973,10 +980,16 @@ export const feed = query({
     const capabilities = await Capabilities.open(ctx.db);
     const floor = await new Floors(ctx.db).of(field);
     capabilities.check(identity, field, seq, cap, floor);
-    const rows = await new Log(ctx.db, field).after(
+    const lineage = new Lineage(ctx.db);
+    const typed = Lineage.typed(ids, doc);
+    const { rows, named } = await new Log(ctx.db, field).after(
       after,
       Math.min(limit, LIMITS.arrayItems),
       new Meter(ctx),
+      async (page) =>
+        typed
+          ? await lineage.pairs(page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))))
+          : [],
     );
     const reached = rows.at(-1)?.seq ?? after;
     const newest = Math.max(reached, seq);
@@ -999,9 +1012,7 @@ export const feed = query({
       seq: reached,
       capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
       kept: doc === null ? 0 : await Retention.kept(ctx.db, doc, floor),
-      named: await new Lineage(ctx.db).pairs(
-        rows.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))),
-      ),
+      named,
       ...placed(doc),
     };
   },
@@ -1059,12 +1070,21 @@ function placed(doc: Doc<"heads"> | null): { place?: Place } {
     : { place: { table, rowId, field: name } };
 }
 
-/** The pairs the field's value at its head names: the snapshot an open pins is that value. */
-async function shownNamed(db: QueryCtx["db"], doc: Doc<"heads">) {
+/**
+ * The pairs the field's value at its head names: the snapshot an open pins is that value. A field
+ * that writes a rope (every kind but a text) has one at its head's seq; its value is read only for
+ * a field whose validator types `v.id`, since no other names a pair.
+ */
+async function shownNamed(db: QueryCtx["db"], doc: Doc<"heads">, ids: IdFields) {
   const { table, rowId, name } = doc;
-  if (table === undefined || rowId === undefined || name === undefined) return [];
+  if (doc.roots !== undefined || table === undefined || rowId === undefined || name === undefined)
+    return [];
+  if (!Lineage.typed(ids, doc)) return [];
   const shown = await new Rendered(db).shown(table, rowId, name);
-  if (shown === undefined || shown.seq !== doc.seq) return [];
+  if (shown?.seq !== doc.seq)
+    throw new EmbeddedInvariantError(
+      `sequencer: ${doc.field} is at seq ${doc.seq}, its rendered value at ${shown?.seq}`,
+    );
   return await new Lineage(db).pairs([shown.value]);
 }
 
@@ -1095,6 +1115,7 @@ export const open = mutation({
       }),
     ),
     handles: v.optional(handlesValidator),
+    ids: idFieldsValidator,
   },
   returns: v.array(
     v.union(
@@ -1113,7 +1134,7 @@ export const open = mutation({
       Fieldwise.refusedValidator,
     ),
   ),
-  handler: async (ctx, { writer, identity, fields, handles }) => {
+  handler: async (ctx, { writer, identity, fields, handles, ids }) => {
     await Stamp.admit(ctx);
     await new Owed(ctx, handles).check();
     const capabilities = await Capabilities.open(ctx.db);
@@ -1147,7 +1168,7 @@ export const open = mutation({
         held,
         capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
         page: await snapshotPage(ctx.db, pinned, new Uint8Array()),
-        named: await shownNamed(ctx.db, doc),
+        named: await shownNamed(ctx.db, doc, ids),
         ...placed(doc),
       };
     });
