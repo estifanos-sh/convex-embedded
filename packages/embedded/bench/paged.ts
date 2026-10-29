@@ -44,7 +44,7 @@ const LISTED = 40;
  */
 const CHAINS = 24;
 const HELD = 25;
-const PAGES = 5;
+const PAGES = 9;
 
 type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
 
@@ -76,11 +76,11 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   counts.
  * - `priority`: the device holds `scale` rows as `CHAINS` paginated lists of at most `HELD` rows
  *   a page and at least `PAGES` pages, each loading its next page from the cursor the one before
- *   answered, all at once, while the deployment rewrites held rows. Once every list holds half
- *   its pages, a replicated query's first
- *   page, a replicated and a plain mutation, a plain query and a second first page are each
- *   issued and timed, and the page requests sent while each waited are counted: no page request
- *   of the hold goes before a first page's read ({@link Order}).
+ *   answered, all at once, while the deployment rewrites held rows. Once every list holds its
+ *   first page, a replicated query's first page, a replicated and a plain mutation, a plain query
+ *   and a second first page are each issued and timed, each once the next page of every list it
+ *   releases is on the wire, and the page requests sent while each waited are counted: no page
+ *   request of the hold goes before a first page's read ({@link Order}).
  *
  * It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
  */
@@ -311,9 +311,22 @@ export class PagedCheck {
       const entries = CHAINS * pages;
       let landed = 0;
       let paging: () => void = () => {};
-      // The calls go once every list holds half its pages: the hold is then paging its lists'
-      // later pages, past the first pages that open with the calls' own.
-      const pagingAt = CHAINS * Math.floor(pages / 2);
+      // The calls go once every list holds its first page, past the first pages that open with
+      // the calls' own, and each releases one more page of every list: the hold's later pages are
+      // on the wire as each call goes, however long the calls before it took.
+      const pagingAt = CHAINS;
+      let allowed = 1;
+      let release: () => void = () => {};
+      let released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const allow = (more: number) => {
+        allowed += more;
+        release();
+        released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      };
       const begun = new Promise<void>((resolve) => {
         paging = resolve;
       });
@@ -322,7 +335,8 @@ export class PagedCheck {
       const held = Promise.all(
         chains.map(async (chain) => {
           let cursor: string | null = null;
-          for (;;) {
+          for (let holds = 0; ;) {
+            while (holds >= allowed) await released;
             const args: Record<string, Value> = {
               run: chain,
               paginationOpts: { numItems: rows, cursor },
@@ -333,7 +347,10 @@ export class PagedCheck {
               args,
               (answer) => answer.page.length > 0 || answer.isDone,
             );
-            if (page.page.length > 0) landed += 1;
+            if (page.page.length > 0) {
+              landed += 1;
+              holds += 1;
+            }
             if (landed === pagingAt) paging();
             if (page.isDone) return;
             cursor = page.continueCursor;
@@ -357,6 +374,10 @@ export class PagedCheck {
        * waited, and those sent before its first page's read.
        */
       const timed = async (name: string, own: number, call: () => Promise<unknown>) => {
+        stage = `${name} paging`;
+        const asking = wire.next();
+        allow(1);
+        await bounded(stage, asking);
         stage = name;
         const before = wire.asked();
         const from = wire.sequenced();
@@ -381,6 +402,7 @@ export class PagedCheck {
       await timed("hosted mutation", 0, () => device.mutation(mark, {}));
       await timed("hosted query", 0, () => device.query(standing, {}));
       await timed("second query", 2, () => device.query(gated, { run, lo: 1, hi: 2 }));
+      allow(Infinity);
       churning = false;
       await churn;
       stage = "held";
@@ -535,6 +557,7 @@ class Wire {
   private readonly requests = new Map<string, number>();
   /** Every page request sent, in order, with the functions a read opens. */
   private readonly log: { kind: string; opens: string[] }[] = [];
+  private readonly waiting: (() => void)[] = [];
   /** The first frames since the last reset, each cut short, for reading a run by hand. */
   private readonly sequence: string[] = [];
 
@@ -554,6 +577,12 @@ class Wire {
   private ask(kind: string, opens: string[] = []): void {
     this.requests.set(kind, (this.requests.get(kind) ?? 0) + 1);
     this.log.push({ kind, opens });
+    for (const sent of this.waiting.splice(0)) sent();
+  }
+
+  /** Resolves once the next page request is sent. */
+  next(): Promise<void> {
+    return new Promise((resolve) => this.waiting.push(resolve));
   }
 
   /** How many page requests have been sent. */
