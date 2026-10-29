@@ -10,7 +10,6 @@ use binding::{CallRequest, CoreAnswer, CoreInput, Writer};
 pub(crate) const FIRST: u32 = 1 << 31;
 
 struct Shared {
-    key: Vec<u8>,
     provider: u32,
     request: CallRequest,
     /// Its subscribers, each with whether it asks for the deployment's copy.
@@ -47,11 +46,21 @@ pub(crate) enum Left {
     Unknown,
 }
 
+/// The key a watch is shared under: its provider and its request's encoding.
+fn key(provider: u32, request: &CallRequest) -> Vec<u8> {
+    let mut key = Writer::default();
+    key.u32(provider);
+    request.encode(&mut key);
+    key.finish()
+}
+
 #[derive(Default)]
 pub(crate) struct Fan {
     by_subscriber: BTreeMap<u32, u32>,
     by_key: BTreeMap<Vec<u8>, u32>,
-    shared: BTreeMap<u32, Shared>,
+    /// Boxed, as `Watches` holds its watches: the ids only grow, so inline its nodes would sit
+    /// half full.
+    shared: BTreeMap<u32, Box<Shared>>,
     next: u32,
     /// The subscribers made as the store's own identity because their provider had no source
     /// yet, by that provider, with what they asked: its first source makes them again as it.
@@ -71,10 +80,7 @@ impl Fan {
         if self.by_subscriber.contains_key(&subscriber) {
             return Joined::Held;
         }
-        let mut key = Writer::default();
-        key.u32(provider);
-        request.encode(&mut key);
-        let key = key.finish();
+        let key = key(provider, request);
         if let Some(&watch) = self.by_key.get(&key) {
             self.by_subscriber.insert(subscriber, watch);
             let Some(shared) = self.shared.get_mut(&watch) else {
@@ -88,17 +94,16 @@ impl Fan {
         self.next = self.next.wrapping_add(1) & !FIRST;
         let watch = self.next;
         self.by_subscriber.insert(subscriber, watch);
-        self.by_key.insert(key.clone(), watch);
+        self.by_key.insert(key, watch);
         self.shared.insert(
             watch,
-            Shared {
-                key,
+            Box::new(Shared {
                 provider,
                 request: request.clone(),
                 subscribers: BTreeMap::from([(subscriber, hosted)]),
                 hosted: usize::from(hosted),
                 last: None,
-            },
+            }),
         );
         Joined::Opened(watch)
     }
@@ -159,7 +164,7 @@ impl Fan {
         let hosted = shared.subscribers.remove(&subscriber).unwrap_or(false);
         if shared.subscribers.is_empty() {
             if let Some(shared) = self.shared.remove(&watch) {
-                self.by_key.remove(&shared.key);
+                self.by_key.remove(&key(shared.provider, &shared.request));
             }
             return Left::Closed(watch);
         }

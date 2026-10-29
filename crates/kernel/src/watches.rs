@@ -41,7 +41,9 @@ pub(crate) struct Watches {
     store: Arc<EmbeddedStore>,
     /// The commit sequence: how many changes have reached the watches.
     version: u64,
-    watched: BTreeMap<Watch, Watched>,
+    /// Boxed: a watch's state is about a kilobyte, and the map's ids only grow, so inline its
+    /// nodes would sit half full of it.
+    watched: BTreeMap<Watch, Box<Watched>>,
     readers: Readers,
     /// The watches that owe a run.
     queued: BTreeSet<Watch>,
@@ -92,13 +94,13 @@ impl Watches {
         let args = Value::decode(&request.args).unwrap_or(Value::Null);
         self.watched.insert(
             watch,
-            Watched {
+            Box::new(Watched {
                 provider,
                 request,
                 run: 0,
                 reads: ReadSet::empty(),
                 view: View::new(args, hosted),
-            },
+            }),
         );
         self.rescope(watch);
         self.again(watch);

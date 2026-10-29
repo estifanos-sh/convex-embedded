@@ -1,4 +1,5 @@
 import OSLog
+import notify
 import Observation
 import SwiftUI
 
@@ -9,7 +10,9 @@ import SwiftUI
 /// `-drill open:<n>` opens the n-th newest note; `-drill opens:<n>` opens each of the n newest notes
 /// cold, held and after an animated back, logging each open's class and load average;
 /// `-drill held:<n>` opens the n newest notes, logging the process's footprint as they are held,
-/// then once the link drops opens each again offline;
+/// then once the link drops opens each again offline; with `HELD_PAUSE` set it waits at 10 held
+/// until the `dev.convex.embedded.notes.go` notification, so a memory graph taken at 10 and one
+/// taken at the offline wait come from one process;
 /// `-drill revisions` takes a savepoint and shows the revisions; `-drill offline` types once the
 /// link drops.
 @MainActor
@@ -128,6 +131,16 @@ enum Drill {
       await sample(app, id, "online", "cold")
       still { app.path = [] }
       if [1, 10, 40].contains(index + 1) { footprint(index + 1) }
+      if index + 1 == 10, ProcessInfo.processInfo.environment["HELD_PAUSE"] != nil {
+        log.notice("held pause 10")
+        await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+          var token: Int32 = 0
+          notify_register_dispatch("dev.convex.embedded.notes.go", &token, .main) { token in
+            notify_cancel(token)
+            resume.resume()
+          }
+        }
+      }
     }
     log.notice("held waiting offline")
     await until { app.connection.link == .offline }

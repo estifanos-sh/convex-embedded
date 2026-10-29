@@ -8,15 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use remote::{RemoteScope, RemoteSubscription};
-use value::{Domain, Hex, Value};
+use value::{Digest, Domain, Value};
 
 pub(super) type Watch = u32;
 
 /// One subscription a watch formed, under its canonical form and its pull key: the scope holds
 /// and sends the one copy.
 pub(super) struct Held {
-    canonical: String,
-    pull: String,
+    canonical: Digest,
+    pull: Digest,
     subscription: Arc<RemoteSubscription>,
 }
 
@@ -58,20 +58,20 @@ impl Held {
     }
 }
 
-fn digest(value: &Value) -> String {
-    Hex::encode(&Domain::VALUE.hash(&value.encode()))
+fn digest(value: &Value) -> Digest {
+    Domain::VALUE.hash(&value.encode())
 }
 
 #[derive(Default)]
 pub(super) struct Scope {
     /// Each subscription held, by its canonical form, with the watches holding it.
-    held: BTreeMap<String, (BTreeSet<Watch>, Arc<RemoteSubscription>)>,
+    held: BTreeMap<Digest, (BTreeSet<Watch>, Arc<RemoteSubscription>)>,
     /// The canonical forms held under each pull key.
-    pulls: BTreeMap<String, BTreeSet<String>>,
+    pulls: BTreeMap<Digest, BTreeSet<Digest>>,
     /// The subscription the client holds under each pull key, with its canonical form.
-    sent: BTreeMap<String, (String, Arc<RemoteSubscription>)>,
+    sent: BTreeMap<Digest, (Digest, Arc<RemoteSubscription>)>,
     /// The pull keys whose holding moved since the client was last told.
-    dirty: BTreeSet<String>,
+    dirty: BTreeSet<Digest>,
     /// The watches answering into each retained result.
     results: BTreeMap<String, BTreeSet<Watch>>,
     /// The retained results whose page the client has landed since it was told to hold them: a
@@ -87,12 +87,12 @@ impl Scope {
     }
 
     pub(super) fn hold(&mut self, watch: Watch, held: &Held) {
-        let entry = self.held.entry(held.canonical.clone()).or_insert_with(|| {
+        let entry = self.held.entry(held.canonical).or_insert_with(|| {
             self.pulls
-                .entry(held.pull.clone())
+                .entry(held.pull)
                 .or_default()
-                .insert(held.canonical.clone());
-            self.dirty.insert(held.pull.clone());
+                .insert(held.canonical);
+            self.dirty.insert(held.pull);
             (BTreeSet::new(), Arc::clone(&held.subscription))
         });
         entry.0.insert(watch);
@@ -113,7 +113,7 @@ impl Scope {
                         self.pulls.remove(&held.pull);
                     }
                 }
-                self.dirty.insert(held.pull.clone());
+                self.dirty.insert(held.pull);
             }
         }
         if let Some(watches) = self.results.get_mut(held.key()) {
@@ -148,7 +148,7 @@ impl Scope {
         if whole {
             self.sent.clear();
             self.landed.clear();
-            self.dirty.extend(self.pulls.keys().cloned());
+            self.dirty.extend(self.pulls.keys().copied());
         }
         let mut scope = RemoteScope::default();
         for pull in std::mem::take(&mut self.dirty) {
@@ -156,19 +156,19 @@ impl Scope {
                 .pulls
                 .get(&pull)
                 .and_then(|canonicals| canonicals.first())
-                .and_then(|canonical| Some((canonical, &self.held.get(canonical)?.1)));
+                .and_then(|canonical| Some((*canonical, &self.held.get(canonical)?.1)));
             match least {
                 Some((canonical, subscription)) => {
                     if self
                         .sent
                         .get(&pull)
-                        .is_some_and(|(sent, _)| sent == canonical)
+                        .is_some_and(|(sent, _)| *sent == canonical)
                     {
                         continue;
                     }
                     scope.hold.push(RemoteSubscription::clone(subscription));
                     self.sent
-                        .insert(pull, (canonical.clone(), Arc::clone(subscription)));
+                        .insert(pull, (canonical, Arc::clone(subscription)));
                 }
                 None => {
                     if let Some((_, sent)) = self.sent.remove(&pull) {

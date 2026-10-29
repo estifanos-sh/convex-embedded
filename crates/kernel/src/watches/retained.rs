@@ -35,11 +35,10 @@ pub(super) struct Reading {
     covered: bool,
     /// Each row's mapping, by hosted table and id.
     locals: BTreeMap<(String, String), Option<Local>>,
-    /// The hosted row each mapped local id is, by which a write since reaches it.
+    /// The hosted row each mapped local id is, by which a write since reaches it: its keys are
+    /// the local ids the rows map to.
     hosted: BTreeMap<String, (String, String)>,
-    /// The local ids the rows map to, those of them the device deleted, and the rows no mapping
-    /// names.
-    members: BTreeSet<String>,
+    /// The mapped local ids the device deleted, and the rows no mapping names.
     deleted: BTreeSet<String>,
     unmapped: usize,
 }
@@ -50,7 +49,6 @@ impl Reading {
             covered: false,
             locals: BTreeMap::new(),
             hosted: BTreeMap::new(),
-            members: BTreeSet::new(),
             deleted: BTreeSet::new(),
             unmapped: 0,
         };
@@ -80,13 +78,11 @@ impl Reading {
         };
         if held {
             self.hosted.insert(local.id.clone(), key.clone());
-            self.members.insert(local.id.clone());
             if local.deleted {
                 self.deleted.insert(local.id.clone());
             }
         } else {
             self.hosted.remove(&local.id);
-            self.members.remove(&local.id);
             self.deleted.remove(&local.id);
         }
     }
@@ -124,7 +120,7 @@ impl Reading {
         let agrees = if self.covered {
             self.unmapped == 0
                 && self.every_kept(store, edits)?
-                && edits.every_returned(|id| !self.members.contains(id))
+                && edits.every_returned(|id| !self.hosted.contains_key(id))
         } else {
             !self.deleted.is_empty() || returned
         };
@@ -132,13 +128,13 @@ impl Reading {
         let foreign = foreign || misses.iter().any(|id| !self.deleted.contains(id));
         Ok(Standing {
             retained: foreign || !agrees,
-            covered: !self.members.is_empty() && self.covered,
+            covered: !self.hosted.is_empty() && self.covered,
         })
     }
 
     /// Whether every row of the result the run did not return is a local edit.
     fn every_kept(&self, store: &EmbeddedStore, edits: &mut Edits) -> Result<bool, StorageError> {
-        for id in &self.members {
+        for id in self.hosted.keys() {
             if !edits.output(id) && !edits.edited(store, id, false)? {
                 return Ok(false);
             }
