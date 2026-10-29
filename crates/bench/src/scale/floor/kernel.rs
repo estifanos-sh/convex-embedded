@@ -103,6 +103,11 @@ impl Driver {
         Ok((driver, sample))
     }
 
+    /// The watch runs the core took so far.
+    pub(super) const fn runs(&self) -> u64 {
+        self.core.watch_runs()
+    }
+
     /// Whether the core is busy after `reply`, keeping what it settled, published and sent.
     fn read(&mut self, reply: &[u8]) -> Result<bool, String> {
         let settled = &mut self.settled;

@@ -226,6 +226,69 @@ fn cold(
     Ok((device, played))
 }
 
+/// `rounds` cold opens of the held `image` on the kernel, each part's wall time, allocations and
+/// counted work printed as one `launch` line, in the order a native host launches: the store open
+/// (the directory's file opens and names syncs), the install given with replication's start, and
+/// the first run of the list and pins the app then watches, to the list landed (its watch runs and
+/// turns).
+#[expect(clippy::cast_precision_loss, reason = "bytes printed in KiB")]
+pub(super) fn launch(run: &Run, root: &str, image: &Path, seeded: &Played) -> Result<(), String> {
+    for round in 0..run.rounds {
+        let dir = run.dir.join(format!("launch-{round}"));
+        copy(image, &dir)?;
+        let directory = lsm::counted::DIRECTORY.read();
+        let (mut driver, opened) = super::kernel::Driver::open(&dir.join("store"))?;
+        let (opens, syncs) = lsm::counted::DIRECTORY.read();
+        let mut played = seeded.clone();
+        let call = driver.next();
+        let mut inputs = vec![CoreInput::Install {
+            call,
+            root: root.to_owned(),
+            files: Vec::new(),
+            icu: None,
+            key: None,
+            cache: None,
+        }];
+        inputs.extend(start(&mut driver));
+        let installed = driver.run(&mut played, inputs, &[Until::Settled(call)])?;
+        let runs = driver.runs();
+        let inputs = vec![
+            watch(
+                LIST,
+                "documents:list",
+                &object(vec![("paginationOpts", paging(32.0, Value::Null))]),
+            ),
+            watch(PINS, "local/pins:pinned", &object(Vec::new())),
+        ];
+        let first = driver.run(&mut played, inputs, &[Until::Landed(LIST)])?;
+        let runs = driver.runs() - runs;
+        let call = driver.next();
+        driver.run(
+            &mut played,
+            vec![CoreInput::Close { call }],
+            &[Until::Settled(call)],
+        )?;
+        std::fs::remove_dir_all(&dir).ok();
+        println!(
+            "launch {{\"round\":{round},\"openMs\":{:.4},\"opens\":{},\"namesSyncs\":{},\"openAllocs\":{},\"installMs\":{:.4},\"installAllocs\":{},\"installKiB\":{:.1},\"firstMs\":{:.4},\"firstIdleMs\":{:.4},\"firstAllocs\":{},\"runs\":{runs},\"turns\":{},\"publishes\":{},\"storeOps\":{}}}",
+            opened.latency.as_secs_f64() * 1e3,
+            opens - directory.0,
+            syncs - directory.1,
+            opened.blocks,
+            installed.latency.as_secs_f64() * 1e3,
+            installed.blocks,
+            installed.allocated as f64 / 1024.0,
+            first.latency.as_secs_f64() * 1e3,
+            first.total.as_secs_f64() * 1e3,
+            first.blocks,
+            first.turns,
+            first.publishes,
+            first.reads,
+        );
+    }
+    Ok(())
+}
+
 /// Every operation, measured over devices `open` makes: cold opens of the seeded `image` and of
 /// a fresh store, then a session on the last held one.
 pub(super) fn session(

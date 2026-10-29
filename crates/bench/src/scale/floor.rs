@@ -423,7 +423,7 @@ fn flag(args: &[String], name: &str) -> Option<usize> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--rounds <r>] [--trace]");
+        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--rounds <r>] [--trace | --launch]");
         return ExitCode::FAILURE;
     };
     let dir = args
@@ -434,6 +434,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let rounds = flag(args, "--rounds").unwrap_or(30);
     let measured = if args.iter().any(|arg| arg == "--trace") {
         traced(pack, &dir, n, rounds)
+    } else if args.iter().any(|arg| arg == "--launch") {
+        launched(pack, &dir, n, rounds)
     } else {
         measure(pack, &dir, n, rounds)
     };
@@ -503,6 +505,23 @@ fn measure(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> 
         overhead(sizes, (small, large), (small_host, large_host));
     }
     Ok(())
+}
+
+/// `--launch`: `rounds` cold opens of a held store at `n` documents on the kernel, each part
+/// printed as a `launch` line.
+fn launched(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> {
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let placed = super::device::place(pack, &dir.join("pack"))?;
+    let mut run = Run {
+        dir: dir.join(format!("n{n}")),
+        n,
+        rounds,
+        table: Table::default(),
+        traced: BTreeMap::new(),
+    };
+    let (image, seeded) = notes::seed(&mut run, &placed.root)?;
+    notes::launch(&run, &placed.root, &image, &seeded)
 }
 
 /// `--trace`: the session at `n` documents on the kernel and then through the C ABI, unsampled,

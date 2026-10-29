@@ -250,3 +250,35 @@ impl File for CountedFile {
         Ok(())
     }
 }
+
+/// The files a directory of files opened and the times it synced their names: an open on Apple
+/// is a sandbox check and a descriptor, a names sync a barrier of the directory.
+pub struct Directory {
+    opens: AtomicU64,
+    syncs: AtomicU64,
+}
+
+/// Every directory's opens and names syncs, which `FsIo` adds to.
+pub static DIRECTORY: Directory = Directory {
+    opens: AtomicU64::new(0),
+    syncs: AtomicU64::new(0),
+};
+
+impl Directory {
+    /// The files opened and the names syncs so far.
+    #[must_use]
+    pub fn read(&self) -> (u64, u64) {
+        (
+            self.opens.load(Ordering::Relaxed),
+            self.syncs.load(Ordering::Relaxed),
+        )
+    }
+
+    pub(crate) fn opened(&self) {
+        self.opens.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn synced(&self) {
+        self.syncs.fetch_add(1, Ordering::Relaxed);
+    }
+}

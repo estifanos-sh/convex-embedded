@@ -55,6 +55,8 @@ impl FsIo {
     /// Orders the names of every file of the directory before every later write, as a sync
     /// orders a file's bytes: one barrier of the directory.
     pub fn names_sync(&self) -> Result<(), Error> {
+        #[cfg(feature = "bench")]
+        crate::counted::DIRECTORY.synced();
         #[cfg(unix)]
         fs::File::open(&self.dir)
             .and_then(|dir| barrier(&dir))
@@ -70,6 +72,8 @@ impl FsIo {
             .truncate(false)
             .open(self.dir.join(name))
             .map_err(|error| failed(name, &error))?;
+        #[cfg(feature = "bench")]
+        crate::counted::DIRECTORY.opened();
         Ok(Arc::new(FsFile {
             name: name.to_owned(),
             file,

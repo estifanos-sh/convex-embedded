@@ -214,16 +214,16 @@ impl Played {
             };
             let mut page = Page::default();
             page.doc(&self.docs[0]);
-            let summaries: Vec<String> = held
+            let members: Vec<&Doc> = held
                 .members
                 .iter()
                 .filter_map(|member| self.docs.iter().find(|doc| &doc.id == member))
-                .map(Page::summary)
                 .collect();
+            let summaries: Vec<String> = members.iter().map(|doc| Page::summary(doc)).collect();
             page.result = format!(
-                r#"{{"page":[{}],"isDone":false,"continueCursor":"c{}","pageStatus":null,"splitCursor":null}}"#,
+                r#"{{"page":[{}],"isDone":false,"continueCursor":"{}","pageStatus":null,"splitCursor":null}}"#,
                 summaries.join(","),
-                summaries.len()
+                Page::after(members.last().copied())
             );
             updates.push(format!(
                 r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
@@ -436,12 +436,13 @@ impl Played {
                     page.doc(doc);
                 }
                 page.result = format!(
-                    r#"{{"page":[{}],"isDone":{},"continueCursor":"c{to}","pageStatus":null,"splitCursor":null}}"#,
+                    r#"{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}}"#,
                     docs.iter()
                         .map(|doc| Page::summary(doc))
                         .collect::<Vec<_>>()
                         .join(","),
-                    to == matching.len()
+                    to == matching.len(),
+                    Page::after(docs.last().copied())
                 );
             }
             "documents:read" => {
@@ -537,6 +538,21 @@ impl Page {
                 doc.created
             ));
         }
+    }
+
+    /// The deployment's cursor after `doc` in the list's index (`updatedAt`, `_creationTime`,
+    /// `_id`), as `server/position.ts` writes one, quoted for a JSON string: the device positions
+    /// a page's end by it.
+    fn after(doc: Option<&Doc>) -> String {
+        doc.map_or_else(
+            || "end".to_owned(),
+            |doc| {
+                format!(
+                    r#"{{\"k\":[[{}],[{}],[\"{}\"]]}}"#,
+                    doc.updated, doc.created, doc.id
+                )
+            },
+        )
     }
 
     /// A document's summary as the deployment's run returns it, its title inline.
