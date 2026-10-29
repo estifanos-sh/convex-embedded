@@ -282,7 +282,12 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       }
     }
 
-    fun watch() = connectivity.registerDefaultNetworkCallback(reachability)
+    // Registering reports nothing while no network exists, so the first report is read here, under
+    // the callback's lock, ahead of any report the callback makes.
+    fun watch() = synchronized(reachability) {
+      connectivity.registerDefaultNetworkCallback(reachability)
+      if (connectivity.activeNetwork == null) Library.network(handle, false)
+    }
 
     /**
      * Hands the replication driver one frame of `socket`, waiting until it took it on its credit:

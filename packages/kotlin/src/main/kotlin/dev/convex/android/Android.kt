@@ -66,7 +66,12 @@ internal class NetworkMonitor(context: Context, private val changed: (Boolean) -
         }
     }
 
-    fun start() = manager.registerDefaultNetworkCallback(callback)
+    // Registering reports nothing while no network exists, so the first report is read here, under
+    // the callback's lock, ahead of any report the callback makes.
+    fun start() = synchronized(callback) {
+        manager.registerDefaultNetworkCallback(callback)
+        if (manager.activeNetwork == null) changed(false)
+    }
 
     fun stop() = manager.unregisterNetworkCallback(callback)
 }
