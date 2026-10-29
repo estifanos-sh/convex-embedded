@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Stand, Status};
-use remote::{RemoteConfig, RemoteError, RemotePending, TickEvent};
+use remote::{Ending, RemoteConfig, RemoteError, RemotePending, TickEvent};
 use storage::Queued;
 use value::{Entropy, Time};
 
@@ -18,9 +18,8 @@ use crate::client::{exited, Client, Negotiation, Report, NOBODY};
 use crate::watches::Link;
 use crate::{done, failed, ClientState, Core};
 
-/// The failure no restart outlives: a deployment this build cannot speak to, decided once a
-/// connection. A store that ended is not one: the core reopens it and starts replication again on
-/// the new instance.
+/// The identity read's failure no restart outlives: a deployment this build cannot speak to,
+/// decided once a connection. A driver's own end says what it leaves the next ([`Ending`]).
 const TERMINAL: [&str; 1] = ["EMBEDDED_PROTOCOL_MISMATCH"];
 
 #[derive(Default)]
@@ -108,7 +107,7 @@ impl Core {
     }
 
     /// The network's change. A terminal failure is decided once a connection: the network coming
-    /// back up after it went down is the event that connects again and reads the identity anew.
+    /// back up after it went down is the event that connects again and meets the deployment anew.
     pub(crate) fn network(&mut self, online: bool) {
         if online && !self.operations().online() && self.replication.terminal.is_some() {
             self.replication.terminal = None;
@@ -316,7 +315,7 @@ impl Core {
 
     /// What the client's run reported: its turns go to the host's trace and decide the pull
     /// owed next and the diagnostic held, its identity read attaches the session, and its end
-    /// is a failure to start again after, or one no restart outlives.
+    /// is a failure to start again after, one no restart outlives, or a reset under the store.
     pub(crate) fn reported(&mut self, report: Report) {
         let Report {
             tick,
@@ -388,14 +387,12 @@ impl Core {
             self.hosted.ended();
         }
         if let Some(Err(exit)) = exit {
-            if exit.epoch {
-                return self.reset_under();
-            }
             let failure = exited(&exit);
-            if self.terminal(&failure) {
-                self.end(failure);
-            } else {
-                self.replication.fail(failure);
+            match exit.ending {
+                Ending::Reset => self.reset_under(),
+                Ending::Transient => self.replication.fail(failure),
+                Ending::Terminal if self.replication.terminal.is_none() => self.end(failure),
+                Ending::Terminal => {}
             }
         }
     }

@@ -56,6 +56,7 @@ import { BlocksCheck } from "./blocks";
 import { MintedCheck } from "./minted";
 import { EpochsCheck } from "./epochs";
 import { ForeignCheck } from "./foreign";
+import { TerminalCheck } from "./terminal";
 import { SettledCheck } from "./settled";
 import { HandshakeCheck } from "./handshake";
 import { ReadsCheck } from "./reads";
@@ -216,6 +217,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   (`epochs.ts`).
  * - `foreign`: a store synced with one deployment opened against another empties and replays its
  *   outbox there, each write landing once, with no reconnect loop (`foreign.ts`).
+ * - `terminal`: a push answer the device cannot take ends replication with its typed code, reported
+ *   once, with no reconnect for it; writes stay kept and land once the network's return meets the
+ *   deployment anew (`terminal.ts`).
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
@@ -384,6 +388,7 @@ const SPECS: Record<string, Spec> = {
   minted: { devices: 2, notes: 0, into: one },
   epochs: { devices: 3, notes: 0, into: one },
   foreign: { devices: 1, notes: 0, into: one },
+  terminal: { devices: 1, notes: 0, into: one },
   settled: { devices: 1, notes: 0, into: one },
   handshake: { devices: 1, notes: 0, into: one },
   reads: { devices: 1, notes: 0, into: one },
@@ -649,6 +654,8 @@ if (workload === "search") {
   const foreign = env.EMBEDDED_BENCH_FOREIGN_URL;
   if (foreign === undefined) throw new Error("foreign needs EMBEDDED_BENCH_FOREIGN_URL");
   await new ForeignCheck({ url, scale, operations, out, stores, settleMs, guardMs }, foreign).run();
+} else if (workload === "terminal") {
+  await new TerminalCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "settled") {
   await new SettledCheck(
     { url, scale, operations, out, stores, settleMs, guardMs },

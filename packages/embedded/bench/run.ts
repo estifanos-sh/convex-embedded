@@ -119,6 +119,7 @@ const CHECKS = [
   "minted",
   "epochs",
   "foreign",
+  "terminal",
   "settled",
   "handshake",
   "reads",

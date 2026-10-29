@@ -641,7 +641,7 @@ impl Client {
         self.driver.panicked(RemoteExit {
             code: "EMBEDDED_INVARIANT",
             message: "an id exceeds the host wire's range".to_owned(),
-            epoch: false,
+            ending: remote::Ending::Terminal,
         });
         for effect in self.driver.effects() {
             self.release(effect, outbox, watches);

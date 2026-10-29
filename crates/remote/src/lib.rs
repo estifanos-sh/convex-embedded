@@ -35,7 +35,7 @@ pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, Command, Effect, Input, Lent, Operations, RemoteCursor,
     RemoteDriver, RemoteScope, RemoteSubscription,
 };
-pub use error::{RemoteError, RemoteExit};
+pub use error::{Ending, RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;
 pub use sync::AuthenticationToken;
 pub use tick::{

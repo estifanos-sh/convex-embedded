@@ -23,6 +23,9 @@ import { record } from "../../src/lib/record";
  *   Head waits in never reaches the device, its socket dying with it: the device sends the push
  *   again on its next connection, which the deployment answers from the record's receipt (the
  *   `blocks` check).
+ * - `answers`: each answer of an `embedded:push` carries its first record's answer twice, more
+ *   answers than its batch carried, which the device's driver refuses as a protocol error, an
+ *   answer of the deployment's no reconnect changes (the `terminal` check).
  */
 export type Breaks =
   | "rows"
@@ -30,6 +33,7 @@ export type Breaks =
   | "pushes"
   | "unnamed"
   | "answer"
+  | "answers"
   | { grant: string }
   | { mutation: string };
 
@@ -111,6 +115,7 @@ export class Tamper {
     if (this.speaks === "device") return this.swap(text);
     if (this.speaks === "rotated") return this.rotate(text);
     const breaks = this.breaks;
+    if (breaks === "answers") return this.doubled(text);
     if (breaks === null || breaks === "pushes" || breaks === "unnamed" || breaks === "answer")
       return text;
     if (typeof breaks === "object" && "mutation" in breaks) return text;
@@ -165,6 +170,17 @@ export class Tamper {
     }
     if (withheld.length === 0 || !ended(frame)) return [text];
     return [text, ...withheld.splice(0)];
+  }
+
+  /** `text`, or the push answer it carries with its first record's answer twice (`answers`). */
+  private doubled(text: string): string {
+    const frame = record(JSON.parse(text));
+    const result = record(frame?.result);
+    const answers = result?.answers;
+    if (frame?.type !== "MutationResponse" || frame.success !== true) return text;
+    if (result === undefined || !Array.isArray(answers) || answers.length === 0) return text;
+    this.tampered += 1;
+    return JSON.stringify({ ...frame, result: { ...result, answers: [answers[0], ...answers] } });
   }
 
   /** `text`, or the push batch it carries with an argument no validator admits (`poison`). */

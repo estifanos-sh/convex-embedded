@@ -119,9 +119,48 @@ impl RemoteError {
 pub struct RemoteExit {
     pub code: &'static str,
     pub message: String,
-    /// Whether the driver ended because the deployment's state was reset under the store
-    /// ([`RemoteError::Epoch`]).
-    pub epoch: bool,
+    pub ending: Ending,
+}
+
+/// What a driver's end leaves the next one to (docs/spec/sync/replication.yaml, Terminal): a
+/// failure of the transport, or of a store the core reopens, starts another on the reconnect
+/// backoff, as Convex's client reconnects only for its socket; an answer of the deployment's the
+/// device cannot take, or a fault of its own, would meet the same end again, so replication ends
+/// with it; a reset of the deployment's state empties the store and starts afresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Transient,
+    Terminal,
+    /// The deployment's state was reset under the store ([`RemoteError::Epoch`]).
+    Reset,
+}
+
+impl Ending {
+    #[must_use]
+    pub fn of(error: &RemoteError) -> Self {
+        match error {
+            RemoteError::Epoch => Self::Reset,
+            RemoteError::Exited(exit) => exit.ending,
+            RemoteError::Transport(_)
+            | RemoteError::Auth(_)
+            | RemoteError::Closed
+            | RemoteError::Offline(_) => Self::Transient,
+            RemoteError::Storage(error)
+                if error.is_transient()
+                    || matches!(
+                        error,
+                        storage::StorageError::Ended | storage::StorageError::Closed
+                    ) =>
+            {
+                Self::Transient
+            }
+            RemoteError::Storage(_)
+            | RemoteError::Command(_)
+            | RemoteError::DeploymentMismatch { .. }
+            | RemoteError::InvalidConfig(_)
+            | RemoteError::Protocol(_) => Self::Terminal,
+        }
+    }
 }
 
 impl RemoteExit {
@@ -133,7 +172,7 @@ impl RemoteExit {
         Self {
             code: "EMBEDDED_REPLICATION",
             message: format!("remote driver panicked: {reason}{location}"),
-            epoch: false,
+            ending: Ending::Terminal,
         }
     }
 }
@@ -146,8 +185,7 @@ impl From<&RemoteError> for RemoteExit {
                 RemoteError::Exited(exit) => exit.message.clone(),
                 other => other.to_string(),
             },
-            epoch: matches!(error, RemoteError::Epoch)
-                || matches!(error, RemoteError::Exited(exit) if exit.epoch),
+            ending: Ending::of(error),
         }
     }
 }
