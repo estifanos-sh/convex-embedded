@@ -20,10 +20,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         for (key, other) in [(hosted, minted), (minted, hosted)] {
             let key = self.rowed(Table::Lineages, identity, table, key)?;
-            self.write(
-                key.into_bytes(),
-                Record::default().packed(other).into_bytes(),
-            );
+            self.write(key, Record::default().packed(other).into_bytes());
         }
         Ok(())
     }
@@ -50,7 +47,7 @@ impl Keys<'_> {
         let scoped = Self::table_at(Table::Lineages, generation)
             .ordinal(self.ordinal(Kind::Identity, identity)?);
         let key = self.row_named(scoped, table, id)?;
-        self.read(key.as_bytes())?
+        self.read(key)?
             .map(|bytes| Values::new(&bytes).packed())
             .transpose()
     }

@@ -47,7 +47,7 @@ impl Keys<'_> {
     ) -> Result<Option<u64>, StorageError> {
         let key = self.subscription_key(identity, subscription)?;
         let mut page = None;
-        self.read_with(key.as_bytes(), &mut |bytes| {
+        self.read_with(key, &mut |bytes| {
             page = Some(Values::new(bytes).int());
         })?;
         page.transpose()?
@@ -182,7 +182,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
         let keys = &*self;
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -211,7 +211,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
         let keys = &*self;
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -244,7 +244,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::Subscriptions, identity)?.tag(NAMES);
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,

@@ -6,11 +6,22 @@
 
 use std::ops::{Bound, ControlFlow};
 
-use super::key::{Fields, Key};
+use super::key::{self, Fields, Key, Spelled};
 use super::names::Kind;
 use super::Keys;
 use crate::error::StorageError;
 use crate::types::{Order, Walk};
+
+/// Where a range scan under a prefix starts and runs: at or past `floor` (the prefix when
+/// `None`), strictly past `after`, in `order`, for at most `limit` entries.
+#[derive(Clone, Copy)]
+struct Bounds<'b> {
+    floor: Option<&'b [u8]>,
+    after: Option<&'b [u8]>,
+    order: lsm::Order,
+    limit: usize,
+    admit: lsm::Admit,
+}
 
 const TABLES: u8 = 0x13;
 
@@ -380,7 +391,7 @@ impl Keys<'_> {
 
     /// The prefix every key of `table` shares, in the active generation.
     pub(crate) fn table(&self, table: Table) -> Key {
-        Self::table_at(table, self.generation)
+        Self::table_in(self.key(TABLES), table, self.generation)
     }
 
     /// Moves every entry under `from` to the same key under `to`, each value as `moved` answers
@@ -426,47 +437,45 @@ impl Keys<'_> {
     }
 
     pub(crate) fn table_at(table: Table, generation: i64) -> Key {
+        Self::table_in(Key::new(TABLES), table, generation)
+    }
+
+    /// `table`'s prefix in `generation`, built after `key`, a key of [`TABLES`] alone.
+    fn table_in(key: Key, table: Table, generation: i64) -> Key {
         let generation = if table.frozen() { 0 } else { generation };
-        Key::new(TABLES)
-            .ordinal(generation.cast_unsigned())
-            .tag(table as u8)
+        key.ordinal(generation.cast_unsigned()).tag(table as u8)
     }
 
     /// Hands each entry under `prefix` to `visit` with the key's fields after the prefix, in
     /// `order` and resuming strictly past the full key `after`, until `limit` entries or `visit`
     /// answers `false`: one scan, which reads nothing past where it stopped.
-    pub(crate) fn range(
+    pub(crate) fn range<'k>(
         &self,
-        prefix: &Key,
+        prefix: impl Into<Spelled<'k>>,
         after: Option<&[u8]>,
         order: lsm::Order,
         limit: usize,
         visit: &mut Visit<'_>,
     ) -> Result<(), StorageError> {
-        self.range_as(prefix, after, order, limit, lsm::Admit::Cache, visit)
+        let bounds = Bounds {
+            floor: None,
+            after,
+            order,
+            limit,
+            admit: lsm::Admit::Cache,
+        };
+        self.range_spelled(prefix.into(), bounds, visit)
     }
 
-    /// [`Self::range`], keeping what the engine decodes in its cache as `admit` says.
-    pub(crate) fn range_as(
-        &self,
-        prefix: &Key,
-        after: Option<&[u8]>,
-        order: lsm::Order,
-        limit: usize,
-        admit: lsm::Admit,
-        visit: &mut Visit<'_>,
-    ) -> Result<(), StorageError> {
-        self.range_from(prefix, prefix.as_bytes(), after, order, limit, admit, visit)
-    }
-
-    /// [`Self::range_as`] over the entries under `prefix` at or past `floor`.
+    /// [`Self::range`] over the entries under `prefix` at or past `floor`, keeping what the
+    /// engine decodes in its cache as `admit` says.
     #[expect(
         clippy::too_many_arguments,
         reason = "range_as and the floor it starts at"
     )]
-    pub(crate) fn range_from(
+    pub(crate) fn range_from<'k>(
         &self,
-        prefix: &Key,
+        prefix: impl Into<Spelled<'k>>,
         floor: &[u8],
         after: Option<&[u8]>,
         order: lsm::Order,
@@ -474,8 +483,34 @@ impl Keys<'_> {
         admit: lsm::Admit,
         visit: &mut Visit<'_>,
     ) -> Result<(), StorageError> {
-        let end = prefix.end();
-        let skip = prefix.as_bytes().len();
+        let bounds = Bounds {
+            floor: Some(floor),
+            after,
+            order,
+            limit,
+            admit,
+        };
+        self.range_spelled(prefix.into(), bounds, visit)
+    }
+
+    fn range_spelled(
+        &self,
+        prefix: Spelled<'_>,
+        bounds: Bounds<'_>,
+        visit: &mut Visit<'_>,
+    ) -> Result<(), StorageError> {
+        let Bounds {
+            floor,
+            after,
+            order,
+            limit,
+            admit,
+        } = bounds;
+        let mut end = self.spare_take();
+        let held = prefix.as_bytes();
+        key::end(held, &mut end);
+        let floor = floor.unwrap_or(held);
+        let skip = held.len();
         let (lower, upper) = match (after, order) {
             (Some(at), lsm::Order::Asc) if at >= floor => {
                 (Bound::Excluded(at), Bound::Excluded(end.as_slice()))
@@ -484,14 +519,17 @@ impl Keys<'_> {
             (_, _) => (Bound::Included(floor), Bound::Excluded(end.as_slice())),
         };
         let mut outcome: Result<bool, StorageError> = Ok(true);
-        self.visit_as(lower, upper, order, limit, admit, &mut |key, value| {
+        let visited = self.visit_as(lower, upper, order, limit, admit, &mut |key, value| {
             outcome = visit(Fields::new(key, skip), value);
             if matches!(outcome, Ok(true)) {
                 ControlFlow::Continue(())
             } else {
                 ControlFlow::Break(())
             }
-        })?;
+        });
+        self.spare_keep(end);
+        self.done(prefix);
+        visited?;
         outcome.map(|_| ())
     }
 
@@ -534,7 +572,7 @@ impl Keys<'_> {
     pub(crate) fn entries(&mut self) -> Result<Vec<Entry>, StorageError> {
         let mut out = Vec::new();
         self.range(
-            &Key::default(),
+            Key::default(),
             None,
             lsm::Order::Asc,
             usize::MAX,

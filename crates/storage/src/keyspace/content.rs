@@ -240,7 +240,7 @@ impl Keys<'_> {
         let mut read = 0usize;
         let mut more = false;
         self.range(
-            &table,
+            table,
             Some(&from),
             lsm::Order::Asc,
             usize::MAX,
@@ -342,7 +342,7 @@ impl Keys<'_> {
         let mut out = Vec::new();
         let mut held = 0usize;
         self.range_from(
-            &prefix,
+            prefix,
             &floor,
             after.as_deref(),
             lsm::Order::Asc,

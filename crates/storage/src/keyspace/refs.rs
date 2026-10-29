@@ -21,7 +21,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.rowed(Table::Refs, identity, table, id)?;
         let key = self.row_named(key, holder, row)?;
-        self.write(key.into_bytes(), Vec::new());
+        self.write(key, Vec::new());
         Ok(())
     }
 

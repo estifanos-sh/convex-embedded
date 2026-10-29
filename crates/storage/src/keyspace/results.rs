@@ -44,7 +44,7 @@ impl Keys<'_> {
         let prefix = self.keyed(Table::Results, identity, &[key])?;
         let mut parts = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -86,7 +86,7 @@ impl Keys<'_> {
         key: &str,
         position: &str,
     ) -> Result<Option<StoredPart>, StorageError> {
-        let Some(bytes) = self.read(self.result_key(identity, key, position)?.as_bytes())? else {
+        let Some(bytes) = self.read(self.result_key(identity, key, position)?)? else {
             return Ok(None);
         };
         ResultEntry::stored(
@@ -106,10 +106,9 @@ impl Keys<'_> {
         position: &str,
     ) -> Result<Option<bool>, StorageError> {
         let mut holds = None;
-        self.read_with(
-            self.result_key(identity, key, position)?.as_bytes(),
-            &mut |bytes| holds = Some(ResultEntry::holds(bytes)),
-        )?;
+        self.read_with(self.result_key(identity, key, position)?, &mut |bytes| {
+            holds = Some(ResultEntry::holds(bytes));
+        })?;
         holds.transpose()
     }
 
@@ -130,7 +129,7 @@ impl Keys<'_> {
         position: &str,
     ) -> Result<Option<[u8; 32]>, StorageError> {
         Ok(self
-            .read(self.result_digest_key(identity, key, position)?.as_bytes())?
+            .read(self.result_digest_key(identity, key, position)?)?
             .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok()))
     }
 
@@ -148,7 +147,7 @@ impl Keys<'_> {
         let mut hash = value::Hasher::new(value::Domain::RESULT_PARTS);
         let mut held = false;
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -250,7 +249,7 @@ impl Keys<'_> {
         let prefix = self.keyed(Table::ResultsLeft, identity, &[key])?;
         let mut positions = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -271,7 +270,7 @@ impl Keys<'_> {
         let prefix = self.keyed(Table::Results, identity, &[key])?;
         let mut positions = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -339,7 +338,7 @@ impl Keys<'_> {
         let keys = &*self;
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -366,7 +365,7 @@ impl Keys<'_> {
             .packed(&member.server_document_id);
         let mut disclosed = false;
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             except.len() + 1,

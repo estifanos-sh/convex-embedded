@@ -146,7 +146,7 @@ impl Keys<'_> {
         record_key: &[u8],
     ) -> Result<Option<OriginRecord>, StorageError> {
         let key = self.origin_key(generation, identity, kind, record_key);
-        self.read(key?.as_bytes())?
+        self.read(key?)?
             .map(|bytes| record_decode(identity.to_owned(), kind, record_key.to_vec(), &bytes))
             .transpose()
     }
@@ -161,7 +161,7 @@ impl Keys<'_> {
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let key = self.origin_key(generation, identity, kind, record_key);
         let mut hash = None;
-        self.read_with(key?.as_bytes(), &mut |bytes| {
+        self.read_with(key?, &mut |bytes| {
             let mut values = Values::new(bytes);
             hash = Some(
                 values
@@ -183,7 +183,7 @@ impl Keys<'_> {
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let key = self.origin_key(self.generation, identity, kind, record_key);
         let mut payload = None;
-        self.read_with(key?.as_bytes(), &mut |bytes| {
+        self.read_with(key?, &mut |bytes| {
             let mut values = Values::new(bytes);
             payload = Some(
                 values
@@ -212,7 +212,7 @@ impl Keys<'_> {
         let mut out = Vec::new();
         let mut held = 0usize;
         self.range(
-            &prefix,
+            prefix,
             Some(&after),
             lsm::Order::Asc,
             limit,
@@ -265,7 +265,7 @@ impl Keys<'_> {
                         .origin_identity(generation, &identity)?
                         .ordinal(kind.cast_unsigned());
                     self.range(
-                        &prefix,
+                        prefix,
                         None,
                         lsm::Order::Asc,
                         usize::MAX,

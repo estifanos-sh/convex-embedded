@@ -170,7 +170,7 @@ impl Txn<'_> {
                 },
             )?;
             let mut found = false;
-            keys.read_with(meta.as_bytes(), &mut |_| found = true)?;
+            keys.read_with(meta, &mut |_| found = true)?;
             Ok(found)
         })
     }
@@ -213,10 +213,7 @@ impl Txn<'_> {
                 field,
             };
             let bytes = keys
-                .read(
-                    keys.place(crate::keyspace::table::Table::FieldMeta, at)?
-                        .as_bytes(),
-                )?
+                .read(keys.place(crate::keyspace::table::Table::FieldMeta, at)?)?
                 .ok_or_else(|| pending(table, row, field))?;
             let kept = self
                 .store()

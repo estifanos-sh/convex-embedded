@@ -224,7 +224,7 @@ impl Keys<'_> {
         let prefix = self.keyed(Table::MutationsByOwner, identity, &[owner])?;
         let mut held = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,

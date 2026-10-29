@@ -1001,7 +1001,7 @@ impl Documents<'_, '_> {
         let key = self.row_key(prefix, id);
         let codec = &self.layout.data;
         let mut doc = None;
-        self.keys.read_with(key.as_bytes(), &mut |value| {
+        self.keys.read_with(key, &mut |value| {
             doc = Some(Doc::decode(value, codec));
         })?;
         doc.transpose()
@@ -1012,7 +1012,7 @@ impl Documents<'_, '_> {
         let key = self.row_key(prefix, id);
         let codec = &self.layout.data;
         let mut number = Ok(None);
-        self.keys.read_with(key.as_bytes(), &mut |value| {
+        self.keys.read_with(key, &mut |value| {
             number = codec.split(value).map(|(number, _)| number);
         })?;
         number
@@ -1036,7 +1036,7 @@ impl Documents<'_, '_> {
     ) -> Result<Option<Option<Doc>>, StorageError> {
         let layout = self.layout;
         let mut held = None;
-        self.keys.read_with(key.as_bytes(), &mut |value| {
+        self.keys.read_with(key, &mut |value| {
             held = Some(layout.compared(value, unless, kept, terms));
         })?;
         match held {
@@ -1069,7 +1069,7 @@ impl Documents<'_, '_> {
         for id in ids {
             key = id_field(key, self.table, id);
             let mut visited = Ok(());
-            self.keys.read_with(key.as_bytes(), &mut |value| {
+            self.keys.read_with(&key, &mut |value| {
                 visited =
                     stored_time(value).and_then(|time| found(id, time, codec.split(value)?.1));
             })?;
@@ -1119,16 +1119,16 @@ impl Documents<'_, '_> {
                 if stale == entry {
                     continue;
                 }
-                self.keys.delete(stale.into_bytes());
+                self.keys.delete(stale);
             }
-            self.keys.write(entry.into_bytes(), Vec::new());
+            self.keys.write(entry, Vec::new());
         }
         let creation_time = doc.creation_time();
         match old.as_ref().map(Doc::creation_time) {
             Some(held) if held.to_bits() == creation_time.to_bits() => {}
             Some(held) => {
                 let stale = self.order_key(&prefix, held, id);
-                self.keys.delete(stale.into_bytes());
+                self.keys.delete(stale);
                 self.write_order(&prefix, id, creation_time);
             }
             None => self.write_order(&prefix, id, creation_time),
@@ -1147,13 +1147,13 @@ impl Documents<'_, '_> {
             insert,
         };
         self.search_write(&prefix, id, &written, texts)?;
-        self.keys.write(row.into_bytes(), doc.into_row(number));
+        self.keys.write(row, doc.into_row(number));
         Ok(())
     }
 
     fn write_order(&mut self, prefix: &Key, id: &str, creation_time: f64) {
         let key = self.order_key(prefix, creation_time, id);
-        self.keys.write(key.into_bytes(), Vec::new());
+        self.keys.write(key, Vec::new());
     }
 
     /// Writes every index entry of `doc`, which the row holds, for a partition whose entries were
@@ -1172,7 +1172,7 @@ impl Documents<'_, '_> {
                 .index_prefix(&prefix, index, true)?
                 .ok_or_else(|| decoded("an index"))?;
             let entry = self.index_key(base, index, id, doc);
-            self.keys.write(entry.into_bytes(), Vec::new());
+            self.keys.write(entry, Vec::new());
         }
         let terms = self.layout.held(doc.creation_time(), doc.data(), &[])?;
         let written = Written {
@@ -1215,7 +1215,7 @@ impl Documents<'_, '_> {
         };
         self.search_write(&prefix, id, &written, texts)?;
         let row = self.row_key(&prefix, id);
-        self.keys.write(row.into_bytes(), doc.into_row(held.number));
+        self.keys.write(row, doc.into_row(held.number));
         Ok(true)
     }
 
@@ -1236,7 +1236,7 @@ impl Documents<'_, '_> {
         for index in &self.layout.indexes {
             if let Some(base) = self.index_prefix(&prefix, index, false)? {
                 let entry = self.index_key(base, index, id, &old);
-                self.keys.delete(entry.into_bytes());
+                self.keys.delete(entry);
             }
         }
         let written = Written {
@@ -1248,9 +1248,9 @@ impl Documents<'_, '_> {
         };
         self.search_write(&prefix, id, &written, texts)?;
         let order = self.order_key(&prefix, old.creation_time(), id);
-        self.keys.delete(order.into_bytes());
+        self.keys.delete(order);
         let row = self.row_key(&prefix, id);
-        self.keys.delete(row.into_bytes());
+        self.keys.delete(row);
         self.keys.rows_count_add(self.identity, self.table, -1)?;
         Ok(true)
     }
@@ -1687,7 +1687,7 @@ impl Documents<'_, '_> {
         }
         let key = self.row_key(&prefix, id);
         let mut indexed = Ok(None);
-        self.keys.read_with(key.as_bytes(), &mut |value| {
+        self.keys.read_with(key, &mut |value| {
             indexed = layout.data.split(value).and_then(|(number, data)| {
                 let mut fields = layout.data.entries(data)?;
                 let terms = index.entry(&mut fields, stored_time(value)?, None).terms;

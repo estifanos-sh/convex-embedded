@@ -48,7 +48,7 @@ impl Keys<'_> {
         identity: &str,
     ) -> Result<Option<ReplicaRecord>, StorageError> {
         let key = self.scoped(Table::Replicas, identity)?;
-        self.read(key.as_bytes())?
+        self.read(key)?
             .map(|bytes| ReplicaRecord::decode(&bytes))
             .transpose()
     }
@@ -76,7 +76,7 @@ impl Keys<'_> {
         let mut out = Vec::new();
         let mut held = 0usize;
         self.range(
-            &prefix,
+            prefix,
             Some(&after),
             lsm::Order::Asc,
             usize::MAX,
@@ -98,7 +98,7 @@ impl Keys<'_> {
         let key = self
             .scoped(Table::RemoteRetiredReplicas, identity)?
             .bytes(replica_id);
-        self.write(key.into_bytes(), Vec::new());
+        self.write(key, Vec::new());
         Ok(())
     }
 
@@ -110,7 +110,7 @@ impl Keys<'_> {
         let key = self
             .scoped(Table::RemoteRetiredReplicas, identity)?
             .bytes(replica_id);
-        self.delete(key.into_bytes());
+        self.delete(key);
         Ok(())
     }
 
@@ -123,7 +123,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::RemoteRetiredReplicas, identity)?;
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             limit,

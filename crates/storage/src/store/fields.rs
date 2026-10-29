@@ -673,7 +673,7 @@ impl Txn<'_> {
                     field: place.2,
                 },
             )?;
-            keys.read_with(meta.as_bytes(), &mut |meta| {
+            keys.read_with(meta, &mut |meta| {
                 kept = self.store().fields.lock().rendering(&identity, place, meta);
             })
         })?;

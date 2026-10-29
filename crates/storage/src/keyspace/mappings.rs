@@ -207,10 +207,10 @@ impl Keys<'_> {
             return Ok(());
         }
         let key = self.mapping_key(identity, &mapping.table, convex_id)?;
-        if let Some(bytes) = self.read(key.as_bytes())? {
+        if let Some(bytes) = self.read(&key)? {
             if matches!(decode(&mapping.table, convex_id, &bytes)?, Found::Held(held) if held == mapping.local_id)
             {
-                self.delete(key.into_bytes());
+                self.delete(key);
             }
         }
         Ok(())
@@ -255,7 +255,7 @@ impl Keys<'_> {
         id: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let key = self.mapping_key(identity, table, id)?;
-        self.read(key.as_bytes())
+        self.read(key)
     }
 
     /// The record of the mapping hosted id `convex_id` names, with its local id: the row's own,
@@ -329,7 +329,7 @@ impl Keys<'_> {
             if !own(mapping) {
                 let key = self.mapping_key(identity, &mapping.table, convex_id)?;
                 self.write(
-                    key.into_bytes(),
+                    key,
                     Record::default()
                         .int(HELD)
                         .text(&mapping.local_id)
@@ -419,7 +419,7 @@ impl Keys<'_> {
             .id_mapping_read(identity, &head.table, &head.local_document_id)?
             .ok_or_else(unmapped)?;
         let key = self.mapping_key(identity, &head.table, &head.local_document_id)?;
-        self.write(key.into_bytes(), encode(&mapping, Some(&head_encode(head))));
+        self.write(key, encode(&mapping, Some(&head_encode(head))));
         Ok(())
     }
 
@@ -437,7 +437,7 @@ impl Keys<'_> {
             return Ok(false);
         };
         let key = self.mapping_key(identity, table, local_document_id)?;
-        self.write(key.into_bytes(), encode(&mapping, None));
+        self.write(key, encode(&mapping, None));
         Ok(true)
     }
 
@@ -481,7 +481,7 @@ impl Keys<'_> {
             return Ok(out);
         }
         self.range(
-            &prefix,
+            prefix,
             after.as_deref(),
             lsm::Order::Asc,
             usize::MAX,
@@ -535,7 +535,7 @@ impl Keys<'_> {
             .tabled(Table::IdMappingsDeletedByConvex, identity, table)?
             .packed(convex_id);
         let mut last = None;
-        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+        self.range(prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             fields.int()?;
             last = Some(read_id(&mut fields, table)?);
             Ok(false)

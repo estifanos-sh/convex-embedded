@@ -78,6 +78,8 @@ pub(crate) struct Driver {
     arenas: Arenas,
     open: Guarded<Open>,
     names: Guarded<Names>,
+    /// The buffers the store's keyspaces build keys in, kept from one operation to the next.
+    spare: Guarded<Vec<Vec<u8>>>,
     pages: Pages,
     generation: AtomicI64,
     ended: AtomicBool,
@@ -294,6 +296,7 @@ impl Driver {
                 commit_seq: 0,
             }),
             names: Guarded::new(Names::default()),
+            spare: Guarded::new(Vec::new()),
             pages: Pages::default(),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
@@ -718,16 +721,26 @@ impl Driver {
         let mut open = self.open.lock();
         let generation = self.generation();
         let writable = self.writable();
+        let spare = std::mem::take(&mut *self.spare.lock());
         if let Some(txn) = &mut open.txn {
-            let mut keys = Keys::new(txn, &self.names, &self.pages, generation, writable);
+            let mut keys = Keys::new(txn, &self.names, &self.pages, generation, writable, spare);
             let done = work(&mut keys);
             keys.names_flush();
+            *self.spare.lock() = keys.spare();
             return done;
         }
         let mut alone = self.engine.transaction();
-        let mut keys = Keys::new(&mut alone, &self.names, &self.pages, generation, writable);
+        let mut keys = Keys::new(
+            &mut alone,
+            &self.names,
+            &self.pages,
+            generation,
+            writable,
+            spare,
+        );
         let done = work(&mut keys);
         keys.names_flush();
+        *self.spare.lock() = keys.spare();
         let wrote = alone.staged();
         let done = done.and_then(|()| {
             if wrote && !writable {
@@ -768,8 +781,11 @@ impl Driver {
         snapshot: &mut lsm::Transaction,
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let mut keys = Keys::reading(snapshot, &self.names, &self.pages, self.generation());
-        let out = work(&mut keys)?;
+        let spare = std::mem::take(&mut *self.spare.lock());
+        let mut keys = Keys::reading(snapshot, &self.names, &self.pages, self.generation(), spare);
+        let out = work(&mut keys);
+        *self.spare.lock() = keys.spare();
+        let out = out?;
         if snapshot.staged() {
             return Err(StorageError::Invariant(
                 "a snapshot read staged a write".to_owned(),

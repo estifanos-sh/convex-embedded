@@ -94,7 +94,7 @@ impl Keys<'_> {
         identity: &str,
         key: &RevKey,
     ) -> Result<Option<RevState>, StorageError> {
-        let Some(bytes) = self.read(self.rev_key(identity, key)?.as_bytes())? else {
+        let Some(bytes) = self.read(self.rev_key(identity, key)?)? else {
             return Ok(None);
         };
         let mut values = Values::new(&bytes);
@@ -137,15 +137,13 @@ impl Keys<'_> {
         identity: &str,
         row: &RowKey,
     ) -> Result<Option<Dirty>, StorageError> {
-        self.read(self.dirty_key(identity, row)?.as_bytes())?
+        self.read(self.dirty_key(identity, row)?)?
             .map(|bytes| Dirty::decode(row.clone(), &bytes))
             .transpose()
     }
 
     pub(crate) fn dirty_has(&mut self, identity: &str, row: &RowKey) -> Result<bool, StorageError> {
-        Ok(self
-            .read(self.dirty_key(identity, row)?.as_bytes())?
-            .is_some())
+        Ok(self.read(self.dirty_key(identity, row)?)?.is_some())
     }
 
     /// Records a change to `row` at `commit_seq`: a row with no pending change starts one, and one
@@ -246,7 +244,7 @@ impl Keys<'_> {
         let keys = &*self;
         let mut rows = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -278,7 +276,7 @@ impl Keys<'_> {
         let mut high = since;
         let mut rows = Vec::new();
         self.range_from(
-            &prefix,
+            prefix,
             floor.as_bytes(),
             None,
             lsm::Order::Asc,
@@ -298,7 +296,7 @@ impl Keys<'_> {
     pub(crate) fn dirty_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
         let prefix = self.scoped(Table::DirtyHeadsBySeq, identity)?;
         let mut high = 0;
-        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+        self.range(prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             high = fields.ordinal()?.cast_signed();
             Ok(false)
         })?;

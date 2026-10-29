@@ -99,7 +99,7 @@ impl Keys<'_> {
             for &ordinal in &ordinals {
                 key = key.ordinal(ordinal);
                 let mut found = false;
-                self.read_with(key.as_bytes(), &mut |_| found = true)?;
+                self.read_with(&key, &mut |_| found = true)?;
                 held.push(found);
                 key.truncate(named);
             }
@@ -139,7 +139,7 @@ impl Keys<'_> {
         let keys = self;
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -404,7 +404,7 @@ impl Keys<'_> {
         let mut lowest: Option<u64> = None;
         for table in [Table::FieldFloors, Table::FieldBases] {
             let prefix = self.scoped(table, identity)?.bytes(name);
-            self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+            self.range(prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
                 let floor = be(fields.fixed(8)?)?;
                 lowest = Some(lowest.map_or(floor, |held| held.min(floor)));
                 Ok(false)
@@ -434,7 +434,7 @@ impl Keys<'_> {
     ) -> Result<bool, StorageError> {
         let prefix = self.scoped(Table::FieldUnanswered, identity)?;
         let mut first = None;
-        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+        self.range(prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             first = Some(be(fields.fixed(8)?)?);
             Ok(false)
         })?;
@@ -509,7 +509,7 @@ impl Keys<'_> {
 
     pub(crate) fn field_replica_read(&self, identity: &str) -> Result<Stored, StorageError> {
         let key = self.scoped(Table::FieldReplica, identity)?;
-        match self.read(key.as_bytes())? {
+        match self.read(key)? {
             Some(bytes) => {
                 Stored::decode(&bytes).map_err(|refusal| corrupt("the replica", &refusal))
             }

@@ -133,7 +133,7 @@ pub(crate) enum Layout {
 
 impl Keys<'_> {
     pub(crate) fn bootstrap_read(&mut self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.read(self.table(Table::Bootstrap).text(key).as_bytes())
+        self.read(self.table(Table::Bootstrap).text(key))
     }
 
     pub(crate) fn bootstrap_write(&mut self, key: &str, value: &[u8]) {

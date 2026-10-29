@@ -589,7 +589,7 @@ impl<'k, 't> Search<'k, 't> {
         let key = self.head_key(number);
         let table = self.table;
         let mut held = None;
-        self.keys.read_with(key.as_bytes(), &mut |value| {
+        self.keys.read_with(key, &mut |value| {
             let mut fields = Fields::new(value, 0);
             held = Some(
                 super::documents::read_id(&mut fields, table)
@@ -603,7 +603,7 @@ impl<'k, 't> Search<'k, 't> {
         let key = self.base.clone().tag(TOTALS);
         let mut totals = Ok(Totals::default());
         self.keys
-            .read_with(key.as_bytes(), &mut |value| totals = Totals::decode(value))?;
+            .read_with(key, &mut |value| totals = Totals::decode(value))?;
         totals
     }
 
@@ -624,7 +624,7 @@ impl<'k, 't> Search<'k, 't> {
             let key = self.posting_key(term, row.0);
             let mut held = None;
             self.keys
-                .read_with(key.as_bytes(), &mut |value| held = Some(frequency(value)))?;
+                .read_with(key, &mut |value| held = Some(frequency(value)))?;
             let held = held.transpose()?.unwrap_or(0);
             let now = i64::from(held).saturating_add(*by).max(0);
             before.push((term.clone(), held));
@@ -715,7 +715,7 @@ impl<'k, 't> Search<'k, 't> {
             None => self.keys.delete(key),
         }
         let key = self.base.clone().tag(TOTALS);
-        self.keys.write(key.into_bytes(), totals.encode());
+        self.keys.write(key, totals.encode());
         Ok(())
     }
 
@@ -744,8 +744,7 @@ impl<'k, 't> Search<'k, 't> {
     pub(crate) fn documents(&mut self, term: &str) -> Result<u64, StorageError> {
         let key = self.documents_key(term);
         let mut held = Ok(0);
-        self.keys
-            .read_with(key.as_bytes(), &mut |value| held = count(value))?;
+        self.keys.read_with(key, &mut |value| held = count(value))?;
         held
     }
 

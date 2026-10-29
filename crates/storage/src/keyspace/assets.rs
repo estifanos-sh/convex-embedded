@@ -357,7 +357,7 @@ impl Keys<'_> {
             .transpose()?;
         let mut ids = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             after.as_deref(),
             lsm::Order::Asc,
             limit,
@@ -495,7 +495,7 @@ impl Keys<'_> {
         )?;
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -516,7 +516,7 @@ impl Keys<'_> {
         let prefix = self.keyed(Table::FileHolders, identity, &[subscription])?;
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,

@@ -28,10 +28,12 @@ pub(crate) mod schedules;
 pub(crate) mod search;
 pub(crate) mod table;
 
+use std::cell::RefCell;
 use std::ops::{Bound, ControlFlow};
 
 use crate::error::StorageError;
 use crate::guarded::Guarded;
+use key::{Key, Owned, Spelled};
 
 /// An engine failure as the store answers it: a failed durable sync is indeterminate, and an
 /// engine it ended answers every later call as ended.
@@ -99,6 +101,8 @@ pub(crate) struct Keys<'t> {
     pub(crate) generation: i64,
     /// Whether it may stage writes, a name's ordinal among them: a snapshot read may not.
     writable: bool,
+    /// The buffers of keys its reads and writes are done with, each the next key's.
+    spare: RefCell<Vec<Vec<u8>>>,
 }
 
 impl<'t> Keys<'t> {
@@ -108,6 +112,7 @@ impl<'t> Keys<'t> {
         pages: &'t Pages,
         generation: i64,
         writable: bool,
+        spare: Vec<Vec<u8>>,
     ) -> Self {
         Self {
             txn,
@@ -115,7 +120,34 @@ impl<'t> Keys<'t> {
             pages,
             generation,
             writable,
+            spare: RefCell::new(spare),
         }
+    }
+
+    /// The buffers it holds for keys, for the next keyspaces over the store to build in.
+    pub(crate) fn spare(self) -> Vec<Vec<u8>> {
+        self.spare.into_inner()
+    }
+
+    /// A key in the keyspace named by `space`, in a buffer an earlier key left.
+    pub(crate) fn key(&self, space: u8) -> Key {
+        Key::within(self.spare_take(), space)
+    }
+
+    /// Keeps `key`'s buffer for the next key, once the operation it names is done.
+    pub(crate) fn done(&self, key: Spelled<'_>) {
+        if let Spelled::Built(key) = key {
+            self.spare_keep(key.into_bytes());
+        }
+    }
+
+    /// A buffer an earlier key left, or a new one.
+    pub(crate) fn spare_take(&self) -> Vec<u8> {
+        self.spare.borrow_mut().pop().unwrap_or_default()
+    }
+
+    pub(crate) fn spare_keep(&self, bytes: Vec<u8>) {
+        self.spare.borrow_mut().push(bytes);
     }
 
     /// Keyspaces over `txn` that only read: a name they do not find they read as absent.
@@ -124,6 +156,7 @@ impl<'t> Keys<'t> {
         names: &'t Guarded<names::Names>,
         pages: &'t Pages,
         generation: i64,
+        spare: Vec<Vec<u8>>,
     ) -> Self {
         Self {
             txn,
@@ -131,6 +164,7 @@ impl<'t> Keys<'t> {
             pages,
             generation,
             writable: false,
+            spare: RefCell::new(spare),
         }
     }
 
@@ -152,28 +186,41 @@ impl<'t> Keys<'t> {
         Ok(last)
     }
 
-    pub(crate) fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
-        self.txn.read(key).map_err(engine)
+    pub(crate) fn read<'k>(
+        &self,
+        key: impl Into<Spelled<'k>>,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        self.read_spelled(key.into())
+    }
+
+    fn read_spelled(&self, key: Spelled<'_>) -> Result<Option<Vec<u8>>, StorageError> {
+        let read = self.txn.read(key.as_bytes()).map_err(engine);
+        self.done(key);
+        read
     }
 
     /// Hands the value `key` holds to `visit`, borrowed from where the engine keeps it; answers
     /// whether it holds one.
-    pub(crate) fn read_with(
+    pub(crate) fn read_with<'k>(
         &self,
-        key: &[u8],
+        key: impl Into<Spelled<'k>>,
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, StorageError> {
-        self.read_as(key, lsm::Admit::Cache, visit)
+        self.read_spelled_as(key.into(), lsm::Admit::Cache, visit)
     }
 
-    /// [`Self::read_with`], keeping what the engine decodes in its cache as `admit` says.
-    pub(crate) fn read_as(
+    fn read_spelled_as(
         &self,
-        key: &[u8],
+        key: Spelled<'_>,
         admit: lsm::Admit,
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, StorageError> {
-        self.txn.read_as(key, admit, visit).map_err(engine)
+        let read = self
+            .txn
+            .read_as(key.as_bytes(), admit, visit)
+            .map_err(engine);
+        self.done(key);
+        read
     }
 
     /// Hands the value each of `keys` holds to `visit` with its position among them. Keys in
@@ -187,12 +234,32 @@ impl<'t> Keys<'t> {
         Ok(())
     }
 
-    pub(crate) fn write(&mut self, key: Vec<u8>, value: Vec<u8>) {
-        self.txn.write(key, value);
+    pub(crate) fn write(&mut self, key: impl Into<Owned>, value: Vec<u8>) {
+        self.write_owned(key.into(), value);
     }
 
-    pub(crate) fn delete(&mut self, key: Vec<u8>) {
-        self.txn.delete(key);
+    fn write_owned(&mut self, key: Owned, value: Vec<u8>) {
+        match key {
+            Owned::Built(key) => {
+                self.txn.write(key.as_bytes(), value);
+                self.done(Spelled::Built(key));
+            }
+            Owned::Bytes(key) => self.txn.write(key, value),
+        }
+    }
+
+    pub(crate) fn delete(&mut self, key: impl Into<Owned>) {
+        self.delete_owned(key.into());
+    }
+
+    fn delete_owned(&mut self, key: Owned) {
+        match key {
+            Owned::Built(key) => {
+                self.txn.delete(key.as_bytes());
+                self.done(Spelled::Built(key));
+            }
+            Owned::Bytes(key) => self.txn.delete(key),
+        }
     }
 
     /// Deletes `key` only when it holds a value, so a key never written leaves no tombstone.

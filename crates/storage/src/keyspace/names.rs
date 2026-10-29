@@ -145,10 +145,7 @@ impl Keys<'_> {
                 forward(kind, &name),
                 Key::default().ordinal(ordinal).into_bytes(),
             );
-            self.write(
-                reverse(kind).ordinal(ordinal).into_bytes(),
-                name.into_bytes(),
-            );
+            self.write(reverse(kind).ordinal(ordinal), name.into_bytes());
         }
     }
 
@@ -158,7 +155,7 @@ impl Keys<'_> {
             return Ok(name.clone());
         }
         let bytes = self
-            .read(reverse(kind).ordinal(ordinal).as_bytes())?
+            .read(reverse(kind).ordinal(ordinal))?
             .ok_or_else(corrupt)?;
         let name = String::from_utf8(bytes).map_err(|_| corrupt())?;
         self.names.lock().hold(kind, &name, ordinal);

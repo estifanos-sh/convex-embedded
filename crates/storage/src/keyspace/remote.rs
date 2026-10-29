@@ -88,7 +88,7 @@ impl Keys<'_> {
         watermark: &str,
     ) -> Result<Option<Watermark>, StorageError> {
         let key = self.watermark_key(identity, watermark)?;
-        self.read(key.as_bytes())?
+        self.read(key)?
             .map(|bytes| Watermark::decode(&bytes))
             .transpose()
     }
@@ -249,7 +249,7 @@ impl Keys<'_> {
         subscription: &str,
     ) -> Result<Option<String>, StorageError> {
         let key = self.receipt_key(identity, subscription)?;
-        self.read(key.as_bytes())?
+        self.read(key)?
             .map(|bytes| Values::new(&bytes).text())
             .transpose()
     }
@@ -285,7 +285,7 @@ impl Keys<'_> {
         subscription: &str,
     ) -> Result<Option<RemotePageAttempt>, StorageError> {
         let key = self.attempt_key(identity, subscription);
-        self.read(key?.as_bytes())?
+        self.read(key?)?
             .map(|bytes| attempt_decode(subscription.to_owned(), &bytes))
             .transpose()
     }
@@ -328,7 +328,7 @@ impl Keys<'_> {
         let after = after.map(|after| prefix.clone().text(after).into_bytes());
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             after.as_deref(),
             lsm::Order::Asc,
             limit,
@@ -383,7 +383,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::RemoteHeldPages, identity)?;
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
