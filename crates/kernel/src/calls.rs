@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use binding::{CallRequest, CoreAnswer, CoreInput, Stand};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use crate::outbox::Outbox;
@@ -55,7 +55,17 @@ impl Blocked {
             .insert((provider, waiting.arrival), waiting);
     }
 
-    fn remove(&mut self, call: u32) {
+    fn withdraw(&mut self, call: u32) {
+        let Some(place) = self.places.get(&call) else {
+            return;
+        };
+        if self
+            .by_provider
+            .get(place)
+            .is_some_and(|waiting| waiting.request.kind == CallKind::Mutation)
+        {
+            return;
+        }
         if let Some(place) = self.places.remove(&call) {
             self.by_provider.remove(&place);
         }
@@ -183,10 +193,9 @@ impl Calls {
                 Some(refused) => outbox.settle(call, refused.clone()),
             },
             CoreInput::Abandon { call } => {
-                self.blocked.remove(call);
-                self.ready.retain(|ready| ready.call != call);
-                self.loading.retain(|waiting| waiting.call != call);
-                self.deferred.remove(&call);
+                self.blocked.withdraw(call);
+                self.ready
+                    .retain(|ready| ready.call != call || ready.request.kind == CallKind::Mutation);
             }
             _ => {}
         }

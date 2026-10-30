@@ -519,8 +519,13 @@ impl Gate {
 /// The deferred calls compared when the session closes on `n` mutations the deployment answers,
 /// each held behind a push it has not answered, and every one runs on the device again
 /// (docs/spec/mutations/online.yaml, Offline).
-fn recalled(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
-    let mut driven = Driven::opened(pack, &dir.join(format!("recalled-{n}")), true, &|_| Ok(()))?;
+fn recalled(pack: &str, dir: &Path, n: u32, abandon: bool) -> Result<u64, String> {
+    let mut driven = Driven::opened(
+        pack,
+        &dir.join(format!("recalled-{n}-{abandon}")),
+        true,
+        &|_| Ok(()),
+    )?;
     let mut played = Played::default();
     measured(&mut driven, "deferred:plain", "warm")?;
     // The session attaches in the identity's partition, then starts again there once its
@@ -555,6 +560,14 @@ fn recalled(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         return Err(format!(
             "a deferred mutation settled before the close: {answer:?}"
         ));
+    }
+    if abandon {
+        driven.drive(
+            calls
+                .iter()
+                .map(|call| CoreInput::Abandon { call: *call })
+                .collect(),
+        )?;
     }
     let before = driven.core.recall_visits();
     driven.wire.clear();
@@ -606,8 +619,21 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         "recalled deferred mutations",
         "deferred calls the recall examines",
         u64::from(n),
-        recalled(pack, dir, n)?,
-        recalled(pack, dir, 10 * n)?,
+        recalled(pack, dir, n, false)?,
+        recalled(pack, dir, 10 * n, false)?,
+    );
+    let abandoned = recalled(pack, dir, n, true)?;
+    println!(
+        "{}",
+        super::gate(
+            "S2",
+            "abandoned deferred mutations",
+            "deferred calls the recall examines",
+            (1, 1),
+            (abandoned, abandoned),
+            "every one is recalled",
+            abandoned == u64::from(n),
+        )
     );
     let failures = gate.failures;
     let pass = failures.is_empty();
@@ -626,7 +652,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     for failure in &failures {
         eprintln!("schedule: {failure}");
     }
-    Ok(pass & recalls)
+    Ok(pass & recalls & (abandoned == u64::from(n)))
 }
 
 /// `schedule <pack> [dir]`: the hosted schedule laws alone.
