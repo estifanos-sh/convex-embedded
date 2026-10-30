@@ -68,7 +68,7 @@ object Drill {
         ids.forEachIndexed { index, id ->
             sample(app, id, "online", "cold")
             app.clearPath()
-            if (index + 1 in listOf(1, 10, 40)) memory(index + 1)
+            if (index + 1 in listOf(1, 10, 40, 100)) memory(index + 1)
         }
         for (id in ids) {
             sample(app, id, "online", "held")
@@ -95,10 +95,12 @@ object Drill {
 
     /**
      * Logs the process's resident bytes, the native heap's allocated bytes (the core's allocations
-     * among them) and the Java heap's, with [held] notes held.
+     * among them) and the live Java heap's, with [held] notes held: collected first, so the Java
+     * figure is not whatever garbage the opens left.
      */
     private fun memory(held: Int) {
         val runtime = Runtime.getRuntime()
+        runtime.gc()
         val resident = java.io.File("/proc/self/status").readLines()
             .firstOrNull { it.startsWith("VmRSS:") }?.filter(Char::isDigit)?.toLongOrNull()?.times(1024)
         Log.i(

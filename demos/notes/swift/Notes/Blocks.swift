@@ -42,8 +42,9 @@ struct Rich: Decodable, Equatable {
   }
 }
 
-/// A block row as `documents:blocks` returns it.
-struct BlockRow: Decodable, Equatable, Identifiable {
+/// A block row as `documents:blocks` returns it: a class, so the page that read it, the pages'
+/// results and the body's rows share one copy of it.
+final class BlockRow: Decodable, Equatable, Identifiable {
   struct Children: Decodable, Equatable {
     let blocks: [String]?
   }
@@ -56,6 +57,12 @@ struct BlockRow: Decodable, Equatable, Identifiable {
   let children: Children
 
   var id: String { _id }
+
+  static func == (a: BlockRow, b: BlockRow) -> Bool {
+    a === b
+      || (a._id == b._id && a.type == b.type && a.props == b.props && a.content == b.content
+        && a.table == b.table && a.children == b.children)
+  }
 }
 
 /// A block as the editor lays it out: its row, how deep it sits, and its place in a numbered list.

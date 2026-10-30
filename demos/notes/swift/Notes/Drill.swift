@@ -118,7 +118,7 @@ enum Drill {
   }
 
   /// Opens each of the `count` newest notes and goes back, logging the process's footprint with
-  /// none, 1, 10 and 40 held; then, once the link drops, opens each again (`offline`).
+  /// none, 1, 10, 40 and 100 held; then, once the link drops, opens each again (`offline`).
   private static func held(_ app: AppModel, _ count: Int) async {
     await until { app.connection.link == .online }
     while app.list.results.count < count, app.list.status == .canLoadMore {
@@ -130,7 +130,7 @@ enum Drill {
     for (index, id) in ids.enumerated() {
       await sample(app, id, "online", "cold")
       still { app.path = [] }
-      if [1, 10, 40].contains(index + 1) { footprint(index + 1) }
+      if [1, 10, 40, 100].contains(index + 1) { footprint(index + 1) }
       if index + 1 == 10, ProcessInfo.processInfo.environment["HELD_PAUSE"] != nil {
         log.notice("held pause 10")
         await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in

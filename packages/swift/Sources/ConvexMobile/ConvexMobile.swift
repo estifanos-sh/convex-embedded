@@ -3,6 +3,7 @@
 
 import Combine
 import Foundation
+import os
 
 /// A client API for interacting with a Convex backend.
 ///
@@ -70,34 +71,7 @@ public class ConvexClient {
   public func subscribe<T: Decodable>(
     to name: String, with args: [String: ConvexEncodable?]? = nil, yielding output: T.Type? = nil
   ) -> AnyPublisher<T, ClientError> {
-    let ffiClient = ffiClient
-    // The subject is subscribed before the core's subscription opens, so an answer the core hands
-    // at once (a watch another subscription already answered) reaches it; and the core's
-    // subscription ends with the publisher, cancelled or failed, even before it opened.
-    return Deferred {
-      let publisher = PassthroughSubject<T, ClientError>()
-      let held = HeldSubscription()
-      return publisher.handleEvents(
-        receiveSubscription: { _ in
-          Task {
-            do {
-              let handle = try await ffiClient.subscribe(
-                name: name,
-                args: args?.mapValues({ v in
-                  try v?.convexEncode() ?? "null"
-                }) ?? [:], subscriber: SubscriptionAdapter<T>(publisher: publisher))
-              held.hold(handle)
-            } catch {
-              let failure =
-                error as? ClientError ?? ClientError.InternalError(msg: error.localizedDescription)
-              DispatchQueue.main.async { publisher.send(completion: .failure(failure)) }
-            }
-          }
-        },
-        receiveCompletion: { _ in held.cancel() },
-        receiveCancel: { held.cancel() })
-    }
-    .eraseToAnyPublisher()
+    Subscribing<T>(client: ffiClient, name: name, args: args).eraseToAnyPublisher()
   }
 
   /// Executes the mutation with the given `name` and `args` and returns the result.
@@ -528,53 +502,103 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   private typealias LoginStrategy = (@Sendable @escaping (String?) -> Void) async throws -> T
 }
 
-/// A subscription's handle once it opened, cancelled once, whether its publisher ended before or
-/// after it opened.
-private final class HeldSubscription: @unchecked Sendable {
-  private let lock = NSLock()
-  private var handle: SubscriptionHandle?
-  private var ended = false
+/// A query's results for each subscriber of ``ConvexClient/subscribe(to:with:yielding:)``: the core's
+/// subscription opens as the subscriber subscribes and ends with it.
+private struct Subscribing<T: Decodable>: Publisher {
+  typealias Output = T
+  typealias Failure = ClientError
 
-  func hold(_ opened: SubscriptionHandle) {
-    lock.lock()
-    let late = ended
-    if !late { handle = opened }
-    lock.unlock()
-    if late { opened.cancel() }
-  }
+  let client: MobileConvexClientProtocol
+  let name: String
+  let args: [String: ConvexEncodable?]?
 
-  func cancel() {
-    lock.lock()
-    let held = handle
-    handle = nil
-    ended = true
-    lock.unlock()
-    held?.cancel()
+  func receive<S: Subscriber>(subscriber: S) where S.Input == T, S.Failure == ClientError {
+    let subscription = Subscribed(subscriber)
+    subscriber.receive(subscription: subscription)
+    let (client, name, args) = (client, name, args)
+    Task {
+      do {
+        subscription.hold(
+          try await client.subscribe(
+            name: name, args: args?.mapValues({ v in try v?.convexEncode() ?? "null" }) ?? [:],
+            subscriber: subscription))
+      } catch {
+        let failure = error as? ClientError ?? ClientError.InternalError(msg: error.localizedDescription)
+        DispatchQueue.main.async { subscription.finish(failure) }
+      }
+    }
   }
 }
 
-private class SubscriptionAdapter<T: Decodable>: TypedSubscriber {
-  typealias Publisher = PassthroughSubject<T, ClientError>
+/// One subscriber's subscription and the core's subscriber for it, in one object. Values arrive on
+/// the main thread; one the subscriber has not asked for is dropped, as a subject drops it.
+private final class Subscribed<S: Subscriber>: Subscription, TypedSubscriber, @unchecked Sendable
+where S.Input: Decodable, S.Failure == ClientError {
+  private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+  private var subscriber: S?
+  private var demand = Subscribers.Demand.none
+  private var handle: SubscriptionHandle?
+  private var ended = false
 
-  let publisher: Publisher
+  init(_ subscriber: S) {
+    self.subscriber = subscriber
+    lock.initialize(to: os_unfair_lock())
+  }
 
-  init(publisher: Publisher) {
-    self.publisher = publisher
+  deinit {
+    lock.deinitialize(count: 1)
+    lock.deallocate()
+  }
+
+  func request(_ more: Subscribers.Demand) {
+    os_unfair_lock_lock(lock)
+    demand += more
+    os_unfair_lock_unlock(lock)
+  }
+
+  func cancel() {
+    os_unfair_lock_lock(lock)
+    let held = handle
+    (subscriber, handle, ended) = (nil, nil, true)
+    os_unfair_lock_unlock(lock)
+    held?.cancel()
+  }
+
+  /// The core's subscription opened: kept until the subscriber leaves, or cancelled now if it has.
+  func hold(_ opened: SubscriptionHandle) {
+    os_unfair_lock_lock(lock)
+    let late = ended
+    if !late { handle = opened }
+    os_unfair_lock_unlock(lock)
+    if late { opened.cancel() }
+  }
+
+  func finish(_ error: ClientError) {
+    os_unfair_lock_lock(lock)
+    let current = subscriber
+    let held = handle
+    (subscriber, handle, ended) = (nil, nil, true)
+    os_unfair_lock_unlock(lock)
+    current?.receive(completion: .failure(error))
+    held?.cancel()
+  }
+
+  private func send(_ value: S.Input) {
+    os_unfair_lock_lock(lock)
+    guard let current = subscriber, demand > 0 else { return os_unfair_lock_unlock(lock) }
+    demand -= 1
+    os_unfair_lock_unlock(lock)
+    let more = current.receive(value)
+    guard more > 0 else { return }
+    request(more)
   }
 
   func onError(message: String, value: String?) {
-    let err: ClientError
-    if let value {
-      err = ClientError.ConvexError(data: value)
-    } else {
-      err = ClientError.ServerError(msg: message)
-    }
-    publisher.send(
-      completion: Subscribers.Completion.failure(err))
+    finish(value.map { ClientError.ConvexError(data: $0) } ?? ClientError.ServerError(msg: message))
   }
 
   func onError(_ error: ClientError) {
-    publisher.send(completion: .failure(error))
+    finish(error)
   }
 
   func onUpdate(value: String) {
@@ -582,13 +606,12 @@ private class SubscriptionAdapter<T: Decodable>: TypedSubscriber {
   }
 
   func decoded(value: String) -> () -> Void {
-    let publisher = self.publisher
     do {
-      let output = try JSONDecoder().decode(Publisher.Output.self, from: Data(value.utf8))
-      return { publisher.send(output) }
+      let output = try JSONDecoder().decode(S.Input.self, from: Data(value.utf8))
+      return { self.send(output) }
     } catch {
       let failure = ClientError.InternalError(msg: error.localizedDescription)
-      return { publisher.send(completion: .failure(failure)) }
+      return { self.finish(failure) }
     }
   }
 }

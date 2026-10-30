@@ -5,12 +5,10 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Contextual
@@ -165,50 +163,7 @@ open class ConvexClient(
      */
     inline fun <reified T> subscribe(
         name: String, args: Map<String, Any?>? = null
-    ): Flow<Result<T>> = callbackFlow {
-        val subscription = ffiClient.subscribe(
-            name,
-            args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf(),
-            object : QuerySubscriber, TypedSubscriber {
-                override fun onUpdate(value: String) {
-                    decoded(value)()
-                }
-
-                override fun decoded(value: String): () -> Unit {
-                    try {
-                        val data = jsonApi.decodeFromString<T>(value)
-                        return { trySend(Result.success(data)) }
-                    } catch (e: Throwable) {
-                        // Don't catch when https://github.com/mozilla/uniffi-rs/issues/2194 is fixed.
-                        // Ideally any unchecked exception that happens here goes uncaught and triggers
-                        // a crash, as it's likely a developer error related to mishandling the JSON
-                        // data.
-                        val message = "error handling data from FFI"
-                        Log.e("QuerySubscriber.onUpdate", message, e)
-                        return { cancel(message, e) }
-                    }
-                }
-
-                override fun onEmbeddedError(error: ClientException.EmbeddedException) {
-                    trySend(Result.failure(ServerError.from(error)))
-                }
-
-                override fun onError(message: String, value: String?) {
-                    if (value == null) {
-                        // This is a server error of some sort.
-                        trySend(Result.failure(ServerError(message)))
-                    } else {
-                        // An application specific error thrown in a Convex backend function.
-                        trySend(Result.failure(ConvexError(message, value)))
-                    }
-
-                }
-            })
-
-        awaitClose {
-            subscription.cancel()
-        }
-    }
+    ): Flow<Result<T>> = subscription(ffiClient, name, args) { jsonApi.decodeFromString<T>(it) }
 
     /**
      * Executes the action with the given [name] and [args] and returns the result.

@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Stable
@@ -222,6 +223,7 @@ class Body(
         }
 
         /** The row as read: shown unless a keystroke is still to be written, the cursor kept on its character. */
+        @OptIn(ExperimentalFoundationApi::class)
         fun read(next: BlockRow) {
             if (next != row) row = next
             // A keystroke the field holds and has yet to hand to its writer: the row is older than it.
@@ -230,8 +232,12 @@ class Body(
             if (title.saving) return
             val rich = next.content
             if (rich == shown) return
+            val first = shown == null
             shown = rich
             lay(rich)
+            // The text a block opens with is not an edit: undone, it would empty the block, and
+            // held as one it is a second copy of the text.
+            if (first) field.undoState.clearHistory()
         }
 
         /** Lays [rich] into the field: the text changed between the two, the selection mapped through it. */
