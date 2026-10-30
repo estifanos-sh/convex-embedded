@@ -7,6 +7,9 @@ import { Retention } from "./retention";
 import type { Handles } from "./search";
 import type { Install } from "../../../../../docs/spec/fields/feeds.yaml";
 
+/** A version of a field's head a snapshot reads: a hold's fields, written or not. */
+export type Version = Omit<Doc<"snapshots">, "_id" | "_creationTime">;
+
 /**
  * The snapshot holds a device pages through ({@link Install}), each under its own capability:
  * one a replica and field, so a replica's open replaces the hold its earlier open of the field
@@ -28,29 +31,40 @@ export class Snapshots {
     return hold;
   }
 
-  /**
-   * Hold `doc`'s head for `writer`, in place of the hold its earlier open of the field left. It
-   * writes only the hold, never the head row, so the opens of many replicas meet nothing.
-   */
-  static async open(
-    this: void,
-    db: MutationCtx["db"],
-    doc: Head,
-    writer: string,
-  ): Promise<Id<"snapshots">> {
-    const earlier = await db
-      .query("snapshots")
-      .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", doc.field))
-      .unique();
-    if (earlier !== null) await db.delete(earlier._id);
-    return await db.insert("snapshots", {
+  /** The version of `doc`'s head a snapshot of it for `writer` reads, held or not. */
+  static version(this: void, doc: Head, writer: string): Version {
+    return {
       field: doc.field,
       writer,
       seq: doc.seq,
       ...(doc.roots === undefined ? {} : { roots: doc.roots }),
       ...(doc.tops === undefined ? {} : { tops: doc.tops }),
       count: doc.count,
-    });
+    };
+  }
+
+  /**
+   * Holds `version` for its writer while its snapshot has pages left to read (`more`), in place of
+   * the hold its earlier open of the field left; a snapshot its open answered whole holds nothing
+   * ({@link Install}). It writes only holds, never the head row, so the opens of many replicas meet
+   * nothing. Answers the hold, if one is taken, and whether an earlier hold went with none in its
+   * place, which moves what collection waits on.
+   */
+  static async open(
+    this: void,
+    db: MutationCtx["db"],
+    version: Version,
+    more: boolean,
+  ): Promise<{ hold: Id<"snapshots"> | undefined; released: boolean }> {
+    const earlier = await db
+      .query("snapshots")
+      .withIndex("by_writer_and_field", (q) =>
+        q.eq("writer", version.writer).eq("field", version.field),
+      )
+      .unique();
+    if (earlier !== null) await db.delete(earlier._id);
+    if (!more) return { hold: undefined, released: earlier !== null };
+    return { hold: await db.insert("snapshots", version), released: false };
   }
 
   /**

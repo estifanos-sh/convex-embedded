@@ -108,7 +108,8 @@ const uploadAnswerValidator = v.union(
 type UploadAnswer = Infer<typeof uploadAnswerValidator>;
 
 const openedValidator = v.object({
-  hold: v.string(),
+  /** The hold the snapshot's later pages are read from; none when its first page is its last. */
+  hold: v.optional(v.string()),
   seq: v.number(),
   root: v.bytes(),
   tops: v.bytes(),

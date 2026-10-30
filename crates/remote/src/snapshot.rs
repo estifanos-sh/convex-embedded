@@ -10,12 +10,13 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult,
 };
 
-/// What `open` answered: the hold, the head's seq and root it pinned, the tops of the version it
-/// pinned (a text's order and view tops, which its pages are read from; empty for any other kind),
-/// which of the opener's pending records it holds, and the capability of its seq.
+/// What `open` answered: the hold its later pages are read from (none when its first page is its
+/// last), the head's seq and root it read, the tops of that version (a text's order and view tops,
+/// which its pages are read from; empty for any other kind), which of the opener's pending records
+/// it holds, and the capability of its seq.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Opened {
-    pub hold: String,
+    pub hold: Option<String>,
     pub seq: u64,
     pub root: [u8; 32],
     pub tops: Vec<u8>,
@@ -186,7 +187,7 @@ impl Opened {
             .collect();
         fields.count("count")?;
         let opened = Self {
-            hold: fields.string("hold")?,
+            hold: fields.present_string("hold")?,
             seq: fields.count("seq")?,
             root: fields.digest("root")?,
             tops: fields.bytes("tops")?,

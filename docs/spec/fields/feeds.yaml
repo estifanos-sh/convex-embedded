@@ -83,9 +83,11 @@ Snapshot:
 
 Install:
   rule: >-
-    A snapshot is read from a hold on the head's version, a page at a time, each answer reading only
-    the pages it returns and the path above the first, never the tree again, until `close` releases
-    the hold; an order page carries only the opener's own writers' overrides and marks.
+    A snapshot is read from the head's version, a page at a time, each answer reading only the pages
+    it returns and the path above the first, never the tree again; the open reads the first and
+    holds the version only while pages are left, until `close` releases the hold, so a snapshot its
+    open answers whole takes no hold and sends no `close`. An order page carries only the opener's
+    own writers' overrides and marks.
   from: [Snapshot, principles.Cost, principles.Authorization]
 
 Many:
@@ -97,8 +99,8 @@ Many:
 
 Installed:
   rule: >-
-    The field answers from the snapshot once its last page is staged, before the close answers, then
-    follows its feed from the hold's seq.
+    The field answers from the snapshot once its last page is staged, before any close answers, then
+    follows its feed from the seq the open read.
   from: [Install, principles.Deterministic]
 
 LetGo:

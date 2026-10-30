@@ -170,14 +170,19 @@ enum Disclosing {
 enum Step {
     /// `open`.
     Opening,
-    /// `open` answered before the disclosure was held: its answer waits for it.
-    Parked { opened: Value },
-    /// A page `read`, from `after`.
-    Reading { opened: Opened, after: Vec<u8> },
-    /// `close`, with what staging answered: the records the snapshot installed or what did not
-    /// check, or nothing when a read was refused.
+    /// `open` answered, at `at`, before the disclosure was held: its answer waits for it.
+    Parked { opened: Value, at: Option<f64> },
+    /// A page `read` under `hold`, from `after`.
+    Reading {
+        opened: Opened,
+        hold: String,
+        after: Vec<u8>,
+    },
+    /// `close` of `hold`, with what staging answered: the records the snapshot installed or what
+    /// did not check, or nothing when a read was refused.
     Closing {
         opened: Opened,
+        hold: String,
         staged: Option<Result<Option<Vec<u64>>, String>>,
     },
 }
@@ -1264,6 +1269,7 @@ impl Feeds {
     pub(crate) fn landed(
         &mut self,
         session: &mut Session,
+        pushes: &mut PushLane,
         writing: bool,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
@@ -1291,8 +1297,14 @@ impl Feeds {
                 install.place = feed.place.clone();
             }
             match step {
-                Step::Parked { opened } => {
-                    tick.merge(self.opened(session, install, FunctionResult::Value(opened))?);
+                Step::Parked { opened, at } => {
+                    tick.merge(self.opened(
+                        session,
+                        pushes,
+                        install,
+                        FunctionResult::Value(opened),
+                        at,
+                    )?);
                 }
                 step => {
                     self.installs.insert(reference, (install, step));
@@ -1329,14 +1341,17 @@ impl Feeds {
                     Snapshot::opens(&reference, &install.pending, &install.capability),
                     reference,
                 )),
-                Step::Reading { opened, after } => reads.push((
-                    Snapshot::reads(&opened.hold, after, &opened.capability.cap),
+                Step::Reading {
+                    opened,
+                    hold,
+                    after,
+                } => reads.push((
+                    Snapshot::reads(hold, after, &opened.capability.cap),
                     reference,
                 )),
-                Step::Closing { opened, .. } => closes.push((
-                    Snapshot::closes(&opened.hold, &opened.capability.cap),
-                    reference,
-                )),
+                Step::Closing { opened, hold, .. } => {
+                    closes.push((Snapshot::closes(hold, &opened.capability.cap), reference));
+                }
                 Step::Parked { .. } => {}
             }
         }
@@ -1444,11 +1459,24 @@ impl Feeds {
                 continue;
             };
             tick.merge(match step {
-                Step::Opening | Step::Parked { .. } => self.opened(session, install, result)?,
-                Step::Reading { opened, after } => {
-                    self.read(session, install, opened, &after, result)?
+                Step::Opening | Step::Parked { .. } => {
+                    self.opened(session, pushes, install, result, at)?
                 }
-                Step::Closing { opened, staged } => {
+                Step::Reading {
+                    opened,
+                    hold,
+                    after,
+                } => self.read(
+                    session,
+                    pushes,
+                    install,
+                    opened,
+                    Some(hold),
+                    &after,
+                    result,
+                    None,
+                )?,
+                Step::Closing { opened, staged, .. } => {
                     self.closed(session, pushes, install, opened, staged, result, at)?
                 }
             });
@@ -1473,12 +1501,14 @@ impl Feeds {
             .insert(install.reference.clone(), (install, step));
     }
 
-    /// `open` answered with the snapshot's first page, staged as a read's is.
+    /// `open` answered, at `at`, with the snapshot's first page, staged as a read's is.
     fn opened(
         &mut self,
         session: &mut Session,
+        pushes: &mut PushLane,
         install: Install,
         result: FunctionResult,
+        at: Option<f64>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let opened = match result {
@@ -1504,40 +1534,61 @@ impl Feeds {
             Disclosing::Read(_) => {
                 self.installs.insert(
                     install.reference.clone(),
-                    (install, Step::Parked { opened }),
+                    (install, Step::Parked { opened, at }),
                 );
                 return Ok(tick);
             }
             // docs/spec/fields/feeds.yaml, LetGo
             Disclosing::Lost => {
-                let (opened, _, _) = Opened::decode(opened, &install.pending)?;
-                self.asked(
-                    install,
-                    Step::Closing {
-                        opened,
-                        staged: None,
-                    },
-                );
+                let (mut opened, _, _) = Opened::decode(opened, &install.pending)?;
+                if let Some(hold) = opened.hold.take() {
+                    self.asked(
+                        install,
+                        Step::Closing {
+                            opened,
+                            hold,
+                            staged: None,
+                        },
+                    );
+                }
                 return Ok(tick);
             }
         }
-        let (opened, page, named) = Opened::decode(opened, &install.pending)?;
+        let (mut opened, page, named) = Opened::decode(opened, &install.pending)?;
         session
             .store
             .write(move |store| Ok(store.id().name(&named)?))?;
-        tick.merge(self.read(session, install, opened, &[], FunctionResult::Value(page))?);
+        let hold = opened.hold.take();
+        tick.merge(self.read(
+            session,
+            pushes,
+            install,
+            opened,
+            hold,
+            &[],
+            FunctionResult::Value(page),
+            at,
+        )?);
         Ok(tick)
     }
 
-    /// A page read answered: it is staged in a transaction of its own, then the next page is read,
-    /// or, once the last is in or a read was refused, the hold is closed.
+    /// A page read answered, `at` for the open's: it is staged in a transaction of its own, then
+    /// the next page is read under `hold`, or, once the last is in or a read was refused, the hold
+    /// is closed; an open that answered its last page took none, and the install ends at once.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one answer page's parts, each owned"
+    )]
     fn read(
         &mut self,
         session: &mut Session,
+        pushes: &mut PushLane,
         install: Install,
         opened: Opened,
+        hold: Option<String>,
         after: &[u8],
         result: FunctionResult,
+        at: Option<f64>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let staged = match result {
@@ -1550,12 +1601,25 @@ impl Feeds {
                         "a snapshot page that does not move on",
                     ));
                 }
-                let staged = Self::stage(session, &opened, &install.place, pages, done)?;
+                let staged = Self::stage(
+                    session,
+                    &opened,
+                    hold.as_deref(),
+                    &install.place,
+                    pages,
+                    done,
+                )?;
                 if !done {
+                    let Some(hold) = hold else {
+                        return Err(RemoteError::protocol(
+                            "a snapshot with pages left that holds none",
+                        ));
+                    };
                     self.asked(
                         install,
                         Step::Reading {
                             opened,
+                            hold,
                             after: next,
                         },
                     );
@@ -1577,12 +1641,31 @@ impl Feeds {
                 return Err(function_result_error(WIRE_ENDPOINT_PULL, &failed));
             }
         };
-        self.asked(install, Step::Closing { opened, staged });
+        match hold {
+            Some(hold) => self.asked(
+                install,
+                Step::Closing {
+                    opened,
+                    hold,
+                    staged,
+                },
+            ),
+            None => tick.merge(self.closed(
+                session,
+                pushes,
+                install,
+                opened,
+                staged,
+                FunctionResult::Value(Value::Null),
+                at,
+            )?),
+        }
         Ok(tick)
     }
 
-    /// `close` answered: the next batch waits for the feeds to reach the deployment's state at the
-    /// close, and the field goes on from the seq the snapshot installed.
+    /// `close` answered, or the open that held nothing: the next batch waits for the feeds to reach
+    /// the deployment's state at that call, and the field goes on from the seq the snapshot
+    /// installed.
     #[expect(clippy::too_many_arguments, reason = "one close's parts, each owned")]
     fn closed(
         &mut self,
@@ -1657,12 +1740,13 @@ impl Feeds {
         self.drained(session, tick, reference)
     }
 
-    /// Stages one answer page of the snapshot `opened` holds in a transaction of its own; the
-    /// last checks the root and installs it, answering the records it holds, or what did not
-    /// check.
+    /// Stages one answer page of the snapshot `opened` read, under its hold `answer` (none for one
+    /// its open answered whole), in a transaction of its own; the last checks the root and
+    /// installs it, answering the records it holds, or what did not check.
     fn stage(
         session: &Session,
         opened: &Opened,
+        answer: Option<&str>,
         place: &Place,
         pages: Vec<Vec<u8>>,
         done: bool,
@@ -1678,7 +1762,7 @@ impl Feeds {
         } else {
             Vec::new()
         };
-        let answer = opened.hold.as_bytes().to_vec();
+        let answer = answer.unwrap_or_default().as_bytes().to_vec();
         session.store.write(move |store| {
             Ok(store.fields().stage(
                 &place.field(),

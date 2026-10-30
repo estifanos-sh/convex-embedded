@@ -1258,7 +1258,11 @@ impl RemoteDriver {
             self.rows_fence_release();
             let Some(applied) = self.pulls.write_next(&self.session, &self.pushes) else {
                 let writing = !self.pulls.writes.pending.is_empty();
-                tick.merge(self.pulls.feeds.landed(&mut self.session, writing)?);
+                tick.merge(self.pulls.feeds.landed(
+                    &mut self.session,
+                    &mut self.pushes,
+                    writing,
+                )?);
                 return Ok(tick);
             };
             tick.merge(self.complete_write(applied)?);

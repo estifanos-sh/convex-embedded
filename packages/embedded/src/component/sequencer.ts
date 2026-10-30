@@ -56,7 +56,7 @@ import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
 import { handlesValidator, Search, searchValidator, settlementValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
-import { Snapshots } from "./sequenced/snapshots";
+import { Snapshots, type Version } from "./sequenced/snapshots";
 import { Store } from "./sequenced/store";
 import { Sweeps } from "./sequenced/sweeps";
 import { Texts } from "./sequenced/texts";
@@ -1038,7 +1038,7 @@ export const feed = query({
  */
 async function snapshotPage(
   db: QueryCtx["db"],
-  hold: Doc<"snapshots">,
+  hold: Version,
   after: Uint8Array,
 ): Promise<{ pages: ArrayBuffer[]; next: ArrayBuffer; done: boolean }> {
   let page: { pages: Uint8Array[]; next: Uint8Array; done: boolean };
@@ -1103,12 +1103,13 @@ const snapshotPageValidator = v.object({
 });
 
 /**
- * Open a snapshot: pin the head's tree under the opening replica's hold of the field, in place of
- * any its earlier open left, so collection keeps its pages and the log from its seq until the
- * device closes it or opens the field again. Its caller shows a capability of the field, at any
- * seq, since the open serves the head and not the log; it answers the hold, its seq, its root, the
- * pinned version's tops (a text's `Roots`, empty for any other kind), the hold's capability, and
- * which of the opener's `pending` records it holds ({@link InstallLaw}).
+ * Open a snapshot: read the head's first answer page and, while pages are left to read, pin the
+ * head's tree under the opening replica's hold of the field, so collection keeps its pages and the
+ * log from its seq until the device closes it or opens the field again. Either way it ends any hold
+ * its earlier open left. Its caller shows a capability of the field, at any seq, since the open
+ * serves the head and not the log; it answers the hold, if one was taken, its seq, its root, the
+ * version's tops (a text's `Roots`, empty for any other kind), its capability, and which of the
+ * opener's `pending` records it holds ({@link InstallLaw}).
  */
 export const open = mutation({
   args: {
@@ -1128,7 +1129,7 @@ export const open = mutation({
   returns: v.array(
     v.union(
       v.object({
-        hold: v.string(),
+        hold: v.optional(v.string()),
         seq: v.number(),
         root: v.bytes(),
         tops: v.bytes(),
@@ -1147,16 +1148,21 @@ export const open = mutation({
     await new Owed(ctx, handles).check();
     const capabilities = await Capabilities.open(ctx.db);
     const hex = new Writer(Bytes.of(writer)).hex;
-    return await Fieldwise.each(ctx, fields, async ({ field, pending, seq, cap }) => {
+    const detached = new Detached(ctx, handles);
+    const woken: string[] = [];
+    const opened = await Fieldwise.each(ctx, fields, async ({ field, pending, seq, cap }) => {
       const doc = await new Fields(ctx.db).row(field);
       // An open serves the head, not the log below it, so a capability of this caller and field
       // discloses it at any seq: only a feed read past the floor is stale.
       capabilities.check(identity, field, seq, cap);
       if (doc === null) throw Capabilities.gone(field, seq);
-      const hold = await Snapshots.open(ctx.db, doc, hex);
-      const pinned = await ctx.db.get(hold);
-      if (pinned === null)
-        throw new EmbeddedInvariantError("sequencer: a snapshot open wrote no hold");
+      const version = Snapshots.version(doc, hex);
+      const page = await snapshotPage(ctx.db, version, new Uint8Array());
+      const { hold, released } = await Snapshots.open(ctx.db, version, !page.done);
+      if (released) {
+        await detached.wake(field);
+        woken.push(field);
+      }
       const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
       // A record that has left the queue, merged or Head'ed, was placed by a batch this
       // transaction reads past, so the snapshot holds its entry; every other one the device holds
@@ -1164,7 +1170,7 @@ export const open = mutation({
       // before this, so its replica's admission row answers for each of `pending` it pushed.
       const held = await Held.of(ctx.db, field, hex, pending);
       return {
-        hold,
+        ...(hold === undefined ? {} : { hold }),
         seq: doc.seq,
         root: Bytes.buffer(
           roots === undefined
@@ -1175,11 +1181,13 @@ export const open = mutation({
         count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
         held,
         capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
-        page: await snapshotPage(ctx.db, pinned, new Uint8Array()),
+        page,
         named: await shownNamed(ctx.db, doc, ids),
         ...placed(doc),
       };
     });
+    await Retention.wake(ctx, woken);
+    return opened;
   },
 });
 
