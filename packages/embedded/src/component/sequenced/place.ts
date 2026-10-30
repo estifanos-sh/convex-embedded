@@ -30,6 +30,7 @@ import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
 import { Store } from "./store";
 import { Tops } from "./tops";
+import type { Cut } from "../../../../../docs/spec/fields/drops.yaml";
 import type { Merged, Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Line } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -55,7 +56,7 @@ export class Place {
 
   /**
    * One batch of queued records `waiting`, at most what the meter leaves room for.
-   * See {@link Unplaceable} and {@link Line}.
+   * See {@link Unplaceable}, {@link Line} and {@link Cut}.
    */
   async batch(
     doc: Head,
@@ -83,6 +84,7 @@ export class Place {
     let bytes = Log.page(doc.field);
     const fits = (row: Row): boolean => bytes + Log.row(row) <= LIMITS.documentBytes;
     for (const [at, { record, entry, refused }] of waiting.entries()) {
+      if (at > 0 && (await lined.spent())) break;
       const placed = seq + 1;
       const edits = decodeResolved(Bytes.of(record.changes));
       let row =

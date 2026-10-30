@@ -199,8 +199,10 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
         if let Some(failure) = refused {
             eprintln!("{case}: install refused: {}", failure.message);
         }
-        for refusal in refusals {
-            eprintln!("{case}: refused before the install: {refusal}");
+        if owed != fences {
+            for refusal in refusals {
+                eprintln!("{case}: refused before the install: {refusal}");
+            }
         }
     }
     Ok(held)

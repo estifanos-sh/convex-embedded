@@ -162,8 +162,8 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
     meter: Meter,
     keep: (out: T) => boolean,
   ): Promise<T | undefined> {
-    for (;;) {
-      if (await meter.spent()) return undefined;
+    for (let loaded = false; ; loaded = true) {
+      if (loaded && (await meter.spent())) return undefined;
       const trial = this.text.clone();
       try {
         const out = work(trial);
