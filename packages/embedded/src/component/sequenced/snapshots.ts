@@ -59,7 +59,6 @@ export class Snapshots {
     return hold;
   }
 
-  /** The version of `doc`'s head a snapshot of it for `writer` reads, held or not. */
   static async unheld(
     this: void,
     db: QueryCtx["db"],
@@ -79,6 +78,7 @@ export class Snapshots {
     return pinned === null && holding === null;
   }
 
+  /** The version of `doc`'s head a snapshot of it for `writer` reads, held or not. */
   static version(this: void, doc: Head, writer: string): Version {
     return {
       field: doc.field,

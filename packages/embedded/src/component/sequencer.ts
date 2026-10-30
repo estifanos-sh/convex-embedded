@@ -920,17 +920,6 @@ export const render = query({
     let metrics = await meter.metrics();
     for (const [index, { table, rowId, fields }] of rows.entries()) {
       const before = Meter.usage(metrics);
-      const carrier =
-        opener !== undefined &&
-        Meter.short(
-          metrics,
-          Meter.plus(
-            most,
-            Meter.times(SNAPSHOT, fields.filter(({ field }) => builds.has(field)).length),
-          ),
-        ) === undefined
-          ? opener
-          : undefined;
       const texts = fields.filter(
         ({ field, kind }) => builds.has(field) && Texts.of(kind) !== undefined,
       );
@@ -940,63 +929,92 @@ export const render = query({
       ]);
       const headed = new Map(texts.map(({ field }, at) => [field, found[at] ?? null]));
       const lineage = held.lineage ?? rowId;
-      const answer = {
-        lineage,
-        fields: (
-          await Promise.all(
-            fields.map(async ({ field, optional }) => {
-              const started = held.started.get(field);
-              if (!builds.has(field) && started !== undefined) return { field, ref: started };
-              const head = headed.get(field);
-              const store =
-                head === undefined || head === null
+      const shown = (
+        await Promise.all(
+          fields.map(async ({ field, optional }) => {
+            const started = held.started.get(field);
+            if (!builds.has(field) && started !== undefined)
+              return { entry: { field, ref: started } };
+            const head = headed.get(field);
+            const store =
+              head === undefined || head === null
+                ? undefined
+                : new Store(ctx.db, head.field, "", head.seq);
+            const read = !builds.has(field)
+              ? undefined
+              : head === undefined
+                ? await rendered.shown(table, rowId, field)
+                : head === null || store === undefined
                   ? undefined
-                  : new Store(ctx.db, head.field, "", head.seq);
-              const [shown, unheld] = await Promise.all([
-                !builds.has(field)
-                  ? undefined
-                  : head === undefined
-                    ? rendered.shown(table, rowId, field)
-                    : head === null || store === undefined
-                      ? undefined
-                      : Texts.shown(ctx.db, head, store),
-                carrier === undefined || head === undefined || head === null || head.seq === 0
-                  ? undefined
-                  : Snapshots.unheld(ctx.db, carrier.hex, head.field),
-              ]);
-              if (
-                optional === true &&
-                started === undefined &&
-                (builds.has(field)
-                  ? shown === undefined
-                  : !(await new Fields(ctx.db).has(table, rowId, field)))
-              )
-                return undefined;
-              const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
-              const seq = shown?.seq ?? 0;
-              const opened =
-                carrier === undefined || shown === undefined || seq === 0 || unheld === false
-                  ? undefined
-                  : await carried(ctx, carrier, identity, ref, head ?? undefined, store, shown);
-              return {
+                  : await Texts.shown(ctx.db, head, store);
+            if (
+              optional === true &&
+              started === undefined &&
+              (builds.has(field)
+                ? read === undefined
+                : !(await new Fields(ctx.db).has(table, rowId, field)))
+            )
+              return undefined;
+            const ref = read?.ref ?? Lineage.ref(table, lineage, field);
+            const seq = read?.seq ?? 0;
+            return {
+              entry: {
                 field,
                 ref,
                 seq,
                 ...(capabilities === undefined
                   ? {}
                   : { cap: capabilities.cap(identity, ref, seq) }),
-                ...(shown === undefined ? {} : { value: shown.value }),
-                ...(opened === undefined ? {} : { opened }),
-              };
-            }),
-          )
-        ).filter((answered) => answered !== undefined),
+                ...(read === undefined ? {} : { value: read.value }),
+              },
+              carry: read === undefined || seq === 0 ? undefined : { read, head, store },
+            };
+          }),
+        )
+      ).filter((field) => field !== undefined);
+      const carrying = shown.filter((field) => "carry" in field && field.carry !== undefined);
+      let carrier: typeof opener;
+      if (opener !== undefined && carrying.length > 0) {
+        const mid = await meter.metrics();
+        const spent = Meter.most(most, before, Meter.usage(mid));
+        if (
+          Meter.short(mid, Meter.plus(spent, Meter.times(SNAPSHOT, carrying.length))) === undefined
+        )
+          carrier = opener;
+      }
+      const opened = await Promise.all(
+        shown.map(async (field) =>
+          carrier === undefined || !("carry" in field) || field.carry === undefined
+            ? undefined
+            : await carried(
+                ctx,
+                carrier,
+                identity,
+                field.entry.ref,
+                field.carry.head ?? undefined,
+                field.carry.store,
+                field.carry.read,
+              ),
+        ),
+      );
+      const bare = { lineage, fields: shown.map(({ entry }) => entry) };
+      const full = {
+        lineage,
+        fields: shown.map(({ entry }, at) => {
+          const open = opened[at];
+          return open === undefined ? entry : { ...entry, opened: open };
+        }),
       };
       metrics = await meter.metrics();
       most = Meter.most(most, before, Meter.usage(metrics));
-      const size = DocumentSize.value(answer);
       const short = index + 1 < rows.length ? Meter.short(metrics, most) : undefined;
       const tail = short === undefined ? 0 : DocumentSize.value({ rows: [], short }) - empty;
+      let answer = opened.some((open) => open !== undefined) ? full : bare;
+      let size = DocumentSize.value(answer);
+      if (answer !== bare && bytes + size + tail > LIMITS.functionResultBytes) {
+        answer = bare;
+        size = DocumentSize.value(answer);
+      }
       if (answered.length > 0 && bytes + size + tail > LIMITS.functionResultBytes) break;
       bytes += size;
       answered.push(answer);
@@ -1017,7 +1035,7 @@ async function carried(
   shown: Shown,
 ): Promise<Infer<typeof placedValidator> | undefined> {
   const { hex, ids, capabilities } = opener;
-  if (head === undefined && !(await Snapshots.unheld(ctx.db, hex, ref))) return undefined;
+  if (!(await Snapshots.unheld(ctx.db, hex, ref))) return undefined;
   const doc = head ?? (await new Fields(ctx.db).row(ref));
   if (doc === null) return undefined;
   const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array(), store);
