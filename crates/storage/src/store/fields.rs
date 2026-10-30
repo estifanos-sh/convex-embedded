@@ -152,10 +152,12 @@ impl Residents {
     }
 
     /// The fields an operation touched, once it committed: those still installing go back among
-    /// the residents, and none keeps a rendering from before it.
-    fn settle(&mut self, touched: Touched) {
+    /// the residents, and none an operation that `moved` them keeps a rendering from before it.
+    fn settle(&mut self, touched: Touched, moved: bool) {
         for (key, field) in touched.0 {
-            self.rendered.remove(&key.0, (&key.1, &key.2, &key.3));
+            if moved {
+                self.rendered.remove(&key.0, (&key.1, &key.2, &key.3));
+            }
             if field.installing() {
                 self.held.insert(key, field);
             }
@@ -324,9 +326,26 @@ impl Txn<'_> {
         &self,
         work: &mut dyn FnMut(&Self, &mut Keys<'_>, &mut Touched) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
+        self.fields_in(true, work)
+    }
+
+    /// [`Self::fields_run`] for `work` that moves no field it reads: their renderings stay
+    /// (docs/spec/storage/fields/cost.md, Rendered).
+    fn fields_look<T>(
+        &self,
+        work: &mut dyn FnMut(&Self, &mut Keys<'_>, &mut Touched) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.fields_in(false, work)
+    }
+
+    fn fields_in<T>(
+        &self,
+        moved: bool,
+        work: &mut dyn FnMut(&Self, &mut Keys<'_>, &mut Touched) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
         let mut touched = Touched::default();
         let out = self.atomic(|| self.driver.keys(&mut |keys| work(self, keys, &mut touched)))?;
-        self.store().fields.lock().settle(touched);
+        self.store().fields.lock().settle(touched, moved);
         Ok(out)
     }
 
@@ -406,7 +425,7 @@ impl Txn<'_> {
             work(keys, &mut texts)
         });
         if !touched.0.is_empty() {
-            self.store().fields.lock().settle(touched);
+            self.store().fields.lock().settle(touched, true);
         }
         out
     }
@@ -610,7 +629,7 @@ impl Txn<'_> {
     ) -> Result<Option<Value>, StorageError> {
         let identity = self.identity();
         let place = (table, row, field);
-        self.fields_run(&mut |txn, keys, touched| {
+        self.fields_look(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
             match txn.take(keys, touched, &identity, place, &prefix)? {
                 Some(held) if held.meta().ready && held.meta().seq == seq => {
@@ -818,7 +837,7 @@ impl Txn<'_> {
         places: &[(String, String, String)],
     ) -> Result<bool, StorageError> {
         let identity = self.identity();
-        self.fields_run(&mut |txn, keys, touched| {
+        self.fields_look(&mut |txn, keys, touched| {
             for (table, row, field) in places {
                 let place = (table.as_str(), row.as_str(), field.as_str());
                 let prefix = Self::prefix(keys, &identity, place)?;

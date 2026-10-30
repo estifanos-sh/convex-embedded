@@ -307,7 +307,9 @@ impl Watches {
                         self.moves(&row.table, Some(&row.id));
                     }
                 }
-                TickEvent::Revision(revision) => self.moves(&revision.table, None),
+                TickEvent::Revision(revision) => {
+                    self.moves(&revision.table, Some(&revision.local_document_id));
+                }
                 TickEvent::Settlement(settlement) => {
                     for (table, id) in &settlement.mapped {
                         self.moves(table, Some(id));

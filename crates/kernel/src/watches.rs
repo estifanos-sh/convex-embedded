@@ -276,21 +276,7 @@ impl Watches {
                     if table == "_storage" {
                         wholesale(&mut change, table);
                     } else if fields.is_empty() {
-                        let doc = if self.readers.stabs(table) {
-                            let Ok(doc) = self.image(table, id) else {
-                                wholesale(&mut change, table);
-                                continue;
-                            };
-                            doc
-                        } else {
-                            None
-                        };
-                        change.rows.push(WatchedDoc {
-                            table: table.clone(),
-                            id: id.clone(),
-                            doc,
-                            fields: None,
-                        });
+                        self.moved(&mut change, table, id);
                     } else {
                         change.rows.push(WatchedDoc {
                             table: table.clone(),
@@ -300,7 +286,17 @@ impl Watches {
                         });
                     }
                 }
-                TickEvent::Revision(revision) => wholesale(&mut change, &revision.table),
+                // docs/spec/queries/pagination.yaml, Reached
+                TickEvent::Revision(revision) => {
+                    let (table, id) = (&revision.table, &revision.local_document_id);
+                    let reported = change
+                        .rows
+                        .iter()
+                        .any(|row| row.fields.is_none() && row.table == *table && row.id == *id);
+                    if !reported {
+                        self.moved(&mut change, table, id);
+                    }
+                }
                 _ => {}
             }
         }
@@ -321,6 +317,25 @@ impl Watches {
             self.again(watch);
         }
         at
+    }
+
+    /// Adds the row to `change`, its image read back for the readers whose windows it may move.
+    fn moved(&self, change: &mut WatchChange, table: &str, id: &str) {
+        let doc = if self.readers.stabs(table) {
+            let Ok(doc) = self.image(table, id) else {
+                wholesale(change, table);
+                return;
+            };
+            doc
+        } else {
+            None
+        };
+        change.rows.push(WatchedDoc {
+            table: table.to_owned(),
+            id: id.to_owned(),
+            doc,
+            fields: None,
+        });
     }
 
     /// The row as the store holds it, or `Err` when it cannot be read.
