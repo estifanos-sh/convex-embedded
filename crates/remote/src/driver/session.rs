@@ -615,6 +615,9 @@ impl Session {
         for (waiter, path, args) in refused {
             let at = self.clock.wall_ms();
             let request = self.base.mutation(path, args, at);
+            if matches!(waiter, Waiter::Mutation { .. }) {
+                self.base.claim(request);
+            }
             self.ops.mutation(request, waiter);
         }
         self.need()

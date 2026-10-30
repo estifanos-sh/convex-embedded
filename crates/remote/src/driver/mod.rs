@@ -469,14 +469,13 @@ impl RemoteDriver {
         &self.session.last_close_reason
     }
 
-    /// The session's mutations in flight as Convex counts them, less the push batches not yet
-    /// answered, whose writes the store counts while they are queued; its actions in flight; and
-    /// the wall instant the oldest was requested at.
+    /// The application's mutations in flight as Convex counts them, the protocol's own requests
+    /// and the push batches, whose writes the store counts, never among them; its actions in
+    /// flight; and the wall instant the oldest was requested at.
     #[must_use]
     pub fn inflight(&self) -> (usize, usize, Option<f64>) {
         let base = &self.session.base;
-        let unpushed = base.inflight().saturating_sub(self.session.ops.pushes());
-        (unpushed, base.actions(), base.oldest())
+        (base.inflight(), base.actions(), base.oldest())
     }
 
     #[cfg(feature = "bench")]

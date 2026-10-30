@@ -64,6 +64,9 @@ pub struct SyncClient {
     committed: BTreeMap<SessionRequestSeqNumber, (Timestamp, f64)>,
     /// The committed mutations by the timestamp a transition must reach to read them back.
     landing: BTreeSet<(Timestamp, SessionRequestSeqNumber)>,
+    /// The mutations the application asked for, which alone Convex's `inflightMutations` counts;
+    /// the protocol's own reads and pushes ride the same requests and are not here.
+    own: BTreeSet<SessionRequestSeqNumber>,
     /// Each action requested and not yet answered, with the wall instant it was requested at and
     /// whether it has been handed to a socket. One never handed over goes on the next connection;
     /// one handed over is never sent again (Convex's `RequestManager.restart`: an action is not
@@ -115,6 +118,7 @@ impl SyncClient {
             handed: BTreeSet::new(),
             committed: BTreeMap::new(),
             landing: BTreeSet::new(),
+            own: BTreeSet::new(),
             actions: BTreeMap::new(),
             next_request_id: 0,
             outgoing: VecDeque::new(),
@@ -546,11 +550,26 @@ impl SyncClient {
         self.older_queries.is_empty() && self.older_mutations.is_empty() && !self.older_auth
     }
 
-    /// The mutations sent and not yet read back: Convex's `inflightMutations`, which counts one
-    /// until a transition reaches its commit.
+    /// Counts mutation `request` among the application's in flight.
+    pub fn claim(&mut self, request: SessionRequestSeqNumber) {
+        self.own.insert(request);
+    }
+
+    /// The application's mutations sent and not yet read back: Convex's `inflightMutations`, which
+    /// counts one until a transition reaches its commit.
     #[must_use]
     pub fn inflight(&self) -> usize {
-        self.mutations.len() + self.committed.len()
+        self.own
+            .iter()
+            .filter(|request| self.held(**request).is_some())
+            .count()
+    }
+
+    fn held(&self, request: SessionRequestSeqNumber) -> Option<f64> {
+        self.mutations
+            .get(&request)
+            .map(|(_, at)| *at)
+            .or_else(|| self.committed.get(&request).map(|(_, at)| *at))
     }
 
     /// The actions requested and not yet answered: Convex's `inflightActions`.
@@ -563,19 +582,15 @@ impl SyncClient {
     /// `timeOfOldestInflightRequest`. Request ids rise with time, so it is the first of any.
     #[must_use]
     pub fn oldest(&self) -> Option<f64> {
-        let waiting = self
-            .mutations
-            .first_key_value()
-            .map(|(id, (_, at))| (*id, *at));
-        let committed = self
-            .committed
-            .first_key_value()
-            .map(|(id, (_, at))| (*id, *at));
+        let mutation = self
+            .own
+            .iter()
+            .find_map(|request| self.held(*request).map(|at| (*request, at)));
         let action = self
             .actions
             .first_key_value()
             .map(|(id, action)| (*id, action.at));
-        [waiting, committed, action]
+        [mutation, action]
             .into_iter()
             .flatten()
             .min_by_key(|(id, _)| *id)
@@ -651,6 +666,7 @@ impl SyncClient {
                     }
                     self.landing.pop_first();
                     self.committed.remove(&request_id);
+                    self.own.remove(&request_id);
                 }
             }
             ServerMessage::MutationResponse {
@@ -679,6 +695,8 @@ impl SyncClient {
                 if let Some(ts) = ts {
                     self.committed.insert(request_id, (ts, at));
                     self.landing.insert((ts, request_id));
+                } else {
+                    self.own.remove(&request_id);
                 }
                 self.older_mutations.remove(&request_id);
                 return Ok(Some(Answered {

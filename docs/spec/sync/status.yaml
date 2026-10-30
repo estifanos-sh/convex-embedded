@@ -37,6 +37,15 @@ Inflight:
     none.
   from: [Facts, principles.NoLoss]
 
+Own:
+  rule: >-
+    The mutations in flight are the application's own, as Convex's `inflightMutations` counts the
+    mutations its code asked for: the protocol's requests (pages, opens, snapshots, identity reads,
+    uploads, push batches) never count, and the device writes committed and not yet settled count
+    through the store, from the commit to the deployment's settlement.
+  from: [Inflight, principles.Convex]
+  checked: [idle]
+
 Hosts:
   rule: >-
     The Swift and Kotlin clients publish Convex's `ConnectionState` from the core's `status`, the

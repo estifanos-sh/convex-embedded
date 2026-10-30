@@ -382,14 +382,6 @@ impl Operations {
         self.mutations.insert(request, waiter);
     }
 
-    /// The push batches sent and not yet answered.
-    pub(crate) fn pushes(&self) -> usize {
-        self.mutations
-            .values()
-            .filter(|waiter| matches!(waiter, Waiter::Push))
-            .count()
-    }
-
     /// The lanes' mutations unanswered: pushes, and uploads' reservations and bindings.
     pub(crate) fn lanes(&self) -> impl Iterator<Item = SessionRequestSeqNumber> + '_ {
         self.mutations

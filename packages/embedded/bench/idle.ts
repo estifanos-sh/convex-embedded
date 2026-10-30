@@ -10,13 +10,14 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Ack } from "../../../docs/spec/sync/pages.yaml";
-import type { Idle } from "../../../docs/spec/sync/status.yaml";
+import type { Idle, Own } from "../../../docs/spec/sync/status.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
 const window = makeFunctionReference<"query">("watch:window");
 
 const ROWS = 4;
+const LIST = 200;
 const BODY = 64;
 
 type Json = Record<string, unknown>;
@@ -32,6 +33,10 @@ type Session = { session: { hasInflightRequests: boolean } };
  *    `scale` / 10 times (at least 5), the device waiting for each change to show. Each change
  *    owes the deployment an `embedded:page` `ack` ({@link Ack}), so `idle` after each change must
  *    find the change's `ack` sent and answered and no request of the session in flight.
+ *
+ * 2. `open`: {@link Own}, a fresh device's read-only open of a `LIST`-row list. The protocol's
+ *    own page, snapshot and identity requests are never the app's mutations, so no connection state
+ *    the open reports holds a request in flight.
  *
  * Counted: the replication states the empty store reported until it went idle; per change, the
  * `ack`s sent and answered when `idle` resolved, whether the change's `ack` had gone, and whether
@@ -121,7 +126,6 @@ export class IdleCheck {
     }
     stop();
     await device.destroy();
-    clearTimeout(guard);
     if (early.unsent > 0)
       failures.push(
         `ack: idle resolved ${early.unsent} of ${changes} times before its ack was sent`,
@@ -137,6 +141,33 @@ export class IdleCheck {
     if (early.stalled > 0)
       failures.push(`ack: idle never came ${early.stalled} of ${changes} times`);
 
+    stage = "open";
+    await hosted.mutation(seed, { run: `${run}-open`, count: LIST, bytes: BODY });
+    const reader = new Replica(join(stores, `idle-${run}-open`, "store.db"), url);
+    await reader.open(true);
+    let seen = 0;
+    let inflight = 0;
+    let oldest = 0;
+    let finished = false;
+    void reader.reach((state) => {
+      seen += 1;
+      if (state.session.hasInflightRequests) inflight += 1;
+      if (state.session.timeOfOldestInflightRequest !== null) oldest += 1;
+      return finished;
+    });
+    const readArgs = { run: `${run}-open`, lo: 0, hi: LIST };
+    const readStop = reader.watch(window, readArgs, () => {});
+    await reader.until(window, readArgs, (answer) => (answer as unknown[]).length === LIST);
+    await settles(reader.idle());
+    finished = true;
+    readStop();
+    await reader.destroy();
+    if (inflight > 0 || oldest > 0)
+      failures.push(
+        `open: ${inflight} of ${seen} connection states held a request in flight (${oldest} with an oldest request) during a read-only open of ${LIST} rows`,
+      );
+
+    clearTimeout(guard);
     for (const failure of failures) console.error(`idle: ${failure}`);
     const row: Row = {
       browser: "node",
@@ -153,8 +184,9 @@ export class IdleCheck {
       browser: "node",
       rows: [row],
       scale,
-      empty: { idle: emptyIdle, states },
+      empty: { idle: emptyIdle, seen },
       ack: { changes, sent, answered, ...early },
+      open: { rows: LIST, states: seen, inflight, oldest },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

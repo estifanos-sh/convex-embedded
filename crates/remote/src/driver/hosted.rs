@@ -107,6 +107,7 @@ impl Hosted {
             }
             request
         };
+        session.base.claim(request);
         session.ops.mutation(request, Waiter::Mutation { call });
         session.need()
     }
