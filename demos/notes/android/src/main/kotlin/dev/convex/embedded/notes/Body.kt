@@ -60,6 +60,8 @@ class Body(
         private set
     var loaded by mutableStateOf(false)
         private set
+    var whole by mutableStateOf(false)
+        private set
     private var running by mutableIntStateOf(0)
     private var refused by mutableStateOf<String?>(null)
 
@@ -217,7 +219,10 @@ class Body(
             // The pages hold the last write's answer once it resolves (docs/spec/mutations/settlement.yaml,
             // Answered), but [row] is only what the last read took, which can predate it: laying it would
             // move the caret back and write the next keystroke over an older text.
-            title.settled = { answer() }
+            title.settled = {
+                again.add(this)
+                answer()
+            }
         }
 
         /** The field now shows [next]: written as the block's next edit. */
@@ -314,49 +319,131 @@ class Body(
         if (dragging == old) dragging = new
     }
 
-    /** The rows as the editor shows them, taken once both reads answered. */
+    private var taken: List<BlockRow> = emptyList()
+    private val rows = HashMap<String, BlockRow>()
+    private val again = HashSet<Block>()
+    private var top: List<String>? = null
+
+    private class Frame(val ids: List<String>, val parent: String?, val depth: Int) {
+        var at = 0
+        var number = 0
+    }
+
+    /** Where the last walk stopped at the first block no page held; null when the next walk starts over. */
+    private var frames: ArrayList<Frame>? = null
+    private val seen = HashSet<String>()
+    private val holes = HashSet<String>()
+
+    /** The rows as the editor shows them, taken once both reads and the first page of blocks answered. */
     private fun read() {
         val order = outline.value ?: return
         if (pages.status == Pages.Status.LoadingFirstPage) return
-        if (pages.status == Pages.Status.CanLoadMore) return pages.loadMore()
-        if (pages.status != Pages.Status.Exhausted) return
-        val rows = HashMap<String, BlockRow>(pages.results.size)
-        for (row in pages.results) rows[row.id] = row
+        if (pages.status == Pages.Status.CanLoadMore) pages.loadMore()
+        val results = pages.results
+        var start = 0
+        while (start < results.size && start < taken.size && results[start] === taken[start]) start++
+        var end = 0
+        while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
+        var reshaped = order !== top
+        var grown = false
         for ((id, live) in made.entries.toList()) {
             val now = (live.state as? Live.State.Ready)?.value
             if (live.state !is Live.State.Ready || now == id) continue
             live.close()
             made.remove(id)
             if (now != null) rename(id, now)
+            reshaped = true
         }
-        for (row in pages.results) blocks.getOrPut(row.id) { Block(row.id) }.read(row)
-        blocks.keys.retainAll(rows.keys)
-        val next = ArrayList<Entry>(rows.size)
-        val seen = HashSet<String>()
-        fun walk(ids: List<String>, parent: String?, depth: Int) {
-            var number = 0
-            for (id in ids) {
-                val row = rows[id] ?: continue
-                if (!seen.add(id)) continue
-                number = if (row.type == "numberedListItem") {
-                    if (number == 0) (row.props["start"] as? JsonPrimitive)?.doubleOrNull?.toInt() ?: 1 else number + 1
-                } else {
-                    0
-                }
-                next.add(Entry(id, parent, depth, number))
-                if (id !in collapsed) walk(row.children.blocks.orEmpty(), id, depth + 1)
-            }
+        val arrived = HashSet<String>()
+        for (at in start until results.size - end) arrived.add(results[at].id)
+        for (at in start until taken.size - end) {
+            val id = taken[at].id
+            if (id in arrived) continue
+            rows.remove(id)
+            blocks.remove(id)
+            selected.remove(id)
+            reshaped = true
         }
-        walk(order, null, 0)
-        if (next != entries) entries = next
-        selected.retainAll(rows.keys)
+        for (at in start until results.size - end) {
+            val row = results[at]
+            val was = rows.put(row.id, row)
+            if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.children != row.children))) reshaped = true
+            if (was == null) grown = true
+            val block = blocks.getOrPut(row.id) { Block(row.id) }
+            block.read(row)
+            again.remove(block)
+        }
+        for (block in again) block.row?.let(block::read)
+        again.clear()
+        taken = results
+        top = order
+        if (pages.status == Pages.Status.Exhausted && !whole) {
+            whole = true
+            grown = true
+        }
+        if (reshaped || !loaded) frames = null
+        if (frames == null || grown) lay()
         if (!loaded) loaded = true
         changed?.invoke()
     }
 
+    /** The entries the rows spell, until every page answered the outline's prefix (`docs/spec/principles.yaml, Deterministic`). */
+    private fun lay() {
+        val order = top ?: return
+        val resumed = frames
+        val walk = resumed ?: arrayListOf(Frame(order, null, 0))
+        val next = ArrayList<Entry>()
+        val last = if (resumed != null) null else entries.lastOrNull()?.id
+        if (resumed == null) {
+            seen.clear()
+            holes.clear()
+        }
+        var passed = resumed != null || last == null
+        var missing = -1
+        while (walk.isNotEmpty()) {
+            val frame = walk.last()
+            if (frame.at == frame.ids.size) {
+                walk.removeAt(walk.size - 1)
+                continue
+            }
+            val id = frame.ids[frame.at]
+            val row = rows[id]
+            if (row == null) {
+                if (!whole) {
+                    if (missing < 0) missing = next.size
+                    if (passed) break
+                    holes.add(id)
+                }
+                frame.at++
+                continue
+            }
+            frame.at++
+            if (!seen.add(id)) continue
+            if (id == last) passed = true
+            frame.number = if (row.type == "numberedListItem") {
+                if (frame.number == 0) (row.props["start"] as? JsonPrimitive)?.doubleOrNull?.toInt() ?: 1 else frame.number + 1
+            } else {
+                0
+            }
+            next.add(Entry(id, frame.parent, frame.depth, frame.number))
+            if (id !in collapsed) walk.add(Frame(row.children.blocks.orEmpty(), id, frame.depth + 1))
+        }
+        frames = walk
+        if (resumed != null) {
+            if (next.isNotEmpty()) entries = entries + next
+            return
+        }
+        if (!passed && missing >= 0) {
+            next.subList(missing, next.size).clear()
+            frames = null
+        }
+        if (next != entries) entries = next
+    }
+
     fun toggle(id: String) {
         if (!collapsed.remove(id)) collapsed.add(id)
-        read()
+        frames = null
+        lay()
     }
 
     private fun index(id: String): Int = entries.indexOfFirst { it.id == id }
@@ -554,6 +641,7 @@ class Body(
 
     /** Adds a paragraph at the end of the body, where a tap below the last block writes. */
     fun append() {
+        if (!whole) return
         val last = entries.lastOrNull { it.parent == null }
         val tail = last?.let { blocks[it.id] }
         if (tail != null && tail.text && tail.type == "paragraph" && tail.field.text.isEmpty()) {

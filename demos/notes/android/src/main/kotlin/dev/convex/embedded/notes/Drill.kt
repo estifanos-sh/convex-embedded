@@ -39,7 +39,7 @@ object Drill {
             step == "revisions" -> {
                 val first = app.list.results.firstOrNull() ?: return
                 val note = app.open(first.id)
-                until { note.loaded }
+                until { note.whole }
                 note.savepoint()
                 note.revisionsShown = true
             }
@@ -50,7 +50,7 @@ object Drill {
             step == "open" -> {
                 val first = app.list.results.firstOrNull() ?: return
                 val note = app.open(first.id)
-                until { note.loaded }
+                until { note.whole }
             }
             step.startsWith("search:") -> app.searchChanged(step.removePrefix("search:"))
             step.startsWith("held:") -> held(app, step.removePrefix("held:").toInt())
@@ -88,7 +88,7 @@ object Drill {
     private suspend fun sample(app: AppModel, id: String, link: String, kind: String) {
         val started = SystemClock.elapsedRealtimeNanos()
         val note = app.open(id)
-        until { note.loaded || note.unavailable != null }
+        until { note.whole || note.unavailable != null }
         val ms = (SystemClock.elapsedRealtimeNanos() - started) / 1e6
         Log.i(TAG, "opens sample $link $kind $id ${"%.2f".format(ms)} ms ${note.unavailable ?: "loaded"}")
     }
@@ -117,18 +117,18 @@ object Drill {
         }
         for (document in app.list.results.take(40)) {
             val note = app.open(document.id)
-            until { note.loaded || note.unavailable != null }
+            until { note.whole || note.unavailable != null }
             app.clearPath()
         }
         val first = app.list.results.firstOrNull() ?: return
         val note = app.open(first.id)
-        until { note.loaded || note.unavailable != null }
-        for (character in if (note.loaded) " quick brown fox jumps over" else "") {
+        until { note.whole || note.unavailable != null }
+        for (character in if (note.whole) " quick brown fox jumps over" else "") {
             note.type(note.title.draft + character)
             note.title.settle()
             until { app.list.results.firstOrNull()?.title == note.title.draft }
         }
-        if (note.loaded) append(note, "Typed on the device, one keystroke at a time.")
+        if (note.whole) append(note, "Typed on the device, one keystroke at a time.")
         app.clearPath()
         for (words in listOf("roadmap", "budget", "meeting", "launch", "review", "notes", "plan", "draft")) {
             app.searchChanged(words)
@@ -142,7 +142,7 @@ object Drill {
     private suspend fun edit(app: AppModel) {
         val second = app.list.results.getOrNull(1) ?: return
         val note = app.open(second.id)
-        until { note.loaded }
+        until { note.whole }
         for (character in " — edited on Android") note.type(note.title.draft + character)
         append(note, " Written on the device: every keystroke commits to the local store first.")
         note.settle()
@@ -155,7 +155,7 @@ object Drill {
     private suspend fun offline(app: AppModel) {
         val first = app.list.results.firstOrNull() ?: return
         val note = app.open(first.id)
-        until { note.loaded }
+        until { note.whole }
         until { app.connection.link == Connection.Link.Offline }
         for (character in " (offline edit)") {
             note.type(note.title.draft + character)
@@ -183,13 +183,13 @@ object Drill {
             )
         }
         val note = app.open(id)
-        until { note.loaded }
+        until { note.whole }
     }
 
     private suspend fun image(app: AppModel) {
         val first = app.list.results.firstOrNull() ?: return
         val note = app.open(first.id)
-        until { note.loaded }
+        until { note.whole }
         val picture = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
         Canvas(picture).drawPaint(
             Paint().apply { shader = LinearGradient(0f, 0f, 1200f, 800f, Color.CYAN, Color.BLUE, Shader.TileMode.CLAMP) },
@@ -200,7 +200,7 @@ object Drill {
 
     private suspend fun type(app: AppModel) {
         val note = app.path.lastOrNull()?.let(app::note) ?: return
-        until { note.loaded }
+        until { note.whole }
         append(note, " typed on the device, one keystroke at a time")
         app.perf.report()
     }

@@ -187,6 +187,11 @@ class Pages<Item>(
     var changed: (() -> Unit)? = null
     private val pages = mutableListOf<Live<PageResult<Item>>>()
 
+    /** Each page's answer as last taken, compared by identity: [Live] keeps the answer it holds when an equal one lands. */
+    private val taken = ArrayList<PageResult<Item>>()
+    private val given = ArrayList<Int>()
+    private val seen = HashSet<String>()
+
     init {
         add(null)
     }
@@ -212,18 +217,34 @@ class Pages<Item>(
     }
 
     private fun read() {
-        val seen = HashSet<String>()
-        val items = mutableListOf<Item>()
-        var failed: String? = null
+        var first = 0
+        var kept = 0
+        while (first < taken.size && first < pages.size && pages[first].value === taken[first]) {
+            kept += given[first]
+            first++
+        }
+        for (at in kept until results.size) seen.remove(key(results[at]))
+        while (taken.size > first) {
+            taken.removeAt(taken.size - 1)
+            given.removeAt(given.size - 1)
+        }
+        val tail = ArrayList<Item>()
         var loading = false
-        for (page in pages) {
-            if (failed == null) failed = page.failure
-            val result = page.value
+        for (at in first until pages.size) {
+            val result = pages[at].value
             if (result == null) {
                 loading = true
                 break
             }
-            for (item in result.page) if (seen.add(key(item))) items.add(item)
+            val before = tail.size
+            for (item in result.page) if (seen.add(key(item))) tail.add(item)
+            taken.add(result)
+            given.add(tail.size - before)
+        }
+        var failed: String? = null
+        for (page in pages) {
+            if (failed == null) failed = page.failure
+            if (page.value == null) break
         }
         val next = when {
             pages.firstOrNull()?.value == null -> Status.LoadingFirstPage
@@ -231,7 +252,7 @@ class Pages<Item>(
             pages.lastOrNull()?.value?.isDone == true -> Status.Exhausted
             else -> Status.CanLoadMore
         }
-        if (items != results) results = items
+        if (tail != results.subList(kept, results.size)) results = results.subList(0, kept) + tail
         if (next != status) status = next
         if (failed != failure) failure = failed
         changed?.invoke()

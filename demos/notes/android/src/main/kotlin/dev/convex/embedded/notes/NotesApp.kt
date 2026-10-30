@@ -69,7 +69,7 @@ class AppModel(val client: ConvexClient, deployed: Boolean) {
 
     /**
      * The note a tap is opening: its reads run while the list stays, and the navigation waits
-     * until they settle, so the note renders once and whole (Principle 4).
+     * until they settle, so the note renders once, its first page whole (Principle 4).
      */
     var opening by mutableStateOf<NoteModel?>(null)
         private set
@@ -318,9 +318,12 @@ class NoteModel(val id: String, private val app: AppModel) {
         }
     }
 
-    /** Whether the note is there to edit: its row and its body both read. */
+    /** Whether the note is there to edit: its row and the first page of its body read. */
     val loaded: Boolean
         get() = read.value?.isNotEmpty() == true && body.loaded
+
+    val whole: Boolean
+        get() = loaded && body.whole
 
     /** Why the note cannot be shown, once its reads say so. */
     val unavailable: String?

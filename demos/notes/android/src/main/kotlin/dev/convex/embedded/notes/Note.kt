@@ -231,10 +231,10 @@ private fun NoteBar(note: NoteModel, images: Images, modifier: Modifier, deletin
             Spacer(Modifier.size(6.dp))
             Text(meta?.let { "${it.likes.toInt()}" } ?: "–")
         }
-        IconButton(onClick = images.pick, enabled = note.loaded) {
+        IconButton(onClick = images.pick, enabled = note.whole) {
             Icon(painterResource(R.drawable.ic_add_photo_alternate), contentDescription = "Add image")
         }
-        IconButton(onClick = images.shoot, enabled = note.loaded) {
+        IconButton(onClick = images.shoot, enabled = note.whole) {
             Icon(painterResource(R.drawable.ic_photo_camera), contentDescription = "Take photo")
         }
         IconButton(onClick = { note.revisionsShown = true }, enabled = note.loaded) {
@@ -423,7 +423,7 @@ private fun Editor(note: NoteModel, app: AppModel) {
     LaunchedEffect(dark, link, code) { body.styles = Styles(dark, link, code) }
     val list = rememberLazyListState()
     val lifted = RoundedCornerShape(12.dp)
-    var dragged by remember { mutableFloatStateOf(0f) }
+    val dragged = remember { mutableFloatStateOf(0f) }
     val head = 4
     val pending = body.uploads.groupBy { it.after }
     val start = head + (pending[null]?.size ?: 0)
@@ -433,11 +433,32 @@ private fun Editor(note: NoteModel, app: AppModel) {
             val from = body.entries.indexOfFirst { it.id == id }
             val items = list.layoutInfo.visibleItemsInfo
             val held = items.firstOrNull { it.index == start + from } ?: return@derivedStateOf null
-            val center = held.offset + held.size / 2 + dragged
+            val center = held.offset + held.size / 2 + dragged.floatValue
             val shown = items.filter { it.index >= start && it.index < start + body.entries.size && it.index != held.index }
             val above = shown.lastOrNull { it.offset + it.size / 2 < center }?.index
                 ?: (minOf(held.index, shown.firstOrNull()?.index ?: held.index) - 1)
             Lift(from, held.size, above - start)
+        }
+    }
+    val lifting = remember(body) {
+        { id: String, first: Boolean, delta: Float ->
+            if (first) {
+                body.dragging = id
+                dragged.floatValue = delta
+            } else {
+                dragged.floatValue += delta
+            }
+        }
+    }
+    val dropping = remember(body, list, start) {
+        { id: String ->
+            lift?.let { lift ->
+                if (body.dragging == id && lift.above != lift.from - 1) {
+                    body.move(id, body.entries.getOrNull(lift.above), body.entries.getOrNull(lift.above + 1))
+                }
+            }
+            body.dragging = null
+            dragged.floatValue = 0f
         }
     }
     LaunchedEffect(body.focus) {
@@ -494,28 +515,13 @@ private fun Editor(note: NoteModel, app: AppModel) {
             BlockItem(
                 body = body,
                 entry = entry,
-                dragging = if (moving) dragged else 0f,
-                lift = { first, delta ->
-                    if (first) {
-                        body.dragging = entry.id
-                        dragged = delta
-                    } else {
-                        dragged += delta
-                    }
-                },
-                drop = {
-                    lift?.let { lift ->
-                        if (body.dragging == entry.id && lift.above != lift.from - 1) {
-                            body.move(entry.id, body.entries.getOrNull(lift.above), body.entries.getOrNull(lift.above + 1))
-                        }
-                    }
-                    body.dragging = null
-                    dragged = 0f
-                },
+                dragging = if (moving) dragged.floatValue else 0f,
+                lift = lifting,
+                drop = dropping,
                 modifier = Modifier
                     .zIndex(if (moving) 1f else 0f)
                     .graphicsLayer {
-                        translationY = if (moving) dragged else parted.toFloat()
+                        translationY = if (moving) dragged.floatValue else parted.toFloat()
                         shadowElevation = if (moving) 8.dp.toPx() else 0f
                         shape = lifted
                     }

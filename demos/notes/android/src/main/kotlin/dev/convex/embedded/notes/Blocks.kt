@@ -254,8 +254,8 @@ fun BlockItem(
     body: Body,
     entry: Body.Entry,
     dragging: Float,
-    lift: (first: Boolean, delta: Float) -> Unit,
-    drop: () -> Unit,
+    lift: (id: String, first: Boolean, delta: Float) -> Unit,
+    drop: (id: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val lifting by rememberUpdatedState(lift)
@@ -308,13 +308,13 @@ fun BlockItem(
                             return@awaitEachGesture
                         }
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        lifting(true, if (held == null) (last.position - down.position).y else 0f)
+                        lifting(entry.id, true, if (held == null) (last.position - down.position).y else 0f)
                         drag((held ?: last).id) { change ->
-                            lifting(false, change.positionChange().y)
+                            lifting(entry.id, false, change.positionChange().y)
                             change.consume()
                         }
                         currentEvent.changes.forEach { it.consume() }
-                        dropping()
+                        dropping(entry.id)
                     }
                 }
                 .semantics {
