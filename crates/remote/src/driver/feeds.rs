@@ -268,10 +268,10 @@ impl Feeds {
     /// capability past seq 0: its feed is subscribed, or its snapshot owed. A Head'ed record waits
     /// only in those for the entries its run queued beyond the fields it writes, and follows no
     /// other (docs/spec/fields/disclosure.yaml, Follow).
-    pub(crate) fn followed(&self, references: &[String]) -> Vec<(String, String, String)> {
+    pub(crate) fn followed(&self, references: &[(String, u64)]) -> Vec<(String, String, String)> {
         references
             .iter()
-            .filter_map(|reference| {
+            .filter_map(|(reference, _)| {
                 let feed = self.held.get(reference)?;
                 let live = feed.follows || self.due.contains(reference);
                 let sealed = feed

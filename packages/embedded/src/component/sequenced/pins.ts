@@ -70,23 +70,24 @@ export class Pins {
   }
 
   /**
-   * Pin each field of `writes` at the seq its write stands on, where `writer` holds no pin of it:
-   * the fields a merged or Head'ed record writes, which its answer's `follow` hands the device to
-   * follow until the record resolves, so a field its run detached keeps the record's entry until
-   * its device reads it ({@link Follow}). The device takes the pin up with the answer.
+   * Pin each field of `follows` at the seq its write or Head entry stands on, where `writer`
+   * holds no pin of it: the fields a merged or Head'ed record writes, which its answer's `follow`
+   * names, and those its run queued a Head entry in, which its `heads` names, so a field its run
+   * detached keeps the record's entry until its device reads it ({@link Follow}). The device takes
+   * the pin up with the answer.
    */
   static async follow(
     this: void,
     db: MutationCtx["db"],
     writer: string,
-    writes: readonly { field: string; base: number }[],
+    follows: readonly { field: string; seq: number }[],
   ): Promise<void> {
-    for (const { field, base } of writes) {
+    for (const { field, seq } of follows) {
       const held = await db
         .query("pins")
         .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
         .unique();
-      if (held === null) await db.insert("pins", { field, writer, seq: base });
+      if (held === null) await db.insert("pins", { field, writer, seq });
     }
   }
 

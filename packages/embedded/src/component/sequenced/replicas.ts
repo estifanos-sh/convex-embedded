@@ -6,7 +6,7 @@ import { Value } from "../../client/value";
 import { Writer } from "../../sequence/id";
 import { decodeRecord, type Record, recordMinted } from "../../sequence/op";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
-import type { Answered, Effects, Receipt, Refused, Settled } from "./answers";
+import type { Answered, Effects, Headed, Receipt, Refused, Settled } from "./answers";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
@@ -244,7 +244,7 @@ export class Replicas {
     outcome: Settled,
     effects?: Effects,
     error?: Refused,
-    heads: readonly string[] = [],
+    heads: readonly Headed[] = [],
   ): Promise<Answered> {
     const { record, push } = this.claimed;
     const receipt: Receipt = {

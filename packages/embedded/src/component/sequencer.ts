@@ -339,15 +339,22 @@ export const enqueue = mutation({
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
     const merged = compiled.outcome === "merge";
+    const decoder = new TextDecoder();
+    const carried = new Set(replicas.record.fields.map(({ field }) => decoder.decode(field)));
+    const heads =
+      compiled.outcome === "head"
+        ? compiled.queued
+            .filter(({ field }) => !carried.has(field) && !started.has(field))
+            .map(({ field, base }) => ({ field, seq: base }))
+        : [];
     if (merged || compiled.outcome === "head")
-      await Pins.follow(
-        ctx.db,
-        hex,
-        replicas.record.fields.map((write) => ({
-          field: new TextDecoder().decode(write.field),
-          base: write.base,
+      await Pins.follow(ctx.db, hex, [
+        ...replicas.record.fields.map((write) => ({
+          field: decoder.decode(write.field),
+          seq: write.base,
         })),
-      );
+        ...heads,
+      ]);
     // A moved release point rides the first queue row the sequencer places: the batch that places
     // it collects below it. A call that queues nothing for it leaves the point unmoved, for the
     // next that does to carry.
@@ -396,14 +403,6 @@ export const enqueue = mutation({
       const entry = entries[at];
       if (entry !== undefined && started.has(queued.field)) await batch.start(queued.field, entry);
     }
-    const decoder = new TextDecoder();
-    const carried = new Set(replicas.record.fields.map(({ field }) => decoder.decode(field)));
-    const heads =
-      compiled.outcome === "head"
-        ? compiled.queued
-            .map(({ field }) => field)
-            .filter((field) => !carried.has(field) && !started.has(field))
-        : [];
     return await follow(await replicas.settle(compiled.outcome, args.effects, undefined, heads));
   },
 });

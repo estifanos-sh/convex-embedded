@@ -368,7 +368,8 @@ impl PushLane {
                     self.owned.extend(answer.owned(sent.counter));
                     if answer.outcome != Outcome::Clock {
                         self.settled.extend(sent.fields.iter().cloned());
-                        self.settled.extend(answer.heads.iter().cloned());
+                        self.settled
+                            .extend(answer.heads.iter().map(|(reference, _)| reference.clone()));
                     }
                 }
                 Err(error) => {
@@ -524,6 +525,12 @@ impl PushLane {
                     taken.push((field.to_owned(), Some(seq)));
                 }
             }
+            // docs/spec/fields/disclosure.yaml, Follow
+            self.unpinned.extend(
+                answers
+                    .iter()
+                    .flat_map(|answer| answer.heads.iter().map(|(field, _)| field.clone())),
+            );
         }
         if !taken.is_empty() {
             let replica = call.replica.clone();

@@ -10,7 +10,7 @@
 //!   device still holds `c`, waiting (one settlement); once the feed brings the entry Head'ed for
 //!   `c`, it holds none, and the field reads the Head's value.
 //! - `unheld`: the answer names a field no page disclosed. The device holds nothing of `c` at once,
-//!   and no frame it sends after names that field (Principle 6).
+//!   and the one frame it sends after naming that field releases the pin the push took of it.
 //! - `snapshot`: the field's feed answers past what the device holds, so it owes a snapshot,
 //!   while the push of `c` is on the wire. No snapshot opens until the push is answered;
 //!   the open then names `c`, and the snapshot that holds `c` resolves it.
@@ -23,6 +23,8 @@
 //!   `out-of-order`, while the field owes a snapshot. The replica sends nothing until it rotates,
 //!   which waits for `c`; the snapshot opens, since no record the call carried may have committed
 //!   unanswered, and resolves `c`.
+//! - `refused`: the field's own first pin was refused, so the device holds no pin of it when `c`
+//!   waits there. It takes up the pin the push answered for the Head entry, and keeps it.
 //!
 //! Each count prints one `gate` line.
 
@@ -80,7 +82,7 @@ const fn pull() -> Command {
 
 /// The deployment the driver speaks to: the note's page discloses the field at seq 1; a push of
 /// records and a snapshot's `open` are held until the case answers them; every other call, a
-/// push of pins alone among them, is granted.
+/// push of pins alone among them, is granted, but for each pin a `refusing` one carries.
 struct Played {
     driver: RemoteDriver,
     store: Arc<EmbeddedStore>,
@@ -99,13 +101,14 @@ struct Played {
     /// Every frame the driver sent.
     sent: Vec<String>,
     ended: Option<String>,
+    refusing: bool,
 }
 
 impl Played {
     /// A driver over a fresh store under `dir/name`, connected to a deployment holding the note's
     /// page. The device holds the field from its start (seq 0, read), so its feed is followed
     /// once the page lands.
-    fn open(dir: &Path, name: &str) -> Result<Self, String> {
+    fn open(dir: &Path, name: &str, refusing: bool) -> Result<Self, String> {
         let path = dir.join(name);
         std::fs::remove_dir_all(&path).ok();
         std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
@@ -123,18 +126,27 @@ impl Played {
             store.fields().create(&field())
         })()
         .map_err(|error| error.to_string())?;
-        Self::attach(store, entropy.read())
+        Self::attach(store, entropy.read(), refusing)
     }
 
     /// A driver over `store` that ended, opened again: as a host reopens it, it holds the note's
     /// page again over a fresh socket.
     fn reopen(self) -> Result<Self, String> {
-        let Self { driver, store, .. } = self;
+        let Self {
+            driver,
+            store,
+            refusing,
+            ..
+        } = self;
         drop(driver);
-        Self::attach(store, [7; 32])
+        Self::attach(store, [7; 32], refusing)
     }
 
-    fn attach(store: Arc<EmbeddedStore>, entropy: [u8; 32]) -> Result<Self, String> {
+    fn attach(
+        store: Arc<EmbeddedStore>,
+        entropy: [u8; 32],
+        refusing: bool,
+    ) -> Result<Self, String> {
         let config = remote::RemoteConfig::new(
             remote::DeploymentUrl::parse("http://127.0.0.1:9")
                 .map_err(|error| error.to_string())?,
@@ -182,6 +194,7 @@ impl Played {
             removed: Vec::new(),
             sent: Vec::new(),
             ended: None,
+            refusing,
         };
         played.drain()?;
         Ok(played)
@@ -337,10 +350,7 @@ impl Played {
                             self.pushes.push((id, pins));
                             return Ok(());
                         }
-                        format!(
-                            r#"{{"answers":[],"pinned":[{}]}}"#,
-                            vec!["null"; pins].join(",")
-                        )
+                        self.pinned(pins)
                     }
                     Some("open") => {
                         self.opens.push((id, request.clone()));
@@ -382,6 +392,19 @@ impl Played {
         Ok(())
     }
 
+    /// A push of `pins` alone answered: each taken, or each refused when `refusing`.
+    fn pinned(&self, pins: usize) -> String {
+        let pinned = if self.refusing {
+            r#"{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityStale"}"#
+        } else {
+            "null"
+        };
+        format!(
+            r#"{{"answers":[],"pinned":[{}]}}"#,
+            vec![pinned; pins].join(",")
+        )
+    }
+
     /// The push on the wire answered: record `counter` Head'ed, its run having queued a Head entry
     /// in each of `heads`.
     fn head(&mut self, counter: u64, heads: &[&str]) -> Result<(), String> {
@@ -392,7 +415,7 @@ impl Played {
     fn headed(counter: u64, heads: &[&str]) -> String {
         let heads = heads
             .iter()
-            .map(|field| format!(r#""{field}""#))
+            .map(|field| format!(r#"{{"field":"{field}","seq":1}}"#))
             .collect::<Vec<_>>()
             .join(",");
         format!(
@@ -475,6 +498,18 @@ impl Played {
         self.feeds
             .get(HELD)
             .is_some_and(|(query, _)| !self.removed.contains(query))
+    }
+
+    /// The seq the store holds the replica's pin of `reference` at.
+    fn pin(&self, reference: &str) -> Result<Option<u64>, String> {
+        Ok(self
+            .store
+            .fields()
+            .pins()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|pinned| pinned.field == reference)
+            .map(|pinned| pinned.seq))
     }
 
     /// The records the device holds whose push answered and whose entries it waits for.
@@ -590,7 +625,7 @@ fn count(value: usize) -> i64 {
 }
 
 fn followed(dir: &Path) -> Result<bool, String> {
-    let mut played = Played::open(dir, "headwait-followed")?;
+    let mut played = Played::open(dir, "headwait-followed", false)?;
     let (writer, counter) = played.queue()?;
     played.head(counter, &[HELD])?;
     let mut held = report(
@@ -624,7 +659,7 @@ fn followed(dir: &Path) -> Result<bool, String> {
 }
 
 fn unheld(dir: &Path) -> Result<bool, String> {
-    let mut played = Played::open(dir, "headwait-unheld")?;
+    let mut played = Played::open(dir, "headwait-unheld", false)?;
     let (_, counter) = played.queue()?;
     let before = played.sent.len();
     played.head(counter, &[UNHELD])?;
@@ -641,16 +676,23 @@ fn unheld(dir: &Path) -> Result<bool, String> {
         .count();
     held &= report(
         "P2",
-        "head wait: a field not held, never asked for",
+        "head wait: a field not held, its pin released",
         "frames naming it",
         count(named),
+        1,
+    );
+    held &= report(
+        "P2",
+        "head wait: a field not held, its pin released",
+        "pins held",
+        i64::from(played.pin(UNHELD)?.is_some()),
         0,
     );
     Ok(held && played.ended.is_none())
 }
 
 fn snapshot(dir: &Path) -> Result<bool, String> {
-    let mut played = Played::open(dir, "headwait-snapshot")?;
+    let mut played = Played::open(dir, "headwait-snapshot", false)?;
     let (writer, counter) = played.queue()?;
     // A feed answer that names no entry though its capability reaches past the seq the device
     // holds: the field owes a snapshot.
@@ -698,7 +740,7 @@ fn snapshot(dir: &Path) -> Result<bool, String> {
 }
 
 fn released(dir: &Path) -> Result<bool, String> {
-    let mut played = Played::open(dir, "headwait-released")?;
+    let mut played = Played::open(dir, "headwait-released", false)?;
     let (writer, counter) = played.queue()?;
     played.head(counter, &[HELD])?;
     played.call(3, scope(&[], &["notes:get"]));
@@ -733,7 +775,7 @@ fn released(dir: &Path) -> Result<bool, String> {
 }
 
 fn early(dir: &Path) -> Result<bool, String> {
-    let mut played = Played::open(dir, "headwait-early")?;
+    let mut played = Played::open(dir, "headwait-early", false)?;
     let (writer, counter) = played.queue()?;
     played.entry(&headed(writer, counter)?)?;
     played.head(counter, &[HELD])?;
@@ -756,7 +798,7 @@ fn early(dir: &Path) -> Result<bool, String> {
 }
 
 fn reopened(dir: &Path) -> Result<bool, String> {
-    let mut played = Played::open(dir, "headwait-reopened")?;
+    let mut played = Played::open(dir, "headwait-reopened", false)?;
     let (writer, counter) = played.queue()?;
     played.head(counter, &[HELD])?;
     let mut played = played.reopen()?;
@@ -784,7 +826,7 @@ fn reopened(dir: &Path) -> Result<bool, String> {
 /// waits for the first's Head entry; the field owes a snapshot, which must open, since no record
 /// on the wire may have committed.
 fn reclaimed(dir: &Path) -> Result<bool, String> {
-    let mut played = Played::open(dir, "headwait-reclaimed")?;
+    let mut played = Played::open(dir, "headwait-reclaimed", false)?;
     for mutation in ["touch-0", "touch-1", "touch-2"] {
         played.touch(mutation)?;
     }
@@ -840,6 +882,49 @@ fn reclaimed(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// The field's first pin refused, so the record waits in a field the replica holds no pin of but
+/// the one its push's answer took (docs/spec/fields/disclosure.yaml, Follow).
+fn refused(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-refused", true)?;
+    let mut held = report(
+        "P8",
+        "head wait: its own first pin refused",
+        "pins held",
+        i64::from(played.pin(HELD)?.is_some()),
+        0,
+    );
+    let (writer, counter) = played.queue()?;
+    let before = played.sent.len();
+    played.head(counter, &[HELD])?;
+    held &= report(
+        "P8",
+        "head wait: its own pin refused, the Head entry's pin taken",
+        "pins held at seq 1",
+        i64::from(played.pin(HELD)? == Some(1)),
+        1,
+    );
+    played.entry(&headed(writer, counter)?)?;
+    held &= report(
+        "P8",
+        "head wait: its own pin refused, its entry placed",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    );
+    let released = played.sent[before..]
+        .iter()
+        .filter(|frame| frame.contains(HELD) && frame.contains(r#""pins""#))
+        .count();
+    held &= report(
+        "P8",
+        "head wait: its own pin refused, the entry's pin kept",
+        "pin frames naming it",
+        count(released),
+        0,
+    );
+    Ok(held && played.ended.is_none() && played.pin(HELD)? == Some(1))
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let followed = followed(dir)?;
     let unheld = unheld(dir)?;
@@ -848,5 +933,6 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let early = early(dir)?;
     let reopened = reopened(dir)?;
     let reclaimed = reclaimed(dir)?;
-    Ok(followed && unheld && snapshot && released && early && reopened && reclaimed)
+    let refused = refused(dir)?;
+    Ok(followed && unheld && snapshot && released && early && reopened && reclaimed && refused)
 }

@@ -637,8 +637,9 @@ pub struct RecordAnswer {
     /// its replica follows the field under until the record resolves.
     pub follow: Vec<(String, Capability)>,
     /// For a Head'ed record, each field its run queued a Head entry in that the record does not
-    /// write and its push did not start, by `fieldRef` (docs/spec/fields/disclosure.yaml, Follow).
-    pub heads: Vec<String>,
+    /// write and its push did not start, by `fieldRef`, with the seq the deployment pinned it at
+    /// (docs/spec/fields/disclosure.yaml, Follow).
+    pub heads: Vec<(String, u64)>,
 }
 
 impl RecordAnswer {
@@ -655,12 +656,18 @@ impl RecordAnswer {
     }
 
     /// The pins a merged or Head'ed record's answer starts: each field it follows, at the seq its
-    /// write stands on, which the deployment pinned for the replica where it held none.
+    /// write stands on, and each it Head'ed, at the seq its entry stands on, which the deployment
+    /// pinned for the replica where it held none.
     pub(crate) fn pins(&self) -> impl Iterator<Item = (&str, u64)> + '_ {
         self.follow
             .iter()
             .filter(|_| matches!(self.outcome, Outcome::Merge | Outcome::Head))
             .map(|(reference, capability)| (reference.as_str(), capability.seq))
+            .chain(
+                self.heads
+                    .iter()
+                    .map(|(reference, seq)| (reference.as_str(), *seq)),
+            )
     }
 
     /// A batch call's answers, one per record it ran, in order, and the deployment's answer to
@@ -790,15 +797,14 @@ impl RecordAnswer {
         }
     }
 
-    /// The fields a Head'ed record's run queued a Head entry in beyond those it writes.
-    fn heads(wire: Option<Value>) -> RemoteResult<Vec<String>> {
+    /// The fields a Head'ed record's run queued a Head entry in beyond those it writes, each with
+    /// the seq its entry stands on.
+    fn heads(wire: Option<Value>) -> RemoteResult<Vec<(String, u64)>> {
         match wire {
             None => Ok(Vec::new()),
-            Some(Value::Array(items)) => each(items, |field| match field {
-                Value::String(field) => Ok(field),
-                _ => Err(RemoteError::protocol(
-                    "embedded:push record answer's heads names a field that is not a string",
-                )),
+            Some(Value::Array(items)) => each(items, |field| {
+                let mut field = Fields::exact(field, "Head'ed field", &["field", "seq"])?;
+                Ok((field.string("field")?, field.count("seq")?))
             }),
             Some(_) => Err(RemoteError::protocol(
                 "embedded:push record answer's heads is not an array",
