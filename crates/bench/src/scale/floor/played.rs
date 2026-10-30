@@ -439,7 +439,9 @@ impl Played {
         self.doc(id).map(|doc| doc.block.as_str())
     }
 
-    fn bounds(open: &Json, matching: &[&Doc]) -> (usize, usize) {
+    /// The range of `rows`, by id in index order, an open reads: from past its boundary or its
+    /// cursor's row to its pinned end, or `numItems` rows when it pins none.
+    fn bounds(open: &Json, rows: &[&str]) -> (usize, usize) {
         let args = &open["args"];
         let cursor: Option<Json> = args["paginationOpts"]["cursor"]
             .as_str()
@@ -447,22 +449,18 @@ impl Played {
         let after = open["boundary"]["rowId"].as_str().or_else(|| {
             cursor
                 .as_ref()
-                .and_then(|cursor| cursor["k"][2][0].as_str())
+                .and_then(|cursor| cursor["k"].as_array()?.last()?[0].as_str())
         });
-        let from = after
-            .and_then(|row| matching.iter().position(|doc| doc.id == row))
-            .map_or(0, |at| at + 1);
+        let at = |row: &str| rows.iter().position(|id| *id == row);
+        let from = after.and_then(at).map_or(0, |at| at + 1);
         let items = usize::try_from(args["paginationOpts"]["numItems"].as_u64().unwrap_or(32))
             .unwrap_or(32);
         let to = match open.get("end") {
             None => from + items,
-            Some(Json::Null) => matching.len(),
-            Some(end) => end["rowId"]
-                .as_str()
-                .and_then(|row| matching.iter().position(|doc| doc.id == row))
-                .map_or(from, |at| at + 1),
+            Some(Json::Null) => rows.len(),
+            Some(end) => end["rowId"].as_str().and_then(at).map_or(from, |at| at + 1),
         }
-        .clamp(from, matching.len());
+        .clamp(from, rows.len());
         (from, to)
     }
 
@@ -479,7 +477,8 @@ impl Played {
                     .iter()
                     .filter(|doc| word.is_none_or(|word| doc.title.contains(word)))
                     .collect();
-                let (from, to) = Self::bounds(open, &matching);
+                let ids: Vec<&str> = matching.iter().map(|doc| doc.id.as_str()).collect();
+                let (from, to) = Self::bounds(open, &ids);
                 let docs = matching.get(from..to).unwrap_or(&[]);
                 for doc in docs {
                     page.doc(doc);
@@ -552,17 +551,8 @@ impl Played {
             r#"{"page":[],"isDone":true,"continueCursor":"end","pageStatus":null,"splitCursor":null}"#.clone_into(&mut page.result);
             return;
         };
-        let after = open["boundary"]["rowId"].as_str();
-        let from = after
-            .and_then(|row| self.blocks.iter().position(|block| block.id == row))
-            .map_or(0, |at| at + 1);
-        let items = usize::try_from(
-            open["args"]["paginationOpts"]["numItems"]
-                .as_u64()
-                .unwrap_or(64),
-        )
-        .unwrap_or(64);
-        let to = (from + items).min(self.blocks.len());
+        let ids: Vec<&str> = self.blocks.iter().map(|block| block.id.as_str()).collect();
+        let (from, to) = Self::bounds(open, &ids);
         let blocks = self.blocks.get(from..to).unwrap_or(&[]);
         for block in blocks {
             page.block(doc, &block.id, block.created);
@@ -578,8 +568,8 @@ impl Played {
             blocks.last().map_or_else(
                 || "end".to_owned(),
                 |block| format!(
-                    r#"{{\"k\":[[\"{}\"],[{}],[\"{}\"]]}}"#,
-                    doc.id, block.created, block.id
+                    r#"{{\"k\":[[{}],[\"{}\"]],\"x\":true}}"#,
+                    block.created, block.id
                 )
             )
         );
@@ -657,7 +647,7 @@ impl Page {
             || "end".to_owned(),
             |doc| {
                 format!(
-                    r#"{{\"k\":[[{}],[{}],[\"{}\"]]}}"#,
+                    r#"{{\"k\":[[{}],[{}],[\"{}\"]],\"x\":true}}"#,
                     doc.updated, doc.created, doc.id
                 )
             },

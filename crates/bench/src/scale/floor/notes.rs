@@ -387,6 +387,30 @@ fn cursor(device: &dyn Device, watch: u32) -> Result<Value, String> {
         .ok_or_else(|| "a page has no continueCursor".to_owned())
 }
 
+/// Every page of the note's blocks after the first watched, as an app scrolled to its end.
+fn scrolled(device: &mut dyn Device, played: &mut Played, id: &str) -> Result<(), String> {
+    let mut last = BLOCKS;
+    for page in 0u32.. {
+        let answer = Value::decode(device.published(last).ok_or("a page answered nothing")?)
+            .map_err(|_| "a page is no value".to_owned())?;
+        if answer.get("isDone") != Some(&Value::Boolean(false)) {
+            return Ok(());
+        }
+        let after = cursor(device, last)?;
+        last = 3_000 + page;
+        let args = object(vec![
+            ("id", text(id)),
+            ("paginationOpts", paging(64.0, after)),
+        ]);
+        device.run(
+            played,
+            vec![watch(last, "documents:blocks", &args)],
+            &[Until::Landed(last)],
+        )?;
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the session's operations, in the order the app runs them"
@@ -409,6 +433,7 @@ fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Re
     }
     let id = listed[0].clone();
     device.run(played, note(&id, READ), &landed(READ))?;
+    scrolled(device, played, &id)?;
     let mut shown = String::new();
     for round in 0..rounds {
         let next = format!(
