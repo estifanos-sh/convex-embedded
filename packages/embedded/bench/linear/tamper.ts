@@ -26,6 +26,9 @@ import { record } from "../../src/lib/record";
  * - `answers`: each answer of an `embedded:push` carries its first record's answer twice, more
  *   answers than its batch carried, which the device's driver refuses as a protocol error, an
  *   answer of the deployment's no reconnect changes (the `terminal` check).
+ * - `binds`: the first binding of an uploaded file names a reservation the deployment holds
+ *   none of, which it refuses `EMBEDDED_INVALID_ARGUMENT`, and a new reservation cures (the
+ *   `stored` check).
  */
 export type Breaks =
   | "rows"
@@ -34,6 +37,7 @@ export type Breaks =
   | "unnamed"
   | "answer"
   | "answers"
+  | "binds"
   | { grant: string }
   | { mutation: string };
 
@@ -84,6 +88,8 @@ export class Tamper {
   tampered = 0;
   /** `answer` lost its one answer. */
   private lostOne = false;
+  /** `binds` refused its one binding. */
+  private refusedBind = false;
   /** An identity answer arrived in a transition whose last chunk has not (`delivered`). */
   private identifying = false;
 
@@ -95,6 +101,19 @@ export class Tamper {
       return undefined;
     }
     if (this.breaks === "unnamed" && unnamed(text)) this.tampered += 1;
+    if (this.breaks === "binds" && !this.refusedBind) {
+      const frame = record(JSON.parse(text));
+      const args = Array.isArray(frame?.args) ? record(frame.args[0]) : undefined;
+      const request = record(args?.request);
+      if (pushes(text) && request?.kind === "uploaded") {
+        this.refusedBind = true;
+        this.tampered += 1;
+        return JSON.stringify({
+          ...frame,
+          args: [{ ...args, request: { ...request, localStorageId: "unreserved" } }],
+        });
+      }
+    }
     if (typeof this.breaks === "object" && this.breaks !== null && "mutation" in this.breaks) {
       const frame = record(JSON.parse(text));
       if (frame?.type === "Mutation" && frame.udfPath === this.breaks.mutation) {
@@ -116,7 +135,13 @@ export class Tamper {
     if (this.speaks === "rotated") return this.rotate(text);
     const breaks = this.breaks;
     if (breaks === "answers") return this.doubled(text);
-    if (breaks === null || breaks === "pushes" || breaks === "unnamed" || breaks === "answer")
+    if (
+      breaks === null ||
+      breaks === "pushes" ||
+      breaks === "unnamed" ||
+      breaks === "answer" ||
+      breaks === "binds"
+    )
       return text;
     if (typeof breaks === "object" && "mutation" in breaks) return text;
     const frame: unknown = JSON.parse(text);

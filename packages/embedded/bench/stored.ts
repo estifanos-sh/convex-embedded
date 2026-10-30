@@ -134,7 +134,10 @@ type Folder = {
  * (`linear/local/files.ts`, `fileAttached`), as the notes demo places an image: while its upload is
  * refused and tried again its watch of the URLs answers no error and no `null` and replication reads
  * `online`, since a refused transfer is a wait, not the deployment out of reach ({@link One},
- * {@link Pending}); once the transfers read, both URLs answer and the deployment holds both rows. The report counts the property reads of the schema walk
+ * {@link Pending}); once the transfers read, both URLs answer and the deployment holds both rows.
+ * In step 12 a device whose first binding the deployment refuses `EMBEDDED_INVALID_ARGUMENT` posts
+ * the file again after a new reservation, and the turn holds no diagnostic: the
+ * refusal is a notice the driver heals itself ({@link Bind}, {@link One}). The report counts the property reads of the schema walk
  * (`schema/id.ts`) over a folder of `WALKED` and of ten times `WALKED` entries, and over a row of
  * a table typing no id. Waits are
  * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
@@ -686,6 +689,55 @@ export class StoredCheck {
     )
       failures.push(`refused transfers: ${JSON.stringify(refusedTransfers)}`);
 
+    stage = "refused bind";
+    const bindRun = `${run}-bind`;
+    let binds = 0;
+    const binding = new Replica(join(stores, `stored-${run}-bind`, "store.db"), url, {
+      sent: () => {
+        binds += 1;
+      },
+    });
+    await binding.open(true);
+    await binding.withhold("read");
+    const unwatchBinding = binding.watch<Listed[]>(list, { run: bindRun }, () => {});
+    await bounded("the binding device to come online", binding.idle());
+    const refusedBefore = await binding.tamper("binds");
+    const diagnosed = () => binding.split.get("remote.tick.pull.diagnostics") ?? 0;
+    const diagnosedBefore = diagnosed();
+    await binding.mutation(store, { run: bindRun, n: 0, bytes: of(0), type: "" });
+    await bounded(
+      "the refused binding's upload to post again and land",
+      binding
+        .reach((state) => {
+          return (
+            binds >= 2 && state.replication.status === "online" && state.replication.sync === "idle"
+          );
+        })
+        .then(() => {}),
+    );
+    const bindingRefused = (await binding.tamper(null)) - refusedBefore;
+    const bindingSettled = binding.settled.findLast(
+      (held) => held.function === "attachments:store",
+    );
+    const bindingThere = (await hosted.query(list, { run: bindRun })) as Listed[];
+    unwatchBinding();
+    await binding.destroy();
+    const refusedBind = {
+      refused: bindingRefused,
+      posts: binds,
+      diagnostics: diagnosed() - diagnosedBefore,
+      outcome: bindingSettled?.outcome ?? null,
+      rowsThere: bindingThere.length,
+    };
+    if (
+      refusedBind.refused !== 1 ||
+      refusedBind.posts < 2 ||
+      refusedBind.diagnostics !== 0 ||
+      refusedBind.outcome !== "applied" ||
+      refusedBind.rowsThere !== 1
+    )
+      failures.push(`refused bind: ${JSON.stringify(refusedBind)}`);
+
     const tables = schema.analysis.storeSchema.tables;
     const walkOf = (name: string) =>
       Walk.compile(tables.find((table) => table.name === name)?.document);
@@ -753,6 +805,7 @@ export class StoredCheck {
       garbledUpload,
       refusedDownloads,
       refusedTransfers,
+      refusedBind,
       check: { pass: failures.length === 0, failures },
     };
     console.log(JSON.stringify({ ...report, rows: undefined }));

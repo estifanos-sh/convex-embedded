@@ -228,10 +228,14 @@ impl Uploads {
                 self.walk_on(session, &mut tick)?;
             }
             Step::Binding { upload } => match self.bound(session, &mut tick, &upload, result) {
-                Ok(()) => {
+                Ok(true) => {
                     if next {
                         self.walk_on(session, &mut tick)?;
                     }
+                }
+                Ok(false) => {
+                    self.walk.failed.push(upload.local_storage_id);
+                    self.end(session)?;
                 }
                 Err(error) => {
                     self.walk.failed.push(upload.local_storage_id);
@@ -549,19 +553,18 @@ impl Uploads {
         })
     }
 
-    /// Completes the upload the binding answered. A refusal forgets the receipt, so the upload
-    /// reserves and posts again; a rejection drops the upload, as a refused reservation does; any
-    /// other failure keeps the receipt, so a retry binds the same file.
+    /// docs/spec/files/upload.yaml, Bind
     fn bound(
         &mut self,
         session: &Session,
         tick: &mut RemoteTick,
         upload: &PendingUpload,
         result: FunctionResult,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<bool> {
         match Self::classify(result)? {
             Answer::Value(bound) => {
-                self.complete(session, tick, upload, Reservation::bound(bound)?, "posted")
+                self.complete(session, tick, upload, Reservation::bound(bound)?, "posted")?;
+                Ok(true)
             }
             Answer::Refused(error) => {
                 let local_storage_id = upload.local_storage_id.clone();
@@ -570,11 +573,13 @@ impl Uploads {
                     store.upload().receipt().forget(&local_storage_id, now_ms)?;
                     Ok(())
                 })?;
-                Err(error)
+                tick.notice(error.cause());
+                Ok(false)
             }
             Answer::Rejected(error) => {
                 tick.diagnostic(error.cause());
-                self.delete(session, upload)
+                self.delete(session, upload)?;
+                Ok(true)
             }
         }
     }
