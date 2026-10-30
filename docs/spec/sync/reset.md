@@ -119,9 +119,10 @@ spelled, a text's insert or a placement split where a write's room ends, so no w
 write counts beside its edits what its leaves add to its field's pages (each leaf as its page packs it
 and its share of the item naming that page; an item placed as an empty one of its kind writes, beside
 its plain members) and what it adds to a composite's rendered copy (each item as an empty one of its
-kind holding its plain members renders, with its `_id`), and the levels of the keys its leaves take
-(a text's leaf at its insert's first scalar and each 256th clock, a mark's two leaves, each item and
-each named member); the
+kind holding its plain members renders, with its `_id`; a nested cell with its key), and the levels
+of the keys its leaves take (a text's leaf at its insert's first scalar and each 256th clock, a mark's
+two leaves, a set's member, each item and each member it names or its kind declares, and each
+directory entry a placement files: its sibling list's, its run's and each container of each item); the
 plan is held (`plans`) until its last write is placed. A value is planned once: a slice that cannot
 hold its plan's writes hands them to the next slice, which holds them first.
 

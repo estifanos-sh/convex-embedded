@@ -2787,12 +2787,20 @@ impl RowsLane {
                         answer => answer,
                     })
                     .collect::<Vec<_>>();
-                for piece in &pieces {
+                if self
+                    .pages
+                    .get(&**page_id)
+                    .is_some_and(|page| !page.answered)
+                {
+                    self.backlog.push_front(Arc::clone(page_id));
+                } else {
+                    self.backlog.push_back(Arc::clone(page_id));
+                }
+                for piece in pieces.iter().rev() {
                     if matches!(piece, PageAnswer::Pending { .. }) {
-                        self.backlog.push_back(self.page_key(piece.page_id()));
+                        self.backlog.push_front(self.page_key(piece.page_id()));
                     }
                 }
-                self.backlog.push_back(Arc::clone(page_id));
                 if !pieces.is_empty() {
                     return Some(pieces);
                 }
@@ -3120,6 +3128,7 @@ impl RowsLane {
     /// are staged, as a rebase's do, so no row or field the reopened pages still hold leaves the
     /// device.
     fn repin(&mut self, pulls: &PullLane) {
+        let mut opening = Vec::new();
         for key in std::mem::take(&mut self.repinning) {
             let Some(subscription) = pulls.scope.get(&key) else {
                 continue;
@@ -3129,6 +3138,10 @@ impl RowsLane {
                 .map(|(_, page_id)| Arc::clone(page_id))
                 .collect::<Vec<_>>();
             if pages.is_empty() {
+                // docs/spec/queries/pagination.yaml, Repin
+                if self.opens(&key) {
+                    opening.push(key);
+                }
                 continue;
             }
             let wanted = Self::pin(subscription);
@@ -3151,6 +3164,7 @@ impl RowsLane {
                 self.closing.insert(page_id);
             }
         }
+        self.repinning.extend(opening);
     }
 
     /// The pin `subscription` carries, as the hex of its binary encoding: empty for none. Kept

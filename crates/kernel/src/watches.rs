@@ -270,34 +270,33 @@ impl Watches {
             tables: Vec::new(),
             rows: Vec::new(),
         };
+        let mut reported: BTreeSet<(&str, &str)> = BTreeSet::new();
         for event in &tick.events {
-            match event {
-                TickEvent::Row(ChangedRow { table, id, fields }) => {
-                    if table == "_storage" {
-                        wholesale(&mut change, table);
-                    } else if fields.is_empty() {
-                        self.moved(&mut change, table, id);
-                    } else {
-                        change.rows.push(WatchedDoc {
-                            table: table.clone(),
-                            id: id.clone(),
-                            doc: None,
-                            fields: Some(fields.clone()),
-                        });
-                    }
+            let TickEvent::Row(ChangedRow { table, id, fields }) = event else {
+                continue;
+            };
+            if table == "_storage" {
+                wholesale(&mut change, table);
+            } else if fields.is_empty() {
+                if reported.insert((table, id)) {
+                    self.moved(&mut change, table, id);
                 }
-                // docs/spec/queries/pagination.yaml, Reached
-                TickEvent::Revision(revision) => {
-                    let (table, id) = (&revision.table, &revision.local_document_id);
-                    let reported = change
-                        .rows
-                        .iter()
-                        .any(|row| row.fields.is_none() && row.table == *table && row.id == *id);
-                    if !reported {
-                        self.moved(&mut change, table, id);
-                    }
+            } else {
+                change.rows.push(WatchedDoc {
+                    table: table.clone(),
+                    id: id.clone(),
+                    doc: None,
+                    fields: Some(fields.clone()),
+                });
+            }
+        }
+        // docs/spec/queries/pagination.yaml, Reached
+        for event in &tick.events {
+            if let TickEvent::Revision(revision) = event {
+                let (table, id) = (&revision.table, &revision.local_document_id);
+                if reported.insert((table, id)) {
+                    self.moved(&mut change, table, id);
                 }
-                _ => {}
             }
         }
         if !change.tables.is_empty() || !change.rows.is_empty() {

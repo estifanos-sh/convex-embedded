@@ -1141,6 +1141,16 @@ export class Field implements Base {
     });
   }
 
+  /** The directory key of the container at `path`. */
+  static entry(this: void, path: Path): Uint8Array {
+    return Bytes.encode((out) => Field.#entry(out, path));
+  }
+
+  /** The directory keys of the sibling list a placement under `parent` fills and of its run. */
+  static filed(this: void, path: Path, parent: Id | undefined, first: Id): Uint8Array[] {
+    return [Field.#sibling(path, parent), Field.#run(path, first)];
+  }
+
   /** The run of placement keys a run's entry files: its first, read off its key, its length and its list. */
   static #runOf(this: void, key: Reader, data: Uint8Array): Keyed {
     if (data[0] !== RUN_ENTRY) return invariant("a run's entry of no run");

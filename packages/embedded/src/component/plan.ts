@@ -318,14 +318,26 @@ export class Plan {
       case "keyed":
         if (form.edit.kind === "assign" || form.edit.kind === "unset")
           keys.push(named(form.edit.key));
+        else if (form.edit.kind === "add") keys.push(Key.of(form.edit.value));
         break;
-      case "list":
+      case "list": {
         if (form.edit.kind !== "place") break;
+        const list = Schema.at(this.kind, edit.path);
+        const item = list === undefined ? undefined : Schema.item(list);
+        if (item === undefined) return Plan.#invariant("a placement in no list");
+        keys.push(...Field.filed(edit.path, form.edit.parent, new Id(this.writer, first)));
+        const containers = Plan.#paths(item);
+        const declared = item.kind === "map" ? item.fields.map(([key]) => key) : [];
         for (const [at, value] of form.edit.values.entries()) {
-          keys.push(id(first + at));
-          for (const key of Object.keys(Values.object(value) ?? {})) keys.push(named(key));
+          const placed = new Id(this.writer, first + at);
+          keys.push(placed.bytes);
+          const members = new Set([...Object.keys(Values.object(value) ?? {}), ...declared]);
+          for (const key of members) keys.push(named(key));
+          for (const path of containers)
+            keys.push(Field.entry([...edit.path, { item: placed }, ...path]));
         }
         break;
+      }
     }
     return keys.map((key) => Digest.level(key, this.#hashes.hasher));
   }
@@ -344,7 +356,13 @@ export class Plan {
       }
       case "keyed": {
         const keyed = form.edit;
-        const key = keyed.kind === "assign" ? json(keyed.key) + 1 : 0;
+        const last = edit.path.at(-1);
+        const key =
+          keyed.kind === "assign"
+            ? json(keyed.key) + 1
+            : keyed.kind === "cell" && last !== undefined && "key" in last
+              ? json(last.key) + 1
+              : 0;
         return "value" in keyed ? key + json(keyed.value) + 1 : 0;
       }
       case "list": {
@@ -375,17 +393,23 @@ export class Plan {
     field.persist(written, new Hashes());
     const empty = {
       bytes: written.bytes,
-      containers: Plan.#containers(kind),
+      containers: Plan.#paths(kind).length,
       value: field.value(),
     };
     this.#empties.set(kind, empty);
     return empty;
   }
 
-  static #containers(this: void, kind: Kind): number {
-    if (kind.kind === "value") return 0;
-    if (kind.kind !== "map") return 1;
-    return 1 + kind.fields.reduce((sum, [, nested]) => sum + Plan.#containers(nested), 0);
+  /** The containers a value of `kind` holds, by their paths under it. */
+  static #paths(this: void, kind: Kind): Path[] {
+    if (kind.kind === "value") return [];
+    if (kind.kind !== "map") return [[]];
+    return [
+      [],
+      ...kind.fields.flatMap(([key, nested]) =>
+        Plan.#paths(nested).map((path): Path => [{ key }, ...path]),
+      ),
+    ];
   }
 
   /** The most `path` takes spelled as a directory key: a count, and each step tagged. */

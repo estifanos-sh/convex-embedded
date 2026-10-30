@@ -28,6 +28,13 @@ impl Backlog {
         }
     }
 
+    /// Queues `page_id` first, unless it already waits.
+    pub(super) fn push_front(&mut self, page_id: Arc<str>) {
+        if self.held.insert(Arc::clone(&page_id)) {
+            self.order.push_front(page_id);
+        }
+    }
+
     pub(super) fn pop_front(&mut self) -> Option<Arc<str>> {
         let page_id = self.order.pop_front()?;
         self.held.remove(&page_id);

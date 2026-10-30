@@ -92,7 +92,8 @@ Writer:
 Behind:
   rule: >-
     A re-run's read held back by Settled leaves its page as the device held it, and holds each piece
-    the read's hold registered past it with no rows, each re-run before the page, so no range the
+    the read's hold registered past it with no rows, each re-run ahead of every re-run of the page
+    already owed, as is a page holding no rows whose own re-run was held back, so no range the
     deployment tiled is one the device does not hold.
   from: [Settled, queries/pagination.Split]
 
