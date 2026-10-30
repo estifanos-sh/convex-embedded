@@ -16,8 +16,10 @@ export class Secret {
   }
 
   static async open(this: void, db: MutationCtx["db"]): Promise<Uint8Array> {
-    const held = await Secret.find(db);
-    if (held !== undefined) return held;
+    return (await Secret.find(db)) ?? (await Secret.make(db));
+  }
+
+  static async make(this: void, db: MutationCtx["db"]): Promise<Uint8Array> {
     const secret = crypto.getRandomValues(new Uint8Array(Secret.BYTES));
     await db.insert("keys", { secret: secret.slice().buffer });
     return secret;

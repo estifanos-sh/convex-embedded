@@ -4,6 +4,8 @@ export type Head = Doc<"heads">;
 export type Row = Doc<"logPages">["rows"][number];
 /** A record as the sequencer places it: a queued record's row, or a hosted write's, which none holds. */
 export type Placing = Omit<Doc<"records">, "_id" | "_creationTime">;
+/** A head no row holds yet: a field a restore's first write starts where it places. */
+export type Fresh = Omit<Head, "_id" | "_creationTime"> & { readonly _id?: undefined };
 
 /**
  * A sequenced field's head row: its seq, a text's version tops or any other kind's state, and its

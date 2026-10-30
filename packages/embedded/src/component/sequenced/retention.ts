@@ -1,7 +1,7 @@
 import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
-import type { Head } from "./fields";
+import type { Fresh, Head } from "./fields";
 import { Floors } from "./floors";
 import { Pins } from "./pins";
 import { Sweeps } from "./sweeps";
@@ -82,7 +82,7 @@ export class Retention {
   static async floor(
     this: void,
     db: QueryCtx["db"],
-    doc: Head,
+    doc: Head | Fresh,
     kept: number,
     seq: number,
   ): Promise<number> {

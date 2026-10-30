@@ -65,6 +65,16 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     };
   }
 
+  static empty(
+    this: void,
+    db: MutationCtx["db"],
+    field: string,
+    kind: Kind,
+  ): Reach<MutationCtx["db"]> {
+    const store = new Store(db, field, "", 0, undefined, undefined, false);
+    return new Reach(store, new Ids(store, 0), new Field(kind));
+  }
+
   /** No reclaims and no history container: a field's lists before its first version. */
   static readonly #unlisted = new Uint8Array([0, 0]);
 

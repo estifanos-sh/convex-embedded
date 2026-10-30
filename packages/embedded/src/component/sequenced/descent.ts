@@ -6,7 +6,7 @@ import { type Roots, Text } from "../../sequence/v2/text";
 import type { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
-import type { Head } from "./fields";
+import type { Fresh, Head } from "./fields";
 import { Ids, Lookup } from "./ids";
 import { Store } from "./store";
 import { Standing } from "./standing";
@@ -42,12 +42,20 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
   static async open(
     this: void,
     db: MutationCtx["db"],
-    doc: Head,
+    doc: Head | Fresh,
     writers: readonly Writer[],
   ): Promise<Descent> {
     if (doc.roots === undefined)
       throw new EmbeddedInvariantError("sequencer: a text with no roots");
-    const store = new Store(db, doc.field, "", doc.seq);
+    const store = new Store(
+      db,
+      doc.field,
+      "",
+      doc.seq,
+      undefined,
+      undefined,
+      doc._id !== undefined,
+    );
     const ids = new Ids(store, doc.seq);
     const text = Text.open(
       0,

@@ -14,6 +14,7 @@ import { Meter } from "./meter";
 import { Plan, type Planned } from "./plan";
 import type { declaredValidator } from "./schema";
 import { Bytes } from "./sequenced/bytes";
+import type { Head } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
 import { type Handles, Search } from "./sequenced/search";
 import { Store } from "./sequenced/store";
@@ -282,41 +283,43 @@ export class Reset {
         continue;
       }
       const search = target.searched ? { table, id: rowId, field: name } : undefined;
-      let head = await kept.head(header);
+      let head: Head | null | undefined = await kept.head(header);
       if (head === null && !(await kept.planning(header.ref))) {
         const planned = await this.#plan(slice, kept, header, attempt, target, handed);
         if (planned === "refused") continue;
         if (planned === undefined) return await this.#defer(slice);
         if (planned !== "planned") return await this.#next(planned);
       }
-      if (head === null) {
-        const shared = await kept.shared();
-        await slice.begin();
-        const starting = Kept.starting(header, shared);
-        if (!(await slice.admits(starting))) return await this.#defer(slice);
-        await slice.run("start", starting, async () => {
-          await kept.start(header, target.kind, search);
-        });
-      }
       for await (const write of kept.planned(header.ref)) {
-        head ??= await kept.head(header);
-        if (head === null) throw new EmbeddedInvariantError("reset: a started field's head");
+        if (head === undefined) head = await kept.head(header);
+        const doc = head;
+        const shared = doc === null ? await kept.shared() : undefined;
         await slice.begin();
         const changes = write.changes.byteLength;
-        const need = Kept.placing(header, head, write, search !== undefined);
-        const work = Kept.work({ step: "place", write });
+        const need = Kept.placing(header, doc, write, search !== undefined, shared);
+        const work = Kept.work({ step: doc === null ? "create" : "place", write });
         if (need === undefined || !(await slice.admits(need, work))) {
           if (slice.moved) return await this.#next();
           throw new EmbeddedInvariantError("reset: a fresh slice holds back no write of a value");
         }
-        const doc = head;
         await slice.run(
-          "place",
+          doc === null ? "create" : "place",
           need,
-          async () => await kept.place(header, target.kind, write, this.handles, doc),
+          async () =>
+            await kept.place(header, target.kind, write, this.handles, doc, search, shared),
           (runs) => ({ changes, runs }),
         );
-        head = null;
+        head = undefined;
+      }
+      if (head === null) {
+        const shared = await kept.shared();
+        await slice.begin();
+        const starting = Kept.starting(header, shared);
+        if (!(await slice.admits(starting, Kept.work({ step: "start" }))))
+          return await this.#defer(slice);
+        await slice.run("start", starting, async () => {
+          await kept.start(header, target.kind, search, shared);
+        });
       }
       await slice.begin();
       const dropping = Kept.dropping(header);

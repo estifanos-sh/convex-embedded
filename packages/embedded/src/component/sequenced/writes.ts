@@ -1,23 +1,20 @@
 import { Aliases } from "../../sequence/v2/aliases";
-import { Field } from "../../sequence/v2/field";
 import { Held, OWN } from "../../sequence/v2/held";
 import { encodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
 import type { Meter } from "../meter";
-import type { MutationCtx } from "../server";
+import type { Doc, MutationCtx } from "../server";
 import { Bytes } from "./bytes";
-import { Fields, type Head } from "./fields";
+import { type Fresh, Fields, type Head } from "./fields";
 import { Floors } from "./floors";
-import { Ids } from "./ids";
 import { Kinds } from "./kinds";
-import { Reach } from "./reach";
 import { type Place, Rendered } from "./rendered";
 import type { Searched } from "./search";
 import { Secret } from "./secret";
-import { Store } from "./store";
 import { Texts } from "./texts";
 import { Tops } from "./tops";
+import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
 /** What a batch, a seed or a collection writes of a field's pages and log. */
 export class Writes extends Fields {
@@ -60,65 +57,26 @@ export class Writes extends Fields {
     place: Place,
     search?: Searched,
   ): Promise<void> {
-    const head = {
-      field,
-      ...(search === undefined ? {} : { search }),
-      seq: 0,
-      count: 0,
-      prior: 0,
-      dropped: 0,
-    };
+    const head = Writes.empty(field, kind, place, search);
     if (kind === undefined || Texts.of(kind) !== undefined) {
-      const empty = {
-        order: undefined,
-        view: undefined,
-        marks: undefined,
-        starts: undefined,
-        aliases: Aliases.empty,
-        own: new Held(OWN),
-      };
-      await this.db.insert("heads", {
-        ...head,
-        ...(kind === undefined ? {} : { kind }),
-        table: place.table,
-        rowId: place.rowId,
-        name: place.field,
-        roots: Bytes.buffer(encodeRoots(empty)),
-        pages: 0,
-        stored: Writes.#none,
-        shown: Writes.#none,
-      });
-      await Tops.write(
-        this.db,
-        field,
-        0,
-        Bytes.buffer(encodeRoots(empty)),
-        0,
-        Texts.of(kind) === "rich",
-      );
+      await this.db.insert("heads", head);
+      await Tops.write(this.db, field, 0, Writes.#roots, 0, Texts.of(kind) === "rich");
     } else {
-      const empty = new Field(kind);
-      const store = new Store(this.db, field, "", 0);
-      const { version } = await Kinds.write(
-        this.db,
+      const empty = Kinds.empty(this.db, field, kind);
+      const { version } = await Kinds.write(this.db, field, empty, 0, 0);
+      const shown = await new Rendered(this.db).start(
+        place,
         field,
-        new Reach(store, new Ids(store, 0), empty),
-        0,
-        0,
+        await empty.read((held) => held.json()),
       );
-      const shown = await new Rendered(this.db).start(place, field, empty.json());
       await this.db.insert("heads", {
         ...head,
-        kind,
-        table: place.table,
-        rowId: place.rowId,
-        name: place.field,
         tops: Bytes.buffer(version.tops),
         lists: Bytes.buffer(version.lists),
         pages: version.pages,
         stored: {
-          rows: store.stored.rows + shown.rows,
-          bytes: store.stored.bytes + shown.bytes,
+          rows: empty.store.stored.rows + shown.rows,
+          bytes: empty.store.stored.bytes + shown.bytes,
         },
         shown,
       });
@@ -126,6 +84,60 @@ export class Writes extends Fields {
     if (this.#shared) return;
     this.#shared = true;
     await Secret.open(this.db);
+  }
+
+  static readonly #roots = Bytes.buffer(
+    encodeRoots({
+      order: undefined,
+      view: undefined,
+      marks: undefined,
+      starts: undefined,
+      aliases: Aliases.empty,
+      own: new Held(OWN),
+    }),
+  );
+
+  /** {@link First} */
+  static empty(
+    this: void,
+    field: string,
+    kind: Kind | undefined,
+    place: Place,
+    search?: Searched,
+  ): Fresh {
+    const head = {
+      field,
+      ...(search === undefined ? {} : { search }),
+      ...(kind === undefined ? {} : { kind }),
+      seq: 0,
+      count: 0,
+      prior: 0,
+      dropped: 0,
+      table: place.table,
+      rowId: place.rowId,
+      name: place.field,
+      pages: 0,
+      stored: Writes.#none,
+      shown: Writes.#none,
+    };
+    return kind === undefined || Texts.of(kind) !== undefined
+      ? { ...head, roots: Writes.#roots }
+      : head;
+  }
+
+  async share(held: Doc<"keys"> | null): Promise<void> {
+    this.#shared = true;
+    if (held === null) await Secret.make(this.db);
+  }
+
+  static async move(
+    this: void,
+    db: MutationCtx["db"],
+    doc: Head | Fresh,
+    moved: Partial<Fresh>,
+  ): Promise<void> {
+    if (doc._id === undefined) await db.insert("heads", { ...doc, ...moved });
+    else await db.patch("heads", doc._id, moved);
   }
 
   /**

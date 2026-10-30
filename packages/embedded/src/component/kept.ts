@@ -15,7 +15,7 @@ import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { Bytes } from "./sequenced/bytes";
 import type { Head } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
-import { Rendered } from "./sequenced/rendered";
+import { type Place, Rendered } from "./sequenced/rendered";
 import { Rope } from "./sequenced/rope";
 import type { Handles, Searched } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
@@ -42,12 +42,15 @@ const PART = Math.floor(LIMITS.documentBytes / 4);
 export type Working =
   | { readonly step: "keep"; readonly head: Doc<"heads"> }
   | { readonly step: "plan"; readonly header: Header }
-  | { readonly step: "place"; readonly write: Plans };
+  | { readonly step: "start" }
+  | { readonly step: "create" | "place"; readonly write: Plans };
 
 /** Microseconds of Convex's execution per unit, fitted to the reset check's slices. */
 const RATE = {
   kept: 460,
-  write: 1700,
+  start: 500,
+  create: 1700,
+  write: 1900,
   keptByte: 0.033,
   plannedByte: 0.078,
   placedByte: 0.08,
@@ -150,11 +153,12 @@ export class Kept {
   static placing(
     this: void,
     header: Header,
-    head: Head,
+    head: Head | null,
     write: Plans,
     searched: boolean,
+    shared: Shared | undefined,
   ): Partial<Usage> | undefined {
-    const stored = head.stored;
+    const stored = head === null ? Kept.#none : head.stored;
     const { table, rowId, name } = header;
     if (stored === undefined || table === undefined || rowId === undefined || name === undefined)
       return undefined;
@@ -164,7 +168,7 @@ export class Kept {
     const levels = Kept.#TREES * write.height + write.levels;
     const splices = write.rendered > 0 ? write.edits : 0;
     const place = { table, rowId, field: name };
-    const rope = Rope.grown(place, header.ref, write.rendered, splices, head.shown?.rows ?? 0);
+    const rope = Rope.grown(place, header.ref, write.rendered, splices, head?.shown?.rows ?? 0);
     const read = {
       databaseQueries: Segments.LEVELS * stored.rows + rope.queries + 4,
       documentsRead: stored.rows + Math.ceil(changes / BUDGET),
@@ -211,13 +215,21 @@ export class Kept {
           bytesWritten: 2 * value + 2 * mark,
         })
       : {};
+    const moved =
+      head === null
+        ? Meter.plus(Kept.#started(header, write.entries), Kept.#secret(shared))
+        : Kept.#head(head, write.entries);
     return Meter.plus(
-      Meter.plus(
-        Meter.plus(read, written),
-        Meter.plus(Kept.#head(head, write.entries), Kept.#admission(writer)),
-      ),
+      Meter.plus(Meter.plus(read, written), Meter.plus(moved, Kept.#admission(writer))),
       Meter.plus(search, plan),
     );
+  }
+
+  static readonly #none = { rows: 0, bytes: 0 };
+
+  static #started(this: void, header: Header, entries: number): Partial<Usage> {
+    const row = Store.size(header) + BUDGET;
+    return { documentsWritten: 2, bytesWritten: 2 * row + entries };
   }
 
   /** {@link Work} */
@@ -230,10 +242,13 @@ export class Kept {
       }
       case "plan":
         return RATE.plannedByte * (of.header.bytes ?? LIMITS.documentBytes);
+      case "start":
+        return RATE.start;
+      case "create":
       case "place": {
         const { write } = of;
         return (
-          RATE.write +
+          (of.step === "create" ? RATE.create : RATE.write) +
           RATE.placedByte * (write.changes.byteLength + write.rendered) +
           RATE.entry * write.entries
         );
@@ -301,14 +316,19 @@ export class Kept {
     const own = 3 * (Store.size(header) + BUDGET);
     const pages = Kept.#TREES + Segments.LEVELS;
     const started = { documentsWritten: 5 + pages, bytesWritten: own + pages * BUDGET };
-    if (shared === undefined) return started;
+    return Meter.plus(started, Kept.#secret(shared));
+  }
+
+  static #secret(this: void, shared: Shared | undefined): Partial<Usage> {
+    if (shared === undefined) return {};
     const { secret } = shared;
-    return Meter.plus(started, {
+    return {
       databaseQueries: 1,
       documentsRead: 1,
       bytesRead: secret === null ? 0 : Store.size(secret),
+      documentsWritten: secret === null ? 1 : 0,
       bytesWritten: secret === null ? Store.size({ secret: new ArrayBuffer(Secret.BYTES) }) : 0,
-    });
+    };
   }
 
   static #read(this: void, shown: Count, text: "text" | "rich" | undefined): Partial<Usage> {
@@ -474,11 +494,21 @@ export class Kept {
    * Start the field `header` names, of `kind`, which has no head, at its row as `sequencer.write`
    * starts one with no head: a value its kind's empty one holds whole needs no write.
    */
-  async start(header: Header, kind: Kind, search: Searched | undefined): Promise<void> {
+  async start(
+    header: Header,
+    kind: Kind,
+    search: Searched | undefined,
+    shared: Shared | undefined,
+  ): Promise<void> {
+    if (shared !== undefined) await this.#writes.share(shared.secret);
+    await this.#writes.start(header.ref, kind, Kept.#at(header), search);
+  }
+
+  static #at(this: void, header: Header): Place {
     const { table, rowId, name } = header;
     if (table === undefined || rowId === undefined || name === undefined)
       throw new EmbeddedInvariantError("reset: a kept value's header names no row");
-    await this.#writes.start(header.ref, kind, { table, rowId, field: name }, search);
+    return { table, rowId, field: name };
   }
 
   /** The head of the field `header` names, if it has one. */
@@ -488,18 +518,23 @@ export class Kept {
 
   /**
    * Place `write` on the field `header` names, of `kind`, at `head`, its head as read before the
-   * write was admitted, and let the write go: the loads a signal ran its placement again for.
+   * write was admitted, or, where it has none, start it in its place, searched as `search` says
+   * and with `shared`, the secret as read for the slice's first start; and let the write go: the
+   * loads a signal ran its placement again for.
    */
   async place(
     header: Header,
     kind: Kind,
     write: Plans,
     handles: Handles | undefined,
-    head: Head,
+    head: Head | null,
+    search: Searched | undefined,
+    shared: Shared | undefined,
   ): Promise<number> {
+    if (shared !== undefined) await this.#writes.share(shared.secret);
     const runs = await new Hosted(header.ref, kind).place(
       this.ctx,
-      head,
+      head ?? Writes.empty(header.ref, kind, Kept.#at(header), search),
       Bytes.of(write.changes),
       write.clock,
       write.minted,

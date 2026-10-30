@@ -1,5 +1,6 @@
 import type { Value } from "convex/values";
 
+import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes2 } from "../../lib/writer";
@@ -27,7 +28,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Ancestry } from "./ancestry";
 import type { Folded } from "./branch";
 import { Bytes } from "./bytes";
-import type { Head, Placing, Row } from "./fields";
+import type { Fresh, Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
 import { Ids } from "./ids";
 import { Kinds } from "./kinds";
@@ -35,12 +36,13 @@ import { Log } from "./log";
 import { Rows } from "./rows";
 import { Overlay } from "./overlay";
 import { Reach } from "./reach";
-import { Rendered } from "./rendered";
+import { type Place, Rendered } from "./rendered";
 import { Retention } from "./retention";
 import { Sweeps } from "./sweeps";
 import { Rope } from "./rope";
 import { Store } from "./store";
 import { Tops } from "./tops";
+import { Writes } from "./writes";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
@@ -334,7 +336,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   static async place(
     this: void,
     ctx: MutationCtx,
-    doc: Head,
+    doc: Head | Fresh,
     kind: Kind,
     waiting: readonly Waiting[],
     hosted: boolean,
@@ -342,8 +344,11 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   ): Promise<number> {
     const db = ctx.db;
     const meter = new Meter(ctx);
-    const version = Kinds.head(doc);
-    const head = await new Kinds(db, doc.field, kind).open(version, pages);
+    const version = doc._id === undefined ? undefined : Kinds.head(doc);
+    const head =
+      version === undefined
+        ? Kinds.empty(db, doc.field, kind)
+        : await new Kinds(db, doc.field, kind).open(version, pages);
     await Composite.#reclaim(db, head, waiting);
     await head.fetch(
       waiting.flatMap(({ record, refused }) =>
@@ -438,7 +443,13 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       }
       await head.run((field) => field.purge(floor));
     }
-    const { version: written, root } = await Kinds.write(db, doc.field, head, seq, version.pages);
+    const { version: written, root } = await Kinds.write(
+      db,
+      doc.field,
+      head,
+      seq,
+      version?.pages ?? 0,
+    );
     await db.insert("logPages", {
       field: doc.field,
       first: doc.seq + 1,
@@ -446,11 +457,14 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       rows: Rows.rooted(rows, root),
     });
     if (doc.seq === 0 && seq > 0) await Rendered.started(db, doc);
-    const rope = await Rope.open(db, doc.field);
+    const rope =
+      version === undefined
+        ? Rope.fresh(db, Composite.#at(doc), doc.field, true)
+        : await Rope.open(db, doc.field);
     await rope.render(await head.run((field) => field.edits()));
     const shown = await rope.write(seq);
     const stored = head.store.stored;
-    await db.patch(doc._id, {
+    await Writes.move(db, doc, {
       seq,
       tops: Bytes.buffer(written.tops),
       lists: Bytes.buffer(written.lists),
@@ -463,6 +477,13 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       await Sweeps.wake(ctx, doc.field, raised.floor);
     }
     return head.signals;
+  }
+
+  static #at(this: void, doc: Head | Fresh): Place {
+    const { table, rowId, name } = doc;
+    if (table === undefined || rowId === undefined || name === undefined)
+      throw new EmbeddedInvariantError("sequencer: a head with no row");
+    return { table, rowId, field: name };
   }
 
   /** Give each record's writer the frame of every writer its root pushed as before a reclaim. */

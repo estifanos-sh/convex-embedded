@@ -105,6 +105,8 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
      * written once, so a frame's page is the row's.
      */
     private readonly seeded: ReadonlyMap<string, Page> = new Map(),
+    /** Whether a version holds the field: none does a field its first write starts. */
+    private readonly versioned = true,
   ) {
     this.#opened = version;
   }
@@ -135,6 +137,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     const key = `${writer}:${level}:${bucket}`;
     const held = version === this.#opened ? this.#buckets.get(key) : undefined;
     if (held?.read !== undefined) return held.read;
+    if (!this.versioned) return null;
     const row = await this.db
       .query("ids")
       .withIndex("by_field_and_writer_and_level_and_bucket_and_from", (q) =>

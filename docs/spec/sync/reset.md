@@ -100,9 +100,12 @@ its release's schema does not hold is kept, refused, never cast or cut.
 ## Restored
 
 Once no cleared table holds a row, the slices plan each kept value (Planned) and place its writes in
-order by its hosted writer (fields/hosted.yaml, Write), starting the field under its lineage's
-`fieldRef` at its row as a hosted write starts a field with no head, of the kind the release declares
-and searched where it says so (Declared), and delete it once its last write is placed. The stamp
+order by its hosted writer (fields/hosted.yaml, Write), the first starting the field under its
+lineage's `fieldRef` at its row, of the kind the release declares and searched where it says so
+(Declared), in its own placement: its head, first version and rendered copy written once, at the
+write's seq, and no empty version before them (storage/component/versions.md, First). A value its
+kind's empty one holds whole plans no write, and its field starts empty at seq 0 as a hosted write
+starts a field with no head. Each is deleted once its last write is placed. The stamp
 names the contract restoring, so a release landing while it does clears and keeps again what an older
 one restored.
 
@@ -155,9 +158,9 @@ each), what a count read before it says it spends, never what a step before it s
 a write deletes, patches or replaces read again as Convex reads it: a delete the row it read; a keep its field's rendered copy, which its head counts (storage/component/heads.md, Head: `shown`, a
 rich text's every row), its admission, the header and parts its Convex JSON writes (at most six
 bytes for each byte of a text's copy, a composite's copy itself) and the value kept for it before;
-a plan the kept value's parts, which its header counts, and its refusal; a field's start its head, version, rendered
+a plan the kept value's parts, which its header counts, and its refusal; an empty field's start its head, version, rendered
 root, empty pages and ids, each at most a page (`BUDGET`) beside the names its header holds, and,
-for the slice's first start, the secret row as read before it, written when none is yet; a plan's writes, once made, the rows that hold them; a write every row its field's version reaches, which its head counts
+for the slice's first start of a field, empty or by its first write, the secret row as read before it, once, written when none is yet; a plan's writes, once made, the rows that hold them; a write every row its field's version reaches, which its head counts
 (`stored`), each read, every bucket of its ids probed at each level, and written again, the rendered
 copy it writes read back (its changes once), three times
 its changes (its log row, pages and plan's row each carry them), what its leaves add to its pages
@@ -166,7 +169,8 @@ every `BUDGET` bytes of that and a row more in each tree and each level of its i
 row for each level the keys its leaves take reach (`Digest.level`) and a row for each level past the
 first a key takes, the nodes each of
 its splices adds to the rendered copy and reads on its path, its admission, floor and ancestry,
-its head and version each at most its head and what its leaves add, its log row, rendered start, its plan's
+its head and version each at most its head and what its leaves add (a field its first write starts reads no row of
+its own, and writes its head and rendered root once each, at most a page beside its header's names and what its leaves add), its log row, rendered start, its plan's
 row, read again as it goes, and its retirement entries, and for a searched text a nested call's load (`Meter.CALL`) with the
 version it replaces and the one it writes, each at most the kept value; a searched text's versions,
 each with its mark a whole document read and deleted twice over, as many a call as the slice holds
@@ -184,9 +188,10 @@ a slice, what its steps were admitted on beside what they spent, which the reset
 ## Work
 
 A slice's steps take on work counted before each starts, never timed: a keep the bytes of the value
-its head counts, a plan the bytes of the kept value, and a write its changes, what its plan
-counts its leaves and rendered copy to add, each at a rate of Convex's own execution the reset check
-fitted over the check's slices, beside a value's or a write's own. A slice that has moved starts no
+its head counts, a plan the bytes of the kept value, an empty field's start, and a write its changes,
+what its plan counts its leaves and rendered copy to add, each at a rate of Convex's own execution
+the reset check fitted over the check's slices, beside a value's, a start's or a write's own, a write
+starting its field at a rate of its own. A slice that has moved starts no
 step past half of Convex's 1 s execution limit, as the check's slices ran up to half again their
 fitted work at the 90th percentile on a loaded backend; a slice none has run in runs its first step
 whatever it takes, a write of one document as Convex runs one.

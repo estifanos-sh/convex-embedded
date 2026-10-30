@@ -10,7 +10,7 @@ import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
-import type { Head, Placing } from "./fields";
+import type { Fresh, Head, Placing } from "./fields";
 import { Composite } from "./composite";
 import { Place } from "./place";
 import { Texts } from "./texts";
@@ -110,7 +110,11 @@ export class Batch {
    * (its head row, tree and rendered value) and its own admission row: nothing a push, a pin or a
    * batch's collection writes. Answers the placements a signal ran again.
    */
-  async hosted(doc: Head, record: Placing, pages?: ReadonlyMap<string, Page>): Promise<number> {
+  async hosted(
+    doc: Head | Fresh,
+    record: Placing,
+    pages?: ReadonlyMap<string, Page>,
+  ): Promise<number> {
     if (Batch.text(doc)) return await new Place(this.ctx, this.handles).hosted(doc, record);
     return await Composite.place(this.ctx, doc, Batch.#kind(doc), [{ record }], true, pages);
   }
@@ -138,11 +142,11 @@ export class Batch {
   }
 
   /** Whether the field is a text, which the v2 engine places (`Place`). */
-  static text(this: void, doc: Head): boolean {
+  static text(this: void, doc: Head | Fresh): boolean {
     return Texts.of(doc.kind) !== undefined;
   }
 
-  static #kind(this: void, doc: Head): Kind {
+  static #kind(this: void, doc: Head | Fresh): Kind {
     const kind: Kind | undefined = doc.kind;
     if (kind === undefined) throw new EmbeddedInvariantError("sequencer: a field with no kind");
     return kind;

@@ -8,7 +8,7 @@ import { record } from "../../lib/record";
 import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
-import type { Head } from "./fields";
+import type { Fresh, Head } from "./fields";
 import type { Kept } from "../../../../../docs/spec/search/handles.yaml";
 import type { Collect, Table, Versions } from "../../../../../docs/spec/search/versions.yaml";
 import type { Written } from "../../../../../docs/spec/mutations/commit/timestamps.yaml";
@@ -67,7 +67,7 @@ export class Search {
    * owes the settlement. One whose transaction already wrote the field's version rewrites that
    * version (`#rewrite`).
    */
-  async place(doc: Head, text: string): Promise<void> {
+  async place(doc: Head | Fresh, text: string): Promise<void> {
     if (doc.search === undefined) return;
     if (await this.#rewrite(doc.field, doc.search, text)) return;
     const db = this.ctx.db;

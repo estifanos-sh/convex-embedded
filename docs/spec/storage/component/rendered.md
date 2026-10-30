@@ -25,7 +25,8 @@ least bracket or comma level and the commas at that level.
 
 ## Edits
 
-A field's start writes its first value, empty at seq 0; every placement moving it applies, in its
+A field's start writes its first value, empty at seq 0, or, for a field a restore's first write
+starts, the value that write places, whole; every placement moving it applies, in its
 transaction, the edits of each container its head changed, read off the view pages it changed
 against the head it opened (a shared container one node, passed over).
 

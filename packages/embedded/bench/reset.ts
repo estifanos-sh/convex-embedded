@@ -997,7 +997,8 @@ export class ResetCheck {
     return slices.flatMap((slice) =>
       slice.steps.filter(
         (step) =>
-          step.step === "place" && COUNTED.some((metric) => step.largest[metric] > fresh[metric]),
+          (step.step === "place" || step.step === "create") &&
+          COUNTED.some((metric) => step.largest[metric] > fresh[metric]),
       ),
     );
   }
@@ -1019,7 +1020,7 @@ export class ResetCheck {
       (sum, step) => ({
         changes: sum.changes + step.changes,
         runs: sum.runs + step.runs,
-        writes: sum.writes + (step.step === "place" ? step.count : 0),
+        writes: sum.writes + (step.step === "place" || step.step === "create" ? step.count : 0),
         work: sum.work + step.work,
       }),
       { changes: 0, runs: 0, writes: 0, work: 0 },

@@ -14,7 +14,7 @@ import type { Doc, Id, MutationCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
 import { Compile } from "./compile";
-import type { Head, Placing, Row } from "./fields";
+import type { Fresh, Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
 import { Log } from "./log";
 import { Rendered } from "./rendered";
@@ -30,6 +30,7 @@ import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
 import { Store } from "./store";
 import { Tops } from "./tops";
+import { Writes } from "./writes";
 import type { Cut } from "../../../../../docs/spec/fields/drops.yaml";
 import type { Merged, Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Line } from "../../../../../docs/spec/fields/sequencer.yaml";
@@ -204,7 +205,7 @@ export class Place {
    * A hosted write's record, placed at the head in its mutation's own transaction: the loads a
    * signal ran its placement again for.
    */
-  async hosted(doc: Head, record: Placing): Promise<number> {
+  async hosted(doc: Head | Fresh, record: Placing): Promise<number> {
     const head = await Descent.open(this.ctx.db, doc, [new Writer(Bytes.of(record.writer))]);
     const seq = doc.seq + 1;
     const edits = decodeResolved(Bytes.of(record.changes));
@@ -308,7 +309,7 @@ export class Place {
 
   /** Write the version the placements reached: its rows, its root, its log page and the head. */
   async #publish(
-    doc: Head,
+    doc: Head | Fresh,
     head: Descent,
     { seq, rows }: Placed,
     swept: number | undefined,
@@ -333,7 +334,7 @@ export class Place {
       rows: Rows.rooted(rows, Texts.root(roots, rich)),
     });
     if (doc.seq === 0) await Rendered.started(db, doc);
-    await db.patch(doc._id, {
+    await Writes.move(db, doc, {
       seq,
       roots: encoded,
       pages,

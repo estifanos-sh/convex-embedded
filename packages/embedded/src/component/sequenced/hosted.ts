@@ -15,7 +15,7 @@ import { Bytes } from "./bytes";
 import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
 import { Branch } from "./branch";
-import { Fields, type Head, type Placing } from "./fields";
+import { Fields, type Fresh, type Head, type Placing } from "./fields";
 import type { Handles } from "./search";
 import { Ids } from "./ids";
 import { Store } from "./store";
@@ -169,12 +169,13 @@ export class Hosted {
 
   /**
    * Place a record this writer authored as edits of its own (`changes`, minting `minted` ids from
-   * `clock`) at the head `doc`: a restore's write, sized to fit when it was planned (`Plan`).
+   * `clock`) at the head `doc`, or as the field's first when no row holds it: a restore's write,
+   * sized to fit when it was planned (`Plan`).
    * Answers the placements a signal ran again.
    */
   async place(
     ctx: MutationCtx,
-    doc: Head,
+    doc: Head | Fresh,
     changes: Uint8Array,
     clock: number,
     minted: number,

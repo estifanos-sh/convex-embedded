@@ -7,6 +7,12 @@ A field's documents beside its head, written once and never changed, and its one
 Versions (`versions`, one a batch: a text's `roots`, other kinds' `tops` and `lists`), order and view
 pages, the id index, retirement entries and logs are never changed once written.
 
+## First
+
+A field's first version is its start's, empty at seq 0, but for a field a restore's first write
+starts (sync/reset.md, Restored): its first version is that write's, and no version holds it empty.
+A record standing below a field's oldest version reads it at the oldest, as below a floor.
+
 ## Pages
 
 Each version of an order or view node (`orderPages`, `viewPages`) is a row at

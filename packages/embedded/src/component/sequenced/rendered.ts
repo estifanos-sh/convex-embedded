@@ -1,7 +1,8 @@
 import { type Infer, type JSONValue, jsonToConvex, v, type Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
-import type { Doc, MutationCtx, QueryCtx } from "../server";
+import type { MutationCtx, QueryCtx } from "../server";
+import type { Fresh, Head } from "./fields";
 import { type Node, Rope } from "./rope";
 import type { Count } from "./store";
 import type { Copy, Rope as RopeLaw } from "../../../../../docs/spec/storage/component/rendered.md";
@@ -71,7 +72,7 @@ export class Rendered<D extends Db = Db> {
   }
 
   /** File that the field `doc` heads has moved past seq 0, as the transaction moving it does. */
-  static async started(this: void, db: Writer, doc: Doc<"heads">): Promise<void> {
+  static async started(this: void, db: Writer, doc: Head | Fresh): Promise<void> {
     const { table, rowId, name } = doc;
     if (table === undefined || rowId === undefined || name === undefined)
       throw new EmbeddedInvariantError("sequencer: a head with no row");
