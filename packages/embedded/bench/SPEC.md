@@ -270,7 +270,9 @@ ahead of a first page's read, counted on the wire and timed; docs/spec/sync/page
 `bench/paged.ts`), `open` (a device opens each of 5 notes it holds nothing of, whose body is a
 collaborative text, while the close of the note before is on the wire, over a hop 50 ms each way:
 the read goes before the close answers, the snapshot's `open` before the page's hold answers, and
-the note's rows show after one round trip, counted off the wire order and timed;
+the note's rows, read by a query asked once the body's read is on the wire, show after one round
+trip, their read waiting for neither the body's read nor its hold, counted off the wire order and
+timed;
 docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Snapshot, `bench/open.ts`), `kinds`
 (`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
 `drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every

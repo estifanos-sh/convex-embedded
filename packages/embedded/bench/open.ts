@@ -33,7 +33,8 @@ type Opening = {
   beside: boolean;
   /**
    * The open's sequential round trips before its rows show (the note's plain text, a field at seq
-   * 0 its row carries, read by a second query opened beside the body's), and before its body.
+   * 0 its row carries, read by a second query asked once the body's read is on the wire), and
+   * before its body.
    */
   rows: number;
   body: number;
@@ -47,9 +48,10 @@ type Opening = {
  * collaborative text, while the close of the note it held before is on the wire, over a hop that
  * delays each frame `LAG` ms each way. Each of `ROUNDS` opens counts its critical path off the wire
  * order: the read goes before the close answers ({@link Order}), the snapshot's `open` goes in the
- * flush that holds the page ({@link Snapshot}), the rows show once the read answers, before its
- * hold does ({@link Staged}), and the body after two round trips, a read and the hold beside the
- * snapshot's open. A round trip is a request on the path sent only once an answer to an earlier
+ * flush that holds the page ({@link Snapshot}), the rows, read by a query asked once the body's
+ * read is on the wire, show once their own read answers, which waits for neither the body's read
+ * nor its hold ({@link Order}), before their hold does ({@link Staged}), and the body after two
+ * round trips, a read and the hold beside the snapshot's open. A round trip is a request on the path sent only once an answer to an earlier
  * one arrived; rows that show count the round trips of the requests answered before they did.
  *
  * It writes `PREFIX.backend.SCALE.open.json` and exits 1 when red.
@@ -102,16 +104,20 @@ export class OpenCheck {
       const showing = new Promise<void>((resolve) => (shown = resolve));
       let rowsAt: number | undefined;
       let rowsMs: number | undefined;
+      const reading = wire.next("read");
       stops = [
         device.watch<string | null>(text, { id }, (body) => {
           if (body === expected) shown();
         }),
+      ];
+      await reading;
+      stops.push(
         device.watch<string | null>(text, { id, plain: true }, (plain) => {
           if (plain === null || rowsAt !== undefined) return;
           rowsAt = wire.mark();
           rowsMs = Math.round(performance.now() - started);
         }),
-      ];
+      );
       const late = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs));
       if (!(await Promise.race([showing.then(() => true), late]))) {
         failures.push(`${phase}: the body did not show within ${settleMs} ms`);

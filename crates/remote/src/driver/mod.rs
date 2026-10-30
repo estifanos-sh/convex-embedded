@@ -1080,7 +1080,7 @@ impl RemoteDriver {
                 waiter,
                 Waiter::Push
                     | Waiter::Page
-                    | Waiter::Open
+                    | Waiter::Open { .. }
                     | Waiter::Snapshot { .. }
                     | Waiter::Upload
             )
@@ -1092,14 +1092,13 @@ impl RemoteDriver {
             Waiter::Push => {
                 self.pushes.answered(result, at);
             }
-            Waiter::Page | Waiter::Open => {
-                let ahead = matches!(waiter, Waiter::Open);
+            Waiter::Page | Waiter::Open { .. } => {
                 tick.merge(self.rows.answered(
                     &mut self.session,
                     &mut self.pulls,
                     result,
                     at,
-                    ahead,
+                    waiter.front(),
                 )?);
             }
             Waiter::Snapshot { install } => tick.merge(self.pulls.feeds.answered(
@@ -1206,12 +1205,9 @@ impl RemoteDriver {
     /// The lanes' part of a turn, which an in-place authentication pauses.
     fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.settle_and_dispatch(tick)?;
-        // A scope write waits for the rows lane's request on the wire, and the reconcile a pull
-        // asked for waits behind the scope writes made before it, as the host made them.
-        while self.rows.between() {
-            let Some(scope) = self.scopes.pop_front() else {
-                break;
-            };
+        // The reconcile a pull asked for waits behind the scope writes made before it, as the host
+        // made them.
+        while let Some(scope) = self.scopes.pop_front() {
             self.scope_write(scope);
         }
         if self.reconcile && self.scopes.is_empty() {

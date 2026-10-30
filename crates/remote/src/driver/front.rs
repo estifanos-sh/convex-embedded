@@ -1,6 +1,5 @@
 //! The rows lane's interactive class (docs/spec/sync/pages.yaml, Order): the scope entries whose
-//! first page an application waits on, read beside the hold's own traffic, one read at a time, so
-//! the entries that arrive while one is on the wire go in the next.
+//! first page an application waits on, read beside the hold's own traffic in the turn they arrive.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
