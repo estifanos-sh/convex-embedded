@@ -36,6 +36,17 @@ Reject:
   from: [Alone, fields/merge.Unplaceable]
   checked: [handles]
 
+Line:
+  rule: >-
+    A batch's records after its first, and the versions, drops, purges and released records it
+    collects after them, start only while the transaction holds back, past a step's reserve, what
+    lies past the line at which Convex warns of a transaction near any of its limits
+    (runtime/limits/transactions.yaml, Line); a record that would cross it waits for the next
+    batch, so a batch passes the line only when its first record alone needs more, and no batch
+    meets a Convex limit by what it could have left to the next.
+  from: [Batch, runtime/limits/transactions.Line, principles.OnePath]
+  checked: [kinds, drain-kinds, blocks]
+
 Meets:
   rule: >-
     A batch meets a push only by moving a floor past the oldest version a record's `B` stands on, or

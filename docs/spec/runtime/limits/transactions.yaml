@@ -62,6 +62,7 @@ Line:
     call passes the line only when its first record alone needs more, as that mutation's own Convex
     run would.
   from: [Replay, principles.Convex, principles.OnePath]
+  checked: [kinds, drain-kinds, blocks]
 
 Execution:
   rule: >-

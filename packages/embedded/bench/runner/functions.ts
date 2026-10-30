@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 
 import { type Json, load, record, records, text } from "./json.ts";
 import { Table } from "./table.ts";
+import type { Line as SequencerLine } from "../../../../docs/spec/fields/sequencer.yaml";
+import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** A workload's timed part, in epoch seconds. */
 export interface Window {
@@ -71,7 +73,7 @@ const named = (event: Json): string => {
  * --success`: one completion per execution, with its execution time and what it read and wrote.
  * Beside them, the document revisions each workload wrote, by table, and the backend's health as
  * Convex's insights report it for a cloud deployment: write conflicts and the transaction limits
- * functions came near. Reported, never gated.
+ * functions came near. Reported; {@link Verdicts} gates only the component's, in the checks it names.
  */
 export class Functions {
   /** How long the log stream is given to deliver the last executions once a race ends. */
@@ -332,8 +334,34 @@ export class Verdicts {
     this.silent = red.filter((name) => !named.has(name));
   }
 
+  /** The checks holding the component's functions under {@link Line} and {@link SequencerLine}. */
+  static readonly #LINED: ReadonlySet<string> = new Set([
+    "kinds",
+    "drain-kinds",
+    "blocks",
+    "reset",
+  ]);
+
   passed(name: string, report: Json): boolean {
-    return record(report.check) && report.check.pass === true && !this.red.has(name);
+    return (
+      record(report.check) &&
+      report.check.pass === true &&
+      !this.red.has(name) &&
+      this.lined(name, report).length === 0
+    );
+  }
+
+  lined(name: string, report: Json): string[] {
+    const window = this.window(name);
+    const workload = text(records(report.rows)[0]?.workload);
+    if (window === undefined || !Verdicts.#LINED.has(workload)) return [];
+    return this.functions
+      .limits(window)
+      .filter((row) => /^embedded[:/]/.test(row.function))
+      .map(
+        (row) =>
+          `${row.function} came to ${row.peak}/${row.of} ${row.limit}${row.at ? ` at ${row.at}` : ""}`,
+      );
   }
 
   get failures(): string[] {
@@ -342,9 +370,10 @@ export class Verdicts {
         .filter(([name, report]) => !this.passed(name, report))
         .map(([name, report]) => {
           const check = record(report.check) ? report.check : {};
-          const failures = Array.isArray(check.failures)
-            ? check.failures.slice(0, 3).map(text)
-            : [];
+          const failures = [
+            ...(Array.isArray(check.failures) ? check.failures.map(text) : []),
+            ...this.lined(name, report),
+          ].slice(0, 3);
           return `${name}: ${failures.join(", ") || "its process failed"}`;
         }),
       ...this.silent.map((name) => `${name}: it wrote no report`),

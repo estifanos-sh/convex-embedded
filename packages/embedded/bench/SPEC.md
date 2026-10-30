@@ -224,7 +224,10 @@ from the backend's SQLite log. Beside them, in the same file, is the health Conv
 for a cloud deployment and no local one: each pair of functions whose write and read conflicted (the
 log's `occInfo`: the writer, the table, the attempt a retry reached, and the mutations that failed
 after their retries), and each transaction limit a function came near (the backend's warning past a
-share of one, naming the nested call it was in) or crossed, each shown as a table. Beside them it
+share of one, naming the nested call it was in) or crossed, each shown as a table. In `kinds`,
+`drain-kinds`, `blocks` and `reset`, which drive a push and its fold to their cut and run sequencer
+batches and reset slices, any of the component's functions warned of is red
+(docs/spec/runtime/limits/transactions.yaml, Line; docs/spec/fields/sequencer.yaml, Line). Beside them it
 runs the product checks (`bench/checks.ts`), the workloads the rebuild is held to, each device a
 Node or Bun process of its own, its store on a worker thread over the addon, typing replicated mutations of the bench's application
 (`bench/linear/convex`) into notes holding `--scales` characters: `converge` (three devices at

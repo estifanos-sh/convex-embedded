@@ -31,6 +31,7 @@ import { Descent } from "./descent";
 import { Store } from "./store";
 import { Tops } from "./tops";
 import type { Merged, Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Line } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 /** What the placements of one transaction left: the seq reached and the entries logged. */
@@ -54,7 +55,7 @@ export class Place {
 
   /**
    * One batch of queued records `waiting`, at most what the meter leaves room for.
-   * See {@link Unplaceable}.
+   * See {@link Unplaceable} and {@link Line}.
    */
   async batch(
     doc: Head,
@@ -72,6 +73,7 @@ export class Place {
       reclaims.flatMap(([writer, ancestors]) => [writer, ...ancestors]),
     );
     const meter = new Meter(this.ctx);
+    const lined = new Meter(this.ctx, Meter.LINE);
     for (const [writer, ancestors] of reclaims)
       for (const ancestor of ancestors) await head.run((text) => text.reclaim(ancestor, writer));
     const rows: Row[] = [];
@@ -86,7 +88,11 @@ export class Place {
       let row =
         refused !== undefined
           ? undefined
-          : await head.fit((text) => Place.#place(text, record, edits, placed), meter, fits);
+          : await head.fit(
+              (text) => Place.#place(text, record, edits, placed),
+              at === 0 ? meter : lined,
+              fits,
+            );
       // A record whose placement alone crosses a Convex limit is refused: a Head that writes
       // nothing, which its device archives, never placed in part. A later one waits.
       if (row === undefined && at > 0) break;
@@ -111,7 +117,7 @@ export class Place {
       doc.field,
       await Retention.floor(this.ctx.db, doc, kept, seq),
       kept,
-      meter,
+      lined,
     );
     // A field swept at its floor holds nothing a drop or purge may take until the floor moves:
     // every later delete lands past the floor, and every later drop too.
@@ -119,7 +125,7 @@ export class Place {
     await head.standing.expiring(head.text, floor);
     await head.run((text) => Drops.expire(text, floor));
     const due = new Walk();
-    let whole = swept || (await head.walk((text) => Drops.due(text, floor, due), meter));
+    let whole = swept || (await head.walk((text) => Drops.due(text, floor, due), lined));
     const free = await Named.free(this.ctx.db, doc.field, due.runs);
     // As many of the runs due as the page has room for: the rest drop in a later batch.
     const room = LIMITS.documentBytes - bytes;
@@ -138,7 +144,7 @@ export class Place {
     let outstanding = doc.droppedAt;
     if (dropped.length > 0) outstanding = Math.min(outstanding ?? seq, seq);
     const walks = !swept && outstanding !== undefined && outstanding <= floor;
-    const walked = walks && (await head.walk((text) => Drops.purge(text, floor, purge), meter));
+    const walked = walks && (await head.walk((text) => Drops.purge(text, floor, purge), lined));
     whole = (!walks || walked) && whole;
     let taken = walked;
     for (const [first, len] of purge.runs) {
@@ -147,7 +153,7 @@ export class Place {
           Collect.purge(text.order, first, len);
           return true;
         },
-        meter,
+        lined,
         Boolean,
       );
       if (took === undefined) {

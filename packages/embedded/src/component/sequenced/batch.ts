@@ -74,7 +74,7 @@ export class Batch {
     });
     if (Batch.text(doc)) await new Place(ctx, this.handles).batch(doc, waiting);
     else await Composite.place(ctx, doc, Batch.#kind(doc), waiting, false);
-    const meter = new Meter(ctx);
+    const meter = new Meter(ctx, Meter.LINE);
     const release = new Release(ctx.db);
     for (const [at, { record }] of waiting.entries()) {
       const released = entries[at]?.released;

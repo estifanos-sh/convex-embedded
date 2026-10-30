@@ -44,6 +44,7 @@ import { Tops } from "./tops";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
+import type { Line } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Frame } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 
@@ -65,6 +66,8 @@ interface Waiting {
  * (`resolved`) and no positional ones, which is what a device applies.
  */
 export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
+  static readonly #later = Meter.plus(Meter.STEP, Meter.LINE);
+
   /** The last `B` read, which a later batch-mate's read at the same base folds on from. */
   #held:
     | {
@@ -326,7 +329,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * deployment's, the purge, one version, one log page and the head row. A hosted write's record
    * leaves no queue entry, and moves no floor but by its mutation's floor pass (`sequencer.write`);
    * the pages its compile read (`pages`, by key) are not read again ({@link Unplaceable}). Answers
-   * the loads a signal ran a placement again for.
+   * the loads a signal ran a placement again for. See {@link Line}.
    */
   static async place(
     this: void,
@@ -355,7 +358,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     let bytes = Log.page(doc.field);
     let items = 0;
     for (const [at, { record, refused }] of waiting.entries()) {
-      if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
+      if (at > 0 && !(await meter.reserve(Composite.#later))) break;
       const fit =
         refused !== undefined
           ? undefined
@@ -408,7 +411,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
           doc.field,
           await Retention.floor(db, doc, kept, seq),
           kept,
-          meter,
+          new Meter(ctx, Meter.LINE),
         );
     if (!hosted) {
       await head.run((field) => Composite.expire(field, floor));

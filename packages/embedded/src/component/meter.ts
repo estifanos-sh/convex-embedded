@@ -116,7 +116,11 @@ export class Meter {
    */
   #handed: Usage | undefined;
 
-  constructor(private readonly ctx: { meta: QueryMeta }) {}
+  /** `held`: what {@link room} keeps back past {@link STEP}, {@link LINE} for a later step. */
+  constructor(
+    private readonly ctx: { meta: QueryMeta },
+    private readonly held: Partial<Usage> = {},
+  ) {}
 
   /**
    * What the transaction may still spend of each metric less `reserve`, never below none: the
@@ -251,7 +255,10 @@ export class Meter {
    * be, read and then written; the range itself costs one index range.
    */
   async room(want: number): Promise<number> {
-    const left = Meter.#left(await this.ctx.meta.getTransactionMetrics(), Meter.STEP);
+    const left = Meter.#left(
+      await this.ctx.meta.getTransactionMetrics(),
+      Meter.plus(Meter.STEP, this.held),
+    );
     if (left.databaseQueries < 1) return 0;
     return Math.max(
       0,
