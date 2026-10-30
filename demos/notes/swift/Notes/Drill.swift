@@ -42,12 +42,12 @@ enum Drill {
       let held = app.list.results.first { $0.title == "Blocks \(count)" }
       let opened: NoteModel? = if let held { app.open(held.id) } else { await seed(app, count) }
       guard let note = opened else { return }
-      await until { note.loaded && note.body.tour != nil }
+      await until { note.body.whole && note.body.tour != nil }
       note.body.tour?("measure")
     } else if step.hasPrefix("tour:") {
       guard let first = app.list.results.first else { return }
       let note = app.open(first.id)
-      await until { note.loaded && note.body.tour != nil }
+      await until { note.body.whole && note.body.tour != nil }
       note.body.tour?(String(step.dropFirst("tour:".count)))
     } else if step.hasPrefix("held:") {
       await held(app, Int(step.dropFirst("held:".count)) ?? 40)

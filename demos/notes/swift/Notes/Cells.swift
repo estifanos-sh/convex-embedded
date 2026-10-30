@@ -88,18 +88,21 @@ final class TextCell: UICollectionViewCell {
   private let bar = UIView()
   private let chrome = UIView()
   private let hint = UILabel()
-  private var lead: NSLayoutConstraint!
-  private var markerWidth: NSLayoutConstraint!
-  private var markerHeight: NSLayoutConstraint!
-  private var top: NSLayoutConstraint!
-  private var bottom: NSLayoutConstraint!
+  private let handle = Handle()
+  private var lead: CGFloat = 28
+  private var markerWidth: CGFloat = 0
+  private var markerHeight: CGFloat = 22
+  private var top: CGFloat = 3
+  private var bottom: CGFloat = 3
+  /// The input's height at a width, measured once per text: the cell states its height, unsolved.
+  private var measured: (width: CGFloat, height: CGFloat)?
   private var tap: (() -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     contentView.layer.cornerRadius = 8
-    for view in [chrome, bar, marker, glyph, input, hint] as [UIView] {
-      view.translatesAutoresizingMaskIntoConstraints = false
+    for view in [chrome, bar, marker, glyph, input, hint, handle] as [UIView] {
+      view.translatesAutoresizingMaskIntoConstraints = true
       contentView.addSubview(view)
     }
     chrome.layer.cornerRadius = 10
@@ -121,38 +124,52 @@ final class TextCell: UICollectionViewCell {
     glyph.isUserInteractionEnabled = false
     hint.textColor = .placeholderText
     hint.isUserInteractionEnabled = false
-    lead = marker.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28)
-    markerWidth = marker.widthAnchor.constraint(equalToConstant: 0)
-    markerHeight = marker.heightAnchor.constraint(equalToConstant: 22)
-    top = input.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 3)
-    bottom = contentView.bottomAnchor.constraint(equalTo: input.bottomAnchor, constant: 3)
-    bottom.priority = .init(999)
-    NSLayoutConstraint.activate([
-      lead, markerWidth, markerHeight, top, bottom,
-      marker.topAnchor.constraint(equalTo: input.topAnchor),
-      input.leadingAnchor.constraint(equalTo: marker.trailingAnchor),
-      input.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
-      glyph.leadingAnchor.constraint(equalTo: marker.leadingAnchor),
-      glyph.trailingAnchor.constraint(equalTo: marker.trailingAnchor),
-      glyph.centerYAnchor.constraint(equalTo: marker.centerYAnchor),
-      bar.leadingAnchor.constraint(equalTo: marker.leadingAnchor, constant: 4),
-      bar.widthAnchor.constraint(equalToConstant: 3),
-      bar.topAnchor.constraint(equalTo: input.topAnchor),
-      bar.bottomAnchor.constraint(equalTo: input.bottomAnchor),
-      chrome.leadingAnchor.constraint(equalTo: marker.leadingAnchor, constant: -10),
-      chrome.trailingAnchor.constraint(equalTo: input.trailingAnchor, constant: 10),
-      chrome.topAnchor.constraint(equalTo: input.topAnchor, constant: -10),
-      chrome.bottomAnchor.constraint(equalTo: input.bottomAnchor, constant: 10),
-      hint.leadingAnchor.constraint(equalTo: input.leadingAnchor, constant: input.textContainerInset.left),
-      hint.topAnchor.constraint(equalTo: input.topAnchor, constant: input.textContainerInset.top),
-    ])
-    Handle().place(in: contentView, beside: marker.leadingAnchor, on: marker.centerYAnchor)
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: TextCell, _) in cell.changed() }
   }
 
   required init?(coder: NSCoder) { nil }
 
   override var isSelected: Bool {
     didSet { contentView.backgroundColor = isSelected ? UIColor.systemBlue.withAlphaComponent(0.22) : .clear }
+  }
+
+  private func inputWidth(_ width: CGFloat) -> CGFloat {
+    max(0, width - lead - markerWidth - 20)
+  }
+
+  private func height(_ width: CGFloat) -> CGFloat {
+    let wide = inputWidth(width)
+    if let measured, measured.width == wide { return top + measured.height + bottom }
+    let tall = input.sizeThatFits(CGSize(width: wide, height: .greatestFiniteMagnitude)).height
+    measured = (wide, tall)
+    return top + tall + bottom
+  }
+
+  override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes)
+    -> UICollectionViewLayoutAttributes
+  {
+    let fitted = attributes.copy() as? UICollectionViewLayoutAttributes ?? attributes
+    fitted.size.height = height(attributes.size.width)
+    return fitted
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let width = contentView.bounds.width
+    let wide = inputWidth(width)
+    let tall = height(width) - top - bottom
+    marker.frame = CGRect(x: lead, y: top, width: markerWidth, height: markerHeight)
+    glyph.frame = marker.frame
+    input.frame = CGRect(x: marker.frame.maxX, y: top, width: wide, height: tall)
+    bar.frame = CGRect(x: lead + 4, y: top, width: 3, height: tall)
+    chrome.frame = CGRect(x: lead - 10, y: top - 10, width: input.frame.maxX + 10 - (lead - 10), height: tall + 20)
+    let inset = input.textContainerInset
+    if !hint.isHidden {
+      hint.sizeToFit()
+      hint.frame.origin = CGPoint(x: input.frame.minX + inset.left, y: top + inset.top)
+    }
+    let grip = handle.intrinsicContentSize.height
+    handle.frame = CGRect(x: lead - 24, y: marker.frame.midY - grip / 2, width: 22, height: grip)
   }
 
   /// Shows `row` as `line` lays it out; an input being typed into keeps its text until its
@@ -165,17 +182,19 @@ final class TextCell: UICollectionViewCell {
     let type = row.type
     let font = Typeset.font(type, row.props)
     let code = type == "codeBlock"
-    input.textContainerInset = code ? UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12) : .zero
+    let inset = code ? UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12) : .zero
+    if input.textContainerInset != inset { measured = nil }
+    input.textContainerInset = inset
     input.backgroundColor = code ? .secondarySystemBackground : .clear
     input.layer.cornerRadius = code ? 10 : 0
     input.autocorrectionType = code ? .no : .default
     input.autocapitalizationType = code ? .none : .sentences
     input.spellCheckingType = code ? .no : .default
     let heading = type == "heading" ? Int(row.props["level"]?.number ?? 1) : 0
-    top.constant = [3, 18, 14, 10][min(heading, 3)] + (code || type == "callout" ? 10 : 0)
-    bottom.constant = 3 + (code || type == "callout" ? 10 : 0)
-    lead.constant = 28 + CGFloat(line.depth) * 26
-    markerHeight.constant = ceil(font.lineHeight)
+    top = [3, 18, 14, 10][min(heading, 3)] + (code || type == "callout" ? 10 : 0)
+    bottom = 3 + (code || type == "callout" ? 10 : 0)
+    lead = 28 + CGFloat(line.depth) * 26
+    markerHeight = ceil(font.lineHeight)
     chrome.isHidden = type != "callout"
     bar.isHidden = type != "quote"
     tap = nil
@@ -213,7 +232,7 @@ final class TextCell: UICollectionViewCell {
     glyph.text = title?.0
     glyph.font = title?.1
     marker.isUserInteractionEnabled = tap != nil
-    markerWidth.constant = width
+    markerWidth = width
     marker.accessibilityLabel =
       type == "checkListItem" ? (row.props["checked"] == .bool(true) ? "Checked" : "Unchecked")
       : type == "toggleListItem" ? (open ? "Collapse" : "Expand") : nil
@@ -227,6 +246,7 @@ final class TextCell: UICollectionViewCell {
       } else {
         input.attributedText = rendered
       }
+      measured = nil
       input.base = EditorController.owned(rendered.string)
     }
     input.typingAttributes = Typeset.attributes([:], type, row.props)
@@ -238,6 +258,20 @@ final class TextCell: UICollectionViewCell {
   /// Shows the placeholder in an empty block being typed into, or in any empty block not of text.
   func refresh() {
     hint.isHidden = !(input.text ?? "").isEmpty || !(input.isFirstResponder || hint.text != Self.hint("paragraph", 0))
+    setNeedsLayout()
+  }
+
+  /// The input's text, or the size it is drawn at, changed: its height is measured again.
+  func changed() {
+    measured = nil
+    refresh()
+    fit()
+  }
+
+  /// Asks the list for the cell's height again when its text no longer fits the one it is shown at.
+  func fit() {
+    guard window != nil, bounds.width > 0, height(bounds.width) != bounds.height else { return }
+    invalidateIntrinsicContentSize()
   }
 
   private static func hint(_ type: String, _ level: Int) -> String {

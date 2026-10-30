@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// One document: its title and body edited in place, its likes, tags and review status, and its
-/// revisions; loading until the device holds the row and every block of the body. Each part reads
+/// revisions; loading until the device holds the row and the first page of the body. Each part reads
 /// only the state it shows, so a keystroke renders the field it changed and the status pill, not
 /// the screen.
 struct NoteScreen: View {

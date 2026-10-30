@@ -200,24 +200,30 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       }
       for id in stale where !reshaped.contains(id) { refill(id) }
     } else {
-      let old = Set(lines.map(\.id))
+      let was = lines
+      let wasPlaces = places
       lines = next
       places = Dictionary(uniqueKeysWithValues: lines.enumerated().map { ($1.id, $0) })
       var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
       snapshot.appendSections([0])
       snapshot.appendItems(lines.map { item($0.id) })
-      let kept = old.intersection(places.keys)
-      let reshaped = kept.filter { id in
-        guard let path = places[id].map({ IndexPath(item: $0, section: 0) }), let cell = collection.cellForItem(at: path) else { return false }
+      var reshaped: Set<String> = []
+      for path in collection.indexPathsForVisibleItems where was.indices.contains(path.item) {
+        let id = was[path.item].id
+        guard places[id] != nil, let cell = collection.cellForItem(at: path) else { continue }
         let has: Shape = cell is TextCell ? .text : cell is RuleCell ? .rule : .media
-        return has != Self.shape(row(id))
+        if has != Self.shape(row(id)) { reshaped.insert(id) }
       }
       snapshot.reloadItems(reshaped.map(item))
       source.apply(snapshot, animatingDifferences: dropped)
       dropped = false
-      for id in kept where !reshaped.contains(id) { refill(id) }
+      for path in collection.indexPathsForVisibleItems where lines.indices.contains(path.item) {
+        let line = lines[path.item]
+        guard let at = wasPlaces[line.id], !reshaped.contains(line.id), stale.contains(line.id) || was[at] != line else { continue }
+        refill(line.id)
+      }
     }
-    if places.isEmpty == false || content.loaded { empty.isHidden = !lines.isEmpty }
+    empty.isHidden = !lines.isEmpty || !content.whole
     if let target, places[target.id] == nil, !content.follows(target.id) {
       self.target = nil
       release()
@@ -247,6 +253,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let cell = collection.cellForItem(at: IndexPath(item: index, section: 0))
     if let cell = cell as? TextCell {
       cell.fill(row, lines[index], open: !content.collapsed.contains(id), editor: self)
+      cell.fit()
     } else if let cell = cell as? RuleCell {
       cell.fill(lines[index])
     } else if let cell = cell as? MediaCell {
@@ -479,7 +486,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       }
     }
     typed = nil
-    (input.superview?.superview as? TextCell)?.refresh()
+    (input.superview?.superview as? TextCell)?.changed()
     if row.type == "paragraph", input.selectedRange.length == 0, let shortcut = Self.shortcut(text, input.selectedRange.location) {
       content.post("blocks:convert", [
         "id": .string(input.id), "type": .string(shortcut.kind.type),
@@ -710,7 +717,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   }
 
   @objc private func tappedBelow(_ gesture: UITapGestureRecognizer) {
-    guard !selecting, content.loaded else { return }
+    guard !selecting, content.whole else { return }
     if let last = lines.last, last.parent == nil, Self.shape(row(last.id)) == .text, row(last.id)?.content.text.isEmpty == true {
       return focus(last.id, at: 0)
     }

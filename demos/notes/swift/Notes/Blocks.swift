@@ -82,6 +82,8 @@ struct Line: Equatable {
 @MainActor @Observable
 final class Body {
   private(set) var loaded = false
+  /// Whether every page of the blocks answered, so the lines are the whole body, not a prefix of it.
+  private(set) var whole = false
   private(set) var saving = false
   private(set) var failure: String?
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
@@ -104,6 +106,8 @@ final class Body {
   var tour: ((String) -> Void)?
   @ObservationIgnored var appeared: (() -> Void)?
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
+  /// The pages' rows the last read met: a read looks up only those between the first and last that differ.
+  @ObservationIgnored private var held: [BlockRow] = []
   @ObservationIgnored private(set) var lines: [Line] = []
   @ObservationIgnored private(set) var collapsed: Set<String> = []
   @ObservationIgnored private var queue: [Intent] = []
@@ -309,24 +313,36 @@ final class Body {
     if collapsed.remove(old) != nil { collapsed.insert(new) }
   }
 
-  /// The rows as they now stand, once both reads answered and every page of blocks is held.
+  /// The rows as they now stand, once both reads and the first page of blocks answered, each later
+  /// page growing them as it lands.
   private func read() {
     guard let order = outline.value, blocks.status != .loadingFirstPage else {
       changed?()
       return
     }
-    if blocks.status == .canLoadMore { return blocks.loadMore() }
-    guard blocks.status == .exhausted else {
-      changed?()
-      return
+    if blocks.status == .canLoadMore { blocks.loadMore() }
+    let grew = blocks.status == .exhausted && !whole
+    let results = blocks.results
+    var start = 0
+    while start < results.count, start < held.count, results[start] === held[start] { start += 1 }
+    var end = 0
+    while end < results.count - start, end < held.count - start,
+      results[results.count - 1 - end] === held[held.count - 1 - end]
+    {
+      end += 1
     }
-    var next: [String: BlockRow] = [:]
-    next.reserveCapacity(blocks.results.count)
     var moved: Set<String> = []
-    for row in blocks.results {
-      next[row.id] = row
+    var arrived: Set<String> = []
+    for row in results[start..<(results.count - end)] {
+      arrived.insert(row.id)
       if rows[row.id] != row { moved.insert(row.id) }
+      rows[row.id] = row
     }
+    for row in held[start..<(held.count - end)] where !arrived.contains(row.id) {
+      rows[row.id] = nil
+      moved.insert(row.id)
+    }
+    held = results
     for (id, live) in made {
       guard let now = live.value, now != id else { continue }
       live.close()
@@ -337,13 +353,12 @@ final class Body {
       }
     }
     let reordered = order != top
-    for id in rows.keys where next[id] == nil { moved.insert(id) }
-    guard !moved.isEmpty || reordered || !loaded || drained else {
+    guard !moved.isEmpty || reordered || grew || !loaded || drained else {
       changed?()
       return
     }
     drained = false
-    rows = next
+    if grew { whole = true }
     top = order
     queue.removeAll { intent in
       guard case .string(let id)? = intent.args["id"], intent.name != "blocks:remove" else { return false }
@@ -358,15 +373,29 @@ final class Body {
   @ObservationIgnored private var top: [String] = []
 
   /// The lines the rows spell: each block once, in its parent's order, beneath a toggle only when
-  /// the toggle is open.
+  /// the toggle is open; until every page answered, the order's prefix up to the first block no page
+  /// held (`docs/spec/principles.yaml, Deterministic`), skipping one missing inside the lines shown.
   private func lay() {
     var laid: [Line] = []
     laid.reserveCapacity(rows.count)
     var seen: Set<String> = []
+    let last = lines.last?.id
+    var passed = last == nil
+    var ended = false
+    var missing: Int?
     func walk(_ ids: [String], parent: String?, depth: Int) {
       var number = 0
       for id in ids {
-        guard let row = rows[id], seen.insert(id).inserted else { continue }
+        if ended { return }
+        guard let row = rows[id] else {
+          if !whole {
+            missing = missing ?? laid.count
+            ended = passed
+          }
+          continue
+        }
+        guard seen.insert(id).inserted else { continue }
+        if id == last { passed = true }
         if row.type == "numberedListItem" {
           number = number == 0 ? Int(row.props["start"]?.number ?? 1) : number + 1
         } else {
@@ -380,6 +409,7 @@ final class Body {
       }
     }
     walk(top, parent: nil, depth: 0)
+    if !passed, let missing { laid.removeSubrange(missing...) }
     lines = laid
   }
 }
