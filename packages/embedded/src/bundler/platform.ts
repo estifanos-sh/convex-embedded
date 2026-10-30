@@ -8,7 +8,7 @@ import { Bundle } from "./bundle";
 import { Inputs } from "./inputs";
 
 /**
- * The program the Swift and Gradle plugins run with `node` (24 or later) from the application's
+ * The program the Swift and Gradle plugins run with `node` (22.12 or later) from the application's
  * own installation of the package, `dist/internal/platform.mjs`, so a native build finds the
  * application by `Application`, the rule the Vite and Metro adapters follow:
  *

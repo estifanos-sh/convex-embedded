@@ -126,7 +126,7 @@ abstract class ConvexEmbeddedNode : ValueSource<String, ValueSourceParameters.No
         ) + versions
     return directories.map { File(it, "node") }.firstOrNull { it.canExecute() }?.path
       ?: throw GradleException(
-        "no node 24 or later: set CONVEX_EMBEDDED_NODE to its path, or install it where Gradle finds it (${directories.joinToString(", ")})",
+        "no node 22.12 or later: set CONVEX_EMBEDDED_NODE to its path, or install it where Gradle finds it (${directories.joinToString(", ")})",
       )
   }
 

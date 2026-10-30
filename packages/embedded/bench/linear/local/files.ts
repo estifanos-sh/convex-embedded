@@ -1,7 +1,8 @@
-import { makeFunctionReference } from "convex/server";
+import { createFunctionHandle, log, makeFunctionReference } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
 import { local } from "../convex/embedded.generated";
+import type { Handles } from "../../../../../docs/spec/errors/unsupported.yaml";
 
 /**
  * A file of `bytes` bytes stored on the device, built of one page's Blob: React Native's `Blob`
@@ -43,6 +44,16 @@ const attach = makeFunctionReference<
   { run: string; n: number; file: GenericId<"_storage"> },
   null
 >("attachments:attach");
+
+/** A handle of `attachments:attach`, or an audit log entry: {@link Handles}. */
+export const fileSyscall = local.action({
+  args: { syscall: v.union(v.literal("handle"), v.literal("audit")) },
+  handler: async (_, { syscall }): Promise<string | null> => {
+    if (syscall === "handle") return await createFunctionHandle(attach);
+    await log.audit({ event: "fileSyscall" });
+    return null;
+  },
+});
 
 export const fileAttached = local.action({
   args: { run: v.string(), n: v.number(), bytes: v.bytes() },

@@ -105,7 +105,8 @@ type Folder = {
  *    deployment's row names, in `attachments:read`, and the deployment reads it by its id in the
  *    same mutation, run by no device.
  * 4. `sign`: the device's run of `attachments:sign` is refused `EMBEDDED_UNSUPPORTED`; the
- *    deployment's own run is reported as it answers.
+ *    deployment's own run is reported as it answers. A device-only action's `createFunctionHandle`
+ *    and `log.audit` (`linear/local/files.ts`, `fileSyscall`) are refused the same.
  * 5. `walked`: `attachments:storeWalked`, run by the device online and offline and by the
  *    deployment, stores a file and schedules a job, then walks `_storage` and
  *    `_scheduled_functions` newest first in the same run.
@@ -260,6 +261,14 @@ export class StoredCheck {
     const refused = await failed(() => device.mutation(sign, { subject: run }));
     if (refused !== "EMBEDDED_UNSUPPORTED")
       failures.push(`sign: the device's run answered ${refused ?? "a token"}`);
+    const syscalls: Record<string, string | undefined> = {};
+    for (const syscall of ["handle", "audit"] as const) {
+      syscalls[syscall] = await failed(() => device.action(files.fileSyscall, { syscall }));
+      if (syscalls[syscall] !== "EMBEDDED_UNSUPPORTED")
+        failures.push(
+          `sign: the device's ${syscall} syscall answered ${syscalls[syscall] ?? "a value"}`,
+        );
+    }
     let signed: string;
     try {
       const token = String(await hosted.mutation(sign, { subject: run }));
@@ -823,6 +832,7 @@ export class StoredCheck {
       reads,
       deviceSign: refused,
       deploymentSign: signed,
+      deviceSyscalls: syscalls,
       walks,
       nested,
       pending: pendingFiles,

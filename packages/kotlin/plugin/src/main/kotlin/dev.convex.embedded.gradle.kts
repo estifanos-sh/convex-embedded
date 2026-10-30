@@ -18,7 +18,7 @@ import dev.convex.embedded.path
  *     plugins { id("com.android.application"); id("dev.convex.embedded") }
  *
  * Its tasks run `platform.mjs` from the application's installation of
- * `@estifanos-sh/convex-embedded` with `node` (24 or later; the file `CONVEX_EMBEDDED_NODE` names,
+ * `@estifanos-sh/convex-embedded` with `node` (22.12 or later; the file `CONVEX_EMBEDDED_NODE` names,
  * else the first on `PATH`, in Homebrew's, `/usr/local`'s, Volta's, fnm's or nvm's directory),
  * which finds the application by the
  * rule the Vite and Metro adapters follow, bundles the device functions and compiles them with the

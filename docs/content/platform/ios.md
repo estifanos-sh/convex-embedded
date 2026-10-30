@@ -38,7 +38,7 @@ directory, from the Xcode project's upward, whose `node_modules` holds
 `@estifanos-sh/convex-embedded` (`npm install` there first), and from there the package finds the
 rest as the Vite and Metro adapters do: `convex.json`'s `functions` (default `convex/`), its
 `schema.ts`, and `local/` beside it when it exists. Both run the package's
-`dist/internal/platform.mjs` with the first `node` they find, which must be 24 or later (its
+`dist/internal/platform.mjs` with the first `node` they find, which must be 22.12 or later (its
 version is not checked): the file `CONVEX_EMBEDDED_NODE` names, else
 the first on the build's `PATH`, in `/opt/homebrew/bin`, `/usr/local/bin`, Volta's, fnm's default
 or the newest nvm version's directory. Xcode asks once to trust each. A build reruns the pack when

@@ -1,4 +1,4 @@
-import type { FunctionHandle_future } from "convex/server";
+import type { FunctionReturnType, OptionalRestArgs } from "convex/server";
 import { type CommitTsPlaceholder, ConvexError, type Infer, v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -413,7 +413,7 @@ export class Search {
       ...(drop === undefined ? {} : { drop }),
       ...(replace === undefined ? {} : { replace }),
     });
-    return typeof written === "string" ? written : null;
+    return written;
   }
 
   async #retire({ table }: Searched, versions: string[]): Promise<void> {
@@ -430,12 +430,12 @@ export class Search {
    * shrinks it to one record, whose refusal fails the same way and leaves it queued for the next
    * term (`Driver`), so it costs each queued record two failed calls a term, never a loop.
    */
-  async #call(
-    handle: FunctionHandle_future<"mutation">,
-    args: Record<string, unknown>,
-  ): Promise<unknown> {
+  async #call<Handle extends Handles[keyof Handles]>(
+    handle: Handle,
+    ...args: OptionalRestArgs<Handle>
+  ): Promise<FunctionReturnType<Handle>> {
     try {
-      return await this.ctx.runMutation(handle, args);
+      return await this.ctx.runMutation(handle, ...args);
     } catch (error) {
       if (!(error instanceof Error) || !error.message.includes("Function handle not found"))
         throw error;

@@ -139,7 +139,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `stored`: {@link StoredRule}: a replicated mutation stores files online, offline and
  *   in a nested call, and one that throws after storing stores none; the deployment keeps one copy
  *   of each, the device's upload, every read by minted or hosted id answers the bytes, and the
- *   device refuses `ctx.auth.signJwt` `EMBEDDED_UNSUPPORTED` (`stored.ts`).
+ *   device refuses `ctx.auth.signJwt`, `createFunctionHandle` and `log.audit`
+ *   `EMBEDDED_UNSUPPORTED` (`stored.ts`).
  * - `nested`: {@link Join}: what a replicated mutation's run spends grows
  *   linearly with its nested calls, and a run whose texts and ledger pass Convex's 16 MiB of a
  *   function's arguments before a nested call lands (`nested.ts`).
