@@ -140,6 +140,14 @@ export class Scale {
       });
     gates.push({
       item: "C2",
+      name: "placing tracks",
+      unit: "tracks rows read a placed record",
+      n: 200,
+      small: (await HeadCost.tracks(200)).read,
+      large: (await HeadCost.tracks(2_000)).read,
+    });
+    gates.push({
+      item: "C2",
       name: "resumed walk",
       unit: "documents a drain of 30 due tombstones",
       n: 300,

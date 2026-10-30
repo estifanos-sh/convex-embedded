@@ -168,6 +168,35 @@ export class HeadCost {
     };
   }
 
+  /**
+   * A writer one version behind inserts after each character another deletes, `records` times,
+   * while a third device holds the floor: the `tracks` rows the batches read, per placed record.
+   */
+  static async tracks(records: number): Promise<{ read: number; rows: number }> {
+    const simulation = new Simulation(3, Number.POSITIVE_INFINITY);
+    await simulation.start();
+    await simulation.author(0, [
+      [
+        0,
+        0,
+        Array.from({ length: 4 * records }, (_, at) => String.fromCodePoint(0x4e00 + at)).join(""),
+      ],
+    ]);
+    await simulation.sequence(0);
+    simulation.learn(1);
+    const read = simulation.batch.tables.get("tracks")?.docs ?? 0;
+    for (let at = 4 * records - 4; at >= 0; at -= 4) {
+      await simulation.author(0, [[at, 1, ""]]);
+      await simulation.sequence(0);
+      await simulation.author(1, [[at + 1, 0, "y"]]);
+      await simulation.sequence(1);
+    }
+    return {
+      read: +(((simulation.batch.tables.get("tracks")?.docs ?? 0) - read) / records).toFixed(2),
+      rows: simulation.deployment.tables.table("tracks").docs.size,
+    };
+  }
+
   /** `drops`' text, its second device away with its pin released. */
   static async #deleted(tombstones: number): Promise<Simulation> {
     const simulation = new Simulation(2, Number.POSITIVE_INFINITY);

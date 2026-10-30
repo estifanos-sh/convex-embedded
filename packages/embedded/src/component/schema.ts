@@ -181,22 +181,24 @@ export default defineSchema({
   /**
    * A text's standing overrides and own-authored-delete marks (`sequenced/standing.ts`), a row each: written by the placement that places it, deleted by the
    * one whose floor expires it or renamed by a reclaim, so a batch writes the entries it changes. A
-   * placement reads the writers it places and those the floor expires
-   * (`by_field_and_writer_and_seq`; an `expiry` row each, on `by_field_and_kind_and_pin`), the
-   * least floor across writers from `by_field_and_kind_and_pin`, and a purge whether any entry names a dropped run's ids from the
-   * two indexes on the ids an override names, which hold exactly what the index of named ids
+   * placement reads the entries its writers' branches read and the writers the floor expires
+   * (`by_field_and_writer_and_seq`; an `expiry` row each at seq 0, on `by_field_and_kind_and_pin`),
+   * the least floor across writers from their expiry rows (`by_field_and_least`), and a purge
+   * whether any entry names a dropped run's ids from the two indexes on the ids an override names, which hold exactly what the index of named ids
    * (`Held.names`) counts. A `B` at a version reads its writer's placed at or below it.
    */
   tracks: defineTable({
     field: v.string(),
     writer: v.string(),
     kind: v.union(v.literal("override"), v.literal("mark"), v.literal("expiry")),
-    /** The seq it was placed at. */
+    /** The seq it was placed at; an `expiry` row's, 0. */
     seq: v.number(),
     /** The floor of the record that placed it; an `expiry` row's, the least floor that expires any. */
     pin: v.number(),
     /** The entry (`Standing.encode`); an `expiry` row's, its writer. */
     entry: v.bytes(),
+    /** An `expiry` row's: the least floor its writer's overrides were placed on, when it has any. */
+    least: v.optional(v.number()),
     /** An override's run's first item and its placement, each as its writer and clock. */
     first: v.optional(v.string()),
     firstClock: v.optional(v.number()),
@@ -207,7 +209,8 @@ export default defineSchema({
     .index("by_field_and_seq", ["field", "seq"])
     .index("by_field_and_kind_and_pin", ["field", "kind", "pin"])
     .index("by_field_and_first", ["field", "first", "firstClock"])
-    .index("by_field_and_under", ["field", "under", "underClock"]),
+    .index("by_field_and_under", ["field", "under", "underClock"])
+    .index("by_field_and_least", ["field", "least"]),
   /** A text's version root at every batch boundary: its order and view tops at `seq`. */
   versions: defineTable({
     field: v.string(),

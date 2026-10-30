@@ -15,7 +15,9 @@ import { type Count, Store } from "./store";
 import { Tracks } from "./tracks";
 import type {
   Expires as ExpiresLaw,
+  Least as LeastLaw,
   Outside as OutsideLaw,
+  Placed as PlacedLaw,
   Tracks as TracksLaw,
 } from "../../../../../docs/spec/storage/component/heads.md";
 import type { Cut } from "../../../../../docs/spec/fields/drops.yaml";
@@ -45,10 +47,11 @@ export class Least {
   }
 }
 
-/** An id an entry names, and the writer whose entry it is. */
+/** An id an entry names, the writer whose entry it is and the seq it was placed at. */
 interface Naming {
   readonly clock: number;
   readonly writer: string;
+  readonly seq: number;
 }
 
 interface Side {
@@ -71,26 +74,30 @@ interface Track {
   readonly size: number;
 }
 
+/** A writer's entries placed past `from` and at or below the version, by the entry each row holds. */
+interface Loaded {
+  readonly writer: Writer;
+  readonly rows: Map<string, Track>;
+  from: number;
+}
+
 /**
  * A text's standing overrides and own-authored-delete marks as rows of their own
- * ({@link TracksLaw}, {@link OutsideLaw}), a row an entry: a placement loads the writers it places and
- * those its floor expires into its text's index (`Held`), each entry it read once, and asks the
- * rest only what reads across every writer, through `Outside`: whether any names a run's ids, and
- * their least floor. Its publish writes the entries the batch added and deletes those it took, so a
- * batch costs the entries it changes and the writers it touches, never every writer's. Only entries
- * placed at or below `version` are read, which is what a `B` at that version stood among; an entry
- * a floor has expired no `B` at or past that floor reads.
+ * ({@link TracksLaw}, {@link OutsideLaw}), a row an entry: a placement loads the entries of the
+ * writers it places that their branches read, and whole the writers its floor expires, into its
+ * text's index (`Held`), each entry it read once, and asks the rest only what reads across every
+ * writer, through `Outside`: whether any names a run's ids, and their least floor. Its publish
+ * writes the entries the batch added and deletes those it took, so a batch costs the entries it
+ * changes and the writers it touches, never every writer's. Only entries placed at or below
+ * `version` are read, which is what a `B` at that version stood among; an entry a floor has
+ * expired no `B` at or past that floor reads.
  *
  * The rows are the entries themselves, and `#named` in `Held` counts the two ids each override
  * names: the indexes on `first` and `under` answer exactly what it would hold for the writers not
  * loaded, since a row is written and deleted in the transaction that pushes or takes its entry.
  */
 export class Standing implements Outside {
-  /** Each loaded writer's rows, by the entry each holds. */
-  readonly #loaded = new Map<string, Map<string, Track>>();
-  readonly #writers = new Map<string, Writer>();
-  /** Each read writer's `expiry` row ({@link ExpiresLaw}). */
-  readonly #expiries = new Map<string, Doc<"tracks">>();
+  readonly #loaded = new Map<string, Loaded>();
   readonly #named = new Map<string, Cover[]>();
   #least: number | undefined;
   #row: Partial<Usage> | undefined;
@@ -101,32 +108,43 @@ export class Standing implements Outside {
     private readonly version: number,
   ) {}
 
-  /** Load each of `writers` not loaded yet into `text`: its entries placed at or below the version. */
+  /** Load every entry of each of `writers` placed at or below the version into `text`. */
   async load(text: Text, writers: Iterable<Writer>): Promise<void> {
-    for (const writer of writers) {
-      if (this.#loaded.has(writer.hex)) continue;
-      const rows = new Map<string, Track>();
-      this.#loaded.set(writer.hex, rows);
-      this.#writers.set(writer.hex, writer);
-      this.#least = undefined;
-      if (this.version === 0) continue;
-      for await (const row of this.#rows(writer.hex)) {
-        if (row.kind === "expiry") {
-          this.#expiries.set(writer.hex, row);
-          continue;
-        }
-        rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
-        if (row.kind === "override") text.overrides.push(Standing.#override(row));
-        else text.marks.push(Standing.#mark(row));
-      }
+    for (const writer of writers) await this.#fill(text, writer, 0);
+  }
+
+  /** Load what `writer`'s branch reads for its records on floors `pin` and above ({@link PlacedLaw}). */
+  async place(text: Text, writer: Writer, pin: number): Promise<void> {
+    for (let from = pin; ;) {
+      await this.#fill(text, writer, from);
+      const floor = text.overrides.floor(writer, pin);
+      if (floor >= (this.#loaded.get(writer.hex)?.from ?? 0)) return;
+      from = floor;
     }
   }
 
-  #rows(hex: string) {
+  async #fill(text: Text, writer: Writer, from: number): Promise<void> {
+    let loaded = this.#loaded.get(writer.hex);
+    const to = loaded?.from ?? this.version;
+    if (loaded === undefined) {
+      loaded = { writer, rows: new Map(), from: to };
+      this.#loaded.set(writer.hex, loaded);
+    }
+    if (from >= to) return;
+    loaded.from = from;
+    this.#least = undefined;
+    for await (const row of this.#rows(writer.hex, from, to)) {
+      loaded.rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
+      if (row.kind === "override") text.overrides.push(Standing.#override(row));
+      else text.marks.push(Standing.#mark(row));
+    }
+  }
+
+  #rows(hex: string, from: number, to: number) {
     return this.db
       .query("tracks")
       .withIndex("by_field_and_writer_and_seq", (q) =>
-        q.eq("field", this.field).eq("writer", hex).lte("seq", this.version),
+        q.eq("field", this.field).eq("writer", hex).gt("seq", from).lte("seq", to),
       );
   }
 
@@ -139,8 +157,13 @@ export class Standing implements Outside {
         q.eq("field", this.field).eq("kind", "expiry").lte("pin", Math.min(floor, this.version)),
       );
     for await (const row of query)
-      if (!this.#loaded.has(row.writer)) writers.push(new Writer(Buffers.of(row.entry)));
+      if (this.#loaded.get(row.writer)?.from !== 0) writers.push(new Writer(Buffers.of(row.entry)));
     await this.load(text, writers);
+  }
+
+  #holds(writer: string, seq: number): boolean {
+    const loaded = this.#loaded.get(writer);
+    return loaded !== undefined && seq > loaded.from;
   }
 
   names(first: Ident, len: number): boolean {
@@ -155,7 +178,7 @@ export class Standing implements Outside {
     for (let at = low; at < named.length; at++) {
       const naming = named[at];
       if (naming === undefined || naming.clock >= first.clock + len) break;
-      if (!this.#loaded.has(naming.writer)) return true;
+      if (!this.#holds(naming.writer, naming.seq)) return true;
     }
     return false;
   }
@@ -208,7 +231,7 @@ export class Standing implements Outside {
         const clock = (kind === "first" ? row.firstClock : row.underClock) ?? side.clock;
         side.clock = clock;
         side.time = row._creationTime;
-        if (row.seq <= this.version) cover.named.push({ clock, writer: row.writer });
+        if (row.seq <= this.version) cover.named.push({ clock, writer: row.writer, seq: row.seq });
       }
     }
     cover.named.sort((a, b) => a.clock - b.clock);
@@ -279,18 +302,16 @@ export class Standing implements Outside {
     return this.#least;
   }
 
-  /** Answer the least floor `error` asks, when it asks it; whether it did. */
+  /** Answer the least floor `error` asks ({@link LeastLaw}), when it asks it; whether it did. */
   async fetch(error: unknown): Promise<boolean> {
     if (Least.decode(error) === undefined) return false;
     this.#least = Number.POSITIVE_INFINITY;
     const query = this.db
       .query("tracks")
-      .withIndex("by_field_and_kind_and_pin", (q) =>
-        q.eq("field", this.field).eq("kind", "override"),
-      );
+      .withIndex("by_field_and_least", (q) => q.eq("field", this.field).gte("least", 0));
     for await (const row of query)
-      if (this.#outside(row)) {
-        this.#least = row.pin;
+      if (this.#loaded.get(row.writer)?.from !== 0) {
+        this.#least = row.least ?? Number.POSITIVE_INFINITY;
         break;
       }
     return true;
@@ -298,7 +319,7 @@ export class Standing implements Outside {
 
   /**
    * Write what the loaded writers' entries became in `text`: a row for each entry the batch
-   * added, and none for each it took or renamed away.
+   * added, and none for each it took or renamed away, and each writer's expiry row.
    */
   async persist(db: MutationCtx["db"], text: Text): Promise<Count> {
     let count = 0;
@@ -308,24 +329,26 @@ export class Standing implements Outside {
       count += 1;
       bytes += Store.size(doc);
     };
-    const writers = new Map(this.#writers);
+    const writers = new Map(Array.from(this.#loaded, ([hex, { writer }]) => [hex, writer]));
     for (const writer of [...text.overrides.writers(), ...text.marks.writers()])
       writers.set(writer.hex, writer);
     for (const [hex, writer] of writers) {
       // A writer whose entries the text holds without its rows loaded has them read, so none is
       // written twice.
-      let rows = this.#loaded.get(hex);
-      if (rows === undefined) {
-        rows = new Map();
+      let loaded = this.#loaded.get(hex);
+      if (loaded === undefined) {
+        loaded = { writer, rows: new Map(), from: 0 };
         if (this.version > 0)
-          for await (const row of this.#rows(hex))
-            if (row.kind === "expiry") this.#expiries.set(hex, row);
-            else rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
+          for await (const row of this.#rows(hex, 0, this.version))
+            loaded.rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
       }
+      const { rows, from } = loaded;
       const kept = new Set<string>();
       const overrides = text.overrides.of(writer);
       const marks = text.marks.of(writer);
+      let least = Number.POSITIVE_INFINITY;
       for (const override of overrides) {
+        least = Math.min(least, override.pin);
         const entry = Standing.#encode((out) => Tracks.writeOverride(out, override));
         const key = Standing.#key("override", entry);
         kept.add(key);
@@ -364,8 +387,13 @@ export class Standing implements Outside {
           count -= 1;
           bytes -= size;
         }
-      const expires = Standing.#expires(overrides, marks);
-      const expiry = this.#expiries.get(hex);
+      const expiry = await this.#expiry(hex);
+      if (from > 0) least = Math.min(least, expiry?.least ?? Number.POSITIVE_INFINITY);
+      const expires =
+        expiry !== undefined && expiry.pin <= from
+          ? expiry.pin
+          : Standing.#expires(overrides, marks);
+      const shown = Number.isFinite(least) ? least : undefined;
       if (expiry !== undefined && !Number.isFinite(expires)) {
         await db.delete(expiry._id);
         count -= 1;
@@ -375,14 +403,27 @@ export class Standing implements Outside {
           field: this.field,
           writer: hex,
           kind: "expiry",
-          seq: this.version,
+          seq: 0,
           pin: expires,
           entry: Buffers.buffer(writer.bytes),
+          ...(shown === undefined ? {} : { least: shown }),
         });
-      else if (expiry !== undefined && expiry.pin !== expires)
-        await db.patch(expiry._id, { pin: expires });
+      else if (expiry !== undefined && (expiry.pin !== expires || expiry.least !== shown))
+        await db.patch(expiry._id, { pin: expires, least: shown });
     }
     return { rows: count, bytes };
+  }
+
+  /** `hex`'s expiry row ({@link ExpiresLaw}), held at seq 0 so no range of its entries reads it. */
+  async #expiry(hex: string): Promise<Doc<"tracks"> | undefined> {
+    return (
+      (await this.db
+        .query("tracks")
+        .withIndex("by_field_and_writer_and_seq", (q) =>
+          q.eq("field", this.field).eq("writer", hex).eq("seq", 0),
+        )
+        .first()) ?? undefined
+    );
   }
 
   /** The least floor expiring any of a writer's `overrides` or `marks` ({@link ExpiresLaw}). */
@@ -405,11 +446,6 @@ export class Standing implements Outside {
 
   static #track(this: void, row: Doc<"tracks">): Track {
     return { id: row._id, size: Store.size(row) };
-  }
-
-  /** Whether an entry of a loaded writer is not one this answers for. */
-  #outside(row: Doc<"tracks">): boolean {
-    return row.seq <= this.version && !this.#loaded.has(row.writer);
   }
 
   static #usage(this: void, field: string): Partial<Usage> {

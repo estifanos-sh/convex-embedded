@@ -36,14 +36,14 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
   ) {}
 
   /**
-   * The head of `doc`, its order unloaded, with `writers`' standing overrides and marks loaded and
-   * every other writer's read only as a step asks (`Standing`).
+   * The head of `doc`, its order unloaded, with what each of `placing`'s writers' branches read on
+   * its floor loaded (`Standing.place`), and every other writer's read only as a step asks.
    */
   static async open(
     this: void,
     db: MutationCtx["db"],
     doc: Head | Fresh,
-    writers: readonly Writer[],
+    placing: Iterable<readonly [Writer, number]>,
   ): Promise<Descent> {
     if (doc.roots === undefined)
       throw new EmbeddedInvariantError("sequencer: a text with no roots");
@@ -67,7 +67,7 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
     );
     const standing = new Standing(db, doc.field, doc.seq);
     text.overrides.reach(standing);
-    await standing.load(text, writers);
+    for (const [writer, pin] of placing) await standing.place(text, writer, pin);
     return new Descent(store, ids, text, standing);
   }
 

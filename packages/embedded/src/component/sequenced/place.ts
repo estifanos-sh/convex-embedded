@@ -69,10 +69,20 @@ export class Place {
     }[],
   ): Promise<void> {
     const reclaims = await this.#ancestry(waiting.map(({ record }) => record.writer));
+    const pins = new Map<string, number>();
+    for (const { record } of waiting)
+      pins.set(
+        record.hex,
+        Math.min(pins.get(record.hex) ?? Number.POSITIVE_INFINITY, record.pin ?? record.base),
+      );
     const head = await Descent.open(
       this.ctx.db,
       doc,
-      reclaims.flatMap(([writer, ancestors]) => [writer, ...ancestors]),
+      reclaims.flatMap(([writer, ancestors]): (readonly [Writer, number])[] =>
+        ancestors.length === 0
+          ? [[writer, pins.get(writer.hex) ?? 0]]
+          : [writer, ...ancestors].map((each) => [each, 0]),
+      ),
     );
     const meter = new Meter(this.ctx);
     const lined = new Meter(this.ctx, Meter.LINE);
@@ -218,7 +228,9 @@ export class Place {
    * signal ran its placement again for.
    */
   async hosted(doc: Head | Fresh, record: Placing): Promise<number> {
-    const head = await Descent.open(this.ctx.db, doc, [new Writer(Bytes.of(record.writer))]);
+    const head = await Descent.open(this.ctx.db, doc, [
+      [new Writer(Bytes.of(record.writer)), record.pin ?? record.base],
+    ]);
     const seq = doc.seq + 1;
     const edits = decodeResolved(Bytes.of(record.changes));
     const row = await head.run((text) => Place.#place(text, record, edits, seq));
@@ -242,7 +254,7 @@ export class Place {
   ): Promise<number | undefined> {
     const changes = Compile.changes(doc.field, read.text ?? "", read.marks, written);
     if (changes.length === 0) return undefined;
-    const head = await Descent.open(this.ctx.db, doc, [writer]);
+    const head = await Descent.open(this.ctx.db, doc, [[writer, doc.seq]]);
     const seq = doc.seq + 1;
     const placed = await head.run((text) => {
       const resolving = { writer, base: doc.seq, pin: doc.seq, seq: FOLD, own: true, names: false };

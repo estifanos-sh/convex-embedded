@@ -30,18 +30,34 @@ Each writer with tracks has one row more, its `expiry`: the least floor at which
 any of its entries, the least seq of an override at or above which every later override's floor
 stands (fields/conflicts.yaml, Expiry), or its least mark's seq. The placement writing a writer's
 tracks rewrites its expiry, and a batch reads for expiry only the writers whose expiry its floor
-reaches, so a writer whose own frame holds its entries is read again only once its floor expires
-some.
+reaches, and those whole, so a writer whose own frame holds its entries is read again only once its
+floor expires some. A writer's expiry at or below the seq its placement loaded from stands, for
+every entry placed past it was placed on a floor at or above it; above it, its entries loaded
+answer it whole.
+
+## Placed
+
+A placement reads of each writer it places only the entries placed past the floor its branch
+stands on for the least floor of its records there (fields/conflicts.yaml, Expiry): from that
+floor, lowered while an entry placed past it was placed on a lower one. Its later records stand on
+floors no lower, and so does each entry it adds, so its branch reads nothing below.
+
+## Least
+
+A writer's expiry row holds the least floor its overrides were placed on, which a placement keeps
+from the entries it loaded and, for a writer it loaded in part, the row's own: a writer loaded in
+part only gains entries. The least floor across the writers a batch has not loaded whole is the
+first such row, by that floor, of a writer it has not loaded whole.
 
 ## Outside
 
-A placement reads the writers it places and those its floor expires (Expires), and of other writers only
-the ids their entries name, read on each of the two id indexes per writer whose runs a purge
-asks about, covering the clocks of those runs and no more, a page at a time as the batch's meter
-leaves room for, so a walk its meter cuts decides only the runs the pages read answer
-(fields/drops.yaml, Cut), and their least override floor (one range): every entry of a writer a batch
-has not loaded was placed past its floor, so a batch costs the entries it changes and those
-standing, and no head read carries them.
+A placement reads the entries of the writers it places that their branches read (Placed) and the
+writers its floor expires (Expires), and of other entries only the ids they name, read on each of
+the two id indexes per writer whose runs a purge asks about, covering the clocks of those runs and
+no more, a page at a time as the batch's meter leaves room for, so a walk its meter cuts decides
+only the runs the pages read answer (fields/drops.yaml, Cut), and their least override floor
+(Least): so a batch costs the entries it changes and those its branches stand on, and no head read
+carries them.
 
 ## Own
 

@@ -97,6 +97,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   const [, kind = "list", rounds = "4"] = rest;
   process.stdout.write(`${JSON.stringify(await OwnExpiry.run(kind, Number(rounds)))}\n`);
 } else if (command === "v2" && rest[0] === "standing") {
+  for (const records of [200, 2_000])
+    process.stdout.write(
+      `${JSON.stringify({ records, tracks: await HeadCost.tracks(records) })}\n`,
+    );
   for (const tombstones of [300, 3_000])
     process.stdout.write(
       `${JSON.stringify({ tombstones, standing: await HeadCost.standing(tombstones), drain: await HeadCost.drain(tombstones) })}\n`,
