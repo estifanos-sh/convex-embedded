@@ -175,7 +175,8 @@ impl HeldPage<'_> {
         })
     }
 
-    /// What `subscription`'s page discloses of `members` (docs/spec/fields/feeds.yaml, Piece).
+    /// What `subscription`'s page discloses and holds of `members` (docs/spec/fields/feeds.yaml,
+    /// Piece).
     pub fn took(
         &self,
         subscription: &str,
@@ -187,11 +188,12 @@ impl HeldPage<'_> {
                 let mut took = Vec::new();
                 for member in members {
                     let fields = keys.membership_disclosed(&identity, subscription, member)?;
-                    if !fields.is_empty() {
+                    let files = keys.file_row_holdings(&identity, subscription, member)?;
+                    if !fields.is_empty() || !files.is_empty() {
                         took.push(Holding {
                             member: (*member).clone(),
                             fields,
-                            files: Vec::new(),
+                            files,
                         });
                     }
                 }

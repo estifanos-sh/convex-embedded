@@ -36,10 +36,10 @@ HeldFields:
 Piece:
   rule: >-
     A split's piece names the rows it took over from the page it split from without their
-    manifests, and discloses of each what that page disclosed, stored with the row in its write
-    ahead of the page's own: a field a row the piece holds still reads stays held when the page lets
-    the row go.
-  from: [HeldFields, Durable, sync/pages.Watch]
+    manifests or files, and discloses and holds of each what that page disclosed and held, stored
+    with the row in its write ahead of the page's own: a field or file a row the piece holds still
+    reads stays held when the page lets the row go.
+  from: [HeldFields, Durable, sync/pages.Watch, files/hosted.Leaves]
 
 Feed:
   rule: >-
