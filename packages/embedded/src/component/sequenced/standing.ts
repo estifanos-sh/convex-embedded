@@ -15,9 +15,12 @@ import type {
   Tracks as TracksLaw,
 } from "../../../../../docs/spec/storage/component/heads.md";
 
-/** Which of a writer's ids the entries of writers not loaded name, not asked yet. */
+/** Whether an entry of a writer not loaded names any of `first..first + len`, not asked yet. */
 export class Named {
-  constructor(readonly writer: Writer) {}
+  constructor(
+    readonly first: Ident,
+    readonly len: number,
+  ) {}
 
   /** The question an `EmbeddedUnloadedError` from `Standing.names` carries, or `undefined`. */
   static decode(this: void, error: unknown): Named | undefined {
@@ -41,6 +44,12 @@ export class Least {
 interface Naming {
   readonly clock: number;
   readonly writer: string;
+}
+
+interface Cover {
+  readonly from: number;
+  readonly to: number;
+  readonly named: readonly Naming[];
 }
 
 /** A loaded writer's row, and its size. */
@@ -67,7 +76,7 @@ export class Standing implements Outside {
   /** Each loaded writer's rows, by the entry each holds. */
   readonly #loaded = new Map<string, Map<string, Track>>();
   readonly #writers = new Map<string, Writer>();
-  readonly #named = new Map<string, readonly Naming[]>();
+  readonly #named = new Map<string, Cover[]>();
   #least: number | undefined;
 
   constructor(
@@ -118,8 +127,7 @@ export class Standing implements Outside {
   }
 
   names(first: Ident, len: number): boolean {
-    const named = this.#named.get(first.writer.hex);
-    if (named === undefined) throw new EmbeddedUnloadedError(new Named(first.writer));
+    const { named } = this.#covered(first, len);
     let low = 0;
     let high = named.length;
     while (low < high) {
@@ -135,6 +143,18 @@ export class Standing implements Outside {
     return false;
   }
 
+  cover(first: Ident, len: number): void {
+    this.#covered(first, len);
+  }
+
+  #covered(first: Ident, len: number): Cover {
+    const cover = this.#named
+      .get(first.writer.hex)
+      ?.find((each) => each.from <= first.clock && first.clock + len <= each.to);
+    if (cover === undefined) throw new EmbeddedUnloadedError(new Named(first, len));
+    return cover;
+  }
+
   least(): number {
     if (this.#least === undefined) throw new EmbeddedUnloadedError(new Least());
     return this.#least;
@@ -144,7 +164,14 @@ export class Standing implements Outside {
   async fetch(error: unknown): Promise<boolean> {
     const named = Named.decode(error);
     if (named !== undefined) {
-      this.#named.set(named.writer.hex, await this.#names(named.writer.hex));
+      const { first, len } = named;
+      const covers = this.#named.get(first.writer.hex) ?? [];
+      covers.push({
+        from: first.clock,
+        to: first.clock + len,
+        named: await this.#names(first.writer.hex, first.clock, first.clock + len),
+      });
+      this.#named.set(first.writer.hex, covers);
       return true;
     }
     if (Least.decode(error) === undefined) return false;
@@ -241,17 +268,21 @@ export class Standing implements Outside {
     return row.seq <= this.version && !this.#loaded.has(row.writer);
   }
 
-  async #names(hex: string): Promise<Naming[]> {
+  async #names(hex: string, from: number, to: number): Promise<Naming[]> {
     const named: Naming[] = [];
     const first = this.db
       .query("tracks")
-      .withIndex("by_field_and_first", (q) => q.eq("field", this.field).eq("first", hex));
+      .withIndex("by_field_and_first", (q) =>
+        q.eq("field", this.field).eq("first", hex).gte("firstClock", from).lt("firstClock", to),
+      );
     for await (const row of first)
       if (row.seq <= this.version && row.firstClock !== undefined)
         named.push({ clock: row.firstClock, writer: row.writer });
     const under = this.db
       .query("tracks")
-      .withIndex("by_field_and_under", (q) => q.eq("field", this.field).eq("under", hex));
+      .withIndex("by_field_and_under", (q) =>
+        q.eq("field", this.field).eq("under", hex).gte("underClock", from).lt("underClock", to),
+      );
     for await (const row of under)
       if (row.seq <= this.version && row.underClock !== undefined)
         named.push({ clock: row.underClock, writer: row.writer });

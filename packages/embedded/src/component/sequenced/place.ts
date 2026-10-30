@@ -147,8 +147,17 @@ export class Place {
     if (dropped.length > 0) outstanding = Math.min(outstanding ?? seq, seq);
     const walks = !swept && outstanding !== undefined && outstanding <= floor;
     const walked = walks && (await head.walk((text) => Drops.purge(text, floor, purge), lined));
-    whole = (!walks || walked) && whole;
-    let taken = walked;
+    let settled = walked;
+    if (walks)
+      for (const [at, group] of purge.writers.entries()) {
+        if (at > 0 && (await lined.spent())) {
+          settled = false;
+          break;
+        }
+        await head.read((text) => Drops.decide(text, purge, group));
+      }
+    whole = (!walks || settled) && whole;
+    let taken = settled;
     for (const [at, [first, len]] of purge.runs.entries()) {
       const took = await head.fit(
         (text) => {

@@ -1,4 +1,4 @@
-import type { Id, Writer } from "../../sequence/id";
+import { Id, type Writer } from "../../sequence/id";
 import { Collect } from "../../sequence/v2/collect";
 import type { Text } from "../../sequence/v2/text";
 import type { Drop as DropLaw } from "../../../../../docs/spec/fields/drops.yaml";
@@ -93,18 +93,31 @@ export class Drops {
       const spot = order.seek(found);
       if (spot === undefined) break;
       const { run } = spot;
-      if (
-        (run.dropped ?? floor) <= reach &&
-        run.named <= floor &&
-        !text.overrides.names(run.first, run.len)
-      )
-        walk.runs.push([spot.id, run.len]);
+      if ((run.dropped ?? floor) <= reach && run.named <= floor)
+        walk.pending.push([spot.id, run.len, run.dropped ?? floor]);
       else {
         walk.stays += 1;
         walk.least = Math.min(walk.least, run.dropped ?? floor);
       }
       walk.at = found + run.len;
     }
+  }
+
+  static decide(this: void, text: Text, walk: Walk, runs: readonly [Id, number, number][]): void {
+    let from = Number.POSITIVE_INFINITY;
+    let to = 0;
+    for (const [first, len] of runs) {
+      from = Math.min(from, first.clock);
+      to = Math.max(to, first.clock + len);
+    }
+    const [head] = runs;
+    if (head === undefined) return;
+    text.overrides.cover(new Id(head[0].writer, from), to - from);
+    for (const [first, len, dropped] of runs)
+      if (text.overrides.names(first, len)) {
+        walk.stays += 1;
+        walk.least = Math.min(walk.least, dropped);
+      } else walk.runs.push([first, len]);
   }
 }
 
@@ -114,4 +127,15 @@ export class Walk {
   stays = 0;
   least = Number.POSITIVE_INFINITY;
   readonly runs: [Id, number][] = [];
+  readonly pending: [Id, number, number][] = [];
+
+  get writers(): [Id, number, number][][] {
+    const by = new Map<string, [Id, number, number][]>();
+    for (const run of this.pending) {
+      const group = by.get(run[0].writer.hex);
+      if (group === undefined) by.set(run[0].writer.hex, [run]);
+      else group.push(run);
+    }
+    return [...by.values()];
+  }
 }
