@@ -7,11 +7,13 @@
  * index order is followed for the values the component keys by: undefined, numbers, booleans,
  * strings, bytes.
  */
+import { getFunctionName, type FunctionReference } from "convex/server";
 import { CommitTsPlaceholder } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
 import schema from "../../src/component/schema";
+import * as sequencer from "../../src/component/sequencer";
 import type { Written } from "../../../../docs/spec/mutations/commit/timestamps.yaml";
 
 type Value = unknown;
@@ -375,6 +377,14 @@ export class Txn {
         getTransactionMetrics: async () => this.spent.metrics(this.scheduled.length),
       },
       runMutation: async () => undefined,
+      // Runs are serial and a nested query runs before its caller writes, so the stale snapshot a
+      // query asks for is the state this transaction reads.
+      runQuery: async (reference: FunctionReference<"query", "internal">, args: object) => {
+        const [module, name] = getFunctionName(reference).split(":");
+        const fn = module === "sequencer" ? Reflect.get(sequencer, name ?? "") : undefined;
+        if (fn === undefined) throw new Error(`no query ${getFunctionName(reference)}`);
+        return (fn as Registered)._handler(this.ctx, args);
+      },
       scheduler: {
         runAfter: async (_delay: number, fn: unknown, args: unknown) => {
           this.scheduled.push({ fn, args });
