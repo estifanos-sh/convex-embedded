@@ -226,6 +226,16 @@ private struct TreeDecoder: Decoder {
     return number.doubleValue
   }
 
+  func float() throws -> Float {
+    let wide = try double()
+    let value = Float(wide)
+    guard value.isFinite || !wide.isFinite else {
+      throw DecodingError.dataCorruptedError(
+        in: Single(decoder: self), debugDescription: "Parsed JSON number <\(wide)> does not fit in Float.")
+    }
+    return value
+  }
+
   func integer<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
     guard case .number(let number) = node.kind else { throw absent(T.self) }
     let value: T? =
@@ -286,7 +296,7 @@ private struct Keyed<Key: CodingKey>: KeyedDecodingContainerProtocol {
   func decode(_ type: Bool.Type, forKey key: Key) throws -> Bool { try at(key).bool() }
   func decode(_ type: String.Type, forKey key: Key) throws -> String { try at(key).string() }
   func decode(_ type: Double.Type, forKey key: Key) throws -> Double { try at(key).double() }
-  func decode(_ type: Float.Type, forKey key: Key) throws -> Float { Float(try at(key).double()) }
+  func decode(_ type: Float.Type, forKey key: Key) throws -> Float { try at(key).float() }
   func decode(_ type: Int.Type, forKey key: Key) throws -> Int { try at(key).integer(type) }
   func decode(_ type: Int8.Type, forKey key: Key) throws -> Int8 { try at(key).integer(type) }
   func decode(_ type: Int16.Type, forKey key: Key) throws -> Int16 { try at(key).integer(type) }
@@ -349,7 +359,7 @@ private struct Unkeyed: UnkeyedDecodingContainer {
   mutating func decode(_ type: Bool.Type) throws -> Bool { try next(type).bool() }
   mutating func decode(_ type: String.Type) throws -> String { try next(type).string() }
   mutating func decode(_ type: Double.Type) throws -> Double { try next(type).double() }
-  mutating func decode(_ type: Float.Type) throws -> Float { Float(try next(type).double()) }
+  mutating func decode(_ type: Float.Type) throws -> Float { try next(type).float() }
   mutating func decode(_ type: Int.Type) throws -> Int { try next(type).integer(type) }
   mutating func decode(_ type: Int8.Type) throws -> Int8 { try next(type).integer(type) }
   mutating func decode(_ type: Int16.Type) throws -> Int16 { try next(type).integer(type) }
@@ -383,7 +393,7 @@ private struct Single: SingleValueDecodingContainer {
   func decode(_ type: Bool.Type) throws -> Bool { try decoder.bool() }
   func decode(_ type: String.Type) throws -> String { try decoder.string() }
   func decode(_ type: Double.Type) throws -> Double { try decoder.double() }
-  func decode(_ type: Float.Type) throws -> Float { Float(try decoder.double()) }
+  func decode(_ type: Float.Type) throws -> Float { try decoder.float() }
   func decode(_ type: Int.Type) throws -> Int { try decoder.integer(type) }
   func decode(_ type: Int8.Type) throws -> Int8 { try decoder.integer(type) }
   func decode(_ type: Int16.Type) throws -> Int16 { try decoder.integer(type) }

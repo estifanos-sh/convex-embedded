@@ -223,6 +223,8 @@ export class ForeignCheck {
       held.idle().then(() => true),
     );
     const unstampedTampered = await held.tamper(null);
+    if (unstampedTampered === 0)
+      failures.push("unstamped: no identity answer on A was tampered to name no epoch");
     await held.online(false);
     await held.mutation(edit, { run: unstamped, suffix: " edited offline" });
     for (const [n, text] of offline.entries())

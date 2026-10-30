@@ -21,6 +21,7 @@ import { Signal } from "../lib/signal";
 import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
+import type { Unheld } from "../../../../docs/spec/queries/watches.yaml";
 import {
   deserializeError,
   serializeError,
@@ -369,7 +370,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       if ("error" in answer) {
         const error = deserializeError(answer.error);
         callSafely(() => watch.onError(error, info));
-      } else if ("patch" in answer) this.patch(watch, answer.patch, info);
+      } else if ("patch" in answer) this.patch(answer.watchId, watch, answer.patch, info);
       else {
         watch.lastValue = answer.value;
         callSafely(() => watch.callback(answer.value, info));
@@ -383,14 +384,17 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.watches.delete(watchId);
   }
 
-  private patch(watch: Watch, patch: WatchPatch, info: WatchUpdateInfo): void {
+  /** A patch that misses its path keeps the last answer and opens the watch again for a whole one ({@link Unheld}). */
+  private patch(watchId: number, watch: Watch, patch: WatchPatch, info: WatchUpdateInfo): void {
+    let value: unknown;
     try {
-      const value = Patch.apply(watch.lastValue, patch);
-      watch.lastValue = value;
-      callSafely(() => watch.callback(value, info));
-    } catch (error) {
-      callSafely(() => watch.onError(error, info));
+      value = Patch.apply(watch.lastValue, patch);
+    } catch {
+      if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
+      return;
     }
+    watch.lastValue = value;
+    callSafely(() => watch.callback(value, info));
   }
 
   /**

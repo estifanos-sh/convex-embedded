@@ -2526,7 +2526,7 @@ impl RowsLane {
             return Ok(tick);
         };
         // An interactive open is watched and settled by the pass it owes.
-        if ahead {
+        if ahead || !self.repinning.is_empty() {
             self.owed = true;
         }
         if let Some(install) = step.install() {
