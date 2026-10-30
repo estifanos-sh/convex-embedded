@@ -218,50 +218,26 @@ fn cold(
 /// counted work printed as one `launch` line, in the order a native host launches: the store open
 /// (the directory's file opens and names syncs), the install given with replication's start, and
 /// the first run of the list and pins the app then watches, to the list landed (its watch runs and
-/// turns).
+/// turns). Each round reopens the store a session that watched the list and pins left, as an app
+/// relaunches.
 #[expect(clippy::cast_precision_loss, reason = "bytes printed in KiB")]
 pub(super) fn launch(run: &Run, root: &str, image: &Path, seeded: &Played) -> Result<(), String> {
+    let listed = run.dir.join("listed");
+    copy(image, &listed)?;
+    let mut before = seeded.clone();
+    relaunch(&listed, root, &mut before)?;
     for round in 0..run.rounds {
         let dir = run.dir.join(format!("launch-{round}"));
-        copy(image, &dir)?;
-        let directory = lsm::counted::DIRECTORY.read();
-        let (mut driver, opened) = super::kernel::Driver::open(&dir.join("store"))?;
-        let (opens, syncs) = lsm::counted::DIRECTORY.read();
-        let mut played = seeded.clone();
-        let call = driver.next();
-        let mut inputs = vec![CoreInput::Install {
-            call,
-            root: root.to_owned(),
-            files: Vec::new(),
-            icu: None,
-            key: None,
-            cache: None,
-        }];
-        inputs.extend(start(&mut driver));
-        let installed = driver.run(&mut played, inputs, &[Until::Settled(call)])?;
-        let runs = driver.runs();
-        let inputs = vec![
-            watch(
-                LIST,
-                "documents:list",
-                &object(vec![("paginationOpts", paging(32.0, Value::Null))]),
-            ),
-            watch(PINS, "local/pins:pinned", &object(Vec::new())),
-        ];
-        let first = driver.run(&mut played, inputs, &[Until::Landed(LIST)])?;
-        let runs = driver.runs() - runs;
-        let call = driver.next();
-        driver.run(
-            &mut played,
-            vec![CoreInput::Close { call }],
-            &[Until::Settled(call)],
-        )?;
+        copy(&listed, &dir)?;
+        let mut played = before.clone();
+        let launched = relaunch(&dir, root, &mut played)?;
         std::fs::remove_dir_all(&dir).ok();
+        let (opened, installed, first) = (&launched.opened, &launched.installed, &launched.first);
         println!(
-            "launch {{\"round\":{round},\"openMs\":{:.4},\"opens\":{},\"namesSyncs\":{},\"openAllocs\":{},\"installMs\":{:.4},\"installAllocs\":{},\"installKiB\":{:.1},\"firstMs\":{:.4},\"firstIdleMs\":{:.4},\"firstAllocs\":{},\"runs\":{runs},\"turns\":{},\"publishes\":{},\"storeOps\":{}}}",
+            "launch {{\"round\":{round},\"openMs\":{:.4},\"opens\":{},\"namesSyncs\":{},\"openAllocs\":{},\"installMs\":{:.4},\"installAllocs\":{},\"installKiB\":{:.1},\"firstMs\":{:.4},\"firstIdleMs\":{:.4},\"firstAllocs\":{},\"runs\":{},\"turns\":{},\"publishes\":{},\"storeOps\":{}}}",
             opened.latency.as_secs_f64() * 1e3,
-            opens - directory.0,
-            syncs - directory.1,
+            launched.opens,
+            launched.syncs,
             opened.blocks,
             installed.latency.as_secs_f64() * 1e3,
             installed.blocks,
@@ -269,12 +245,66 @@ pub(super) fn launch(run: &Run, root: &str, image: &Path, seeded: &Played) -> Re
             first.latency.as_secs_f64() * 1e3,
             first.total.as_secs_f64() * 1e3,
             first.blocks,
+            launched.runs,
             first.turns,
             first.publishes,
             first.reads,
         );
     }
     Ok(())
+}
+
+/// What one launch cost, part by part.
+struct Launched {
+    opened: Sample,
+    opens: u64,
+    syncs: u64,
+    installed: Sample,
+    first: Sample,
+    runs: u64,
+}
+
+/// A launch of the store under `dir` to its list landed, then its close.
+fn relaunch(dir: &Path, root: &str, played: &mut Played) -> Result<Launched, String> {
+    let directory = lsm::counted::DIRECTORY.read();
+    let (mut driver, opened) = super::kernel::Driver::open(&dir.join("store"))?;
+    let (opens, syncs) = lsm::counted::DIRECTORY.read();
+    let call = driver.next();
+    let mut inputs = vec![CoreInput::Install {
+        call,
+        root: root.to_owned(),
+        files: Vec::new(),
+        icu: None,
+        key: None,
+        cache: None,
+    }];
+    inputs.extend(start(&mut driver));
+    let installed = driver.run(played, inputs, &[Until::Settled(call)])?;
+    let runs = driver.runs();
+    let inputs = vec![
+        watch(
+            LIST,
+            "documents:list",
+            &object(vec![("paginationOpts", paging(32.0, Value::Null))]),
+        ),
+        watch(PINS, "local/pins:pinned", &object(Vec::new())),
+    ];
+    let first = driver.run(played, inputs, &[Until::Landed(LIST)])?;
+    let runs = driver.runs() - runs;
+    let call = driver.next();
+    driver.run(
+        played,
+        vec![CoreInput::Close { call }],
+        &[Until::Settled(call)],
+    )?;
+    Ok(Launched {
+        opened,
+        opens: opens - directory.0,
+        syncs: syncs - directory.1,
+        installed,
+        first,
+        runs,
+    })
 }
 
 /// Every operation, measured over devices `open` makes: cold opens of the seeded `image` and of

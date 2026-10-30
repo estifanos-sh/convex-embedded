@@ -316,7 +316,7 @@ impl Played {
                         Some("open") => {
                             let opens = request["opens"].as_array().map_or(0, Vec::len);
                             updates.push(format!(
-                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}},"logLines":[]}}"#,
                                 vec![Self::page(); opens].join(","),
                                 vec![r#"{"pages":[{"at":0}]}"#; opens].join(",")
                             ));

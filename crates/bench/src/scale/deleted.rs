@@ -217,7 +217,7 @@ impl Deployment {
                                     (held.function.clone(), held.end)
                                 });
                             format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":0,"query":"{function}","end":{end}}}]}}]}}}}"#,
+                                r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":0,"query":"{function}","end":{end}}}]}}]}},"opened":[]}}"#,
                                 self.page(&function, base, end)
                             )
                         }
@@ -299,7 +299,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
             pages.join(","),
             groups.join(",")
         )

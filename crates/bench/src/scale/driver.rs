@@ -1305,7 +1305,7 @@ impl Deployment {
         let id = request["pageId"].as_str().unwrap_or("");
         let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
         Some(format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}}}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}},"opened":[]}}"#,
             Self::page(None, at, "h", "x")
         ))
     }
@@ -1333,7 +1333,7 @@ impl Deployment {
                             updates.push((
                                 query,
                                 format!(
-                                    r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+                                    r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
                                     pages.join(","),
                                     groups.join(",")
                                 ),
