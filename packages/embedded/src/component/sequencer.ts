@@ -90,7 +90,11 @@ import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Settle } from "../../../../docs/spec/fields/floor.yaml";
 import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
-import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.yaml";
+import type {
+  Driver as DriverLaw,
+  Reject,
+  Wake as WakeLaw,
+} from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
 import type { Absent, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -246,15 +250,7 @@ export const ahead = query({
       replay = (await ctx.db.get(from.join))?.replay;
       if (replay === undefined)
         throw new EmbeddedInvariantError("A join read ahead holds no replay.");
-      const found = await new Lineage(ctx.db).of(
-        rows.map(({ table, rowId }) => ({ table, id: rowId })),
-      );
-      const refs = rows.flatMap(({ table, rowId, fields }, at) => {
-        const lineage = found[at] ?? rowId;
-        lineages.set(`${table}\u0000${rowId}`, lineage);
-        return fields.map(({ field }) => Lineage.ref(table, lineage, field));
-      });
-      ({ bases: bound, writes } = await Joins.fields(ctx.db, from.join, refs));
+      ({ bases: bound, writes } = await joined(ctx.db, from.join, rows, lineages));
     } else {
       replay = from;
       bound = new Map(from.bases.map(({ ref, base }) => [ref, base]));
@@ -273,6 +269,30 @@ export const ahead = query({
       writes,
     ).read(rows);
   },
+});
+
+async function joined(
+  db: QueryCtx["db"],
+  join: Id<"joins">,
+  rows: Infer<typeof rowsValidator>,
+  lineages: Map<string, string>,
+) {
+  const found = await new Lineage(db).of(rows.map(({ table, rowId }) => ({ table, id: rowId })));
+  const refs = rows.flatMap(({ table, rowId, fields }, at) => {
+    const lineage = found[at] ?? rowId;
+    lineages.set(`${table}\u0000${rowId}`, lineage);
+    return fields.map(({ field }) => Lineage.ref(table, lineage, field));
+  });
+  return await Joins.fields(db, join, refs);
+}
+
+/** The fields of `rows` whose `B` the join holds, by `fieldRef`: those `standing` passes over. */
+export const bound = query({
+  args: { rows: rowsValidator, join: v.id("joins") },
+  returns: v.array(v.string()),
+  handler: async (ctx, { rows, join }) => [
+    ...(await joined(ctx.db, join, rows, new Map())).bases.keys(),
+  ],
 });
 
 /** The head seq of each field of `rows` but those `named`, on the push's snapshot ({@link ReadsLaw}). */
@@ -706,14 +726,12 @@ export const named = query({
 // in batches, started by a push's wake and stopped, resumed and relayed under a term.
 
 /**
- * A push's wake: start the sequencer driver unless it runs with the push's search handles. A wake
- * that finds it so writes nothing, and a transaction that writes nothing never conflicts
- * (convex-backend `committer.rs`, `is_readonly`), so it meets no stop, resume or job change; the
- * driver reads every queue before it stops, so a record queued while it ran is placed by it. A
- * driver running with other handles, a deploy's before it, may name functions the app no longer
- * has: the wake starts the next term with its own, and the older term starts no batch past its
- * next list, its stop, resume and relay void. A wake reads no queue (`Driver.wake`).
- * See {@link DriverLaw}.
+ * A push's wake: start the sequencer driver unless it runs with the push's search handles, as its
+ * own snapshot shows them ({@link WakeLaw}); the driver reads every queue before it stops, so a
+ * record queued while it ran is placed by it. A driver running with other handles, a deploy's
+ * before it, may name functions the app no longer has: the wake starts the next term with its
+ * own, and the older term starts no batch past its next list, its stop, resume and relay void. A
+ * wake reads no queue (`Driver.wake`). See {@link DriverLaw}.
  */
 export const wake = internalMutation({
   args: { handles: v.optional(handlesValidator) },
@@ -733,6 +751,16 @@ export const due = internalQuery({
   args: { handles: handlesValidator },
   returns: v.boolean(),
   handler: async (ctx, { handles }) => await Driver.due(ctx.db, handles),
+});
+
+/** Whether a driver runs with `handles` and its job lives, on the snapshot `snap` ({@link WakeLaw}). */
+export const driving = internalQuery({
+  args: { handles: v.optional(handlesValidator) },
+  returns: v.object({ live: v.boolean(), snap: v.int64() }),
+  handler: async (ctx, { handles }) => ({
+    live: await Driver.live(ctx.db, handles),
+    snap: ctx.meta.getSnapshotTs(),
+  }),
 });
 
 /** A device call's handles start a term when `wake`, and run what refused ones left (`Owed.revive`). */

@@ -103,7 +103,10 @@ export class Run {
     const record = replayed?.record;
     const fetch = async (rows: Rows) => {
       const from = this.#ahead();
-      const named = "join" in from ? [] : from.bases.map(({ ref }) => ref);
+      const named =
+        "join" in from
+          ? await ctx.runQuery(component.sequencer.bound, { rows, join: from.join })
+          : from.bases.map(({ ref }) => ref);
       const heads = await ctx.runQuery(
         component.sequencer.standing,
         { rows, named },

@@ -6,7 +6,7 @@ import { internal } from "../_generated/api";
 import type { DataModel, Id, MutationCtx, QueryCtx } from "../server";
 import { type Handles, Search } from "./search";
 import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Reject, Row } from "../../../../../docs/spec/fields/sequencer.yaml";
+import type { Reject, Row, Wake } from "../../../../../docs/spec/fields/sequencer.yaml";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
 
@@ -99,13 +99,28 @@ export class Driver {
       : starting;
   }
 
+  /** Whether a driver runs with `handles` and its job lives, as `db` holds them. */
+  static async live(
+    this: void,
+    db: QueryCtx["db"],
+    handles: Handles | undefined,
+  ): Promise<boolean> {
+    return (await Driver.#starting(db, handles)) === null;
+  }
+
   /**
    * Starts the next term with `handles` unless one runs with them. It reads only the driver's
    * row and job, never a queue, so no push's enqueue meets it: a push's wake follows the record it
    * queued, and a revive follows a stale view that found one (`due`); a term that finds every
-   * queue empty lists, stops and ends.
+   * queue empty lists, stops and ends ({@link Wake}).
    */
   static async wake(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
+    const seen = await ctx.runQuery(
+      internal.sequencer.driving,
+      handles === undefined ? {} : { handles },
+      { useStaleSnapshot: true },
+    );
+    if (seen.live && seen.snap >= ctx.meta.getSnapshotTs()) return;
     const starting = await Driver.#starting(ctx.db, handles);
     if (starting === null) return;
     const term = starting.term + 1;

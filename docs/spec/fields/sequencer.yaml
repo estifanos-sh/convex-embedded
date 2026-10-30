@@ -15,6 +15,14 @@ Row:
     the driver's churn and refuse a valid record as its own untyped failure (sync/push.yaml, Untyped).
   from: [Driver, principles.NoLoss]
 
+Wake:
+  rule: >-
+    A wake reads the row and its term's job on its own snapshot first, and in its transaction only
+    when that view shows no live term: a scheduled mutation commits its job's state, so it meets
+    every write to what it read, and a term live on that snapshot lists after any stop of its, past
+    the record that woke it. Concurrent wakes of a stopped driver still meet, one starting the term.
+  from: [Driver, Row]
+
 Batch:
   rule: >-
     A batch is one transaction: its records placed at the head, each merged on its writer's branch,

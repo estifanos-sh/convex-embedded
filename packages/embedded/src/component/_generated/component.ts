@@ -753,6 +753,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
+      bound: FunctionReference<
+        "query",
+        "internal",
+        {
+          join: string;
+          rows: Array<{
+            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
+            rowId: string;
+            table: string;
+          }>;
+        },
+        Array<string>,
+        Name
+      >;
       close: FunctionReference<
         "mutation",
         "internal",
