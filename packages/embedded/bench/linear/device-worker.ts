@@ -411,7 +411,8 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
     ...(fields?.speaks === "device" ||
     fields?.speaks === "deployment" ||
     fields?.speaks === "older" ||
-    fields?.speaks === "rotated"
+    fields?.speaks === "rotated" ||
+    fields?.speaks === "unstamped"
       ? { speaks: fields.speaks }
       : {}),
   };

@@ -53,8 +53,10 @@ export type Breaks =
  * - `rotated`: each identity answer the device receives names `FOREIGN` and an epoch of its state
  *   the device never read, as a deployment that accepts no contract of this device's would if it
  *   answered: one rolled forward or back to another build (the `epochs` check).
+ * - `unstamped`: each identity answer the device receives names no epoch, as a deployment before
+ *   its first stamp answers, so a store replicating it holds none (the `foreign` check).
  */
-export type Speaks = "device" | "deployment" | "older" | "rotated";
+export type Speaks = "device" | "deployment" | "older" | "rotated" | "unstamped";
 
 /** A wire contract no build of this tree speaks. */
 export const FOREIGN = "0".repeat(64);
@@ -133,6 +135,7 @@ export class Tamper {
     if (this.speaks === "deployment" || this.speaks === "older") return this.refuse(text);
     if (this.speaks === "device") return this.swap(text);
     if (this.speaks === "rotated") return this.rotate(text);
+    if (this.speaks === "unstamped") return this.unstamp(text);
     const breaks = this.breaks;
     if (breaks === "answers") return this.doubled(text);
     if (
@@ -249,6 +252,15 @@ export class Tamper {
         (_, quote: string) =>
           `epoch${quote}:{${quote}id${quote}:${quote}rotated${quote},${quote}first${quote}:false}`,
       );
+  }
+
+  /** `text` with each identity answer it carries naming no epoch, quoted or escaped as `rotate`. */
+  private unstamp(text: string): string {
+    if (!text.includes(CURRENT_WIRE_CONTRACT_ID)) return text;
+    const epoch = /epoch(\\?"):\{[^}]*\}/g;
+    if (!epoch.test(text)) return text;
+    this.tampered += 1;
+    return text.replace(epoch, (_, quote: string) => `epoch${quote}:null`);
   }
 
   /** `text` with each identity answer it carries the refusal a deployment of `FOREIGN` answers. */

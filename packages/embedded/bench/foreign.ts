@@ -8,7 +8,7 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import type { Adopted, Epoch } from "../../../docs/spec/sync/reset.md";
+import type { Adopted, Epoch, Foreign } from "../../../docs/spec/sync/reset.md";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
@@ -37,6 +37,10 @@ type Kinds = { run: string; text: string; count: number };
  * Before that, while B is fresh, a store first replicates B, reading its state before the first
  * stamp, and its own write stamps it ({@link Adopted}); opened against A, whose epoch is another,
  * it empties: the device-only row it wrote while it replicated B is gone.
+ *
+ * Last, a store whose every identity answer on A named no epoch ({@link Foreign}) holds a row it
+ * wrote there, makes {@link OFFLINE} writes offline and opens against B: it empties as for
+ * another epoch, each offline write landing on B once.
  */
 export class ForeignCheck {
   constructor(
@@ -183,8 +187,71 @@ export class ForeignCheck {
     const finalDevice = texts(await device.query(rows, { run }));
     const state = device.state();
     const fault = device.fault;
-    clearTimeout(guard);
     await device.destroy();
+
+    stage = "unstamped";
+    const unstamped = `${run}:unstamped`;
+    const unstampedPath = join(stores, `foreign-${run}`, "unstamped.db");
+    let held = new Replica(unstampedPath, url, { speaks: "unstamped" });
+    await held.open(true);
+    const [unstampedLocal] = (await held.mutation(insertIssues, {
+      rows: [
+        {
+          key: `foreign-${run}-unstamped`,
+          team: "t",
+          state: "s",
+          assignee: "a",
+          priority: 1,
+          sortOrder: 1,
+          title: "of unstamped a",
+          description: "",
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      ],
+    })) as string[];
+    await held.mutation(seed, { run: unstamped, n: 0, text: "on unstamped a" });
+    held.watch(rows, { run: unstamped }, () => {});
+    const heldUnstamped = await bounded(
+      "the row written on A unstamped to reach the device's watch",
+      held
+        .until(rows, { run: unstamped }, (answer) => texts(answer).includes("on unstamped a"))
+        .then(() => true),
+    );
+    await bounded(
+      "the device to settle on A unstamped",
+      held.idle().then(() => true),
+    );
+    const unstampedTampered = await held.tamper(null);
+    await held.online(false);
+    await held.mutation(edit, { run: unstamped, suffix: " edited offline" });
+    for (const [n, text] of offline.entries())
+      await held.mutation(seed, { run: unstamped, n: n + 1, text });
+    await held.close();
+    held = new Replica(unstampedPath, this.foreign);
+    await held.open(true);
+    const refusals = new Set<string>();
+    let dials = 0;
+    let dialed = false;
+    void held.reach((state) => {
+      if (state.session.isWebSocketConnected && !dialed) dials += 1;
+      dialed = state.session.isWebSocketConnected;
+      const text = JSON.stringify(state);
+      for (const code of text.match(/capability[A-Z][a-z]+|EMBEDDED_[A-Z_]+/g) ?? [])
+        refusals.add(code);
+      return false;
+    });
+    held.watch(rows, { run: unstamped }, () => {});
+    const idleUnstamped = await bounded(
+      "the device that read no epoch on A to settle on B",
+      held.idle().then(() => true),
+    );
+    const landedUnstamped = texts(await onB.query(rows, { run: unstamped }));
+    const keptUnstamped = (await held.query(issue, { id: unstampedLocal })) !== null;
+    const unstampedState = held.state();
+    const unstampedFault = held.fault ?? held.refused;
+    await held.destroy();
+    clearTimeout(guard);
 
     const expected = [...offline].sort();
     if (heldA !== true) failures.push("open: the device never held its row on A");
@@ -212,6 +279,25 @@ export class ForeignCheck {
         `after: the device shows ${JSON.stringify(finalDevice)}, B ${JSON.stringify(finalB)}`,
       );
 
+    if (heldUnstamped !== true)
+      failures.push("unstamped: the device never held its row on A unstamped");
+    if (idleUnstamped !== true)
+      failures.push(
+        `unstamped: the device never settled on B (${unstampedFault ?? "no fault"}): ${JSON.stringify(unstampedState)}`,
+      );
+    if (keptUnstamped)
+      failures.push(
+        "unstamped: the store that read no epoch on A, opened against B, keeps the device-only row it wrote on A",
+      );
+    if (dials > 2)
+      failures.push(`unstamped: the device connected ${dials} times on B, not at most 2`);
+    if (refusals.size > 0)
+      failures.push(`unstamped: replication on B reported ${JSON.stringify([...refusals])}`);
+    if (JSON.stringify(landedUnstamped) !== JSON.stringify(expected))
+      failures.push(
+        `unstamped: B holds ${JSON.stringify(landedUnstamped)}, not each offline write once (${JSON.stringify(expected)})`,
+      );
+
     for (const failure of failures) console.error(`foreign: ${failure}`);
     const row: Row = {
       browser: "node",
@@ -228,7 +314,13 @@ export class ForeignCheck {
       browser: "node",
       rows: [row],
       scale,
-      landed: { b: landedB, a: landedA },
+      landed: { b: landedB, a: landedA, unstamped: landedUnstamped },
+      unstamped: {
+        tampered: unstampedTampered,
+        kept: keptUnstamped,
+        refusals: [...refusals],
+        connects: dials,
+      },
       connects: { settled: settledConnects, total: connects },
       shown,
       final: { b: finalB, device: finalDevice },

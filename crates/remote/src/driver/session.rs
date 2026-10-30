@@ -730,8 +730,8 @@ impl Session {
     }
 
     /// Whether an identity read that says no reset runs names another epoch than the store
-    /// replicated: a reset ran under it, or the store replicated another deployment
-    /// (docs/spec/sync/reset.md, Epoch). Only an answer of a contract this build speaks names an
+    /// replicated: a reset ran under it (docs/spec/sync/reset.md, Epoch), or the store replicated
+    /// another deployment. Only an answer of a contract this build speaks names an
     /// epoch of its state: one of another contract leaves the store whole for its mismatch to be
     /// reported. A store that never read one takes the one named, and one that read the one
     /// before the first stamp takes the first stamp's.
@@ -752,8 +752,16 @@ impl Session {
             },
             _ => return Err(epoch_unread()),
         };
+        let name = parse_deployment(value)?.get("name").cloned();
         self.store.write(move |store| {
             let deployment = store.deployment();
+            // docs/spec/sync/reset.md, Foreign
+            if deployment
+                .read()?
+                .is_some_and(|held| held.get("name") != name.as_ref())
+            {
+                return Ok(true);
+            }
             match deployment.epoch()? {
                 Some(held) if held == named => return Ok(false),
                 Some(Epoch::Named(_)) => return Ok(true),
