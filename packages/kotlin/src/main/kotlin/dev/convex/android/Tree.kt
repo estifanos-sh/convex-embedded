@@ -25,11 +25,33 @@ private fun compact(node: JsonElement): JsonElement = when (node) {
 }
 
 private fun fields(node: JsonObject, each: (JsonElement) -> JsonElement = { it }): Fields {
-    val sorted = node.entries.sortedBy { it.key }
-    return Fields(Array(sorted.size) { sorted[it].key }, Array(sorted.size) { each(sorted[it].value) })
+    val held = node.entries.toTypedArray()
+    return Fields(Array(held.size) { held[it].key }, Array(held.size) { each(held[it].value) })
 }
 
-/** An object's fields sorted by key: a `LinkedHashMap` keeps a table and an entry object per field. */
+private fun order(a: String, b: String): Int {
+    for (i in 0 until minOf(a.length, b.length)) {
+        val (x, y) = a[i] to b[i]
+        if (x == y) continue
+        if (x < '\uD800' || y < '\uD800') return x.compareTo(y)
+        return unit(x) - unit(y)
+    }
+    return a.length - b.length
+}
+
+private fun unit(char: Char): Int = if (char >= '\uE000') char.code - 0x800 else char.code + 0x2000
+
+private fun Array<String>.find(key: String): Int {
+    var (low, high) = 0 to size - 1
+    while (low <= high) {
+        val middle = (low + high) ushr 1
+        val above = order(this[middle], key)
+        if (above < 0) low = middle + 1 else if (above > 0) high = middle - 1 else return middle
+    }
+    return -(low + 1)
+}
+
+/** An object's fields in Convex's order, ascending UTF-8, which `order` searches by. */
 private class Fields(private val names: Array<String>, private val nodes: Array<JsonElement>) : AbstractMap<String, JsonElement>() {
     override val size: Int get() = names.size
 
@@ -52,12 +74,12 @@ private class Fields(private val names: Array<String>, private val nodes: Array<
 
     override val values: Collection<JsonElement> get() = nodes.asList()
 
-    override fun containsKey(key: String): Boolean = names.binarySearch(key) >= 0
+    override fun containsKey(key: String): Boolean = names.find(key) >= 0
 
-    override fun get(key: String): JsonElement? = names.binarySearch(key).let { if (it >= 0) nodes[it] else null }
+    override fun get(key: String): JsonElement? = names.find(key).let { if (it >= 0) nodes[it] else null }
 
     fun with(key: String, value: JsonElement?): Fields {
-        val at = names.binarySearch(key)
+        val at = names.find(key)
         return when {
             at >= 0 && value != null -> Fields(names, nodes.copyOf().also { it[at] = value })
             at >= 0 -> Fields(
