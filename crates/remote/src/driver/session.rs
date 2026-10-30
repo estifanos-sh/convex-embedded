@@ -180,6 +180,8 @@ pub(crate) struct Session {
     pub close: Close,
     pub silence: Silence,
     pub last_close_reason: String,
+    /// The socket's failures since it last opened; a transfer's wait on the shared clock is none.
+    drops: u32,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
@@ -218,6 +220,7 @@ impl Session {
             close: Close::Unknown,
             silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
+            drops: 0,
             results_ts: None,
         })
     }
@@ -253,6 +256,10 @@ impl Session {
     /// Whether a socket is open or being opened.
     pub(crate) const fn linked(&self) -> bool {
         matches!(self.link, Link::Open { .. } | Link::Connecting { .. })
+    }
+
+    pub(crate) const fn drops(&self) -> u32 {
+        self.drops
     }
 
     /// Whether the link waits on the reconnect clock.
@@ -357,6 +364,7 @@ impl Session {
             return Some(false);
         }
         self.link = Link::Open { socket };
+        self.drops = 0;
         self.silence.heard(socket, self.clock);
         self.ops.reconnect.network(true);
         let connect = ClientMessage::Connect {
@@ -404,6 +412,7 @@ impl Session {
             Link::Down(_) | Link::Ended => {}
         }
         self.last_close_reason = reason;
+        self.drops = self.drops.saturating_add(1);
         self.close = close;
         self.silence.off();
         self.decoder.reset();

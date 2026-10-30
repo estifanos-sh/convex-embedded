@@ -11,7 +11,8 @@ Online:
 Connected:
   rule: >-
     A replicating device is connected until replication reports `offline`, `error` or `closed`, since
-    no earlier event says the deployment is out of reach.
+    no earlier event says the deployment is out of reach: a `starting` session is connected though a
+    transfer or its first dial failed.
   from: [principles.Events, sync/status.States]
 
 Mismatch:

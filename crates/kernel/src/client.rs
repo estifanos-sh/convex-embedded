@@ -172,6 +172,11 @@ impl Client {
         self.driver.connected()
     }
 
+    /// The session's socket failures since it last opened.
+    pub(crate) const fn drops(&self) -> u32 {
+        self.driver.drops()
+    }
+
     /// Why the session's last connection ended.
     pub(crate) fn last_close_reason(&self) -> &str {
         self.driver.last_close_reason()

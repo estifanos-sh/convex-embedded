@@ -463,6 +463,12 @@ impl RemoteDriver {
         self.session.open()
     }
 
+    /// The session's socket failures since it last opened.
+    #[must_use]
+    pub const fn drops(&self) -> u32 {
+        self.session.drops()
+    }
+
     /// Why the session's last connection ended: Convex's `lastCloseReason`.
     #[must_use]
     pub fn last_close_reason(&self) -> &str {

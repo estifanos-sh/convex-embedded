@@ -19,6 +19,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Release } from "../../../docs/spec/sync/pages.yaml";
+import type { States } from "../../../docs/spec/sync/status.yaml";
 import type { Pending } from "../../../docs/spec/files/reads.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
 import type { Bind, One } from "../../../docs/spec/files/upload.yaml";
@@ -134,7 +135,9 @@ type Folder = {
  * (`linear/local/files.ts`, `fileAttached`), as the notes demo places an image: while its upload is
  * refused and tried again its watch of the URLs answers no error and no `null` and replication reads
  * `online`, since a refused transfer is a wait, not the deployment out of reach ({@link One},
- * {@link Pending}); once the transfers read, both URLs answer and the deployment holds both rows.
+ * {@link Pending}); reopened while its transfers are still refused, it answers the same before its
+ * socket opens, the refused transfer counting no failed attempt ({@link States}); once the
+ * transfers read, both URLs answer and the deployment holds both rows.
  * In step 12 a device whose first binding the deployment refuses `EMBEDDED_INVALID_ARGUMENT` posts
  * the file again after a new reservation, and the turn holds no diagnostic: the
  * refusal is a notice the driver heals itself ({@link Bind}, {@link One}). The report counts the property reads of the schema walk
@@ -629,15 +632,16 @@ export class StoredCheck {
       downloadRefused = resolve;
     });
     let uploadsTried = 0;
+    let retriedAt = 2;
     let uploadRetried: () => void = () => {};
-    const uploadsRetried = new Promise<void>((resolve) => {
+    let uploadsRetried = new Promise<void>((resolve) => {
       uploadRetried = resolve;
     });
     const unreachable = new Replica(join(stores, `stored-${run}-refused`, "store.db"), url, {
       withheld: () => downloadRefused(),
       sent: () => {
         uploadsTried += 1;
-        if (uploadsTried >= 2) uploadRetried();
+        if (uploadsTried >= retriedAt) uploadRetried();
       },
     });
     await unreachable.open(true);
@@ -655,6 +659,23 @@ export class StoredCheck {
     await bounded("the device's own upload to be refused and tried again", uploadsRetried);
     const replicationStatus = text(record(record(unreachable.state())?.replication)?.status);
     const shownRefused = unreachableAnswers.length;
+    unwatchUnreachable();
+    await unreachable.close();
+    retriedAt = uploadsTried + 1;
+    uploadsRetried = new Promise<void>((resolve) => {
+      uploadRetried = resolve;
+    });
+    await unreachable.open(true);
+    await unreachable.withhold("refused");
+    const unwatchReopened = unreachable.watch<Url[]>(
+      urls,
+      { run: refusedRun },
+      (answer) => unreachableAnswers.push(answer),
+      (error) => unreachableErrors.push(String(error).slice(0, 200)),
+    );
+    await bounded("the reopened device's upload to be refused again", uploadsRetried);
+    const reopenedStatus = text(record(record(unreachable.state())?.replication)?.status);
+    const shownReopened = unreachableAnswers.length - shownRefused;
     await unreachable.withhold("read");
     await bounded(
       "both files' URLs once the transfers read",
@@ -667,13 +688,15 @@ export class StoredCheck {
         .then(() => {}),
     );
     await bounded("the device's own file to land", unreachable.idle());
-    unwatchUnreachable();
+    unwatchReopened();
     await unreachable.destroy();
     const refusedThere = (await hosted.query(list, { run: refusedRun })) as Listed[];
     const refusedTransfers = {
       uploadsTried,
       replication: replicationStatus ?? null,
       shownWhileRefused: shownRefused,
+      reopened: reopenedStatus ?? null,
+      shownReopened,
       errors: unreachableErrors,
       rowsThere: refusedThere.map(({ n, size }) => ({ n, size })),
     };
@@ -681,6 +704,7 @@ export class StoredCheck {
       unreachableErrors.length > 0 ||
       unreachableAnswers.some((answer) => answer.some(({ url }) => url === null)) ||
       replicationStatus !== "online" ||
+      reopenedStatus !== "online" ||
       JSON.stringify(refusedThere.map(({ n, size }) => [n, size])) !==
         JSON.stringify([
           [0, held(0).length],

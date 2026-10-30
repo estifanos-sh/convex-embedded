@@ -17,8 +17,9 @@ States:
   rule: >-
     Replication reads `starting` until first attached; `online` while its socket is open and its
     identity accepted; `offline` while the network is down or its socket lost; `error` after a
-    terminal failure, while a pull diagnostic holds it, or from the second failed attempt in a row;
-    `closed` once stopped.
+    terminal failure, while a pull diagnostic holds it, or from the second failed attempt in a row
+    (a client that could not start, or its socket; a transfer waiting on the reconnect clock is
+    none); `closed` once stopped.
   from: [Derived]
   checked: [refused]
 
