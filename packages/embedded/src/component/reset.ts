@@ -483,7 +483,7 @@ export class Reset {
       const count = await slice.count(Search.MARK, Search.CLEAR);
       if (count === 0) return false;
       const need = Meter.plus(Search.CLEAR, Slice.times(Search.MARK, count));
-      const done = await slice.run(
+      const done = await slice.seek(
         "versions",
         need,
         async () => await search.clear(doc.field, searched, count),

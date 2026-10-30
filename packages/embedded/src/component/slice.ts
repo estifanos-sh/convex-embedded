@@ -96,7 +96,7 @@ export class Slice {
     return await this.meter.count(each, Meter.plus(this.#held, beside));
   }
 
-  /** Whether a step has run: a slice none has run in never schedules the next. */
+  /** Whether a step has moved the reset: a slice none has moved never schedules the next. */
   get moved(): boolean {
     return this.#moved;
   }
@@ -130,6 +130,24 @@ export class Slice {
     step: () => Promise<T>,
     placed?: (done: T) => Placed,
   ): Promise<T> {
+    return await this.#run(name, admitted, step, placed, true);
+  }
+
+  /**
+   * {@link run} a step that may find nothing left to do: it moves the slice only when it wrote, so
+   * a slice of such steps alone schedules no next ({@link Cost}).
+   */
+  async seek<T>(name: string, admitted: Partial<Usage>, step: () => Promise<T>): Promise<T> {
+    return await this.#run(name, admitted, step, undefined, false);
+  }
+
+  async #run<T>(
+    name: string,
+    admitted: Partial<Usage>,
+    step: () => Promise<T>,
+    placed: ((done: T) => Placed) | undefined,
+    moves: boolean,
+  ): Promise<T> {
     const done = await step();
     const used = await this.meter.used();
     const mark = this.#mark ?? used;
@@ -142,7 +160,7 @@ export class Slice {
       (metric) => used[metric] - mark[metric],
       write,
     );
-    this.#moved = true;
+    this.#moved ||= moves || used.documentsWritten > mark.documentsWritten;
     this.#mark = used;
     return done;
   }

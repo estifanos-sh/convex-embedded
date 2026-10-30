@@ -164,6 +164,7 @@ count is: its loop's next row and the one Convex's stream reads past it, and two
 read from, each a whole document. A slice's writes place at most a document's bytes of changes
 between them, whatever re-runs of a placement its loads signal, so a slice's placing costs what one
 write of one document may (fields/cost.yaml, Linear). A slice's first keep runs whatever it costs,
+the deletion of its searched text's versions before it moving the slice only when one was left,
 so a merged value past the line (runtime/limits/fields.yaml, Fits) is kept, as is the value of a
 head written before its rows were counted; any other step that a slice which has moved nothing
 cannot hold back ends that slice failed, and the reset reads `stalled` (Identity): no slice that
