@@ -22,8 +22,8 @@ Bases:
 
 Up:
   rule: >-
-    A pin moves only up, by an event: raised once the feed's `kept` (the oldest seq kept but for
-    pins) passes it, released when the field leaves the device.
+    A pin moves only up, by an event: raised once the `kept` (the oldest seq kept but for pins) a
+    feed answers with the field's entries passes it, released when the field leaves the device.
   from: [principles.Events]
   checked: [pins]
 

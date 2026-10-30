@@ -1,6 +1,5 @@
-//! The feed lane (docs/spec/fields/feeds.yaml, Feed; docs/spec/fields/disclosure.yaml, Capability): one `embedded:pull`
-//! subscription per held field, keyed by the `{seq, cap}` a page disclosed, its snapshot and its
-//! release.
+//! The feed lane (docs/spec/fields/feeds.yaml, Feed; docs/spec/fields/disclosure.yaml, Capability): the
+//! fields' feeds, their snapshots and their release. docs/spec/fields/feeds.yaml, Joined
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -55,8 +54,7 @@ impl Place {
 }
 
 /// One field the device holds: where, the seq it holds, the newest capability a disclosure or
-/// answer handed it (none for a field a page disclosed unsealed, at seq 0) and its feed's
-/// subscription while it follows it.
+/// answer handed it (none for a field a page disclosed unsealed, at seq 0) and its feed.
 struct Feed {
     place: Place,
     seq: u64,
@@ -64,9 +62,15 @@ struct Feed {
     /// so its feed goes on from there rather than installing a snapshot.
     ready: bool,
     capability: Option<Capability>,
-    subscriber: Option<SubscriberId>,
+    follows: bool,
+    tails: Option<u64>,
     /// The oldest seq the field keeps but for pins, as its feed last answered.
     kept: u64,
+}
+
+struct Tails {
+    subscriber: SubscriberId,
+    fields: Vec<String>,
 }
 
 /// The fields a page write's manifests hold, each by the index of its row, and the rows of those
@@ -84,7 +88,12 @@ struct Held {
 pub(crate) struct Feeds {
     /// Every field the device holds, by `fieldRef`.
     held: BTreeMap<String, Feed>,
-    queries: BTreeMap<QueryId, String>,
+    tails: BTreeMap<u64, Tails>,
+    queries: BTreeMap<QueryId, u64>,
+    numbered: u64,
+    joining: BTreeSet<String>,
+    /// docs/spec/fields/feeds.yaml, Split
+    ending: BTreeMap<u64, Option<usize>>,
     /// The newest result stamp the lane has looked through.
     seen: u64,
     /// The fields whose feed cannot continue the seq the device holds: each installs a snapshot.
@@ -264,7 +273,7 @@ impl Feeds {
             .iter()
             .filter_map(|reference| {
                 let feed = self.held.get(reference)?;
-                let live = feed.subscriber.is_some() || self.due.contains(reference);
+                let live = feed.follows || self.due.contains(reference);
                 let sealed = feed
                     .capability
                     .as_ref()
@@ -347,7 +356,8 @@ impl Feeds {
                     seq: field.due,
                     cap: value::Hex::encode(&field.cap),
                 }),
-                subscriber: None,
+                follows: false,
+                tails: None,
                 kept: 0,
             };
             if !self.held.contains_key(&reference) {
@@ -386,16 +396,15 @@ impl Feeds {
         {
             return;
         }
-        for feed in std::mem::take(&mut self.held).into_values() {
-            if let Some(subscriber) = feed.subscriber {
-                session.base.unsubscribe(subscriber);
-            }
+        for tails in std::mem::take(&mut self.tails).into_values() {
+            session.base.unsubscribe(tails.subscriber);
         }
         // `next` goes on: a snapshot request the left partition put on the wire answers under
         // its number later, and must find no request of this one under it.
         *self = Self {
             seen: self.seen,
             next: self.next,
+            numbered: self.numbered,
             ..Self::default()
         };
     }
@@ -504,7 +513,8 @@ impl Feeds {
                             seq,
                             ready,
                             capability,
-                            subscriber: None,
+                            follows: false,
+                            tails: None,
                             kept: 0,
                         },
                     },
@@ -635,13 +645,13 @@ impl Feeds {
             else {
                 continue;
             };
-            if feed.subscriber.is_some() || self.due.contains(&reference) {
+            if feed.follows || self.due.contains(&reference) {
                 continue;
             }
             if feed.seq == 0 && !feed.ready && capability.seq > 0 {
                 self.owe(reference);
             } else {
-                self.subscribe(session, &reference)?;
+                self.subscribe(&reference);
             }
         }
         for reference in lost {
@@ -675,12 +685,12 @@ impl Feeds {
             .write(move |store| Ok(store.fields().release(&place.field())?))?;
         if !released {
             self.draining.insert(reference.to_owned());
-            if feed.subscriber.is_none() && !self.due.contains(reference) {
-                self.subscribe(session, reference)?;
+            if !feed.follows && !self.due.contains(reference) {
+                self.subscribe(reference);
             }
             return Ok(());
         }
-        self.unsubscribe(session, reference);
+        self.unsubscribe(reference);
         self.cleared(reference);
         self.draining.remove(reference);
         self.redisclosing.remove(reference);
@@ -706,7 +716,7 @@ impl Feeds {
         for (reference, capability, counter) in owned {
             // A field already followed under a capability as new reads its own entries already.
             if self.held.get(&reference).is_some_and(|feed| {
-                feed.subscriber.is_some()
+                feed.follows
                     && feed
                         .capability
                         .as_ref()
@@ -760,17 +770,15 @@ impl Feeds {
                         seq,
                         ready,
                         capability: Some(capability),
-                        subscriber: None,
+                        follows: false,
+                        tails: None,
                         kept: 0,
                     },
                 );
             }
-            let followed = self
-                .held
-                .get(&reference)
-                .is_some_and(|feed| feed.subscriber.is_some());
+            let followed = self.held.get(&reference).is_some_and(|feed| feed.follows);
             if !followed && !self.due.contains(&reference) {
-                self.subscribe(session, &reference)?;
+                self.subscribe(&reference);
             }
         }
         Ok(())
@@ -815,37 +823,111 @@ impl Feeds {
         self.behind.remove(reference);
     }
 
-    /// Follow `reference`'s feed from the seq the device holds, under its newest capability.
-    fn subscribe(&mut self, session: &mut Session, reference: &str) -> RemoteResult<()> {
+    fn subscribe(&mut self, reference: &str) {
         let Some(feed) = self.held.get_mut(reference) else {
-            return Ok(());
+            return;
         };
-        let Some(capability) = feed.capability.as_ref() else {
-            return Ok(());
-        };
-        if let Some(old) = feed.subscriber.take() {
-            self.queries.remove(&old.query());
-            session.base.unsubscribe(old);
+        if feed.capability.is_none() {
+            return;
         }
-        let args = FeedPage::args(&session.config.runtime, reference, feed.seq, capability);
-        let subscriber = session
-            .base
-            .subscribe(protocol::pull_function()?.into_udf_path(), args);
-        self.queries
-            .insert(subscriber.query(), reference.to_owned());
-        feed.subscriber = Some(subscriber);
+        feed.follows = true;
+        match feed.tails {
+            Some(number) => {
+                self.ending.entry(number).or_insert(None);
+            }
+            None => {
+                self.joining.insert(reference.to_owned());
+            }
+        }
+    }
+
+    fn unsubscribe(&mut self, reference: &str) {
+        if let Some(feed) = self.held.get_mut(reference) {
+            feed.follows = false;
+            if let Some(number) = feed.tails.take() {
+                self.ending.entry(number).or_insert(None);
+            }
+        }
+        self.joining.remove(reference);
+    }
+
+    /// docs/spec/fields/feeds.yaml, Split
+    pub(crate) fn follow(&mut self, session: &mut Session) -> RemoteResult<()> {
+        let mut begun = Vec::new();
+        for (number, cut) in std::mem::take(&mut self.ending) {
+            let Some(tails) = self.tails.remove(&number) else {
+                continue;
+            };
+            self.queries.remove(&tails.subscriber.query());
+            session.base.unsubscribe(tails.subscriber);
+            let mut rest = tails
+                .fields
+                .into_iter()
+                .filter(|reference| {
+                    self.held
+                        .get_mut(reference)
+                        .filter(|feed| feed.tails == Some(number))
+                        .is_some_and(|feed| {
+                            feed.tails = None;
+                            true
+                        })
+                })
+                .collect::<Vec<_>>();
+            let size = cut.unwrap_or_else(|| rest.len().div_ceil(2)).max(1);
+            while rest.len() > size {
+                let tail = rest.split_off(size);
+                begun.push(rest);
+                rest = tail;
+            }
+            begun.push(rest);
+        }
+        begun.push(
+            std::mem::take(&mut self.joining)
+                .into_iter()
+                .filter(|reference| {
+                    self.held
+                        .get(reference)
+                        .is_some_and(|feed| feed.follows && feed.tails.is_none())
+                })
+                .collect(),
+        );
+        for fields in begun {
+            self.begin(session, fields)?;
+        }
         Ok(())
     }
 
-    fn unsubscribe(&mut self, session: &mut Session, reference: &str) {
-        if let Some(old) = self
-            .held
-            .get_mut(reference)
-            .and_then(|feed| feed.subscriber.take())
-        {
-            self.queries.remove(&old.query());
-            session.base.unsubscribe(old);
+    fn begin(&mut self, session: &mut Session, fields: Vec<String>) -> RemoteResult<()> {
+        let entries = fields
+            .into_iter()
+            .filter_map(|reference| {
+                let feed = self.held.get(&reference)?;
+                let capability = feed.capability.as_ref()?;
+                let field = FeedPage::field(&reference, feed.seq, capability);
+                Some((field, reference))
+            })
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
+            return Ok(());
         }
+        let runtime = &session.config.runtime;
+        let chunks = Self::chunks(entries, &|fields| FeedPage::args(runtime, fields));
+        for (values, fields) in chunks {
+            let args = FeedPage::args(&session.config.runtime, values);
+            let subscriber = session
+                .base
+                .subscribe(protocol::pull_function()?.into_udf_path(), args);
+            let number = self.numbered;
+            self.numbered += 1;
+            for reference in &fields {
+                if let Some(feed) = self.held.get_mut(reference) {
+                    feed.tails = Some(number);
+                }
+            }
+            self.queries.insert(subscriber.query(), number);
+            self.tails.insert(number, Tails { subscriber, fields });
+        }
+        Ok(())
     }
 
     /// Apply each feed answer that arrived since the lane last looked: the entries past the seq
@@ -861,51 +943,106 @@ impl Feeds {
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let results = session.base.latest_results();
-        let mut changed = results
+        let mut looked = results
             .since(self.seen)
-            .filter_map(|query| self.queries.get(&query).cloned())
-            .collect::<BTreeSet<_>>();
+            .filter_map(|query| self.queries.get(&query).map(|number| (*number, None)))
+            .collect::<BTreeMap<u64, Option<BTreeSet<String>>>>();
         self.seen = results.latest();
         for reference in settled {
-            if self.waiting.contains(reference) && !self.due.contains(reference) {
-                changed.insert(reference.clone());
+            if !self.waiting.contains(reference) || self.due.contains(reference) {
+                continue;
+            }
+            let Some(number) = self.held.get(reference).and_then(|feed| feed.tails) else {
+                continue;
+            };
+            if let Some(only) = looked
+                .entry(number)
+                .or_insert_with(|| Some(BTreeSet::new()))
+            {
+                only.insert(reference.clone());
             }
         }
-        for reference in changed {
-            if !self.due.contains(&reference) {
-                self.waiting.remove(&reference);
+        for (number, only) in looked {
+            self.look(session, &mut tick, number, only.as_ref())?;
+        }
+        Ok(tick)
+    }
+
+    fn look(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+        number: u64,
+        only: Option<&BTreeSet<String>>,
+    ) -> RemoteResult<()> {
+        let Some(tails) = self.tails.get(&number) else {
+            return Ok(());
+        };
+        let subscriber = tails.subscriber;
+        let fields = tails.fields.clone();
+        let Some(result) = session.base.latest_results().get(&subscriber).cloned() else {
+            return Ok(());
+        };
+        let FunctionResult::Value(value) = result else {
+            session.base.settle(subscriber);
+            Self::report(tick, WIRE_ENDPOINT_PULL, &result);
+            for reference in fields {
+                if self.rides(&reference, number) {
+                    self.unsubscribe(&reference);
+                    self.stale.extend(self.disclosing(&reference));
+                }
             }
-            let Some(subscriber) = self.held.get(&reference).and_then(|feed| feed.subscriber)
-            else {
+            return Ok(());
+        };
+        let slots = Snapshot::answers(value, "tails")?;
+        if slots.len() < fields.len() {
+            self.ending.insert(number, Some(slots.len()));
+        }
+        for (reference, slot) in fields.iter().zip(slots) {
+            if only.is_some_and(|only| !only.contains(reference)) || !self.rides(reference, number)
+            {
                 continue;
-            };
-            let Some(result) = session.base.latest_results().get(&subscriber).cloned() else {
-                continue;
-            };
-            match result {
-                FunctionResult::Value(value) => {
-                    self.answer(session, &mut tick, &reference, FeedPage::decode(value)?)?;
-                    self.raised(&reference);
-                    if !self.waiting.contains(&reference) {
-                        session.base.settle(subscriber);
+            }
+            if !self.due.contains(reference) {
+                self.waiting.remove(reference);
+            }
+            match slot {
+                FunctionResult::Value(Value::Null) => {}
+                FunctionResult::Value(page) => {
+                    self.answer(session, tick, reference, FeedPage::decode(page)?)?;
+                    self.raised(reference);
+                    // docs/spec/fields/feeds.yaml, Split
+                    if !self.waiting.contains(reference) && self.rides(reference, number) {
+                        self.subscribe(reference);
                     }
                 }
                 refused => {
-                    session.base.settle(subscriber);
-                    Self::report(&mut tick, WIRE_ENDPOINT_PULL, &refused);
-                    self.unsubscribe(session, &reference);
+                    Self::report(tick, WIRE_ENDPOINT_PULL, &refused);
+                    self.unsubscribe(reference);
                     // docs/spec/fields/feeds.yaml, Collected
                     if capability_refused(&refused)
                         .is_some_and(|(refusal, _)| refusal == "capabilityStale")
                     {
-                        self.owe(reference);
+                        self.owe(reference.clone());
                     } else {
-                        self.stale.extend(self.disclosing(&reference));
+                        self.stale.extend(self.disclosing(reference));
                     }
                 }
             }
         }
-        Ok(tick)
+        if !fields
+            .iter()
+            .any(|reference| self.waiting.contains(reference) && self.rides(reference, number))
+        {
+            session.base.settle(subscriber);
+        }
+        Ok(())
+    }
+
+    fn rides(&self, reference: &str, number: u64) -> bool {
+        self.held
+            .get(reference)
+            .is_some_and(|feed| feed.tails == Some(number))
     }
 
     fn answer(
@@ -939,7 +1076,7 @@ impl Feeds {
         // the field reached: a page with no entries past what the device holds, though the
         // capability reaches past it, names entries the floor has collected.
         if page.entries.is_empty() && reaches > feed.seq {
-            self.unsubscribe(session, reference);
+            self.unsubscribe(reference);
             self.owe(reference.to_owned());
             return Ok(());
         }
@@ -972,7 +1109,7 @@ impl Feeds {
                     if moved {
                         tick.row(feed.place.changed());
                     }
-                    self.subscribe(session, reference)?;
+                    self.subscribe(reference);
                 }
                 if !own.is_empty() {
                     tick.placed += own.len();
@@ -984,14 +1121,14 @@ impl Feeds {
                 self.waiting.insert(reference.to_owned());
             }
             Fed::Gap { .. } => {
-                self.unsubscribe(session, reference);
+                self.unsubscribe(reference);
                 self.owe(reference.to_owned());
             }
             Fed::Mismatch(what) => {
                 tick.notice(format!(
                     "field {reference}: {what}; installing its snapshot"
                 ));
-                self.unsubscribe(session, reference);
+                self.unsubscribe(reference);
                 self.owe(reference.to_owned());
             }
         }
@@ -1151,7 +1288,7 @@ impl Feeds {
         tick: &mut RemoteTick,
         reference: &str,
     ) -> RemoteResult<()> {
-        self.unsubscribe(session, reference);
+        self.unsubscribe(reference);
         let Some((place, Some(capability))) = self
             .held
             .get(reference)
@@ -1736,7 +1873,7 @@ impl Feeds {
         reference: &str,
     ) -> RemoteResult<()> {
         self.cleared(reference);
-        self.subscribe(session, reference)?;
+        self.subscribe(reference);
         self.drained(session, tick, reference)
     }
 

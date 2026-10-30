@@ -35,23 +35,46 @@ HeldFields:
 
 Feed:
   rule: >-
-    A device follows each field it holds past seq 0 through its feed (`embedded:pull` `feed`):
-    entries past its seq, a page at a time, under the newest capability it holds, each answer
-    handing the next.
+    A device follows each field it holds past seq 0 through a feed (`embedded:pull` `feed`) over a
+    set of fields, each field in one feed at a time: each field's entries past its seq, a page at a
+    time, under the newest capability it held when the feed began, each answer handing the next.
   from: [HeldFields, References]
+
+Joined:
+  rule: >-
+    The fields that begin following in one turn of the device share one feed, cut only at Convex's
+    argument limits, so the fields a page discloses cost its load one run, not one each.
+  from: [Feed, principles.Cost, principles.OnePath]
+
+Quiet:
+  rule: >-
+    A feed answers its fields in order, as many as one run holds and at least the first: `null`
+    for a field with no entry past its seq and no newer capability, read from its log past that seq
+    alone, else its answer page (with `kept`) or its refusal; so only a move of one of its fields
+    runs a feed again, and that run sends that field's entries alone.
+  from: [Feed, Many, principles.Cost]
+
+Split:
+  rule: >-
+    A feed never changes what it asks: once it answers a field the device takes up, a field leaves
+    it, or its answer stops short of its last field, it ends, and the fields it still follows go on
+    in two feeds of half each, in its order, or, cut short, in feeds of as many as its run answered.
+    A field that keeps moving is followed alone after at most log2 n of its moves, and the feeds n
+    fields begin cost O(n log n) field reads however they move.
+  from: [Joined, Quiet, principles.Cost]
 
 Delivered:
   rule: >-
-    A feed or snapshot answers one field: the device applies an entry only to it, checks each op's
-    expected ids and the field's root after each answer page, and installs a snapshot of a field
-    whose page does not hold.
+    A feed or snapshot answers each field apart: the device applies an entry only to its field,
+    checks each op's expected ids and the field's root after each answer page, and installs a
+    snapshot of a field whose page does not hold.
   from: [Snapshot, fields/ids.Expected]
 
 CapabilityRefused:
   rule: >-
-    A feed or snapshot read under no capability, another caller's or field's, one below the log's
-    floor, or of a collected field is refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`,
-    `capabilityForeign`, `capabilityStale`).
+    A field a feed or snapshot reads under no capability, another caller's or field's, one below the
+    log's floor, or that was collected is refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`,
+    `capabilityForeign`, `capabilityStale`) alone, the other fields of the read answered.
   from: [fields/disclosure.Capability, principles.Typed]
 
 Unrevoked:

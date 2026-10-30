@@ -72,7 +72,7 @@ import {
   query,
   type QueryCtx,
 } from "./server";
-import type { Disclose, Feed, Install } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Disclose, Feed, Install, Quiet } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Settle } from "../../../../docs/spec/fields/floor.yaml";
@@ -951,78 +951,89 @@ export const render = query({
   },
 });
 
+const tailValidator = v.object({
+  entries: v.array(v.bytes()),
+  heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
+  seq: v.number(),
+  capability: capabilityValidator,
+  kept: v.number(),
+  named: v.array(namedValidator),
+  place: v.optional(placeValidator),
+});
+
 /**
- * The canonical entries past `after`, at most `limit` of them: one answer page of the feed, read
- * under the capability of a seq at or past the log's floor, and answering the capability of the
- * newest seq it or that capability reaches, which the device keeps for its next read. Beside them,
+ * Each field's canonical entries past its `after`: one answer page of each, read under the
+ * capability of a seq at or past the log's floor, answering the capability of the newest seq it or
+ * that capability reaches, which the device keeps for its next read ({@link Feed}). Beside them,
  * each Head entry's record as the deployment wrote it, by seq, which its writer's branch replays as
- * its own ({@link HeadLaw}), as the writer's later records fold it in their `B`, and
- * `kept`, the oldest seq the field keeps but for pins and queued records: a device whose pin stands
- * below it raises its pin, so a pin holds the floor at most one base behind where the field would
- * keep it.
+ * its own ({@link HeadLaw}), as the writer's later records fold it in their `B`, and `kept`, the
+ * oldest seq the field keeps but for pins and queued records: a device whose pin stands below it
+ * raises its pin, so a pin holds the floor at most one base behind where the field would keep it.
+ * A field with nothing new answers `null` ({@link Quiet}).
  */
 export const feed = query({
   args: {
-    field: v.string(),
     identity: v.optional(v.string()),
-    after: v.number(),
-    limit: v.number(),
-    seq: v.number(),
-    cap: v.optional(v.string()),
+    fields: v.array(
+      v.object({
+        field: v.string(),
+        after: v.number(),
+        seq: v.number(),
+        cap: v.optional(v.string()),
+      }),
+    ),
     ids: idFieldsValidator,
   },
-  returns: v.object({
-    entries: v.array(v.bytes()),
-    heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
-    seq: v.number(),
-    capability: capabilityValidator,
-    kept: v.number(),
-    named: v.array(namedValidator),
-    place: v.optional(placeValidator),
-  }),
-  handler: async (ctx, { field, identity, after, limit, seq, cap, ids }) => {
+  returns: v.array(v.union(v.null(), tailValidator, Fieldwise.refusedValidator)),
+  handler: async (ctx, { identity, fields, ids }) => {
     await new Stamp(ctx.db).ensure();
-    // A field with no head yet answers nothing past seq 0 until its start, which this read's range
-    // holds, so the feed runs again then.
-    const doc = await new Fields(ctx.db).row(field);
     const capabilities = await Capabilities.open(ctx.db);
-    const floor = await new Floors(ctx.db).of(field);
-    capabilities.check(identity, field, seq, cap, floor);
     const lineage = new Lineage(ctx.db);
-    const typed = Lineage.typed(ids, doc);
-    const { rows, named } = await new Log(ctx.db, field).after(
-      after,
-      Math.min(limit, LIMITS.arrayItems),
-      new Meter(ctx),
-      async (page) =>
-        typed
-          ? await lineage.pairs(page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))))
-          : [],
-    );
-    const reached = rows.at(-1)?.seq ?? after;
-    const newest = Math.max(reached, seq);
-    return {
-      entries: rows.map((row) => row.entry),
-      heads: rows.flatMap((row) => {
-        if (row.head === undefined) return [];
-        if (row.own !== undefined) return [{ seq: row.seq, own: row.own }];
-        if (row.changes === undefined) return [];
-        // A text Head's record form: its resolved edits, which its writer places as its own.
-        const own = encodeHead({
-          base: row.base,
-          clock: 0,
-          edits: [],
-          fixes: Owns.fixes([]),
-          resolved: Rows.changes(row),
-        });
-        return [{ seq: row.seq, own: Bytes.buffer(own) }];
-      }),
-      seq: reached,
-      capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
-      kept: doc === null ? 0 : await Retention.kept(ctx.db, doc, floor),
-      named,
-      ...placed(doc),
-    };
+    return await Fieldwise.each(ctx, fields, async ({ field, after, seq, cap }) => {
+      capabilities.check(identity, field, seq, cap);
+      const heads = new Fields(ctx.db);
+      let doc: Doc<"heads"> | null | undefined;
+      const { rows, named } = await new Log(ctx.db, field).after(
+        after,
+        LIMITS.arrayItems,
+        new Meter(ctx),
+        async (page) => {
+          if (page.length === 0) return [];
+          doc ??= await heads.row(field);
+          return Lineage.typed(ids, doc)
+            ? await lineage.pairs(page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))))
+            : [];
+        },
+      );
+      const reached = rows.at(-1)?.seq ?? after;
+      const newest = Math.max(reached, seq);
+      if (rows.length === 0 && newest <= after) return null;
+      doc ??= await heads.row(field);
+      const floor = await new Floors(ctx.db).of(field);
+      capabilities.check(identity, field, seq, cap, floor);
+      return {
+        entries: rows.map((row) => row.entry),
+        heads: rows.flatMap((row) => {
+          if (row.head === undefined) return [];
+          if (row.own !== undefined) return [{ seq: row.seq, own: row.own }];
+          if (row.changes === undefined) return [];
+          // A text Head's record form: its resolved edits, which its writer places as its own.
+          const own = encodeHead({
+            base: row.base,
+            clock: 0,
+            edits: [],
+            fixes: Owns.fixes([]),
+            resolved: Rows.changes(row),
+          });
+          return [{ seq: row.seq, own: Bytes.buffer(own) }];
+        }),
+        seq: reached,
+        capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
+        kept: doc === null ? 0 : await Retention.kept(ctx.db, doc, floor),
+        named,
+        ...placed(doc),
+      };
+    });
   },
 });
 

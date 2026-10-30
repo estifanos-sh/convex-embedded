@@ -92,8 +92,8 @@ struct Played {
     pushes: Vec<(u64, usize)>,
     /// The snapshot opens on the wire, each its request id and its request.
     opens: Vec<(u64, serde_json::Value)>,
-    /// Each field's feed subscription, by `fieldRef`.
-    feeds: BTreeMap<String, u64>,
+    /// Each field's feed subscription and its slot there, by `fieldRef`.
+    feeds: BTreeMap<String, (u64, usize)>,
     /// The subscriptions the driver removed.
     removed: Vec<u64>,
     /// Every frame the driver sent.
@@ -309,8 +309,15 @@ impl Played {
                             ));
                         }
                         Some("feed") => {
-                            let field = request["field"].as_str().unwrap_or("").to_owned();
-                            self.feeds.insert(field, query);
+                            for (at, field) in request["fields"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .enumerate()
+                            {
+                                let field = field["field"].as_str().unwrap_or("").to_owned();
+                                self.feeds.insert(field, (query, at));
+                            }
                         }
                         _ => {}
                     }
@@ -444,13 +451,15 @@ impl Played {
     /// The held field's feed answered with `entries`, reaching `seq`, under the capability of
     /// seq 1.
     fn fed(&mut self, entries: &str, seq: u64) -> Result<(), String> {
-        let query = *self
+        let (query, at) = *self
             .feeds
             .get(HELD)
             .ok_or("the field's feed was never asked for")?;
-        let value = format!(
+        let mut tails = vec!["null".to_owned(); at];
+        tails.push(format!(
             r#"{{"entries":[{entries}],"heads":[],"seq":{seq},"capability":{{"seq":1,"cap":"{CAP}"}},"kept":0,"named":[]}}"#
-        );
+        ));
+        let value = format!(r#"{{"tails":[{}]}}"#, tails.join(","));
         let query_set = self.version.0;
         self.transition(
             query_set,
@@ -465,7 +474,7 @@ impl Played {
     fn following(&self) -> bool {
         self.feeds
             .get(HELD)
-            .is_some_and(|query| !self.removed.contains(query))
+            .is_some_and(|(query, _)| !self.removed.contains(query))
     }
 
     /// The records the device holds whose push answered and whose entries it waits for.

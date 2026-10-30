@@ -1199,6 +1199,7 @@ impl RemoteDriver {
             self.lanes(tick)?;
         }
         self.unreachable();
+        self.pulls.feeds.follow(&mut self.session)?;
         tick.sent += self.session.flush()?;
         self.tick_release(tick)
     }

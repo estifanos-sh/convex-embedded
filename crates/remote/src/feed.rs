@@ -1,10 +1,9 @@
-//! A collaborative field's feed (docs/spec/fields/feeds.yaml, Feed), one answer page a result of its
-//! `embedded:pull` subscription.
+//! A feed over a set of collaborative fields (docs/spec/fields/feeds.yaml, Feed), each field's
+//! answer page a slot of its `embedded:pull` subscription's result.
 
 use std::collections::BTreeMap;
 
 use sequence::{Entry, Own};
-use value::Limits;
 
 use crate::{
     codec::Object,
@@ -32,25 +31,22 @@ pub(crate) struct FeedPage {
 }
 
 impl FeedPage {
-    /// The feed of `field` past `after`, under `capability`. An answer holds as many entries as
-    /// one Convex array does, and the deployment's meter bounds it below that.
-    pub(crate) fn args(
-        runtime: &RuntimeWireIdentity,
-        field: &str,
-        after: u64,
-        capability: &Capability,
-    ) -> ConvexArgs {
+    pub(crate) fn field(field: &str, after: u64, capability: &Capability) -> Value {
+        Object::default()
+            .text("field", field)
+            .value("after", count(after))
+            .value("seq", count(capability.seq))
+            .text("cap", &capability.cap)
+            .finish()
+    }
+
+    /// The feed of `fields`: as many entries of each as one Convex array holds, the deployment's
+    /// meter bounding it below that.
+    pub(crate) fn args(runtime: &RuntimeWireIdentity, fields: Vec<Value>) -> ConvexArgs {
         Object::default()
             .text("kind", "feed")
             .value("runtime", runtime.value())
-            .text("field", field)
-            .value("after", count(after))
-            .value(
-                "limit",
-                count(u64::try_from(Limits::ARRAY_ITEMS).unwrap_or(u64::MAX)),
-            )
-            .value("seq", count(capability.seq))
-            .text("cap", &capability.cap)
+            .value("fields", Value::Array(fields))
             .request()
     }
 

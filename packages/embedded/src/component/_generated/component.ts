@@ -913,23 +913,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          after: number;
-          cap?: string;
-          field: string;
+          fields: Array<{
+            after: number;
+            cap?: string;
+            field: string;
+            seq: number;
+          }>;
           identity?: string;
           ids: Array<{ field: string; table: string }>;
-          limit: number;
-          seq: number;
         },
-        {
-          capability: { cap: string; seq: number };
-          entries: Array<ArrayBuffer>;
-          heads: Array<{ own: ArrayBuffer; seq: number }>;
-          kept: number;
-          named: Array<{ id: string; lineage: string; table: string }>;
-          place?: { field: string; rowId: string; table: string };
-          seq: number;
-        },
+        Array<
+          | null
+          | {
+              capability: { cap: string; seq: number };
+              entries: Array<ArrayBuffer>;
+              heads: Array<{ own: ArrayBuffer; seq: number }>;
+              kept: number;
+              named: Array<{ id: string; lineage: string; table: string }>;
+              place?: { field: string; rowId: string; table: string };
+              seq: number;
+            }
+          | { refused: { data: any; message: string } }
+        >,
         Name
       >;
       fold: FunctionReference<

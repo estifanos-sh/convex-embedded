@@ -38,7 +38,7 @@ import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Epoch, Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
 
 /**
- * What `embedded:pull` reads: the identity, a field's feed ({@link Feed}) or snapshot
+ * What `embedded:pull` reads: the identity, a set of fields' feed ({@link Feed}) or snapshot
  * ({@link Snapshot}), or a page's watch, span, rows, open or re-run ({@link Watch},
  * {@link Split}).
  */
@@ -47,16 +47,18 @@ const pullRequestValidator = v.union(
     kind: v.literal("identity"),
     contractIds: v.array(v.string()),
   }),
-  // A field's feed: the canonical entries past `after`, one answer page, under the capability of a
-  // seq a page disclosed, or a feed answer since.
+  // docs/spec/fields/feeds.yaml, Feed
   v.object({
     kind: v.literal("feed"),
     runtime: runtimeRequestValidator,
-    field: v.string(),
-    after: v.number(),
-    limit: v.number(),
-    seq: v.number(),
-    cap: v.optional(v.string()),
+    fields: v.array(
+      v.object({
+        field: v.string(),
+        after: v.number(),
+        seq: v.number(),
+        cap: v.optional(v.string()),
+      }),
+    ),
   }),
   // One answer page of each snapshot a device opened through `embedded:push`.
   v.object({
@@ -105,12 +107,20 @@ const pullReturnsValidator = v.union(
   }),
   eraValidator,
   v.object({
-    entries: v.array(v.bytes()),
-    heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
-    seq: v.number(),
-    capability: capabilityValidator,
-    kept: v.number(),
-    named: v.array(namedValidator),
+    tails: v.array(
+      v.union(
+        v.null(),
+        v.object({
+          entries: v.array(v.bytes()),
+          heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
+          seq: v.number(),
+          capability: capabilityValidator,
+          kept: v.number(),
+          named: v.array(namedValidator),
+        }),
+        Fieldwise.refusedValidator,
+      ),
+    ),
   }),
   v.object({
     snapshots: v.array(
@@ -128,7 +138,7 @@ const pullReturnsValidator = v.union(
 
 /**
  * The hosted endpoint a client replicates through: identity, the reads that open and re-run the
- * pages a replica holds, its watch of each, each collaborative field's feed, and the pages of a
+ * pages a replica holds, its watch of each, its collaborative fields' feeds, and the pages of a
  * snapshot it opened.
  */
 export class Pull {
@@ -188,16 +198,18 @@ export class Pull {
     currentRuntime(args.runtime);
     const identity = await Identities.of(ctx);
     if (args.kind === "feed") {
-      const { named, place, ...feed } = await ctx.runQuery(component.sequencer.feed, {
-        field: args.field,
-        after: args.after,
-        limit: args.limit,
-        seq: args.seq,
+      const tails = await ctx.runQuery(component.sequencer.feed, {
+        fields: args.fields,
         ids: this.installation.idFields,
-        ...(args.cap === undefined ? {} : { cap: args.cap }),
         ...(identity === undefined ? {} : { identity }),
       });
-      return { ...feed, named: Lineages.named(this.installation, place, named) };
+      return {
+        tails: tails.map((tail) => {
+          if (tail === null || "refused" in tail) return tail;
+          const { named, place, ...rest } = tail;
+          return { ...rest, named: Lineages.named(this.installation, place, named) };
+        }),
+      };
     }
     const snapshots = await ctx.runQuery(component.sequencer.read, {
       reads: args.reads,
