@@ -50,12 +50,11 @@ export class OpenCost {
     await deployment.run("stamp", async (ctx: MutationCtx) => {
       await ctx.db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID, resetting: false });
     });
-    await deployment.run("start", (ctx: MutationCtx) =>
-      new Writes(ctx.db).start(FIELD, KIND, PLACE),
-    );
-    await deployment.run("seed", (ctx: MutationCtx) =>
-      hosted.write(ctx, Base.empty(KIND), value, true, undefined),
-    );
+    await deployment.run("seed", async (ctx: MutationCtx) => {
+      const start = Writes.empty(FIELD, KIND, PLACE);
+      await hosted.write(ctx, Base.empty(KIND), value, start, true, undefined);
+      await new Writes(ctx.db).ensure();
+    });
     if (ids)
       await deployment.run("insert", (ctx: MutationCtx) =>
         new Insertions(ctx.db).insert(

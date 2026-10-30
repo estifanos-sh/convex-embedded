@@ -5,7 +5,7 @@ Driver:
     One driver term at a time starts a batch for each field with queued records and none running,
     each field apart, so a hot backlog hides no other field; it stops only by clearing its row under
     its term and listing once more, and a record queued after wakes a fresh driver, so no queued
-    record waits on a wake that never comes.
+    record waits on a wake that never comes; a push that queues no record wakes none.
   from: [principles.Events, principles.NoLoss]
 
 Row:

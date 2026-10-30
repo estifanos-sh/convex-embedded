@@ -61,12 +61,11 @@ export class HostedCost {
   static async append(this: void, n: number): Promise<Appended> {
     const deployment = new Deployment();
     const hosted = new Hosted(FIELD, KIND);
-    await deployment.run("start", (ctx: MutationCtx) =>
-      new Writes(ctx.db).start(FIELD, KIND, PLACE),
-    );
-    await deployment.run("seed", (ctx: MutationCtx) =>
-      hosted.write(ctx, Base.empty(KIND), { list: items(0, n) }, true, undefined),
-    );
+    await deployment.run("seed", async (ctx: MutationCtx) => {
+      const start = Writes.empty(FIELD, KIND, PLACE);
+      await hosted.write(ctx, Base.empty(KIND), { list: items(0, n) }, start, true, undefined);
+      await new Writes(ctx.db).ensure();
+    });
     const shown = await deployment.run("shown", (ctx: MutationCtx) =>
       new Rendered(ctx.db).shown(PLACE.table, PLACE.rowId, PLACE.field),
     );
@@ -101,7 +100,7 @@ export class HostedCost {
       spent.add(reading);
       const [restored, hashed] = [restores, hashes];
       const { result: placed, spent: writing } = await deployment.run("write", (ctx: MutationCtx) =>
-        hosted.write(ctx, read, written, false, undefined),
+        hosted.write(ctx, read, written, undefined, false, undefined),
       );
       spent.add(writing);
       if (!placed) throw new Error("the append placed nothing");

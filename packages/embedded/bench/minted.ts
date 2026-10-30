@@ -14,6 +14,9 @@ const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
 const outline = makeFunctionReference<"query">("papers:outline");
 const page = makeFunctionReference<"query">("papers:page");
+const fill = makeFunctionReference<"mutation">("kinds:fill");
+const grow = makeFunctionReference<"mutation">("kinds:grow");
+const kinds = makeFunctionReference<"query">("kinds:get");
 
 type Page = { page: { _id: string }[]; isDone: boolean };
 
@@ -28,8 +31,10 @@ const minted = (id: string) => id.includes("|");
  *
  * Device A holds the outlines of two papers the deployment created as watches, as the demos'
  * editors do, and inserts 40 blocks into each, each after the last, never waiting for the
- * deployment: online into the first, offline into the second. Once A reads `online`
- * and `idle`, a fresh device B, holding nothing, reads each paper's outline by a query call and a
+ * deployment: online into the first, offline into the second, then offline inserts a `kinds` row
+ * with an item in its list and grows the list by an index read, naming no id, so both records go
+ * in one push and the deployment holds all four items. Once A reads `online` and `idle`, a fresh
+ * device B, holding nothing, reads each paper's outline by a query call and a
  * watch of the outline alone, holding no page of its blocks: every answer B gives, every answer the
  * deployment gives and A's own read must name each block by the hosted id the deployment files it
  * under, no id a replica minted, in the order A wrote. Then, while B's watch of the first paper
@@ -104,7 +109,11 @@ export class MintedCheck {
         after = String(await a.mutation(insert, { paper, after, text: `b${at}` }));
         writes += 1;
       }
-      if (index === 1) a.network.raise();
+      if (index === 1) {
+        await a.mutation(fill, { run, list: 1, tree: 1 });
+        await a.mutation(grow, { run, count: 3 });
+        a.network.raise();
+      }
     }
     await bounded(
       "device A to read online and idle",
@@ -112,6 +121,11 @@ export class MintedCheck {
     );
 
     stage = "read";
+    const offline = (await hosted.query(kinds, { run })) as { nested: { list?: unknown[] } } | null;
+    if (offline?.nested.list?.length !== 4)
+      failures.push(
+        `read: the list grown offline after its row's insert holds ${offline?.nested.list?.length ?? "no row"}`,
+      );
     const there = await Promise.all(
       papers.map(async (paper) => (await hosted.query(outline, { paper })) as string[]),
     );

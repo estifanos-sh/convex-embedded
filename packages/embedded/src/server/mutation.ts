@@ -23,8 +23,8 @@ import {
   type Joined,
   joinedValidator,
   mutationTransportValidator,
-  type RecordAnswer,
-  recordAnswerValidator,
+  type Replayed,
+  replayedValidator,
   type Replay,
 } from "./batch";
 import type { Capture } from "./capture";
@@ -84,14 +84,14 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   const replayable = "isPublic" in registered && registered.isPublic === true;
   const transport = internalMutationGeneric({
     args: args.extend({ [Transport.FIELD]: mutationTransportValidator }),
-    returns: v.union(recordAnswerValidator, joinedValidator),
+    returns: v.union(replayedValidator, joinedValidator),
     handler: async (
       ctx: Ctx,
       {
         [Transport.FIELD]: transport,
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
-    ): Promise<RecordAnswer | Joined> => {
+    ): Promise<Replayed | Joined> => {
       const guarded = Transport.ctx(Meter.guard(ctx), replayable ? "public" : "internal");
       if ("join" in transport) return await run.joined(guarded, authored, transport.join);
       const { name } = await guarded.meta.getFunctionMetadata();
@@ -191,7 +191,7 @@ export class Mutation {
     functionName: string,
     authored: Record<string, unknown>,
     replay: Replay,
-  ): Promise<RecordAnswer> {
+  ): Promise<Replayed> {
     const { component } = this.installation;
     const { pushed } = replay;
     const runtime = currentRuntime({ contractId: replay.contractId });

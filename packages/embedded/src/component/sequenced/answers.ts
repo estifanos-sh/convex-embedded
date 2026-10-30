@@ -103,6 +103,9 @@ export const answerValidator = v.object({
 });
 export type Answered = Infer<typeof answerValidator>;
 
+/** An `enqueue`'s answer: the record's, and whether it queued a write a batch places. */
+export const enqueuedValidator = v.object({ ...answerValidator.fields, queued: v.boolean() });
+
 /**
  * `B` as a push reads it at seq `base`, sealed for the push that compiles against it: a text's
  * value, or any other kind's whole state (`States`) and the repairs it made of the writer's

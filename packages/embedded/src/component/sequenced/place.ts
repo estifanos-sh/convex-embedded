@@ -233,7 +233,7 @@ export class Place {
    * changes nothing.
    */
   async compiled(
-    doc: Head,
+    doc: Head | Fresh,
     writer: Writer,
     counter: number,
     clock: number,

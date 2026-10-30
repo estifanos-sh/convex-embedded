@@ -13,6 +13,7 @@ import { Meter } from "./meter";
 import {
   type Answered,
   answerValidator,
+  enqueuedValidator,
   baseValidator,
   basesValidator,
   effectsValidator,
@@ -316,7 +317,7 @@ export const enqueue = mutation({
     /** The app's search versions functions, which every placement of a searched text calls. */
     handles: v.optional(handlesValidator),
   },
-  returns: answerValidator,
+  returns: enqueuedValidator,
   handler: async (ctx, args) => {
     await Stamp.admit(ctx);
     await Tops.stood(ctx.db, args.stood);
@@ -326,7 +327,7 @@ export const enqueue = mutation({
     const follow = async (answered: Answered) =>
       Replicas.follow(new Capabilities(await secret), args.identity, replicas.record, answered);
     const answered = replicas.answer();
-    if (answered !== undefined) return await follow(answered);
+    if (answered !== undefined) return { ...(await follow(answered)), queued: false };
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
     await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);
@@ -403,7 +404,7 @@ export const enqueue = mutation({
       return undefined;
     });
     const jobs =
-      args.wake && compiled.queued.length > 0
+      args.wake && carrier >= 0
         ? [
             ctx.scheduler.runAfter(
               0,
@@ -419,7 +420,8 @@ export const enqueue = mutation({
       if (placing === undefined || write === undefined) continue;
       await batch.start(Writes.empty(write.field, write.kind, write.place, write.search), placing);
     }
-    return await follow(await replicas.settle(compiled.outcome, args.effects, undefined, heads));
+    const settled = await replicas.settle(compiled.outcome, args.effects, undefined, heads);
+    return { ...(await follow(settled)), queued: carrier >= 0 };
   },
 });
 
@@ -635,19 +637,24 @@ export const write = mutation({
     const fields = new Writes(ctx.db);
     const placed: string[] = [];
     for (const { field, kind, place, base: read, written, search } of writes) {
-      // A field the mutation's insert starts is named by the row's fresh id: no head exists yet.
-      if (read === undefined) {
-        Compile.seed(kind, place, written);
-        await fields.start(field, kind, place, search);
-      } else if (read.token === "") await fields.fresh(field, kind, place, search);
+      if (read === undefined) Compile.seed(kind, place, written);
+      else if (read.token === "" && (await fields.row(field)) !== null)
+        throw new EmbeddedInvariantError(`sequencer: an empty base for ${field}, which has a head`);
+      const start =
+        read === undefined || read.token === ""
+          ? Writes.empty(field, kind, place, search)
+          : undefined;
       const wrote = await new Hosted(field, kind).write(
         ctx,
         read ?? Base.empty(kind),
         written,
+        start,
         read === undefined,
         handles,
       );
       if (wrote) placed.push(field);
+      else if (start !== undefined) await fields.start(field, kind, place, search);
+      if (start !== undefined) await fields.ensure();
     }
     await Retention.wake(ctx, placed);
     return null;

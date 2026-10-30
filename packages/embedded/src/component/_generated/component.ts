@@ -902,6 +902,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "acked"
             | "out-of-order"
             | "clock";
+          queued: boolean;
           readyThrough: number;
           seq: number;
         },

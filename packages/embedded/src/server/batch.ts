@@ -121,6 +121,10 @@ export const recordAnswerValidator = v.object({
 });
 export type RecordAnswer = Infer<typeof recordAnswerValidator>;
 
+/** A replay's answer to its push: the record's, and whether it queued a write a batch places. */
+export const replayedValidator = v.object({ ...recordAnswerValidator.fields, queued: v.boolean() });
+export type Replayed = Infer<typeof replayedValidator>;
+
 /**
  * A batch's answer: each record it ran, in order, and each of its pins it took up, in order,
  * taken or refused (`pinAnswerValidator`); the device carries the pins past those again.

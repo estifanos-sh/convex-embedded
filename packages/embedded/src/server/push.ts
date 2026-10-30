@@ -36,6 +36,7 @@ import {
   Envelopes,
   epochValidator,
   type RecordAnswer,
+  type Replayed,
   runtimeRequestValidator,
 } from "./batch";
 import { Heads } from "./heads";
@@ -389,14 +390,14 @@ export class Push {
             "EMBEDDED_INVALID_ARGUMENT",
             `Embedded mutation argument ${Transport.FIELD} is reserved.`,
           );
-        const answer = Push.#answer(
+        const { queued, ...answer } = Push.#answer(
           await ctx.runMutation(Transport.reference<"mutation">(pushed.functionName), argument, {
             transactionLimits: limits,
           }),
         );
         for (const top of standing) settled.add(Push.#top(top));
         predicted &&= answer.outcome === "merge";
-        woken ||= answer.outcome === "merge" || answer.outcome === "head";
+        woken ||= queued;
         answers.push(answer);
       } catch (error) {
         predicted = false;
@@ -638,15 +639,19 @@ export class Push {
   }
 
   /** A record's answer as its replicated mutation returned it. */
-  static #answer(this: void, value: unknown): RecordAnswer {
+  static #answer(this: void, value: unknown): Replayed {
     const answered = recordOf(value);
-    if (typeof answered?.outcome !== "string" || !Array.isArray(answered.rows))
+    if (
+      typeof answered?.outcome !== "string" ||
+      !Array.isArray(answered.rows) ||
+      typeof answered.queued !== "boolean"
+    )
       throw hostedError(
         "EMBEDDED_INVARIANT",
         "An Embedded mutation transport answered a replay with no record answer.",
       );
     // The transport's own return, which its validator checked.
-    return answered as RecordAnswer;
+    return answered as Replayed;
   }
 
   /**

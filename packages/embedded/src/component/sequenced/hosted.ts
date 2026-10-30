@@ -15,12 +15,13 @@ import { Bytes } from "./bytes";
 import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
 import { Branch } from "./branch";
-import { Fields, type Fresh, type Head, type Placing } from "./fields";
+import type { Fresh, Head, Placing } from "./fields";
 import type { Handles } from "./search";
 import { Ids } from "./ids";
 import { Store } from "./store";
 import { Standing } from "./standing";
 import { Texts } from "./texts";
+import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**
  * The writes of mutations no device ran (internal, scheduled, cron): each field's hosted writer
@@ -113,25 +114,22 @@ export class Hosted {
   }
 
   /**
-   * Place the run's write `written`, compiled against `read`, at the head: nothing when it changes
-   * nothing. A `fresh` field, one this transaction started, has no admission row to read. Answers
+   * Place the run's write `written`, compiled against `read`, at the head, or as the first version
+   * of `start`, a field with no head ({@link First}): nothing when it changes nothing. A `fresh`
+   * field, one a row this transaction inserted names, has no admission row to read. Answers
    * whether it placed a record.
    */
   async write(
     ctx: MutationCtx,
     read: Based,
     written: Value,
+    start: Fresh | undefined,
     fresh: boolean,
     handles: Handles | undefined,
   ): Promise<boolean> {
-    // A field this transaction started has no head its read could hand over.
-    const id = read.head === undefined ? null : ctx.db.normalizeId("heads", read.head._id);
-    const doc =
-      read.head === undefined
-        ? await new Fields(ctx.db).row(this.field)
-        : id === null
-          ? null
-          : { ...read.head, _id: id };
+    const head = read.head;
+    const id = head === undefined ? null : ctx.db.normalizeId("heads", head._id);
+    const doc = start ?? (head === undefined || id === null ? null : { ...head, _id: id });
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted write of no field");
     const admission = fresh ? null : await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;

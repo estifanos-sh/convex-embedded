@@ -127,7 +127,7 @@ export class Batch {
    * step on the head (`Place.compiled`): the scalars it minted, or nothing when it changes nothing.
    */
   async compiled(
-    doc: Head,
+    doc: Head | Fresh,
     writer: Writer,
     counter: number,
     clock: number,

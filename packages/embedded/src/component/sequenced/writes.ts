@@ -1,7 +1,6 @@
 import { Aliases } from "../../sequence/v2/aliases";
 import { Held, OWN } from "../../sequence/v2/held";
 import { encodeRoots } from "../../sequence/v2/roots";
-import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
 import type { Meter } from "../meter";
 import type { Doc, MutationCtx } from "../server";
@@ -32,24 +31,8 @@ export class Writes extends Fields {
   static readonly #none = { rows: 0, bytes: 0 };
 
   /**
-   * Start a field of `kind` (a text when absent) at `place`, once: its head at seq 0, empty, and
-   * the secret every field shares. A text a search index names keeps where its
-   * copy goes.
-   */
-  async create(
-    field: string,
-    kind: Kind | undefined,
-    place: Place,
-    search?: Searched,
-  ): Promise<boolean> {
-    if ((await this.row(field)) !== null) return false;
-    await this.start(field, kind, place, search);
-    return true;
-  }
-
-  /**
-   * Start a field no head can exist for yet, reading nothing of it: one a row this transaction
-   * inserted names under its own fresh id. A hosted insert costs no read a field.
+   * Start a field no head exists for empty at seq 0, reading nothing of it: one a write starts and
+   * writes nothing of ({@link First}).
    */
   async start(
     field: string,
@@ -81,6 +64,11 @@ export class Writes extends Fields {
         shown,
       });
     }
+    await this.ensure();
+  }
+
+  /** Make sure of the secret every field shares, once a call. */
+  async ensure(): Promise<void> {
     if (this.#shared) return;
     this.#shared = true;
     await Secret.open(this.db);
@@ -138,20 +126,6 @@ export class Writes extends Fields {
   ): Promise<void> {
     if (doc._id === undefined) await db.insert("heads", { ...doc, ...moved });
     else await db.patch("heads", doc._id, moved);
-  }
-
-  /**
-   * Start a field a write's unsealed `B` names (`Base.empty`): the `B` of a field with no head,
-   * which holds only while none exists.
-   */
-  async fresh(
-    field: string,
-    kind: Kind | undefined,
-    place: Place,
-    search?: Searched,
-  ): Promise<void> {
-    if (!(await this.create(field, kind, place, search)))
-      throw new EmbeddedInvariantError(`sequencer: an empty base for ${field}, which has a head`);
   }
 
   /**
