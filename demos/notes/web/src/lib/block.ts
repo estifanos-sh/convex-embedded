@@ -5,7 +5,7 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
-import { Signal } from "./signal";
+import { Signal } from "../../../lib/signal";
 
 /** A block's row as `documents:blocks` answers it. */
 export type BlockRow = FunctionReturnType<typeof api.documents.blocks>["page"][number];

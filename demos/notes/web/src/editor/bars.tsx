@@ -33,7 +33,7 @@ import type { Body } from "../lib/body";
 import { useSignal } from "../lib/signal";
 import { useEditor } from "./context";
 import styles from "./editor.module.css";
-import { kinds, matching } from "./kinds";
+import { kinds, matching } from "../../../lib/kinds";
 import { caretOf, rangeAt, type Caret } from "./text";
 
 const icons: Record<string, LucideIcon> = {

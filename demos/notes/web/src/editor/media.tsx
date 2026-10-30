@@ -9,7 +9,8 @@ import { useSignal } from "../lib/signal";
 import { filePath, type Upload } from "../lib/upload";
 import { useEditor } from "./context";
 import styles from "./editor.module.css";
-import type { Props } from "./kinds";
+import type { Props } from "../../../lib/kinds";
+import { decodeTable } from "../../../lib/table";
 
 /** The token an attachment's address names, when it is one the file route serves. */
 function tokenOf(url: string): string | undefined {
@@ -158,40 +159,19 @@ export function FileView(props: { props: Props }): ReactElement {
   );
 }
 
-/** A cell's text: BlockNote's inline content, or a cell holding it. */
-function cellText(cell: unknown): string {
-  if (typeof cell === "string") return cell;
-  if (Array.isArray(cell)) return cell.map(cellText).join("");
-  if (typeof cell !== "object" || cell === null) return "";
-  if ("text" in cell && typeof cell.text === "string") return cell.text;
-  if ("content" in cell) return cellText(cell.content);
-  return "";
-}
-
 /** A table, read only: each cell's text in a grid that scrolls sideways. */
 export function TableView(props: { table: unknown }): ReactElement {
-  const table = props.table;
-  const rows =
-    typeof table === "object" && table !== null && "rows" in table && Array.isArray(table.rows)
-      ? table.rows
-      : [];
   return (
     <div className={styles.tableScroll} contentEditable={false}>
       <table className={styles.table}>
         <tbody>
-          {rows.map((row: unknown, at: number) => {
-            const cells =
-              typeof row === "object" && row !== null && "cells" in row && Array.isArray(row.cells)
-                ? row.cells
-                : [];
-            return (
-              <tr key={at}>
-                {cells.map((cell: unknown, column: number) => (
-                  <td key={column}>{cellText(cell)}</td>
-                ))}
-              </tr>
-            );
-          })}
+          {decodeTable(props.table).map((cells, at) => (
+            <tr key={at}>
+              {cells.map((text, column) => (
+                <td key={column}>{text}</td>
+              ))}
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>

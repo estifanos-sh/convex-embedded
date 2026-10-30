@@ -89,6 +89,7 @@ fn hosted(number: u32, at: u64) -> String {
 pub(super) struct Doc {
     pub(super) id: String,
     meta: String,
+    block: String,
     created: u64,
     slug: String,
     title: String,
@@ -127,6 +128,7 @@ impl Played {
             .map(|at| Doc {
                 id: hosted(DOCUMENTS, at),
                 meta: hosted(META, at),
+                block: hosted(BLOCKS, at),
                 created: at,
                 slug: format!("note-{at}"),
                 title: format!(
@@ -410,6 +412,11 @@ impl Played {
         self.docs.iter().find(|doc| doc.id == id)
     }
 
+    /// The one empty paragraph `documents:blocks` discloses of document `id`.
+    pub(super) fn block(&self, id: &str) -> Option<&str> {
+        self.doc(id).map(|doc| doc.block.as_str())
+    }
+
     /// The page `open` reads of `function`.
     fn page(&self, function: &str, open: &Json) -> String {
         let args = &open["args"];
@@ -472,6 +479,9 @@ impl Played {
                 "[]".clone_into(&mut page.result);
             }
             "documents:blocks" => {
+                if let Some(doc) = self.doc(id) {
+                    page.block(doc);
+                }
                 r#"{"page":[],"isDone":true,"continueCursor":"end","pageStatus":null,"splitCursor":null}"#.clone_into(&mut page.result);
             }
             "meta:get" => {
@@ -519,6 +529,22 @@ impl Page {
         for (field, kind) in [("title", "text"), ("body", "doc")] {
             self.merge.push(format!(
                 r#"{{"table":"documents","rowId":"{id}","field":"{field}","kind":"{kind}","ref":"{field}-{}","seq":0}}"#,
+                doc.created
+            ));
+        }
+    }
+
+    fn block(&mut self, doc: &Doc) {
+        let id = &doc.block;
+        self.members
+            .push(format!(r#"{{"table":"blocks","rowId":"{id}"}}"#));
+        self.changes.push(format!(
+            r#"{{"op":"put","table":"blocks","rowId":"{id}","creationTime":{},"plainHash":"b{}","fields":{{"documentId":"{}","props":{{}},"type":"paragraph"}}}}"#,
+            doc.created, doc.created, doc.id
+        ));
+        for (field, kind) in [("content", "text"), ("children", "doc")] {
+            self.merge.push(format!(
+                r#"{{"table":"blocks","rowId":"{id}","field":"{field}","kind":"{kind}","ref":"{field}-{}","seq":0}}"#,
                 doc.created
             ));
         }

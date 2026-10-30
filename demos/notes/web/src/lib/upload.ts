@@ -3,7 +3,7 @@ import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser
 import type { Id } from "~convex/_generated/dataModel";
 import { image } from "~local/attachments";
 
-import { Signal } from "./signal";
+import { Signal } from "../../../lib/signal";
 
 /** Where an upload stands: storing its bytes on the device, or refused with why. */
 export type UploadState = { kind: "storing" } | { kind: "failed"; message: string };

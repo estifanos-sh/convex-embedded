@@ -1,4 +1,4 @@
-import type { Rich } from "../../../lib/rich";
+import { utf16, type Rich } from "../../../lib/rich";
 
 import styles from "./editor.module.css";
 
@@ -16,18 +16,6 @@ const markClass: Record<string, string | undefined> = {
 /** The text a block's input shows: its text nodes in order, a trailing line break left out. */
 export function textOf(element: HTMLElement): string {
   return element.textContent ?? "";
-}
-
-/** The UTF-16 offset of the scalar `scalar` in `text`, clamped to its end. */
-export function utf16(text: string, scalar: number): number {
-  let units = 0;
-  let index = 0;
-  for (const value of text) {
-    if (index === scalar) return units;
-    units += value.length;
-    index++;
-  }
-  return units;
 }
 
 /** The offset in `element`'s text of the DOM point `node`, `offset`. */

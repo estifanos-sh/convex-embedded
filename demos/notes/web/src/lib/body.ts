@@ -5,7 +5,7 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { Pages } from "../../../lib/pages";
-import type { Mark } from "../../../lib/rich";
+import { utf16, type Mark } from "../../../lib/rich";
 import {
   lists,
   matching,
@@ -15,10 +15,10 @@ import {
   turned,
   type Kind,
   type Props,
-} from "../editor/kinds";
-import { caretOf, edge, move, moves, replace, textOf, utf16, type Caret } from "../editor/text";
+} from "../../../lib/kinds";
+import { caretOf, edge, move, moves, replace, textOf, type Caret } from "../editor/text";
 import { Block, type BlockRow, type Holder } from "./block";
-import { Signal } from "./signal";
+import { Signal } from "../../../lib/signal";
 import { Upload } from "./upload";
 
 type BlockId = Id<"blocks">;

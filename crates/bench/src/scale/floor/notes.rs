@@ -1,7 +1,7 @@
 //! The notes demo's operations as its apps run them (`demos/notes/swift/Notes`): the list of
 //! documents a page of 32 at a time and the pins beside it, a note opened as its five watches,
-//! its title written by `documents:editTitle` and its body by `documents:saveBody` a keystroke at
-//! a time, a search, the list's next page, and another device's edit arriving.
+//! its title written by `documents:editTitle` and its body by `blocks:type` a keystroke at a
+//! time, a search, the list's next page, and another device's edit arriving.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -96,16 +96,6 @@ fn install(device: &mut dyn Device, played: &mut Played, root: &str) -> Result<S
     match device.settled(call) {
         Some(CoreAnswer::Done) | None => Ok(sample),
         Some(other) => Err(format!("install answered {other:?}")),
-    }
-}
-
-/// The value a call returned, once it settled.
-fn returned(device: &mut dyn Device, call: u32) -> Result<Value, String> {
-    match device.settled(call) {
-        Some(CoreAnswer::Returned { value }) => {
-            Value::decode(&value).map_err(|_| "a call returned bytes that are no value".to_owned())
-        }
-        other => Err(format!("call {call} answered {other:?}")),
     }
 }
 
@@ -443,57 +433,10 @@ fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Re
         device.settled(called);
         shown = next;
     }
-    let paragraph = |id: Option<&str>, base: Option<&str>, text_now: &str| {
-        let mut fields = vec![
-            ("key", text("k0")),
-            ("type", text("paragraph")),
-            ("props", object(Vec::new())),
-            (
-                "content",
-                object(vec![
-                    ("text", text(text_now)),
-                    ("marks", Value::Array(Vec::new())),
-                ]),
-            ),
-        ];
-        if let Some(id) = id {
-            fields.push(("id", text(id)));
-        }
-        if let Some(base) = base {
-            fields.push((
-                "base",
-                object(vec![
-                    ("content", Value::Boolean(true)),
-                    ("text", text(base)),
-                    ("children", Value::Array(Vec::new())),
-                ]),
-            ));
-        }
-        object(fields)
-    };
-    let created = device.next();
-    let save = |blocks: Value, base: Vec<Value>| {
-        object(vec![
-            ("id", text(&id)),
-            ("blocks", Value::Array(vec![blocks])),
-            ("base", Value::Array(base)),
-            ("removed", Value::Array(Vec::new())),
-        ])
-    };
-    device.run(
-        played,
-        vec![call(
-            created,
-            "documents:saveBody",
-            &save(paragraph(None, None, ""), Vec::new()),
-        )],
-        &[Until::Settled(created)],
-    )?;
-    let block = returned(device, created)?
-        .get("k0")
-        .and_then(Value::as_str)
+    let block = played
+        .block(&id)
         .map(str::to_owned)
-        .ok_or("saveBody created no block")?;
+        .ok_or("the played deployment holds no block of the note")?;
     let mut body = String::new();
     for round in 0..rounds {
         let next = format!(
@@ -501,14 +444,15 @@ fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Re
             char::from(b'a' + u8::try_from(round % 26).unwrap_or(0))
         );
         let called = device.next();
-        let args = save(
-            paragraph(Some(&block), Some(&body), &next),
-            vec![text(&block)],
-        );
-        measured(run, "body keystroke (documents:saveBody)", &mut || {
+        let args = object(vec![
+            ("id", text(&block)),
+            ("text", text(&next)),
+            ("base", text(&body)),
+        ]);
+        measured(run, "body keystroke (blocks:type)", &mut || {
             device.run(
                 played,
-                vec![call(called, "documents:saveBody", &args)],
+                vec![call(called, "blocks:type", &args)],
                 &[Until::Settled(called), Until::Landed(BLOCKS)],
             )
         })?;

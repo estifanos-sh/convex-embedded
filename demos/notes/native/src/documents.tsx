@@ -27,6 +27,8 @@ import {
 } from "react-native-screens";
 
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "$local/pins";
+import { Bodies } from "./bodies";
+import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client } from "./client";
 import { DocumentFailure, DocumentScreen, type DocumentScreenHandle } from "./document";
@@ -80,23 +82,31 @@ export function DocumentsScreen() {
   const readyDocumentIdRef = React.useRef<Id<"documents"> | null>(null);
   const requestedDocumentIdRef = React.useRef<Id<"documents"> | null>(null);
   const documentScreenRef = React.useRef<DocumentScreenHandle>(null);
+  const [bodies] = React.useState(() => new Bodies());
+  React.useEffect(() => () => bodies.close(), [bodies]);
+  const body = selectedDocumentId === null ? undefined : bodies.get(selectedDocumentId);
 
-  const openDocument = React.useCallback((id: Id<"documents">) => {
-    const alreadyReady = selectedDocumentIdRef.current === id && readyDocumentIdRef.current === id;
-    selectedDocumentIdRef.current = id;
-    setSelectedDocumentId(id);
-    if (alreadyReady) {
-      requestedDocumentIdRef.current = null;
-      setOpeningDocumentId(null);
-      setEditorVisible(true);
-      return;
-    }
-    readyDocumentIdRef.current = null;
-    requestedDocumentIdRef.current = id;
-    markOpenTap(id);
-    setOpeningDocumentId(id);
-    setEditorVisible(false);
-  }, []);
+  const openDocument = React.useCallback(
+    (id: Id<"documents">) => {
+      bodies.open(id);
+      const alreadyReady =
+        selectedDocumentIdRef.current === id && readyDocumentIdRef.current === id;
+      selectedDocumentIdRef.current = id;
+      setSelectedDocumentId(id);
+      if (alreadyReady) {
+        requestedDocumentIdRef.current = null;
+        setOpeningDocumentId(null);
+        setEditorVisible(true);
+        return;
+      }
+      readyDocumentIdRef.current = null;
+      requestedDocumentIdRef.current = id;
+      markOpenTap(id);
+      setOpeningDocumentId(id);
+      setEditorVisible(false);
+    },
+    [bodies],
+  );
   const showReadyDocument = React.useCallback((id: Id<"documents">) => {
     if (selectedDocumentIdRef.current !== id) return;
     readyDocumentIdRef.current = id;
@@ -265,14 +275,16 @@ export function DocumentsScreen() {
             key={selectedDocumentId}
             fallback={() => <OpenFailed id={selectedDocumentId} onReady={showReadyDocument} />}
           >
-            <DocumentOpener id={selectedDocumentId} onReady={showReadyDocument} />
+            {body !== undefined ? (
+              <DocumentOpener body={body} id={selectedDocumentId} onReady={showReadyDocument} />
+            ) : null}
           </QueryBoundary>
         ) : null}
         {__DEV__ || process.env.EXPO_PUBLIC_PERF_HUD === "1" ? (
           <PerfHud bottom={ios ? insets.bottom : insets.bottom + FAB_SIZE + spacing.lg} />
         ) : null}
       </ScreenStackItem>
-      {editorVisible && selectedDocumentId !== null ? (
+      {editorVisible && selectedDocumentId !== null && body !== undefined ? (
         <QueryBoundary
           key={selectedDocumentId}
           fallback={(error, retry) => (
@@ -285,6 +297,7 @@ export function DocumentsScreen() {
           )}
         >
           <DocumentScreen
+            body={body}
             documentId={selectedDocumentId}
             onClose={closeDocument}
             ref={documentScreenRef}
@@ -478,17 +491,23 @@ function SyncPill({ state }: { state: "saved" }) {
 }
 
 /**
- * Holds the document's read until its first answer lands, so the screen pushes with the document
- * in it rather than a stand-in; the pushed screen's read of the same query is answered at once.
+ * Holds the document's read until its first answer and its blocks land, so the screen pushes with
+ * the document in it rather than a stand-in; the pushed screen's read of the same query is
+ * answered at once.
  */
 function DocumentOpener({
+  body,
   id,
   onReady,
 }: {
+  body: Body;
   id: Id<"documents">;
   onReady: (id: Id<"documents">) => void;
 }) {
-  const loaded = useQuery(api.documents.read, { id }) !== undefined;
+  const blocks = React.useSyncExternalStore(body.loaded.subscribe, body.loaded.get);
+  const failed = React.useSyncExternalStore(body.refused.subscribe, body.refused.get);
+  if (failed !== undefined) throw failed;
+  const loaded = useQuery(api.documents.read, { id }) !== undefined && blocks;
   React.useEffect(() => {
     if (!loaded) return;
     markMaterialized(id);

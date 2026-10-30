@@ -8,7 +8,7 @@ import { blocksType, type Body } from "../lib/body";
 import { useSignal } from "../lib/signal";
 import { useEditor } from "./context";
 import styles from "./editor.module.css";
-import { matching, solid } from "./kinds";
+import { matching, solid } from "../../../lib/kinds";
 import { FileView, ImageView, TableView } from "./media";
 import { caretOf, edge, move, replace, textOf } from "./text";
 

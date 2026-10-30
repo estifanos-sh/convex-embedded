@@ -18,7 +18,6 @@ export const { replicated, revisions } = new Module({
       list: "query",
       outline: "query",
       read: "query",
-      saveBody: "mutation",
       search: "query",
       write: "mutation",
     },

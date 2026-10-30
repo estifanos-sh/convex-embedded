@@ -44,7 +44,8 @@ import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~lo
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/body";
-import { Signal, useSignal } from "./lib/signal";
+import { Signal } from "../../lib/signal";
+import { useSignal } from "./lib/signal";
 import { client, held, session } from "./lib/client";
 import { revisionSections } from "./lib/revisions";
 import { DocumentMeta } from "./document-meta";

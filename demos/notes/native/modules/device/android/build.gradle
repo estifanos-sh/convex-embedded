@@ -1,0 +1,15 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'dev.convex.embedded.demo'
+version = '0.0.0'
+
+android {
+  namespace "dev.convex.embedded.demo.device"
+  defaultConfig {
+    versionCode 1
+    versionName '0.0.0'
+  }
+}

@@ -1,0 +1,1370 @@
+import { api } from "$convex/_generated/api";
+import { useQuery } from "convex/react";
+import * as Haptics from "expo-haptics";
+import { SymbolView, type SymbolViewProps } from "expo-symbols";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentRef,
+  type ReactElement,
+} from "react";
+import {
+  ActivityIndicator,
+  FlatList,
+  Image,
+  Keyboard,
+  Linking,
+  Modal,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type GestureResponderEvent,
+  type ListRenderItem,
+  type TextStyle,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import {
+  fileToken,
+  type Block,
+  type BlockId,
+  type Body,
+  type Drag,
+  type Entry,
+  type Row,
+  type View as Shown,
+} from "./body";
+import { colors, fontSize, radius, spacing } from "./theme";
+
+import { matching, solid } from "../../lib/kinds";
+import { utf16, type Rich } from "../../lib/rich";
+import { decodeTable } from "../../lib/table";
+import type { Signal } from "../../lib/signal";
+
+const ios = process.env.EXPO_OS === "ios";
+
+/** A symbol by its SF Symbols name on iOS and its Material Symbols name on Android. */
+type Glyph = Extract<SymbolViewProps["name"], { ios?: unknown }>;
+const INDENT = 22;
+const mono = ios ? "Menlo" : "monospace";
+
+type BlockEntry = Extract<Entry, { kind: "block" }>;
+type UploadEntry = Extract<Entry, { kind: "upload" }>;
+
+function useSignal<T>(signal: Signal<T>): T {
+  return useSyncExternalStore(signal.subscribe, signal.get);
+}
+
+/** The colors BlockNote names for text and highlights, as they read on the dark page. */
+const TEXT_COLORS: Record<string, string> = {
+  gray: "#9b9b9b",
+  brown: "#ba856f",
+  red: "#ff7369",
+  orange: "#ffa344",
+  yellow: "#ffdc49",
+  green: "#4dab9a",
+  blue: "#529cca",
+  purple: "#9a6dd7",
+  pink: "#e255a1",
+};
+const BACKGROUND_COLORS: Record<string, string> = {
+  gray: "#454b4e",
+  brown: "#434040",
+  red: "#594141",
+  orange: "#594a3a",
+  yellow: "#59563b",
+  green: "#354c4b",
+  blue: "#364954",
+  purple: "#443f57",
+  pink: "#533b4c",
+};
+
+function markStyle(marks: ReadonlyMap<string, unknown>): TextStyle {
+  const link = typeof marks.get("link") === "string";
+  const underline = marks.get("underline") === true || link;
+  const strike = marks.get("strike") === true;
+  const code = marks.get("code") === true;
+  const text = TEXT_COLORS[String(marks.get("textColor"))];
+  const background = BACKGROUND_COLORS[String(marks.get("backgroundColor"))];
+  return {
+    ...(marks.get("bold") === true ? { fontWeight: "700" } : {}),
+    ...(marks.get("italic") === true ? { fontStyle: "italic" } : {}),
+    ...(underline || strike
+      ? {
+          textDecorationLine:
+            underline && strike
+              ? "underline line-through"
+              : underline
+                ? "underline"
+                : "line-through",
+        }
+      : {}),
+    ...(code
+      ? { fontFamily: mono, backgroundColor: colors.background.tertiary, color: "#ff9e8f" }
+      : {}),
+    ...(link ? { color: "#8ab4ff" } : {}),
+    ...(text === undefined ? {} : { color: text }),
+    ...(background === undefined ? {} : { backgroundColor: background }),
+  };
+}
+
+/**
+ * A rich text as the input's children: a span per run of equal marks. Keyed by `epoch`, so an
+ * input told its text again gets new spans even where the text is the same.
+ */
+function spans(rich: Rich, epoch: number): ReactElement[] | string {
+  const { text, marks } = rich;
+  if (marks.length === 0 && epoch === 0) return text;
+  const cuts = new Set([0, text.length]);
+  const spansOf = marks.map((mark) => ({
+    from: utf16(text, mark.from),
+    to: utf16(text, mark.to),
+    mark,
+  }));
+  for (const { from, to } of spansOf) cuts.add(from).add(to);
+  const sorted = [...cuts].sort((left, right) => left - right);
+  const out: ReactElement[] = [];
+  for (let at = 0; at < sorted.length - 1; at++) {
+    const from = sorted[at] ?? 0;
+    const to = sorted[at + 1] ?? 0;
+    if (to <= from) continue;
+    const active = new Map<string, unknown>();
+    for (const span of spansOf)
+      if (span.from <= from && span.to >= to) active.set(span.mark.key, span.mark.value);
+    out.push(
+      <Text key={`${epoch}:${from}`} style={active.size === 0 ? undefined : markStyle(active)}>
+        {text.slice(from, to)}
+      </Text>,
+    );
+  }
+  return out;
+}
+
+/** The text style a block of `row`'s kind shows its text in. */
+function kindStyle(row: Row): TextStyle | undefined {
+  if (row.type === "heading") {
+    const level = Number(row.props.level ?? 1);
+    return level === 1 ? styles.h1 : level === 2 ? styles.h2 : styles.h3;
+  }
+  if (row.type === "codeBlock") return styles.code;
+  if (row.type === "checkListItem" && row.props.checked === true) return styles.checked;
+  return undefined;
+}
+
+function placeholder(row: Row, focused: boolean): string | undefined {
+  if (row.type === "heading") return `Heading ${Number(row.props.level ?? 1)}`;
+  if (!focused) return undefined;
+  if (row.type === "paragraph") return "Type '/' for commands";
+  if (row.type === "codeBlock") return "Code";
+  if (row.type === "quote") return "Quote";
+  if (row.type === "checkListItem") return "To-do";
+  return "List";
+}
+
+function Symbol({
+  name,
+  size = 18,
+  color = colors.content.secondary,
+}: {
+  name: Glyph;
+  size?: number;
+  color?: string;
+}) {
+  return <SymbolView name={name} size={size} tintColor={color} />;
+}
+
+/** The handle beside a block: tap selects it, drag moves it with every block under it. */
+function Handle({ body, id }: { body: Body; id: BlockId }) {
+  const start = useRef<number | null>(null);
+  const grant = useCallback(
+    (event: GestureResponderEvent) => {
+      start.current = event.nativeEvent.pageY;
+      body.lift(id);
+    },
+    [body, id],
+  );
+  const move = useCallback(
+    (event: GestureResponderEvent) => {
+      if (start.current === null) return;
+      const dy = event.nativeEvent.pageY - start.current;
+      const drag = body.drag.get();
+      if (drag?.moved !== true && Math.abs(dy) < 6) return;
+      if (drag?.moved !== true) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      body.over(dy);
+    },
+    [body],
+  );
+  const release = useCallback(() => {
+    start.current = null;
+    const moved = body.drag.get()?.moved === true;
+    if (moved) {
+      body.drop();
+      return;
+    }
+    body.drag.write(null);
+    Keyboard.dismiss();
+    if (ios) void Haptics.selectionAsync();
+    body.select(id);
+  }, [body, id]);
+  const end = useCallback(() => {
+    start.current = null;
+    body.drop();
+  }, [body]);
+  return (
+    <View
+      accessibilityHint="Tap to select, drag to move"
+      accessibilityLabel="Block handle"
+      hitSlop={6}
+      onResponderGrant={grant}
+      onResponderMove={move}
+      onResponderRelease={release}
+      onResponderTerminate={end}
+      onResponderTerminationRequest={() => false}
+      onStartShouldSetResponder={() => true}
+      style={styles.handle}
+    >
+      <Symbol
+        color={colors.content.tertiary}
+        name={{ ios: "line.3.horizontal", android: "drag_indicator" }}
+        size={14}
+      />
+    </View>
+  );
+}
+
+/** Where a drag stands for one row: lifted, a drop line under it, or above it, or none. */
+function dragOf(drag: Drag | null, id: BlockId, first: boolean): string {
+  if (drag === null || !drag.moved) return "";
+  if (drag.id === id) return "lifted";
+  if (drag.after === id) return "below";
+  if (drag.after === null && first) return "above";
+  return "";
+}
+
+const BlockRow = memo(function BlockRow({
+  body,
+  entry,
+  first,
+}: {
+  body: Body;
+  entry: BlockEntry;
+  first: boolean;
+}) {
+  const block = body.block(entry.id);
+  return block === undefined ? null : (
+    <Shown body={body} block={block} entry={entry} first={first} />
+  );
+});
+
+function Shown({
+  body,
+  block,
+  entry,
+  first,
+}: {
+  body: Body;
+  block: Block;
+  entry: BlockEntry;
+  first: boolean;
+}) {
+  const view = useSyncExternalStore(block.view.subscribe, block.view.get);
+  const selected = useSyncExternalStore(body.selected.subscribe, () =>
+    body.selected.get().has(block.id),
+  );
+  const drag = useSyncExternalStore(body.drag.subscribe, () =>
+    dragOf(body.drag.get(), block.id, first),
+  );
+  const layout = useCallback(
+    (event: { nativeEvent: { layout: { height: number } } }) => {
+      body.heights.set(entry.key, event.nativeEvent.layout.height);
+    },
+    [body, entry.key],
+  );
+  const { row } = view;
+  return (
+    <View
+      onLayout={layout}
+      style={[
+        styles.row,
+        { paddingLeft: entry.depth * INDENT },
+        selected && styles.selected,
+        drag === "lifted" && styles.lifted,
+      ]}
+    >
+      {drag === "above" ? <View style={[styles.drop, styles.dropAbove]} /> : null}
+      <Handle body={body} id={block.id} />
+      <View style={styles.content}>
+        {solid.has(row.type) ? (
+          <Media body={body} row={row} />
+        ) : (
+          <Typed body={body} block={block} entry={entry} view={view} />
+        )}
+      </View>
+      {drag === "below" ? (
+        <View style={[styles.drop, styles.dropBelow, { left: entry.depth * INDENT }]} />
+      ) : null}
+    </View>
+  );
+}
+
+/** A block's marker before its text: a bullet, a number, a checkbox or a toggle's chevron. */
+function Marker({ body, row, entry }: { body: Body; row: Row; entry: BlockEntry }) {
+  const folded = useSyncExternalStore(body.folded.subscribe, () => body.folded.get().has(entry.id));
+  if (row.type === "bulletListItem")
+    return <Text style={styles.bullet}>{["•", "◦", "▪"][entry.depth % 3]}</Text>;
+  if (row.type === "numberedListItem") return <Text style={styles.number}>{entry.number}.</Text>;
+  if (row.type === "checkListItem") {
+    const checked = row.props.checked === true;
+    return (
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked }}
+        hitSlop={8}
+        onPress={() => {
+          if (ios) void Haptics.selectionAsync();
+          body.check(entry.id);
+        }}
+        style={styles.marker}
+      >
+        <Symbol
+          color={checked ? colors.status.progress : colors.content.secondary}
+          name={
+            checked
+              ? { ios: "checkmark.square.fill", android: "check_box" }
+              : { ios: "square", android: "check_box_outline_blank" }
+          }
+          size={20}
+        />
+      </Pressable>
+    );
+  }
+  if (row.type === "toggleListItem")
+    return (
+      <Pressable
+        accessibilityLabel={folded ? "Show children" : "Hide children"}
+        accessibilityRole="button"
+        hitSlop={8}
+        onPress={() => body.toggle(entry.id)}
+        style={[styles.marker, !folded && styles.open]}
+      >
+        <Symbol name={{ ios: "chevron.right", android: "chevron_right" }} size={14} />
+      </Pressable>
+    );
+  if (row.type === "callout")
+    return (
+      <View style={styles.marker}>
+        <Symbol
+          color={colors.status.warning}
+          name={{ ios: "lightbulb", android: "lightbulb" }}
+          size={18}
+        />
+      </View>
+    );
+  return null;
+}
+
+/** A block of text: its marker and its own native input, showing its marks. */
+function Typed({
+  body,
+  block,
+  entry,
+  view,
+}: {
+  body: Body;
+  block: Block;
+  entry: BlockEntry;
+  view: Shown;
+}) {
+  const focused = useSyncExternalStore(
+    body.focused.subscribe,
+    () => body.focused.get() === block.id,
+  );
+  const { row, rich, epoch } = view;
+  const children = useMemo(() => spans(rich, epoch), [rich, epoch]);
+  const attach = useCallback(
+    (input: ComponentRef<typeof TextInput> | null) => body.attach(block, input),
+    [body, block],
+  );
+  useLayoutEffect(() => {
+    if (block.placing !== undefined) block.place(block.placing.start, block.placing.end);
+  }, [block, rich]);
+  const code = row.type === "codeBlock";
+  const input = (
+    <TextInput
+      accessibilityLabel={row.type}
+      autoCapitalize="sentences"
+      autoCorrect={!code}
+      cursorColor={colors.content.primary}
+      multiline
+      onBlur={() => body.focusChanged(block, false)}
+      onChangeText={(text) => body.typed(block, text)}
+      onFocus={() => body.focusChanged(block, true)}
+      onKeyPress={({ nativeEvent }) => {
+        if (nativeEvent.key !== "Backspace") return;
+        if (block.selection.start === 0 && block.selection.end === 0) body.backspace(block);
+      }}
+      onSelectionChange={({ nativeEvent }) => body.selectionChanged(block, nativeEvent.selection)}
+      onSubmitEditing={() => body.enter(block)}
+      placeholder={placeholder(row, focused)}
+      placeholderTextColor={colors.content.tertiary}
+      ref={attach}
+      scrollEnabled={false}
+      selectionColor={ios ? colors.status.progress : colors.accent}
+      spellCheck={!code}
+      submitBehavior={code ? "newline" : "submit"}
+      style={[styles.input, kindStyle(row)]}
+      underlineColorAndroid="transparent"
+    >
+      {children}
+    </TextInput>
+  );
+  if (row.type === "quote") return <View style={styles.quote}>{input}</View>;
+  if (code) return <View style={styles.codeBox}>{input}</View>;
+  const marker = <Marker body={body} entry={entry} row={row} />;
+  if (row.type === "callout")
+    return (
+      <View style={[styles.line, styles.callout]}>
+        {marker}
+        {input}
+      </View>
+    );
+  return (
+    <View style={styles.line}>
+      {marker}
+      {input}
+    </View>
+  );
+}
+
+/** The address a page loads a file from: on Android's emulator the host's loopback is 10.0.2.2. */
+function reachable(uri: string): string {
+  return ios
+    ? uri
+    : uri.replace(/^(https?):\/\/(127\.0\.0\.1|localhost)(?=[:/]|$)/, "$1://10.0.2.2");
+}
+
+/** Where a block's file loads from: the picked file this device holds, else what storage answers. */
+function useFile(body: Body, row: Row): string | undefined {
+  const url = typeof row.props.url === "string" ? row.props.url : "";
+  const token = fileToken(url);
+  const preview = token === undefined ? undefined : body.previews.get(token);
+  const resolved = useQuery(
+    api.files.resolve,
+    token === undefined || preview !== undefined ? "skip" : { token },
+  );
+  if (preview !== undefined) return preview;
+  if (token === undefined) return url === "" ? undefined : reachable(url);
+  return typeof resolved === "string" ? reachable(resolved) : undefined;
+}
+
+function Media({ body, row }: { body: Body; row: Row }) {
+  if (row.type === "divider") return <View style={styles.divider} />;
+  if (row.type === "image") return <Picture body={body} row={row} />;
+  if (row.type === "table") return <Table row={row} />;
+  return <FileCard body={body} row={row} />;
+}
+
+function aspectOf(width: unknown, height: unknown): number {
+  const w = Number(width);
+  const h = Number(height);
+  return w > 0 && h > 0 ? w / h : 4 / 3;
+}
+
+/** An image at its recorded aspect ratio, so the list never moves as it loads; tap to view it whole. */
+function Picture({ body, row }: { body: Body; row: Row }) {
+  const uri = useFile(body, row);
+  const aspect = aspectOf(row.props.width ?? row.props.previewWidth, row.props.height);
+  const caption = typeof row.props.caption === "string" ? row.props.caption : "";
+  return (
+    <View style={styles.media}>
+      <Pressable
+        accessibilityLabel="Image"
+        accessibilityRole="imagebutton"
+        onPress={() => {
+          if (uri !== undefined) body.viewing.write({ uri, aspect });
+        }}
+        style={[styles.picture, { aspectRatio: aspect }]}
+      >
+        {uri === undefined ? (
+          <ActivityIndicator color={colors.content.tertiary} />
+        ) : (
+          <Image source={{ uri }} style={StyleSheet.absoluteFill} />
+        )}
+      </Pressable>
+      {caption !== "" ? <Text style={styles.caption}>{caption}</Text> : null}
+    </View>
+  );
+}
+
+function FileCard({ body, row }: { body: Body; row: Row }) {
+  const uri = useFile(body, row);
+  const name =
+    typeof row.props.name === "string" && row.props.name !== "" ? row.props.name : "File";
+  return (
+    <Pressable
+      accessibilityRole="button"
+      android_ripple={{ color: colors.ripple }}
+      disabled={uri === undefined}
+      onPress={() => {
+        if (uri !== undefined) void Linking.openURL(uri);
+      }}
+      style={({ pressed }) => [styles.file, ios && pressed && styles.pressed]}
+    >
+      <Symbol name={{ ios: "doc", android: "description" }} size={20} />
+      <Text numberOfLines={1} style={styles.fileName}>
+        {name}
+      </Text>
+      {uri === undefined ? <ActivityIndicator color={colors.content.tertiary} /> : null}
+    </Pressable>
+  );
+}
+
+/** A table, read-only, as BlockNote stores it. */
+function Table({ row }: { row: Row }) {
+  const rows = decodeTable(row.table);
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.table}>
+      <View>
+        {rows.map((cells, at) => (
+          <View key={at} style={styles.tableRow}>
+            {cells.map((text, column) => (
+              <Text key={column} style={[styles.cell, at === 0 && styles.headCell]}>
+                {text}
+              </Text>
+            ))}
+          </View>
+        ))}
+      </View>
+    </ScrollView>
+  );
+}
+
+/** An image being stored on the device: the picked file where its block will stand. */
+const UploadRow = memo(function UploadRow({ entry }: { entry: UploadEntry }) {
+  const { upload } = entry;
+  const state = useSignal(upload.state);
+  const aspect = aspectOf(upload.picked.width, upload.picked.height);
+  return (
+    <View style={[styles.row, { paddingLeft: entry.depth * INDENT + 24 }]}>
+      <View style={styles.content}>
+        <View style={[styles.picture, { aspectRatio: aspect }]}>
+          <Image
+            source={{ uri: upload.picked.uri }}
+            style={[StyleSheet.absoluteFill, styles.storing]}
+          />
+          {state.phase === "storing" ? (
+            <View style={styles.badge}>
+              <ActivityIndicator color={colors.content.primary} size="small" />
+              <Text style={styles.badgeText}>Saving to this device</Text>
+            </View>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void upload.store()}
+              style={[styles.badge, styles.failed]}
+            >
+              <Text style={styles.badgeText}>Not saved: {state.error} Tap to retry.</Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
+    </View>
+  );
+});
+
+/** Each slash menu entry's symbol: SF Symbols on iOS, Material Symbols on Android. */
+const SYMBOLS: Record<string, Glyph> = {
+  text: { ios: "textformat", android: "text_fields" },
+  h1: { ios: "textformat.size.larger", android: "format_h1" },
+  h2: { ios: "textformat.size", android: "format_h2" },
+  h3: { ios: "textformat.size.smaller", android: "format_h3" },
+  bullet: { ios: "list.bullet", android: "format_list_bulleted" },
+  number: { ios: "list.number", android: "format_list_numbered" },
+  todo: { ios: "checklist", android: "checklist" },
+  toggle: { ios: "chevron.right", android: "chevron_right" },
+  quote: { ios: "text.quote", android: "format_quote" },
+  code: { ios: "chevron.left.forwardslash.chevron.right", android: "code" },
+  divider: { ios: "minus", android: "horizontal_rule" },
+  callout: { ios: "lightbulb", android: "lightbulb" },
+  image: { ios: "photo", android: "image" },
+};
+
+/** The menu of kinds a slash or a "turn into" opens, filtered by what follows the slash. */
+function KindMenu({ body }: { body: Body }) {
+  const menu = useSignal(body.menu);
+  if (menu === null) return null;
+  const shown = matching(menu.mode === "slash" ? menu.query : "").filter(
+    (kind) => menu.mode === "slash" || kind.type !== "image",
+  );
+  if (shown.length === 0) return null;
+  return (
+    <ScrollView keyboardShouldPersistTaps="always" style={styles.menu}>
+      {shown.map((kind) => (
+        <Pressable
+          accessibilityRole="menuitem"
+          android_ripple={{ color: colors.ripple }}
+          key={kind.id}
+          onPress={() => body.choose(kind)}
+          style={({ pressed }) => [styles.menuItem, ios && pressed && styles.pressed]}
+        >
+          <View style={styles.menuIcon}>
+            <Symbol
+              name={SYMBOLS[kind.id] ?? { ios: "square", android: "check_box_outline_blank" }}
+              size={16}
+            />
+          </View>
+          <View style={styles.menuText}>
+            <Text style={styles.menuLabel}>{kind.label}</Text>
+            <Text style={styles.menuHint}>{kind.hint}</Text>
+          </View>
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
+}
+
+function Tool({
+  label,
+  symbol,
+  onPress,
+  active = false,
+}: {
+  label: string;
+  symbol: Glyph;
+  onPress: () => void;
+  active?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      android_ripple={{ color: colors.ripple, borderless: true, radius: 20 }}
+      hitSlop={4}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.tool,
+        active && styles.toolActive,
+        ios && pressed && styles.pressed,
+      ]}
+    >
+      <Symbol
+        color={active ? colors.content.primary : colors.content.secondary}
+        name={symbol}
+        size={18}
+      />
+    </Pressable>
+  );
+}
+
+const MARKS: readonly { key: string; label: string; symbol: Glyph }[] = [
+  { key: "bold", label: "Bold", symbol: { ios: "bold", android: "format_bold" } },
+  { key: "italic", label: "Italic", symbol: { ios: "italic", android: "format_italic" } },
+  {
+    key: "underline",
+    label: "Underline",
+    symbol: { ios: "underline", android: "format_underlined" },
+  },
+  {
+    key: "strike",
+    label: "Strikethrough",
+    symbol: { ios: "strikethrough", android: "format_strikethrough" },
+  },
+  {
+    key: "code",
+    label: "Code",
+    symbol: { ios: "chevron.left.forwardslash.chevron.right", android: "code" },
+  },
+];
+
+/** The formatting tools, each lit where its mark covers the whole selection. */
+function MarkTools({ body, block, onLink }: { body: Body; block: Block; onLink: () => void }) {
+  useSyncExternalStore(block.view.subscribe, block.view.get);
+  return (
+    <>
+      {MARKS.map((mark) => (
+        <Tool
+          active={body.marked(block, mark.key)}
+          key={mark.key}
+          label={mark.label}
+          onPress={() => body.mark(mark.key, true)}
+          symbol={mark.symbol}
+        />
+      ))}
+      <Tool
+        active={body.marked(block, "link")}
+        label="Link"
+        onPress={onLink}
+        symbol={{ ios: "link", android: "link" }}
+      />
+    </>
+  );
+}
+
+/** The bar over the keyboard: block tools, and the formatting tools while a selection spans text. */
+function Tools({ body, onLink }: { body: Body; onLink: () => void }) {
+  const ranged = useSignal(body.range) !== null;
+  const focused = useSignal(body.focused);
+  const block = focused === null ? undefined : body.block(focused);
+  return (
+    <View style={styles.bar}>
+      <KindMenu body={body} />
+      <ScrollView
+        contentContainerStyle={styles.tools}
+        horizontal
+        keyboardShouldPersistTaps="always"
+        showsHorizontalScrollIndicator={false}
+      >
+        {ranged && block !== undefined ? (
+          <MarkTools block={block} body={body} onLink={onLink} />
+        ) : (
+          <>
+            <Tool
+              label="Turn into"
+              onPress={() => body.turn()}
+              symbol={{ ios: "textformat", android: "text_fields" }}
+            />
+            <Tool
+              label="Insert image"
+              onPress={() => void body.pick()}
+              symbol={{ ios: "photo", android: "image" }}
+            />
+            <Tool
+              label="To-do"
+              onPress={() => focused !== null && body.set(focused, "checkListItem", {})}
+              symbol={{ ios: "checklist", android: "checklist" }}
+            />
+            <Tool
+              label="Indent"
+              onPress={() => focused !== null && body.indent(focused)}
+              symbol={{ ios: "increase.indent", android: "format_indent_increase" }}
+            />
+            <Tool
+              label="Outdent"
+              onPress={() => focused !== null && body.outdent(focused)}
+              symbol={{ ios: "decrease.indent", android: "format_indent_decrease" }}
+            />
+          </>
+        )}
+        <View style={styles.spacer} />
+        <Tool
+          label="Hide keyboard"
+          onPress={() => Keyboard.dismiss()}
+          symbol={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
+        />
+      </ScrollView>
+    </View>
+  );
+}
+
+/** Asks for the address a link mark carries, over the selection it was opened for. */
+function LinkPrompt({
+  body,
+  target,
+  onClose,
+}: {
+  body: Body;
+  target: Block | undefined;
+  onClose: () => void;
+}) {
+  const [url, setUrl] = useState("https://");
+  const save = () => {
+    if (target !== undefined && url.trim() !== "") body.mark("link", url.trim(), target);
+    onClose();
+  };
+  return (
+    <Modal animationType="fade" onRequestClose={onClose} transparent visible={target !== undefined}>
+      <View style={styles.scrim}>
+        <View style={styles.dialog}>
+          <Text style={styles.dialogTitle}>Link</Text>
+          <TextInput
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoFocus
+            keyboardType="url"
+            onChangeText={setUrl}
+            onSubmitEditing={save}
+            placeholderTextColor={colors.content.tertiary}
+            selectionColor={colors.status.progress}
+            style={styles.dialogInput}
+            value={url}
+          />
+          <View style={styles.dialogActions}>
+            <Pressable accessibilityRole="button" onPress={onClose} style={styles.dialogButton}>
+              <Text style={styles.dialogCancel}>Cancel</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" onPress={save} style={styles.dialogButton}>
+              <Text style={styles.dialogSave}>Save</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+/** The keyboard's bar: iOS's input accessory, and on Android a bar the keyboard lifts. */
+function Toolbar({ body }: { body: Body }) {
+  const focused = useSignal(body.focused);
+  const [linking, setLinking] = useState<Block | undefined>(undefined);
+  const [keyboard, setKeyboard] = useState(0);
+  const insets = useSafeAreaInsets();
+  useEffect(() => {
+    const shown = Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", (event) => {
+      Keyboard.scheduleLayoutAnimation(event);
+      setKeyboard(event.endCoordinates.height);
+    });
+    const hidden = Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", (event) => {
+      Keyboard.scheduleLayoutAnimation(event);
+      setKeyboard(0);
+    });
+    return () => {
+      shown.remove();
+      hidden.remove();
+    };
+  }, []);
+  const link = useCallback(() => setLinking(body.focusedBlock()), [body]);
+  const prompt = <LinkPrompt body={body} onClose={() => setLinking(undefined)} target={linking} />;
+  // The keyboard overlays the window instead of resizing it: the bar and the space under it keep
+  // the list's end above the keyboard. Android's keyboard height leaves out the navigation bar
+  // under it.
+  return (
+    <>
+      {focused !== null && keyboard > 0 ? <Tools body={body} onLink={link} /> : null}
+      <View style={{ height: keyboard > 0 && !ios ? keyboard + insets.bottom : keyboard }} />
+      {prompt}
+    </>
+  );
+}
+
+/** The bar over selected blocks: turn them into a kind, copy, cut or delete them. */
+function SelectionBar({ body }: { body: Body }) {
+  const selected = useSignal(body.selected);
+  const insets = useSafeAreaInsets();
+  if (selected.size === 0) return null;
+  return (
+    <View
+      style={[styles.floating, styles.selectionBar, { paddingBottom: insets.bottom + spacing.sm }]}
+    >
+      <KindMenu body={body} />
+      <View style={styles.tools}>
+        <Text style={styles.count}>{selected.size} selected</Text>
+        <View style={styles.spacer} />
+        <Tool
+          label="Turn into"
+          onPress={() => body.turn()}
+          symbol={{ ios: "textformat", android: "text_fields" }}
+        />
+        <Tool
+          label="Copy"
+          onPress={() => body.copy()}
+          symbol={{ ios: "doc.on.doc", android: "content_copy" }}
+        />
+        <Tool
+          label="Cut"
+          onPress={() => {
+            body.copy();
+            body.remove();
+          }}
+          symbol={{ ios: "scissors", android: "content_cut" }}
+        />
+        <Tool
+          label="Delete"
+          onPress={() => body.remove()}
+          symbol={{ ios: "trash", android: "delete" }}
+        />
+        <Tool
+          label="Done"
+          onPress={() => {
+            body.menu.write(null);
+            body.unselect();
+          }}
+          symbol={{ ios: "xmark", android: "close" }}
+        />
+      </View>
+    </View>
+  );
+}
+
+/** An image full screen: pinch to zoom on iOS, share it, close it. */
+function Viewer({ body }: { body: Body }) {
+  const viewing = useSignal(body.viewing);
+  const insets = useSafeAreaInsets();
+  const close = () => body.viewing.write(null);
+  return (
+    <Modal
+      animationType="fade"
+      onRequestClose={close}
+      statusBarTranslucent
+      visible={viewing !== null}
+    >
+      <View style={styles.viewer}>
+        {viewing !== null ? (
+          <ScrollView
+            centerContent
+            contentContainerStyle={styles.viewerContent}
+            maximumZoomScale={4}
+            minimumZoomScale={1}
+            showsHorizontalScrollIndicator={false}
+            showsVerticalScrollIndicator={false}
+          >
+            <Image
+              resizeMode="contain"
+              source={{ uri: viewing.uri }}
+              style={{ width: "100%", aspectRatio: viewing.aspect }}
+            />
+          </ScrollView>
+        ) : null}
+        <View style={[styles.viewerBar, { top: insets.top + spacing.sm }]}>
+          <Tool label="Close" onPress={close} symbol={{ ios: "xmark", android: "close" }} />
+          <Tool
+            label="Share"
+            onPress={() => {
+              if (viewing !== null)
+                void Share.share(ios ? { url: viewing.uri } : { message: viewing.uri });
+            }}
+            symbol={{ ios: "square.and.arrow.up", android: "share" }}
+          />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+/** A tap below the last block writes there. */
+function Footer({ body }: { body: Body }) {
+  return (
+    <Pressable
+      accessibilityLabel="Add a block"
+      onPress={() => body.append()}
+      style={styles.footer}
+    />
+  );
+}
+
+/**
+ * The document's blocks: one virtualized list, a row per block, each row reading only its own
+ * block, so a keystroke renders the row it was typed in and nothing else.
+ */
+export function BlockList({ body, header }: { body: Body; header: ReactElement }) {
+  const entries = useSignal(body.entries);
+  const held = useSyncExternalStore(body.drag.subscribe, () => body.drag.get() !== null);
+  const list = useRef<FlatList<Entry>>(null);
+  useEffect(() => {
+    body.reveal = (index) => list.current?.scrollToIndex({ index, viewPosition: 0.4 });
+    return () => {
+      body.reveal = undefined;
+    };
+  }, [body]);
+  const first = entries[0]?.id;
+  const renderItem = useCallback<ListRenderItem<Entry>>(
+    ({ item }) =>
+      item.kind === "block" ? (
+        <BlockRow body={body} entry={item} first={item.id === first} />
+      ) : (
+        <UploadRow entry={item} />
+      ),
+    [body, first],
+  );
+  return (
+    <>
+      <FlatList
+        contentContainerStyle={styles.list}
+        contentInsetAdjustmentBehavior="automatic"
+        data={entries}
+        initialNumToRender={24}
+        keyExtractor={keyOf}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        ListFooterComponent={<Footer body={body} />}
+        ListHeaderComponent={header}
+        maxToRenderPerBatch={24}
+        onScrollToIndexFailed={({ averageItemLength, index }) =>
+          list.current?.scrollToOffset({ offset: averageItemLength * index })
+        }
+        ref={list}
+        renderItem={renderItem}
+        scrollEnabled={!held}
+        style={styles.page}
+      />
+      <Toolbar body={body} />
+      <SelectionBar body={body} />
+      <Viewer body={body} />
+    </>
+  );
+}
+
+function keyOf(entry: Entry): string {
+  return entry.key;
+}
+
+const styles = StyleSheet.create({
+  page: {
+    flex: 1,
+    backgroundColor: colors.background.secondary,
+  },
+  list: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    borderRadius: radius.sm,
+  },
+  selected: {
+    backgroundColor: "rgba(99, 168, 248, 0.18)",
+  },
+  lifted: {
+    opacity: 0.4,
+  },
+  drop: {
+    position: "absolute",
+    right: 0,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: colors.status.progress,
+  },
+  dropAbove: {
+    top: -1,
+    left: 0,
+  },
+  dropBelow: {
+    bottom: -1,
+  },
+  handle: {
+    width: 22,
+    height: 34,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  content: {
+    flex: 1,
+    minWidth: 0,
+  },
+  line: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
+  marker: {
+    minWidth: 24,
+    height: 34,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 2,
+  },
+  open: {
+    transform: [{ rotate: "90deg" }],
+  },
+  bullet: {
+    minWidth: 24,
+    color: colors.content.primary,
+    fontSize: 20,
+    lineHeight: 34,
+    textAlign: "center",
+    marginRight: 2,
+  },
+  number: {
+    minWidth: 24,
+    color: colors.content.primary,
+    fontSize: 16,
+    lineHeight: 34,
+    textAlign: "right",
+    marginRight: 6,
+    fontVariant: ["tabular-nums"],
+  },
+  input: {
+    flex: 1,
+    color: colors.content.primary,
+    fontSize: 16,
+    lineHeight: 24,
+    paddingHorizontal: 0,
+    paddingVertical: 5,
+    textAlignVertical: "top",
+  },
+  h1: {
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: "700",
+    paddingTop: spacing.md,
+  },
+  h2: {
+    fontSize: 22,
+    lineHeight: 28,
+    fontWeight: "700",
+    paddingTop: spacing.sm,
+  },
+  h3: {
+    fontSize: 18,
+    lineHeight: 24,
+    fontWeight: "600",
+    paddingTop: spacing.xs,
+  },
+  code: {
+    fontFamily: mono,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  codeBox: {
+    backgroundColor: colors.background.primary,
+    borderRadius: radius.md,
+    borderCurve: "continuous",
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    marginVertical: spacing.xs,
+  },
+  checked: {
+    color: colors.content.tertiary,
+    textDecorationLine: "line-through",
+  },
+  quote: {
+    borderLeftWidth: 3,
+    borderLeftColor: colors.content.secondary,
+    paddingLeft: spacing.md,
+    marginVertical: 2,
+  },
+  callout: {
+    backgroundColor: colors.background.tertiary,
+    borderRadius: radius.md,
+    borderCurve: "continuous",
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    marginVertical: spacing.xs,
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth * 2,
+    backgroundColor: colors.border,
+    marginVertical: 16,
+  },
+  media: {
+    paddingVertical: spacing.xs,
+    gap: spacing.xs,
+  },
+  picture: {
+    width: "100%",
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    borderCurve: "continuous",
+    backgroundColor: colors.background.primary,
+  },
+  caption: {
+    color: colors.content.secondary,
+    fontSize: fontSize.footnote,
+  },
+  storing: {
+    opacity: 0.55,
+  },
+  badge: {
+    position: "absolute",
+    left: spacing.sm,
+    bottom: spacing.sm,
+    right: spacing.sm,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    borderRadius: radius.md,
+    backgroundColor: "rgba(0, 0, 0, 0.6)",
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  failed: {
+    backgroundColor: colors.background.error,
+  },
+  badgeText: {
+    flexShrink: 1,
+    color: colors.content.primary,
+    fontSize: fontSize.footnote,
+  },
+  file: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    borderCurve: "continuous",
+    backgroundColor: colors.background.primary,
+    padding: spacing.md,
+    marginVertical: spacing.xs,
+  },
+  fileName: {
+    flex: 1,
+    color: colors.content.primary,
+    fontSize: fontSize.body,
+  },
+  table: {
+    marginVertical: spacing.xs,
+  },
+  tableRow: {
+    flexDirection: "row",
+  },
+  cell: {
+    minWidth: 96,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    color: colors.content.primary,
+    fontSize: fontSize.body,
+    padding: spacing.sm,
+  },
+  headCell: {
+    fontWeight: "600",
+    backgroundColor: colors.background.primary,
+  },
+  pressed: {
+    opacity: 0.6,
+  },
+  bar: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    backgroundColor: colors.background.primary,
+  },
+  floating: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.background.primary,
+  },
+  selectionBar: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  tools: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+    flexGrow: 1,
+  },
+  tool: {
+    width: 40,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    borderCurve: "continuous",
+  },
+  toolActive: {
+    backgroundColor: colors.background.tertiary,
+  },
+  spacer: {
+    flex: 1,
+  },
+  count: {
+    color: colors.content.secondary,
+    fontSize: fontSize.footnote,
+    paddingHorizontal: spacing.sm,
+  },
+  menu: {
+    maxHeight: 248,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  menuItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 10,
+  },
+  menuIcon: {
+    width: 30,
+    height: 30,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    backgroundColor: colors.background.secondary,
+  },
+  menuText: {
+    flex: 1,
+    gap: 1,
+  },
+  menuLabel: {
+    color: colors.content.primary,
+    fontSize: fontSize.body,
+  },
+  menuHint: {
+    color: colors.content.tertiary,
+    fontSize: fontSize.caption,
+  },
+  scrim: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    padding: spacing.xxl,
+  },
+  dialog: {
+    width: "100%",
+    maxWidth: 360,
+    gap: spacing.md,
+    borderRadius: ios ? 14 : 28,
+    borderCurve: "continuous",
+    backgroundColor: colors.background.tertiary,
+    padding: spacing.xl,
+  },
+  dialogTitle: {
+    color: colors.content.primary,
+    fontSize: fontSize.title,
+    fontWeight: "600",
+  },
+  dialogInput: {
+    color: colors.content.primary,
+    fontSize: fontSize.body,
+    borderRadius: radius.md,
+    backgroundColor: colors.background.primary,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  dialogActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: spacing.sm,
+  },
+  dialogButton: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  dialogCancel: {
+    color: colors.content.secondary,
+    fontSize: fontSize.body,
+  },
+  dialogSave: {
+    color: colors.status.progress,
+    fontSize: fontSize.body,
+    fontWeight: "600",
+  },
+  viewer: {
+    flex: 1,
+    backgroundColor: "#000000",
+  },
+  viewerContent: {
+    flexGrow: 1,
+    justifyContent: "center",
+  },
+  viewerBar: {
+    position: "absolute",
+    left: spacing.lg,
+    right: spacing.lg,
+    flexDirection: "row",
+    justifyContent: "space-between",
+  },
+  footer: {
+    height: 160,
+  },
+});

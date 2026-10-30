@@ -23,6 +23,18 @@ export function scalarAt(text: string, at: number): number {
   return index;
 }
 
+/** The UTF-16 offset of the scalar `scalar` in `text`, clamped to its end. */
+export function utf16(text: string, scalar: number): number {
+  let units = 0;
+  let index = 0;
+  for (const value of text) {
+    if (index === scalar) return units;
+    units += value.length;
+    index++;
+  }
+  return units;
+}
+
 /** The number of scalars in `text`. */
 export function scalars(text: string): number {
   return Array.from(text).length;

@@ -12,28 +12,21 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import {
-  AppState,
-  Keyboard,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import {
   ScreenStackHeaderCenterView,
   type ScreenStackHeaderConfigProps,
   ScreenStackItem,
 } from "react-native-screens";
 
+import { BlockList } from "./blocks";
+import type { Body } from "./body";
 import { client } from "./client";
 import { StatusPill } from "./pill";
-import { Saving } from "./saving";
-import { documentStatus } from "./status";
+import { documentStatus, type DocumentSaveState } from "./status";
 import { colors, fontSize, radius, spacing } from "./theme";
 
+import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
 
 export type DocumentScreenHandle = {
@@ -41,6 +34,7 @@ export type DocumentScreenHandle = {
 };
 
 type DocumentScreenProps = {
+  body: Body;
   documentId: Id<"documents">;
   onClose: () => void;
 };
@@ -72,19 +66,48 @@ function readOf(rows: () => readonly unknown[] | undefined): Read {
   }
 }
 
-/** The pill over a document, which alone reads the connection and the save state. */
+/** The pill over a document, which alone reads the connection and the title's and body's save states. */
 function DocumentPill({
+  body,
   saving,
   state,
   onRetry,
 }: {
-  saving: Saving;
+  body: Body;
+  saving: Signal<DocumentSaveState>;
   state: "error" | "opening" | undefined;
   onRetry: () => void;
 }) {
   const connection = useConvexConnectionState();
-  const saved = useSyncExternalStore(saving.subscribe, saving.read);
+  const title = useSyncExternalStore(saving.subscribe, saving.get);
+  const blocks = useSyncExternalStore(body.saving.subscribe, body.saving.get);
+  const saved = [title, blocks].includes("error")
+    ? "error"
+    : [title, blocks].includes("queued")
+      ? "queued"
+      : "saved";
   return <StatusPill onRetry={onRetry} status={documentStatus(state ?? saved, connection)} />;
+}
+
+/** A body write another writer refused: what it said, and a retry. */
+function BodyFailure({ body }: { body: Body }) {
+  const failure = useSyncExternalStore(body.failure.subscribe, body.failure.get);
+  if (failure === null) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      android_ripple={{ color: colors.ripple }}
+      onPress={() => body.retry()}
+      style={({ pressed }) => [styles.card, ios && pressed && styles.pressed]}
+    >
+      <Text selectable style={styles.cardTitle}>
+        Change not saved
+      </Text>
+      <Text selectable style={styles.errorCopy}>
+        {failure} Tap to dismiss and retry typing.
+      </Text>
+    </Pressable>
+  );
 }
 
 /**
@@ -93,7 +116,7 @@ function DocumentPill({
  */
 export const DocumentScreen = memo(
   forwardRef<DocumentScreenHandle, DocumentScreenProps>(function DocumentScreen(
-    { documentId: id, onClose },
+    { body, documentId: id, onClose },
     ref,
   ) {
     // Held as where it stands rather than as the answer, so an answer that only moves the title
@@ -104,7 +127,7 @@ export const DocumentScreen = memo(
     if (typeof read === "object") throw read.failed;
     const error = read === "missing" ? "This document is no longer available." : null;
     const [title, setTitle] = useState("");
-    const [saving] = useState(() => new Saving());
+    const [saving] = useState(() => new Signal<DocumentSaveState>("saved"));
     const [saveError, setSaveError] = useState<string | null>(null);
     const titleRef = useRef<{ title: Title } | null>(null);
     const titleValueRef = useRef("");
@@ -171,15 +194,15 @@ export const DocumentScreen = memo(
         titleValueRef.current = value;
         const opened = titleRef.current;
         if (!opened) return;
-        saving.set("queued");
+        saving.write("queued");
         setSaveError(null);
         void opened.title.type(value).then(
           () => {
             if (opened.title.pending) return;
-            saving.set("saved");
+            saving.write("saved");
           },
           (reason: unknown) => {
-            saving.set("error");
+            saving.write("error");
             setSaveError(errorMessage(reason));
           },
         );
@@ -217,10 +240,17 @@ export const DocumentScreen = memo(
 
     const editable = read === "found";
     const pillState = error !== null ? "error" : editable ? undefined : "opening";
-    const retry = error !== null ? requestClose : flushTitle;
+    const retry = useCallback(() => {
+      if (error !== null) return requestClose();
+      body.retry();
+      flushTitle();
+    }, [body, error, flushTitle, requestClose]);
     const headerConfig = useMemo(
-      () => documentHeader(<DocumentPill onRetry={retry} saving={saving} state={pillState} />),
-      [pillState, retry, saving],
+      () =>
+        documentHeader(
+          <DocumentPill body={body} onRetry={retry} saving={saving} state={pillState} />,
+        ),
+      [body, pillState, retry, saving],
     );
 
     return (
@@ -234,48 +264,48 @@ export const DocumentScreen = memo(
         {error !== null ? (
           <Unavailable message={error} onClose={requestClose} />
         ) : (
-          <ScrollView
-            contentContainerStyle={styles.content}
-            contentInsetAdjustmentBehavior="automatic"
-            keyboardDismissMode={ios ? "interactive" : "on-drag"}
-            keyboardShouldPersistTaps="handled"
-            style={styles.page}
-          >
-            <TextInput
-              accessibilityLabel="Document title"
-              autoCapitalize="sentences"
-              cursorColor={colors.content.primary}
-              editable={editable}
-              maxLength={90}
-              multiline
-              onChangeText={writeTitle}
-              onEndEditing={flushTitle}
-              onSubmitEditing={flushTitle}
-              placeholder="Untitled"
-              placeholderTextColor={colors.content.tertiary}
-              returnKeyType="done"
-              selectionColor={ios ? colors.content.primary : colors.accent}
-              submitBehavior="blurAndSubmit"
-              style={[styles.titleInput, !editable && styles.titleDisabled]}
-              underlineColorAndroid="transparent"
-              value={title}
-            />
-            {saveError !== null ? (
-              <Pressable
-                accessibilityRole="button"
-                android_ripple={{ color: colors.ripple }}
-                onPress={flushTitle}
-                style={({ pressed }) => [styles.card, ios && pressed && styles.pressed]}
-              >
-                <Text selectable style={styles.cardTitle}>
-                  Title not saved
-                </Text>
-                <Text selectable style={styles.errorCopy}>
-                  {saveError} Tap to retry.
-                </Text>
-              </Pressable>
-            ) : null}
-          </ScrollView>
+          <BlockList
+            body={body}
+            header={
+              <View style={styles.header}>
+                <TextInput
+                  accessibilityLabel="Document title"
+                  autoCapitalize="sentences"
+                  cursorColor={colors.content.primary}
+                  editable={editable}
+                  maxLength={90}
+                  multiline
+                  onChangeText={writeTitle}
+                  onEndEditing={flushTitle}
+                  onSubmitEditing={flushTitle}
+                  placeholder="Untitled"
+                  placeholderTextColor={colors.content.tertiary}
+                  returnKeyType="done"
+                  selectionColor={ios ? colors.content.primary : colors.accent}
+                  submitBehavior="blurAndSubmit"
+                  style={[styles.titleInput, !editable && styles.titleDisabled]}
+                  underlineColorAndroid="transparent"
+                  value={title}
+                />
+                {saveError !== null ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    android_ripple={{ color: colors.ripple }}
+                    onPress={flushTitle}
+                    style={({ pressed }) => [styles.card, ios && pressed && styles.pressed]}
+                  >
+                    <Text selectable style={styles.cardTitle}>
+                      Title not saved
+                    </Text>
+                    <Text selectable style={styles.errorCopy}>
+                      {saveError} Tap to retry.
+                    </Text>
+                  </Pressable>
+                ) : null}
+                <BodyFailure body={body} />
+              </View>
+            }
+          />
         )}
       </ScreenStackItem>
     );
@@ -356,11 +386,10 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background.secondary,
   },
-  content: {
-    gap: spacing.lg,
-    paddingHorizontal: spacing.xl,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.xxxl,
+  header: {
+    gap: spacing.md,
+    paddingLeft: 22,
+    paddingBottom: spacing.sm,
   },
   titleInput: {
     color: colors.content.primary,

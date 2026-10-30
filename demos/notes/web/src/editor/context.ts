@@ -3,7 +3,7 @@ import { createContext, useContext } from "react";
 import type { Id } from "~convex/_generated/dataModel";
 
 import type { Body } from "../lib/body";
-import type { Kind } from "./kinds";
+import type { Kind } from "../../../lib/kinds";
 
 /** What every part of the open editor reaches: its body, and the choices that open the file picker. */
 export type Editor = {

@@ -18,12 +18,13 @@ import { BlockView, dragType } from "./editor/block-view";
 import { FormatBar, SelectionBar, SlashMenu } from "./editor/bars";
 import { EditorContext, type Editor } from "./editor/context";
 import styles from "./editor/editor.module.css";
-import type { Kind } from "./editor/kinds";
+import type { Kind } from "../../lib/kinds";
 import { UploadView } from "./editor/media";
 import { caretOf } from "./editor/text";
 import { Body, blocksType, type EditorStatus, type UploadNotice } from "./lib/body";
 import { client } from "./lib/client";
-import { useSignal, type Signal } from "./lib/signal";
+import type { Signal } from "../../lib/signal";
+import { useSignal } from "./lib/signal";
 import type { Upload } from "./lib/upload";
 
 export interface EditorPaneHandle {
