@@ -106,6 +106,7 @@ export class Standing implements Outside {
       this.#loaded.set(writer.hex, rows);
       this.#writers.set(writer.hex, writer);
       this.#least = undefined;
+      if (this.version === 0) continue;
       for await (const row of this.#rows(writer.hex)) {
         rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
         if (row.kind === "override") text.overrides.push(Standing.#override(row));
@@ -313,8 +314,9 @@ export class Standing implements Outside {
       let rows = this.#loaded.get(hex);
       if (rows === undefined) {
         rows = new Map();
-        for await (const row of this.#rows(hex))
-          rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
+        if (this.version > 0)
+          for await (const row of this.#rows(hex))
+            rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
       }
       const kept = new Set<string>();
       const overrides = text.overrides.of(writer);
