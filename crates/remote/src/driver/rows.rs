@@ -1970,7 +1970,7 @@ impl RowsLane {
     }
 
     /// Runs the lane's pass until a page request goes on the wire or the pass ends, the entries
-    /// whose first page an application waits on opened beside it.
+    /// whose page an application waits on opened beside it.
     fn drive(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         loop {
