@@ -348,6 +348,9 @@ export const enqueue = mutation({
       writes.push({ field, kind, base: read ?? Base.empty(kind), written });
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
+    const placed = new Set(compiled.queued.map(({ field }) => field));
+    for (const { field, kind, place, search } of started.values())
+      if (!placed.has(field)) await fields.start(field, kind, place, search);
     const merged = compiled.outcome === "merge";
     const decoder = new TextDecoder();
     const carried = new Set(replicas.record.fields.map(({ field }) => decoder.decode(field)));
@@ -411,15 +414,11 @@ export const enqueue = mutation({
         : [];
     const [placings] = await Promise.all([Promise.all(queue), ...jobs]);
     const batch = new Batch(ctx, args.handles);
-    const placed = new Set<string>();
     for (const placing of placings) {
       const write = placing === undefined ? undefined : started.get(placing.field);
       if (placing === undefined || write === undefined) continue;
       await batch.start(Writes.empty(write.field, write.kind, write.place, write.search), placing);
-      placed.add(write.field);
     }
-    for (const { field, kind, place, search } of started.values())
-      if (!placed.has(field)) await fields.start(field, kind, place, search);
     return await follow(await replicas.settle(compiled.outcome, args.effects, undefined, heads));
   },
 });

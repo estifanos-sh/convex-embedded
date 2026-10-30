@@ -10,7 +10,7 @@ import { Bytes } from "./bytes";
 import { Segments } from "./segments";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Settle } from "../../../../../docs/spec/fields/floor.yaml";
-import type { Immutable } from "../../../../../docs/spec/storage/component/versions.md";
+import type { First, Immutable } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**
  * A field's versions ({@link Immutable}): one a batch, by seq. A version is
@@ -26,13 +26,14 @@ export class Tops {
   ) {}
 
   /**
-   * The reads a `B` at `seq` for a record of `commands` costs, by law: its version's stored view
-   * pages, which it reads whole, and for a text, for each position the record's compile resolves
-   * (at most one a command, and its last), the order path to it (its height, the leaf included)
-   * and its `ids` lookup (one range a level). Any other kind's version is read whole: its pages.
+   * The reads a `B` at `seq` for a record of `commands` costs, by law: the stored view pages of the
+   * version it reads ({@link First}), which it reads whole, and for a text, for each position the
+   * record's compile resolves (at most one a command, and its last), the order path to it (its
+   * height, the leaf included) and its `ids` lookup (one range a level). Any other kind's version
+   * is read whole: its pages.
    */
   async reserve(seq: number, commands: number): Promise<number> {
-    const row = await this.#below(seq);
+    const row = await this.version(seq);
     if (row === null) return 0;
     if (row.roots === undefined) return row.pages;
     const top = decodeRoots(Bytes.of(row.roots)).order;
