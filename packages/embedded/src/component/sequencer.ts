@@ -330,20 +330,21 @@ export const enqueue = mutation({
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
     await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);
-    // A field the run's insert starts, or one its read found no head of, starts empty at seq 0,
-    // and its write is placed in this transaction: no committed write of a
-    // field stands unplaced at seq 0, which every page discloses as its kind's empty value.
     const fields = new Writes(ctx.db);
     const writes: Written[] = [];
-    const started = new Set<string>();
-    for (const { field, kind, place, base: read, written, search } of args.writes) {
-      if (read === undefined) {
-        Compile.seed(kind, place, written);
-        if (await fields.create(field, kind, place, search)) started.add(field);
-      } else if (read.token === "") {
-        await fields.fresh(field, kind, place, search);
-        started.add(field);
-      } else base.verify(writer, field, read);
+    const started = new Map<string, (typeof args.writes)[number]>();
+    for (const write of args.writes) {
+      const { field, kind, place, base: read, written } = write;
+      if (read === undefined) Compile.seed(kind, place, written);
+      else if (read.token !== "") base.verify(writer, field, read);
+      if (read === undefined || read.token === "") {
+        const absent = (await fields.row(field)) === null;
+        if (!absent && read !== undefined)
+          throw new EmbeddedInvariantError(
+            `sequencer: an empty base for ${field}, which has a head`,
+          );
+        if (absent) started.set(field, write);
+      }
       writes.push({ field, kind, base: read ?? Base.empty(kind), written });
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
@@ -371,7 +372,7 @@ export const enqueue = mutation({
     const released = carrier >= 0 && replicas.releases(args.released) ? args.released : undefined;
     // The writes are independent: each field's record and queue row, and the wake after them.
     const queue = compiled.queued.map(async (queued, at) => {
-      const record = await ctx.db.insert("records", {
+      const placing = {
         field: queued.field,
         writer: args.writer,
         hex,
@@ -383,7 +384,9 @@ export const enqueue = mutation({
         removed: queued.removed,
         ...(queued.fixes === undefined ? {} : { fixes: queued.fixes }),
         ...(queued.pin === undefined ? {} : { pin: queued.pin }),
-      });
+      };
+      const record = await ctx.db.insert("records", placing);
+      if (started.has(queued.field)) return placing;
       const entry = await ctx.db.insert("queue", {
         field: queued.field,
         record,
@@ -394,7 +397,7 @@ export const enqueue = mutation({
       });
       for (const { writer: named, clock } of queued.named ?? [])
         await ctx.db.insert("queueNames", { field: queued.field, writer: named, clock, entry });
-      return entry;
+      return undefined;
     });
     const jobs =
       args.wake && compiled.queued.length > 0
@@ -406,12 +409,17 @@ export const enqueue = mutation({
             ),
           ]
         : [];
-    const [entries] = await Promise.all([Promise.all(queue), ...jobs]);
+    const [placings] = await Promise.all([Promise.all(queue), ...jobs]);
     const batch = new Batch(ctx, args.handles);
-    for (const [at, queued] of compiled.queued.entries()) {
-      const entry = entries[at];
-      if (entry !== undefined && started.has(queued.field)) await batch.start(queued.field, entry);
+    const placed = new Set<string>();
+    for (const placing of placings) {
+      const write = placing === undefined ? undefined : started.get(placing.field);
+      if (placing === undefined || write === undefined) continue;
+      await batch.start(Writes.empty(write.field, write.kind, write.place, write.search), placing);
+      placed.add(write.field);
     }
+    for (const { field, kind, place, search } of started.values())
+      if (!placed.has(field)) await fields.start(field, kind, place, search);
     return await follow(await replicas.settle(compiled.outcome, args.effects, undefined, heads));
   },
 });

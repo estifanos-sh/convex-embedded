@@ -10,7 +10,7 @@ import type { Text } from "../../sequence/v2/text";
 import { Hashes } from "../../sequence/v2/view";
 import { LIMITS } from "../../lib/limits";
 import { Meter } from "../meter";
-import type { Doc, Id, MutationCtx } from "../server";
+import type { Id, MutationCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
 import { Compile } from "./compile";
@@ -60,10 +60,10 @@ export class Place {
    * See {@link Unplaceable}, {@link Line} and {@link Cut}.
    */
   async batch(
-    doc: Head,
+    doc: Head | Fresh,
     waiting: readonly {
-      readonly record: Doc<"records">;
-      readonly entry: Id<"queue">;
+      readonly record: Placing;
+      readonly entry?: Id<"queue">;
       /** Refused whole for this failure, as one whose placement alone crosses a limit is. */
       readonly refused?: Failure | undefined;
     }[],
@@ -109,6 +109,7 @@ export class Place {
         counter: record.counter,
         seq,
       });
+      if (entry === undefined) continue;
       await Named.release(this.ctx.db, entry);
       await this.ctx.db.delete(entry);
     }

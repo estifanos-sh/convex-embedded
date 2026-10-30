@@ -40,9 +40,10 @@ Replace:
 
 Seeded:
   rule: >-
-    An insert starts each named field empty at seq 0 under the row's lineage, its value the first
-    write, placed in the starting transaction, so no committed write stands unplaced at 0; a write
-    finding no head starts its field the same way.
+    An insert starts each named field under the row's lineage at its first write, placed in the
+    starting transaction, so no committed write stands unplaced and no version holds the field empty
+    beneath it; a field it writes nothing of starts empty at seq 0. A write finding no head starts
+    its field the same way.
   from: [principles.Deterministic]
   checked: [structured]
 

@@ -18,6 +18,7 @@ import { Release } from "./release";
 import type { Handles } from "./search";
 import { Writes } from "./writes";
 import type { Seeded } from "../../../../../docs/spec/fields/base.yaml";
+import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 import type { Write } from "../../../../../docs/spec/fields/hosted.yaml";
 import type { Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -83,16 +84,18 @@ export class Batch {
   }
 
   /**
-   * Place the queued write `entry` of a field its push started, in the push's transaction, as a
-   * batch of its own would ({@link Seeded}). A push without the room a placement step keeps
-   * back is refused `limitExceeded`, as any record past a limit, so the placement never refuses
-   * the write for room the push spent: a fresh field's placement loads nothing past that.
+   * Place `record`, the write of a field its push starts at `doc`, in the push's transaction, as a
+   * batch of its own would, with no queue entry ({@link Seeded}, {@link First}). A push without
+   * the room a placement step keeps back is refused `limitExceeded`, as any record past a limit,
+   * so the placement never refuses the write for room the push spent: a fresh field's placement
+   * loads nothing past that.
    */
-  async start(field: string, entry: Id<"queue">): Promise<void> {
+  async start(doc: Fresh, record: Placing): Promise<void> {
     const message = await new Meter(this.ctx).shortfall(Batch.#step);
     if (message !== undefined)
       throw new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
-    await this.place(field, [entry]);
+    if (Batch.text(doc)) await new Place(this.ctx, this.handles).batch(doc, [{ record }]);
+    else await Composite.place(this.ctx, doc, Batch.#kind(doc), [{ record }], false);
   }
 
   static readonly #step = Meter.plus(Meter.STEP, {

@@ -50,7 +50,7 @@ import type { Line } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Frame } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 
-/** A record a batch places, and the queue entry it leaves: none for a hosted write's. */
+/** A record a batch places, and its queue entry: none for a hosted write's or a push's start. */
 interface Waiting {
   readonly record: Placing;
   readonly entry?: Id<"queue">;
@@ -397,14 +397,14 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       const row = placed[at];
       if (row === undefined) break;
       rows.push(row);
-      if (entry === undefined) continue;
+      if (hosted) continue;
       await db.insert("placements", {
         field: doc.field,
         hex: record.hex,
         counter: record.counter,
         seq,
       });
-      await db.delete(entry);
+      if (entry !== undefined) await db.delete(entry);
     }
     if (rows.length === 0) return head.signals;
     let raised: { readonly floor: number; readonly floors: Doc<"floors"> | null } | undefined;

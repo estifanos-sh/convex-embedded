@@ -41,5 +41,6 @@ A `B` reads its own writer's entries placed at or below its version.
 ## Placement
 
 Only a placement moves a head and writes versions past seq 0: a sequencer batch, a hosted write in its
-own transaction, a push placing a write of a field its run starts, or a restore's write, the first
-writing its field's head (sync/reset.md, Restored).
+own transaction, a push placing a write of a field its run starts, writing its field's head
+(records.md, Start), or a restore's write, the first writing its field's head (sync/reset.md,
+Restored).
