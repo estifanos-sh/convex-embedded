@@ -103,21 +103,27 @@ export class Drops {
     }
   }
 
-  static decide(this: void, text: Text, walk: Walk, runs: readonly [Id, number, number][]): void {
+  static span(this: void, runs: readonly [Id, number, number][]): [Id, number] | undefined {
+    const [head] = runs;
+    if (head === undefined) return undefined;
     let from = Number.POSITIVE_INFINITY;
     let to = 0;
     for (const [first, len] of runs) {
       from = Math.min(from, first.clock);
       to = Math.max(to, first.clock + len);
     }
-    const [head] = runs;
-    if (head === undefined) return;
-    text.overrides.cover(new Id(head[0].writer, from), to - from);
+    return [new Id(head[0].writer, from), to - from];
+  }
+
+  /** Purge each of a writer's `runs` the standing entries answer for and none names; the rest stay. */
+  static decide(this: void, text: Text, walk: Walk, runs: readonly [Id, number, number][]): void {
     for (const [first, len, dropped] of runs)
-      if (text.overrides.names(first, len)) {
+      if (text.overrides.cover(first, len) && !text.overrides.names(first, len))
+        walk.runs.push([first, len]);
+      else {
         walk.stays += 1;
         walk.least = Math.min(walk.least, dropped);
-      } else walk.runs.push([first, len]);
+      }
   }
 }
 

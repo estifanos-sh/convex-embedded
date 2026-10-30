@@ -117,6 +117,57 @@ export class HeadCost {
     return simulation.batch.documentsRead - read;
   }
 
+  /**
+   * A writer away returns after `tombstones` runs were dropped and inserts after each: its
+   * overrides hold the purges after it leaves again, read only through `Standing`.
+   */
+  static async standing(tombstones: number): Promise<{
+    ranges: number;
+    read: number;
+    batches: number;
+    audited: Simulation["audited"];
+  }> {
+    const simulation = new Simulation(2, Number.POSITIVE_INFINITY);
+    await simulation.start();
+    await simulation.author(0, [
+      [
+        0,
+        0,
+        Array.from({ length: 4 * tombstones }, (_, at) => String.fromCodePoint(0x4e00 + at)).join(
+          "",
+        ),
+      ],
+    ]);
+    await simulation.sequence(0);
+    simulation.learn(1);
+    simulation.away.add(1);
+    await simulation.pins();
+    for (let at = 4 * tombstones - 4; at >= 0; at -= 4) await simulation.author(0, [[at, 1, ""]]);
+    await simulation.sequence(0);
+    await simulation.author(0, [[0, 0, "x"]]);
+    await simulation.sequence(0);
+    simulation.away.delete(1);
+    for (let at = 4 * tombstones - 4; at >= 0; at -= 4)
+      await simulation.author(1, [[at + 1, 0, "y"]]);
+    await simulation.sequence(1);
+    simulation.away.add(1);
+    await simulation.pins();
+    const read = simulation.batch.documentsRead;
+    const ranges = simulation.batch.databaseQueries;
+    let batches = 0;
+    do {
+      await simulation.author(0, [[0, 0, "x"]]);
+      await simulation.sequence(0);
+      batches += 1;
+    } while (!(await simulation.drained()));
+    return {
+      ranges: +((simulation.batch.databaseQueries - ranges) / tombstones).toFixed(2),
+      read: +((simulation.batch.documentsRead - read) / tombstones).toFixed(2),
+      batches,
+      audited: simulation.audited,
+    };
+  }
+
   /** `drops`' text, its second device away with its pin released. */
   static async #deleted(tombstones: number): Promise<Simulation> {
     const simulation = new Simulation(2, Number.POSITIVE_INFINITY);

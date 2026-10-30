@@ -47,6 +47,7 @@ import { frames } from "./walker/frames";
 import { Kinds } from "./walker/kinds";
 import { Chains } from "./walker/chains";
 import { Simulation } from "./walker/component";
+import { HeadCost } from "./walker/heads";
 import { Kinds3 } from "./walker/composite";
 import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
@@ -95,6 +96,11 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
 } else if (command === "v2" && rest[0] === "own" && rest.length > 2) {
   const [, kind = "list", rounds = "4"] = rest;
   process.stdout.write(`${JSON.stringify(await OwnExpiry.run(kind, Number(rounds)))}\n`);
+} else if (command === "v2" && rest[0] === "standing") {
+  for (const tombstones of [300, 3_000])
+    process.stdout.write(
+      `${JSON.stringify({ tombstones, standing: await HeadCost.standing(tombstones), drain: await HeadCost.drain(tombstones) })}\n`,
+    );
 } else if (command === "v2" && rest[0] === "handed") {
   process.stdout.write(`${JSON.stringify(await Simulation.handed())}\n`);
 } else if (command === "v2" && rest[0] === "chains") {

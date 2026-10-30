@@ -23,7 +23,7 @@ import { Tag } from "../../src/sequence/v2/tag";
 import { Text } from "../../src/sequence/v2/text";
 import type { Id, MutationCtx } from "../../src/component/server";
 import { Branch } from "../../src/component/sequenced/branch";
-import { Standing } from "../../src/component/sequenced/standing";
+import { Named, Standing } from "../../src/component/sequenced/standing";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
@@ -448,7 +448,9 @@ export class Simulation {
           try {
             return question();
           } catch (error) {
-            if (!(await none.fetch(error))) throw error;
+            const named = Named.decode(error);
+            if (named !== undefined) await none.page(named.first, named.len, new Meter(ctx));
+            else if (!(await none.fetch(error))) throw error;
           }
       };
       const [carried] = Lane.indexed(all.order);

@@ -151,11 +151,18 @@ export class Place {
     let settled = walked;
     if (walks)
       for (const [at, group] of purge.writers.entries()) {
-        if (at > 0 && (await lined.spent())) {
+        const span = Drops.span(group);
+        if (span === undefined) continue;
+        let answered = false;
+        for (let page = 0; !answered; page += 1) {
+          if ((at > 0 || page > 0) && (await lined.spent())) break;
+          answered = await head.standing.page(...span, at === 0 && page === 0 ? meter : lined);
+        }
+        Drops.decide(head.text, purge, group);
+        if (!answered) {
           settled = false;
           break;
         }
-        await head.read((text) => Drops.decide(text, purge, group));
       }
     whole = (!walks || settled) && whole;
     let taken = settled;

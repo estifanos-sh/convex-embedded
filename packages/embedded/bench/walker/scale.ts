@@ -125,6 +125,19 @@ export class Scale {
         small: drain[0]?.[key] ?? 0,
         large: drain[1]?.[key] ?? 0,
       });
+    const standing = [await HeadCost.standing(300), await HeadCost.standing(3_000)];
+    for (const [name, unit, key] of [
+      ["standing ranges", "index ranges a held tombstone", "ranges"],
+      ["standing reads", "documents a held tombstone", "read"],
+    ] as const)
+      gates.push({
+        item: "C2",
+        name,
+        unit,
+        n: 300,
+        small: standing[0]?.[key] ?? 0,
+        large: standing[1]?.[key] ?? 0,
+      });
     gates.push({
       item: "C2",
       name: "resumed walk",

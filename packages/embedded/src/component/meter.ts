@@ -285,6 +285,11 @@ export class Meter {
     );
   }
 
+  /** {@link room} counted in parts each spending `each`, rather than in whole documents. */
+  async parts(each: Partial<Usage>): Promise<number> {
+    return this.count(each, Meter.plus(Meter.STEP, this.held));
+  }
+
   /** How many parts each spending `each` the transaction holds past `reserve`. */
   async count(each: Partial<Usage>, reserve: Partial<Usage>): Promise<number> {
     const left = Meter.#left(await this.ctx.meta.getTransactionMetrics(), reserve);

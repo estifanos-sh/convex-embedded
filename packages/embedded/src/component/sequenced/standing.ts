@@ -2,10 +2,13 @@ import { EmbeddedUnloadedError } from "../../lib/error";
 import { Hex } from "../../lib/digest";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import type { Id as Ident, Writer } from "../../sequence/id";
+import { Id as Ident, WRITER, Writer } from "../../sequence/id";
 import type { Override } from "../../sequence/v2/frame";
 import type { Outside } from "../../sequence/v2/held";
+import { Tag } from "../../sequence/v2/tag";
 import type { Mark, Text } from "../../sequence/v2/text";
+import type { Usage } from "../../lib/limit";
+import type { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes as Buffers } from "./bytes";
 import { type Count, Store } from "./store";
@@ -14,6 +17,7 @@ import type {
   Outside as OutsideLaw,
   Tracks as TracksLaw,
 } from "../../../../../docs/spec/storage/component/heads.md";
+import type { Cut } from "../../../../../docs/spec/fields/drops.yaml";
 
 /** Whether an entry of a writer not loaded names any of `first..first + len`, not asked yet. */
 export class Named {
@@ -46,10 +50,18 @@ interface Naming {
   readonly writer: string;
 }
 
+interface Side {
+  clock: number;
+  time: number | undefined;
+  done: boolean;
+}
+
 interface Cover {
   readonly from: number;
   readonly to: number;
-  readonly named: readonly Naming[];
+  readonly named: Naming[];
+  readonly first: Side;
+  readonly under: Side;
 }
 
 /** A loaded writer's row, and its size. */
@@ -78,6 +90,7 @@ export class Standing implements Outside {
   readonly #writers = new Map<string, Writer>();
   readonly #named = new Map<string, Cover[]>();
   #least: number | undefined;
+  #row: Partial<Usage> | undefined;
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -143,16 +156,118 @@ export class Standing implements Outside {
     return false;
   }
 
-  cover(first: Ident, len: number): void {
-    this.#covered(first, len);
+  cover(first: Ident, len: number): boolean {
+    return this.#answered(first, len) !== undefined;
   }
 
   #covered(first: Ident, len: number): Cover {
-    const cover = this.#named
-      .get(first.writer.hex)
-      ?.find((each) => each.from <= first.clock && first.clock + len <= each.to);
+    const cover = this.#answered(first, len);
     if (cover === undefined) throw new EmbeddedUnloadedError(new Named(first, len));
     return cover;
+  }
+
+  #answered(first: Ident, len: number): Cover | undefined {
+    return this.#named
+      .get(first.writer.hex)
+      ?.find((each) => each.from <= first.clock && first.clock + len <= Standing.#reached(each));
+  }
+
+  static #reached(this: void, cover: Cover): number {
+    const reached = (side: Side) => (side.done ? cover.to : side.clock);
+    return Math.min(reached(cover.first), reached(cover.under));
+  }
+
+  /** One page more of the entries naming `first..first + len` ({@link Cut}): whether it is answered. */
+  async page(first: Ident, len: number, meter: Meter): Promise<boolean> {
+    const hex = first.writer.hex;
+    const to = first.clock + len;
+    const covers = this.#named.get(hex) ?? [];
+    this.#named.set(hex, covers);
+    let cover = covers.find((each) => each.from <= first.clock && to <= each.to);
+    if (cover === undefined) {
+      const side = (): Side => ({ clock: first.clock, time: undefined, done: false });
+      cover = { from: first.clock, to, named: [], first: side(), under: side() };
+      covers.push(cover);
+    }
+    for (const kind of ["first", "under"] as const) {
+      const side = cover[kind];
+      if (side.done) continue;
+      const take = Math.max(1, await meter.parts((this.#row ??= Standing.#usage(this.field))));
+      const rows =
+        side.time === undefined ? [] : await this.#tie(kind, hex, side.clock, side.time, take);
+      if (rows.length < take) {
+        const rest = await this.#after(kind, hex, side, cover.to, take - rows.length);
+        side.done = rest.length < take - rows.length;
+        rows.push(...rest);
+      }
+      for (const row of rows) {
+        const clock = (kind === "first" ? row.firstClock : row.underClock) ?? side.clock;
+        side.clock = clock;
+        side.time = row._creationTime;
+        if (row.seq <= this.version) cover.named.push({ clock, writer: row.writer });
+      }
+    }
+    cover.named.sort((a, b) => a.clock - b.clock);
+    return to <= Standing.#reached(cover);
+  }
+
+  async #tie(
+    kind: "first" | "under",
+    hex: string,
+    clock: number,
+    time: number,
+    take: number,
+  ): Promise<Doc<"tracks">[]> {
+    const tracks = this.db.query("tracks");
+    return kind === "first"
+      ? await tracks
+          .withIndex("by_field_and_first", (q) =>
+            q
+              .eq("field", this.field)
+              .eq("first", hex)
+              .eq("firstClock", clock)
+              .gt("_creationTime", time),
+          )
+          .take(take)
+      : await tracks
+          .withIndex("by_field_and_under", (q) =>
+            q
+              .eq("field", this.field)
+              .eq("under", hex)
+              .eq("underClock", clock)
+              .gt("_creationTime", time),
+          )
+          .take(take);
+  }
+
+  async #after(
+    kind: "first" | "under",
+    hex: string,
+    side: Side,
+    to: number,
+    take: number,
+  ): Promise<Doc<"tracks">[]> {
+    const tracks = this.db.query("tracks");
+    const open = side.time !== undefined;
+    return kind === "first"
+      ? await tracks
+          .withIndex("by_field_and_first", (q) => {
+            const at = q.eq("field", this.field).eq("first", hex);
+            return (open ? at.gt("firstClock", side.clock) : at.gte("firstClock", side.clock)).lt(
+              "firstClock",
+              to,
+            );
+          })
+          .take(take)
+      : await tracks
+          .withIndex("by_field_and_under", (q) => {
+            const at = q.eq("field", this.field).eq("under", hex);
+            return (open ? at.gt("underClock", side.clock) : at.gte("underClock", side.clock)).lt(
+              "underClock",
+              to,
+            );
+          })
+          .take(take);
   }
 
   least(): number {
@@ -160,20 +275,8 @@ export class Standing implements Outside {
     return this.#least;
   }
 
-  /** Answer what `error` asks, when it asks this; whether it did. */
+  /** Answer the least floor `error` asks, when it asks it; whether it did. */
   async fetch(error: unknown): Promise<boolean> {
-    const named = Named.decode(error);
-    if (named !== undefined) {
-      const { first, len } = named;
-      const covers = this.#named.get(first.writer.hex) ?? [];
-      covers.push({
-        from: first.clock,
-        to: first.clock + len,
-        named: await this.#names(first.writer.hex, first.clock, first.clock + len),
-      });
-      this.#named.set(first.writer.hex, covers);
-      return true;
-    }
     if (Least.decode(error) === undefined) return false;
     this.#least = Number.POSITIVE_INFINITY;
     const query = this.db
@@ -268,25 +371,33 @@ export class Standing implements Outside {
     return row.seq <= this.version && !this.#loaded.has(row.writer);
   }
 
-  async #names(hex: string, from: number, to: number): Promise<Naming[]> {
-    const named: Naming[] = [];
-    const first = this.db
-      .query("tracks")
-      .withIndex("by_field_and_first", (q) =>
-        q.eq("field", this.field).eq("first", hex).gte("firstClock", from).lt("firstClock", to),
-      );
-    for await (const row of first)
-      if (row.seq <= this.version && row.firstClock !== undefined)
-        named.push({ clock: row.firstClock, writer: row.writer });
-    const under = this.db
-      .query("tracks")
-      .withIndex("by_field_and_under", (q) =>
-        q.eq("field", this.field).eq("under", hex).gte("underClock", from).lt("underClock", to),
-      );
-    for await (const row of under)
-      if (row.seq <= this.version && row.underClock !== undefined)
-        named.push({ clock: row.underClock, writer: row.writer });
-    return named.sort((a, b) => a.clock - b.clock);
+  static #usage(this: void, field: string): Partial<Usage> {
+    const writer = new Writer(new Uint8Array(WRITER).fill(0xff));
+    const id = new Ident(writer, Number.MAX_SAFE_INTEGER);
+    const entry = Standing.#encode((out) =>
+      Tracks.writeOverride(out, {
+        writer,
+        first: id,
+        under: { kind: "after", id },
+        placed: new Tag(Number.MAX_SAFE_INTEGER, 0xffff_ffff),
+        pin: Number.MAX_SAFE_INTEGER,
+      }),
+    );
+    return {
+      documentsRead: 1,
+      bytesRead: Store.size({
+        field,
+        writer: writer.hex,
+        kind: "override",
+        seq: Number.MAX_SAFE_INTEGER,
+        pin: Number.MAX_SAFE_INTEGER,
+        entry: Buffers.buffer(entry),
+        first: writer.hex,
+        firstClock: Number.MAX_SAFE_INTEGER,
+        under: writer.hex,
+        underClock: Number.MAX_SAFE_INTEGER,
+      }),
+    };
   }
 
   static #encode(this: void, write: (out: Bytes) => void): Uint8Array {

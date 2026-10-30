@@ -42,7 +42,8 @@ export type Listed<T> = Iterable<T> & { readonly length: number };
 export interface Outside {
   /** Whether an entry of a writer not loaded carries or names any of `first..first + len`. */
   names(first: Id, len: number): boolean;
-  cover(first: Id, len: number): void;
+  /** Whether `names` answers `first..first + len` without a load. */
+  cover(first: Id, len: number): boolean;
   /** The least floor an entry of a writer not loaded was placed on; `Infinity` when none. */
   least(): number;
 }
@@ -270,8 +271,8 @@ export class Held<T> implements Iterable<T> {
     return this.#outside?.names(first, len) ?? false;
   }
 
-  cover(first: Id, len: number): void {
-    this.#outside?.cover(first, len);
+  cover(first: Id, len: number): boolean {
+    return this.#outside?.cover(first, len) ?? true;
   }
 
   /** Count `held`'s names `by` more (`1`) or fewer (`-1`). */

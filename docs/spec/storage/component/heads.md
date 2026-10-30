@@ -27,8 +27,10 @@ rewritten by the one whose floor expires it or a reclaim renaming it.
 ## Outside
 
 A placement reads the writers it places and those its floor may expire, and of other writers only
-the ids their entries name, a range on each of the two id indexes per writer whose runs a purge
-asks about, covering the clocks of those runs and no more, and their least override floor (one range): every entry of a writer a batch
+the ids their entries name, read on each of the two id indexes per writer whose runs a purge
+asks about, covering the clocks of those runs and no more, a page at a time as the batch's meter
+leaves room for, so a walk its meter cuts decides only the runs the pages read answer
+(fields/drops.yaml, Cut), and their least override floor (one range): every entry of a writer a batch
 has not loaded was placed past its floor, so a batch costs the entries it changes and those
 standing, and no head read carries them.
 
