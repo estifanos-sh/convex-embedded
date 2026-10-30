@@ -390,7 +390,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     try {
       value = Patch.apply(watch.lastValue, patch);
     } catch {
-      if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
+      if (watch.lastValue !== undefined && this.link && this.state === "active")
+        this.startWatch(this.link, watchId, watch);
       return;
     }
     watch.lastValue = value;
