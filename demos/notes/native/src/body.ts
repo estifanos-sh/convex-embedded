@@ -302,6 +302,8 @@ export class Upload {
 export class Body {
   readonly entries = new Signal<readonly Entry[]>([]);
   readonly loaded = new Signal(false);
+  /** Whether every page of the blocks answered, so the entries are the whole body, not a prefix of it. */
+  readonly whole = new Signal(false);
   readonly focused = new Signal<BlockId | null>(null);
   /** The focused block's selection while it spans characters, which the formatting bar shows for. */
   readonly range = new Signal<string | null>(null);
@@ -353,8 +355,9 @@ export class Body {
 
   /**
    * Holds the document's order, its meta row and its blocks' pages, and shows the blocks once the
-   * order and every page answered: every blocks mutation finds the document by its meta row, which
-   * a device run sees only while a query discloses it.
+   * order and the first page answered, each later page growing them as it lands: every blocks
+   * mutation finds the document by its meta row, which a device run sees only while a query
+   * discloses it.
    */
   static open(documentId: Id<"documents">): Body {
     const body = new Body(documentId);
@@ -403,10 +406,12 @@ export class Body {
       this.#pages.loadMore();
       return;
     }
-    if (status !== "Exhausted") return;
+    if (status === "LoadingFirstPage") return;
+    const grew = status === "Exhausted" && !this.whole.get();
+    this.whole.write(status === "Exhausted");
     const before = this.#read;
     this.#read = pages;
-    if (before === undefined || this.#order === undefined || pages.length !== before.length)
+    if (grew || before === undefined || this.#order === undefined || pages.length !== before.length)
       return this.#whole();
     let placed = false;
     for (const [at, page] of pages.entries()) {
@@ -523,11 +528,23 @@ export class Body {
    * A block whose row is held but which no order reaches stays where it stood: the outline and the
    * pages answer apart, so a row moved or refiled reads for a moment as under no order, and dropping
    * it would take its input, and the cursor, out of the list.
+   *
+   * While pages are still loading the entries are the order's prefix up to the first block no page
+   * has answered yet, as a paginated list is the prefix of its loaded pages: a block missing inside
+   * what the list already shows (one just inserted, whose row lands in the last page) is skipped
+   * until its row lands, and the first missing past the last shown entry ends the walk.
    */
   #walk(): void {
     const order = this.#order;
     if (order === undefined) return;
     const was = this.entries.get();
+    const whole = this.whole.get();
+    let last: string | undefined;
+    for (let at = was.length - 1; at >= 0 && last === undefined; at--)
+      if (was[at]?.kind === "block") last = was[at]?.key;
+    let passed = last === undefined;
+    let ended = false;
+    let missing: number | undefined;
     const previous = new Map(was.map((entry) => [entry.key, entry]));
     const walked: Entry[] = [];
     const seen = new Set<BlockId>();
@@ -555,10 +572,17 @@ export class Body {
     const walk = (ids: readonly BlockId[], parent: BlockId | null, depth: number) => {
       let number = 0;
       for (const id of ids) {
+        if (ended) return;
         const block = this.#blocks.get(id);
+        if (block === undefined && !whole) {
+          missing ??= walked.length;
+          ended = passed;
+          if (ended) return;
+        }
         if (block === undefined || seen.has(id)) continue;
         seen.add(id);
         const { row, key } = block;
+        if (key === last) passed = true;
         const start = row.props.start;
         number =
           row.type !== "numberedListItem"
@@ -586,6 +610,7 @@ export class Body {
     };
     uploads(null, 0);
     walk(order, null, 0);
+    if (!passed && missing !== undefined) walked.length = missing;
     const next = this.#kept(was, walked, seen, hidden);
     if (next.length === was.length && next.every((entry, at) => entry === was[at])) return;
     this.#index = new Map(next.map((entry, at) => [entry.id, at]));

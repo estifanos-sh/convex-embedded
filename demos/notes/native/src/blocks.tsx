@@ -940,7 +940,10 @@ function Viewer({ body }: { body: Body }) {
   );
 }
 
-/** A tap below the last block writes there. */
+/**
+ * A tap below the last block writes there; shown once every page answered, as until then the last
+ * block shown is not the body's last.
+ */
 function Footer({ body }: { body: Body }) {
   return (
     <Pressable
@@ -957,6 +960,7 @@ function Footer({ body }: { body: Body }) {
  */
 export function BlockList({ body, header }: { body: Body; header: ReactElement }) {
   const entries = useSignal(body.entries);
+  const whole = useSignal(body.whole);
   const held = useSyncExternalStore(body.drag.subscribe, () => body.drag.get() !== null);
   const list = useRef<FlatList<Entry>>(null);
   useEffect(() => {
@@ -985,7 +989,7 @@ export function BlockList({ body, header }: { body: Body; header: ReactElement }
         keyExtractor={keyOf}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
-        ListFooterComponent={<Footer body={body} />}
+        ListFooterComponent={whole ? <Footer body={body} /> : undefined}
         ListHeaderComponent={header}
         maxToRenderPerBatch={24}
         onScrollToIndexFailed={({ averageItemLength, index }) =>
