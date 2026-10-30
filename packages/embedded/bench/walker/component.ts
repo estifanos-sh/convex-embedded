@@ -22,6 +22,7 @@ import { Mint } from "../../src/sequence/v2/mint";
 import { Edit } from "../../src/sequence/v2/ops";
 import { Tag } from "../../src/sequence/v2/tag";
 import { Text } from "../../src/sequence/v2/text";
+import { Hashes } from "../../src/sequence/v2/view";
 import type { Doc, Id as Key, MutationCtx } from "../../src/component/server";
 import { Branch } from "../../src/component/sequenced/branch";
 import { Named, Standing } from "../../src/component/sequenced/standing";
@@ -42,7 +43,8 @@ import { Texts } from "../../src/component/sequenced/texts";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Deployment, Spent } from "./deployment";
 import type { Purge } from "../../../../docs/spec/fields/drops.yaml";
-import type { Floored } from "../../../../docs/spec/fields/pins.yaml";
+import type { Collected, Snapshot } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Mismatch } from "../../../../docs/spec/fields/ids.yaml";
 
 interface Txn {
   readonly patches: readonly (readonly [number, number, string])[];
@@ -79,15 +81,16 @@ const KIND: Kind | undefined = RICH ? { kind: "rich" } : undefined;
 const SECRET = new Uint8Array(32).fill(7);
 
 interface Dropped {
-  readonly atoms: ReadonlyMap<string, readonly [Writer, number, number]>;
+  readonly atoms: ReadonlyMap<string, readonly [Writer, number, number, number]>;
   readonly floor: number;
   readonly least: number;
   readonly due: number;
+  readonly released: number;
   readonly overrides: Text["overrides"];
 }
 
 class Device {
-  readonly text = RICH ? Text.rich(0) : new Text(0);
+  text = RICH ? Text.rich(0) : new Text(0);
   mint: Mint;
   known = 0;
   next = 0;
@@ -109,29 +112,39 @@ class Device {
   }
 
   /** Its overlay so far, and the records in flight it folded; a learn starts it again. */
-  #overlay: { text: Text; folded: number } | undefined;
+  #overlay: { text: Text; folded: number; careful: boolean } | undefined;
 
-  /** Its `B`: canonical with every record in flight folded as its own. */
+  /** Its `B`: canonical with every record in flight folded as its own, but one whose ids do not hold ({@link Mismatch}). */
   overlay(): Text {
-    const overlay = this.#overlay ?? { text: this.text.clone(), folded: 0 };
+    let overlay = this.#overlay ?? { text: this.text.clone(), folded: 0, careful: false };
     this.#overlay = overlay;
     for (; overlay.folded < this.inflight.length; overlay.folded++) {
       const rec = this.inflight[overlay.folded] as Rec;
-      const op = { next: 0 };
-      for (const edit of rec.edits)
-        if (edit.form.kind === "text" || edit.form.kind === "mark")
-          overlay.text.place(
-            edit.form,
-            {
-              writer: this.writer,
-              base: rec.base,
-              pin: rec.pin,
-              seq: FOLD + overlay.folded,
-              own: true,
-              names: false,
-            },
-            op,
-          );
+      const text = overlay.careful ? overlay.text.clone() : overlay.text;
+      try {
+        const op = { next: 0 };
+        for (const edit of rec.edits)
+          if (edit.form.kind === "text" || edit.form.kind === "mark")
+            text.place(
+              edit.form,
+              {
+                writer: this.writer,
+                base: rec.base,
+                pin: rec.pin,
+                seq: FOLD + overlay.folded,
+                own: true,
+                names: false,
+              },
+              op,
+            );
+        overlay.text = text;
+      } catch (error) {
+        if (!(error instanceof EmbeddedInvariantError)) throw error;
+        if (!overlay.careful) {
+          overlay = { text: this.text.clone(), folded: -1, careful: true };
+          this.#overlay = overlay;
+        }
+      }
     }
     return overlay.text;
   }
@@ -146,6 +159,21 @@ class Device {
   moved(): void {
     this.#overlay = undefined;
   }
+
+  /** {@link Snapshot}: the head's `text` at `seq`, its records the open names placed. */
+  install(text: Text, seq: number, queued: ReadonlySet<number>): void {
+    this.text = text;
+    this.known = seq;
+    this.inflight.splice(
+      0,
+      this.inflight.length,
+      ...this.inflight.filter((rec) => queued.has(rec.counter)),
+    );
+    this.installs += 1;
+    this.moved();
+  }
+
+  installs = 0;
 }
 
 export class Simulation {
@@ -162,6 +190,8 @@ export class Simulation {
   otherwise = new Set<number>();
   /** Devices away with their pins released, which hold no floor. */
   readonly away = new Set<number>();
+  readonly lost = new Set<number>();
+  unforced = 0;
   /** Bytes of the frames the pushes' tokens carried. */
   frame = 0;
   batches = 0;
@@ -183,13 +213,7 @@ export class Simulation {
   /** Device `w` types `patches` as one record, pushed at once. */
   async author(w: number, patches: Txn["patches"]): Promise<void> {
     const device = this.devices[w] as Device;
-    let rec: Rec | undefined;
-    try {
-      rec = Simulation.#record(device, patches);
-    } catch (error) {
-      if (!this.audit || !(error instanceof EmbeddedInvariantError)) throw error;
-      this.diverge(w);
-    }
+    const rec = Simulation.#record(device, patches);
     if (rec === undefined) return;
     const { spent } = await this.deployment.run("push", async (ctx: MutationCtx) =>
       this.#push(ctx, new Base(ctx.db, SECRET), device, rec),
@@ -407,7 +431,7 @@ export class Simulation {
       if (watch !== undefined) await this.#purged(watch);
       if (this.audit) await this.#audit();
     }
-    this.learn(w);
+    await this.follow(w);
     await this.pins();
   }
 
@@ -425,6 +449,9 @@ export class Simulation {
     purged: 0,
     violations: 0,
     due: 0,
+    shadowed: 0,
+    released: 0,
+    unreleased: 0,
     standing: false,
   };
   violation: string | undefined;
@@ -476,59 +503,67 @@ export class Simulation {
   async #dropped(): Promise<Dropped> {
     const { result } = await this.deployment.run("audit", async (ctx: MutationCtx) => {
       const { text } = await this.#every(ctx);
-      const atoms = new Map<string, readonly [Writer, number, number]>();
+      const atoms = new Map<string, readonly [Writer, number, number, number]>();
       const floor = (await new Floors(ctx.db).row(FIELD))?.floor ?? 0;
       const least = text.overrides.least();
       let due = 0;
+      let released = 0;
       for (const run of text.order.runs()) {
         if (run.dropped === undefined) continue;
-        if (
-          run.dropped <= Math.min(floor, least) &&
-          run.named <= floor &&
-          !text.overrides.names(run.first, run.len)
-        )
-          due += run.len;
+        const named = text.overrides.names(run.first, run.len);
+        const free = run.dropped <= Math.min(floor, least) && run.named <= floor && !named;
         for (let at = 0; at < run.len; at++) {
           const clock = run.first.clock + at;
-          atoms.set(`${run.first.writer.hex}:${clock}`, [run.first.writer, clock, run.dropped]);
+          const key = `${run.first.writer.hex}:${clock}`;
+          atoms.set(key, [run.first.writer, clock, run.dropped, run.named]);
+          if (run.dropped <= floor && (run.dropped > least || named)) this.#held.add(key);
+          if (free && this.#held.has(key)) released += 1;
+          else if (free) due += 1;
         }
       }
-      return { atoms, floor, least, due, overrides: text.overrides };
+      return { atoms, floor, least, due, released, overrides: text.overrides };
     });
     return result;
   }
 
-  /** {@link Purge}: a purged id was dropped at or below the floor and the least override's, and no standing override names it. */
+  readonly #held = new Set<string>();
+
+  /** {@link Purge}: a purged id was dropped and named at or below the floor, and at or below the least override's. */
   async #purged(before: Dropped): Promise<void> {
     const after = await this.#dropped();
     const limit = Math.min(after.floor, after.least);
-    let run: [Writer, number, number, number] | undefined;
+    let run: [Writer, number, number, number, number] | undefined;
     const close = () => {
       if (run === undefined) return;
-      const [writer, first, len, dropped] = run;
+      const [writer, first, len, dropped, watermark] = run;
       this.audited.purged += len;
+      for (let at = 0; at < len; at++)
+        if (this.#held.delete(`${writer.hex}:${first + at}`)) this.audited.released += 1;
       const named = after.overrides.names(new Id(writer, first), len);
-      if ((named || dropped > limit) && this.violation === undefined)
-        this.violation = `batch ${this.audited.batches + 1}: run ${writer.hex}:${first}+${len} dropped at ${dropped}, floor ${after.floor}, least ${after.least}, named ${named}`;
-      if (named || dropped > limit) this.audited.violations += 1;
+      const taken = named || dropped > limit || watermark > after.floor;
+      if (taken && this.violation === undefined)
+        this.violation = `batch ${this.audited.batches + 1}: run ${writer.hex}:${first}+${len} dropped at ${dropped}, named at ${watermark}, floor ${after.floor}, least ${after.least}, named by an override ${named}`;
+      if (taken) this.audited.violations += 1;
       run = undefined;
     };
-    for (const [key, [writer, clock, dropped]] of before.atoms) {
+    for (const [key, [writer, clock, dropped, watermark]] of before.atoms) {
       if (after.atoms.has(key)) continue;
       if (
         run !== undefined &&
         run[0].equals(writer) &&
         run[1] + run[2] === clock &&
-        run[3] === dropped
+        run[3] === dropped &&
+        run[4] === watermark
       )
         run[2] += 1;
       else {
         close();
-        run = [writer, clock, 1, dropped];
+        run = [writer, clock, 1, dropped, watermark];
       }
     }
     close();
     this.audited.due = after.due;
+    this.audited.unreleased = after.released;
     this.audited.standing = Number.isFinite(after.least);
   }
 
@@ -554,6 +589,7 @@ export class Simulation {
           }
       };
       const [carried] = Lane.indexed(all.order);
+      const least = all.overrides.least();
       this.audited.batches += 1;
       for (const run of all.order.runs()) {
         if (run.dropped === undefined) continue;
@@ -562,11 +598,12 @@ export class Simulation {
         const outside = await ask(() => none.names(run.first, run.len));
         const order = carried.names(run.first, run.len);
         if (loaded) this.audited.named += 1;
+        if (loaded && run.dropped <= least) this.audited.shadowed += 1;
         if (outside) this.audited.outside += 1;
         if (loaded !== outside || loaded !== order) this.audited.parted += 1;
       }
-      const least = await ask(() => none.least());
-      if (least !== all.overrides.least() || least !== carried.least()) this.audited.least += 1;
+      const answered = await ask(() => none.least());
+      if (answered !== least || answered !== carried.least()) this.audited.least += 1;
     });
   }
 
@@ -581,18 +618,62 @@ export class Simulation {
     }
   }
 
-  /** Devices a stale record parted from the feed ({@link Floored}). */
+  /** Devices whose text parted from the others' once every record settled. */
   readonly diverged = new Set<number>();
 
   /** Device `w` applies every entry up to the head: its own placed, the others applied. */
   learn(w: number): void {
+    this.#learn(w);
+  }
+
+  /** Device `w` reads its feed: refused ({@link Collected}) or not holding ({@link Mismatch}), it installs a snapshot. */
+  async follow(w: number): Promise<void> {
     if (!this.audit) return this.#learn(w);
-    try {
-      this.#learn(w);
-    } catch (error) {
-      if (!(error instanceof EmbeddedInvariantError)) throw error;
-      this.diverge(w);
-    }
+    const device = this.devices[w] as Device;
+    if (device.known >= (await this.#floor()))
+      try {
+        return this.#learn(w, true);
+      } catch (error) {
+        if (!(error instanceof EmbeddedInvariantError)) throw error;
+      }
+    await this.#install(w);
+  }
+
+  async #floor(): Promise<number> {
+    const { result } = await this.deployment.run(
+      "floor",
+      async (ctx: MutationCtx) => (await new Floors(ctx.db).row(FIELD))?.floor ?? 0,
+    );
+    return result;
+  }
+
+  async #install(w: number): Promise<void> {
+    const device = this.devices[w] as Device;
+    const { result } = await this.deployment.run("snapshot", async (ctx: MutationCtx) => {
+      const doc = await ctx.db
+        .query("heads")
+        .withIndex("by_field", (q) => q.eq("field", FIELD))
+        .unique();
+      if (doc?.roots === undefined) throw new Error("no head");
+      const roots = decodeRoots(Bytes.of(doc.roots));
+      const store = new Store(ctx.db, FIELD, "", doc.seq);
+      const text = Text.open(0, roots, [], [], Texts.of(doc.kind) === "rich");
+      const stack = Store.tops(roots);
+      for (;;) {
+        const key = stack.pop();
+        if (key === undefined) break;
+        const page = await store.fetch(key);
+        text.load(page, key);
+        stack.push(...Store.children(page));
+      }
+      const queued = new Set<number>();
+      for (const entry of await ctx.db.query("queue").collect())
+        if (entry.hex === device.writer.hex) queued.add(entry.counter);
+      return { seq: doc.seq, text, queued };
+    });
+    if (!this.lost.has(w)) this.unforced += 1;
+    device.install(result.text, result.seq, result.queued);
+    Collect.expire(device.text, device.writer, device.pin);
   }
 
   diverge(w: number): void {
@@ -600,7 +681,7 @@ export class Simulation {
     this.away.add(w);
   }
 
-  #learn(w: number): void {
+  #learn(w: number, checked = false): void {
     const device = this.devices[w] as Device;
     const rows = [...this.deployment.tables.table("logPages").docs.values()]
       .flatMap((page) => page.rows as Row[])
@@ -630,6 +711,11 @@ export class Simulation {
             device.text.apply(op.form, new Tag(row.seq, index), entry.headOf?.writer);
         });
       device.known = row.seq;
+      if (checked && entry.root !== undefined) {
+        const root = device.text.root(new Hashes());
+        if (root.some((byte, at) => byte !== entry.root?.[at]))
+          throw new EmbeddedInvariantError("walker: a feed page whose root does not hold");
+      }
     }
     Collect.expire(device.text, device.writer, device.pin);
     device.moved();
@@ -646,6 +732,7 @@ export class Simulation {
           )
           .unique();
         if (this.away.has(w)) {
+          this.lost.add(w);
           if (held !== null) await ctx.db.delete(held._id);
         } else if (held === null)
           await ctx.db.insert("pins", { field: FIELD, writer: device.writer.hex, seq: device.pin });

@@ -26,6 +26,13 @@ Purge:
     override's floor, unless an override carries or names it.
   from: [Drop, fields/conflicts.Expiry]
 
+Shadowed:
+  rule: >-
+    An override names only ids undropped at its floor, as its record names only what its `B` holds
+    and a drop leaves every view from its ordinal, so the lowest standing override's floor keeps
+    every run one names, and the purge needs no other check of names.
+  from: [Drop, Purge, fields/pins.RecordFloor]
+
 Walk:
   rule: >-
     A batch whose floor, or the lowest standing override's floor, stands below every dropped run's

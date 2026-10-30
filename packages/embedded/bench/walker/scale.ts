@@ -143,6 +143,7 @@ export class Scale {
     for (const [name, unit, at] of [
       ["purge held", "purges taking a held run in seeded traces", 0],
       ["purge left", "due dropped runs left once the floor passes in seeded traces", 1],
+      ["stale parted", "devices parted, or snapshotting with their pin held, in seeded traces", 2],
     ] as const)
       gates.push({
         item: "C2",

@@ -1,5 +1,4 @@
 /** {@link Purge} audited after every batch of seeded traces with devices that leave, return stale and learn at random. */
-import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Random } from "../linear/data";
 import { Simulation } from "./component";
 import type { Purge } from "../../../../docs/spec/fields/drops.yaml";
@@ -9,8 +8,11 @@ export interface Stale {
   readonly seed: number;
   readonly steps: number;
   readonly audited: Simulation["audited"];
-  /** Devices a stale record parted from the feed ({@link Floored}); the trace goes on without them. */
+  /** Devices whose text parted from the others' once every record settled. */
   readonly diverged: number;
+  /** Snapshots devices installed, their feed refused past the floor or naming ids they lack ({@link Floored}). */
+  readonly installs: number;
+  readonly unforced: number;
   /** Devices left with records unresolved, which hold the floor ({@link Carried}). */
   readonly held: number;
   readonly violation: string | undefined;
@@ -20,14 +22,8 @@ export interface Stale {
 export class StaleWriter {
   static size(simulation: Simulation, w: number): number | undefined {
     if (simulation.diverged.has(w)) return undefined;
-    try {
-      const device = simulation.devices[w] as { overlay(): { order: { visible: number } } };
-      return device.overlay().order.visible;
-    } catch (error) {
-      if (!(error instanceof EmbeddedInvariantError)) throw error;
-      simulation.diverge(w);
-      return undefined;
-    }
+    const device = simulation.devices[w] as { overlay(): { order: { visible: number } } };
+    return device.overlay().order.visible;
   }
 
   static part(simulation: Simulation): void {
@@ -51,7 +47,7 @@ export class StaleWriter {
       await simulation.start();
       await simulation.author(0, [[0, 0, "S"]]);
       await simulation.sequence(0);
-      for (const w of simulation.devices.keys()) simulation.learn(w);
+      for (const w of simulation.devices.keys()) await simulation.follow(w);
       for (; at < steps; at++) {
         const w = random.below(devices);
         const roll = random.below(10);
@@ -64,7 +60,7 @@ export class StaleWriter {
             remove === 0 || random.below(2) === 0 ? String.fromCodePoint(0x4e00 + at) : "";
           await simulation.author(w, [[index, remove, insert]]);
         } else if (roll < 8) await simulation.sequence(w);
-        else if (roll < 9) simulation.learn(w);
+        else if (roll < 9) await simulation.follow(w);
         else {
           if (!simulation.away.delete(w)) simulation.away.add(w);
           await simulation.pins();
@@ -77,7 +73,9 @@ export class StaleWriter {
       StaleWriter.part(simulation);
       for (
         let round = 0;
-        round < 40 && (simulation.audited.due > 0 || !(await simulation.drained()));
+        round < 40 &&
+        (simulation.audited.due + simulation.audited.unreleased > 0 ||
+          !(await simulation.drained()));
         round++
       ) {
         const poker = [...simulation.devices.keys()].find(
@@ -95,6 +93,8 @@ export class StaleWriter {
       steps,
       audited: simulation.audited,
       diverged: simulation.diverged.size,
+      installs: simulation.devices.reduce((sum, device) => sum + device.installs, 0),
+      unforced: simulation.unforced,
       held: simulation.devices.filter(
         (device, w) => !simulation.diverged.has(w) && device.inflight.length > 0,
       ).length,
@@ -103,14 +103,16 @@ export class StaleWriter {
     };
   }
 
-  static async faults(seeds: number): Promise<readonly [number, number]> {
+  static async faults(seeds: number): Promise<readonly [number, number, number]> {
     let taken = 0;
     let left = 0;
+    let parted = 0;
     for (let seed = 1; seed <= seeds; seed++) {
       const run = await StaleWriter.run(seed, 4, 80);
       taken += run.audited.violations + (run.thrown === undefined ? 0 : 1);
-      left += run.held === 0 && run.diverged < 4 ? run.audited.due : 0;
+      if (run.held === 0) left += run.audited.due + run.audited.unreleased;
+      parted += run.diverged + run.unforced;
     }
-    return [taken, left];
+    return [taken, left, parted];
   }
 }

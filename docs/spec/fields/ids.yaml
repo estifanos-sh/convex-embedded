@@ -50,6 +50,7 @@ Containers:
 Mismatch:
   rule: >-
     Ids that do not hold, or an edit naming a container or item the state lacks, is
-    `EMBEDDED_INVARIANT`: a device's feed page writes nothing and installs a snapshot; a deployment
-    batch places nothing and fails its field, so the record is refused alone and its field goes on.
+    `EMBEDDED_INVARIANT`: a device's feed page writes nothing and installs a snapshot, and its
+    overlay folds every pending record but that one; a deployment batch places nothing and fails its
+    field, so the record is refused alone and its field goes on.
   from: [Expected, fields/sequencer.Reject, principles.Typed]

@@ -114,7 +114,9 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
     if (
       run.violation !== undefined ||
       run.thrown !== undefined ||
-      (run.held === 0 && run.diverged < Number(devices) && run.audited.due > 0)
+      run.diverged > 0 ||
+      run.unforced > 0 ||
+      (run.held === 0 && run.audited.due + run.audited.unreleased > 0)
     )
       process.exitCode = 1;
   }

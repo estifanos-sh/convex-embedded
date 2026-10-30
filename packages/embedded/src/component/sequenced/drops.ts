@@ -1,7 +1,7 @@
 import { Id, type Writer } from "../../sequence/id";
 import { Collect } from "../../sequence/v2/collect";
 import type { Text } from "../../sequence/v2/text";
-import type { Drop as DropLaw } from "../../../../../docs/spec/fields/drops.yaml";
+import type { Drop as DropLaw, Shadowed } from "../../../../../docs/spec/fields/drops.yaml";
 
 /**
  * Collection as a causal event ({@link DropLaw}), at a text's head. A tombstone whose
@@ -115,11 +115,10 @@ export class Drops {
     return [new Id(head[0].writer, from), to - from];
   }
 
-  /** Purge each of a writer's `runs` the standing entries answer for and none names; the rest stay. */
+  /** Purge each of a writer's `runs` the standing entries answer for; the rest stay ({@link Shadowed}). */
   static decide(this: void, text: Text, walk: Walk, runs: readonly [Id, number, number][]): void {
     for (const [first, len, dropped] of runs)
-      if (text.overrides.cover(first, len) && !text.overrides.names(first, len))
-        walk.runs.push([first, len]);
+      if (text.overrides.cover(first, len)) walk.runs.push([first, len]);
       else {
         walk.stays += 1;
         walk.least = Math.min(walk.least, dropped);
