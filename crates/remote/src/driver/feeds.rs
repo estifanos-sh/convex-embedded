@@ -1247,10 +1247,13 @@ impl Feeds {
     /// the read `read` that discloses it answered, beside its hold: the open needs the capability
     /// alone. Its pages are staged only once the disclosure is held. A field whose snapshot would
     /// name a record whose push is unanswered opens once its disclosure is held, as any other.
+    /// docs/spec/fields/feeds.yaml, Carried
     pub(crate) fn ahead(
         &mut self,
         session: &mut Session,
         merges: &[PullMerge],
+        mut carried: BTreeMap<String, Value>,
+        at: Option<f64>,
         read: u64,
     ) -> RemoteResult<()> {
         if !self.restored() || session.epoch()?.is_none() {
@@ -1310,7 +1313,15 @@ impl Feeds {
                 pending,
                 disclosing: Disclosing::Read(read),
             };
-            self.asked(install, Step::Opening);
+            match carried.remove(&install.reference) {
+                Some(opened) if install.pending.is_empty() => {
+                    self.installs.insert(
+                        install.reference.clone(),
+                        (install, Step::Parked { opened, at }),
+                    );
+                }
+                _ => self.asked(install, Step::Opening),
+            }
         }
         self.send(session)
     }

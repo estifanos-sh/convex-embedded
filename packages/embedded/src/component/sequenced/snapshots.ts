@@ -1,11 +1,33 @@
+import { v } from "convex/values";
+
 import type { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
-import { Capabilities } from "./capabilities";
+import { Capabilities, capabilityValidator } from "./capabilities";
 import { Detached } from "./detached";
 import type { Head } from "./fields";
+import { runValidator } from "./held";
+import { namedValidator } from "./lineage";
 import { Retention } from "./retention";
 import type { Handles } from "./search";
 import type { Install } from "../../../../../docs/spec/fields/feeds.yaml";
+
+export const snapshotPageValidator = v.object({
+  pages: v.array(v.bytes()),
+  next: v.bytes(),
+  done: v.boolean(),
+});
+
+/** {@link Install} */
+export const shownValidator = v.object({
+  seq: v.number(),
+  root: v.bytes(),
+  tops: v.bytes(),
+  count: v.number(),
+  held: v.array(runValidator),
+  capability: capabilityValidator,
+  page: snapshotPageValidator,
+  named: v.array(namedValidator),
+});
 
 /** A version of a field's head a snapshot reads: a hold's fields, written or not. */
 export type Version = Omit<Doc<"snapshots">, "_id" | "_creationTime">;

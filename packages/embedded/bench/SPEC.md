@@ -258,7 +258,8 @@ rows in pages of 500, plain and with its items wrapping their rows: each page's 
 once; then the five queries a note's screen subscribes together, the page reads and holds until
 each answers counted; and a 2,000-row list read 64 a page, each page watched the moment the one
 before answers, near and 150 ms each way, its page requests and milliseconds counted a page,
-docs/spec/sync/pages.yaml, Order, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
+as plain rows and as rows each holding a collaborative text whose snapshot the page waits for,
+docs/spec/sync/pages.yaml, Order, docs/spec/fields/feeds.yaml, Snapshot, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
 acknowledged in a round trip, while a mutation, a held and an unheld query and a new pagination
 session each answer within the settle bound), `resumed` (the `paged` lists of `--scales` rows held,
 then the store closed and opened again as an application starts and loads them: unchanged, it

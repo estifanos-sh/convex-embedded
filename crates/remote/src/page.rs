@@ -239,6 +239,8 @@ impl PageRequest {
 pub struct PageRead {
     pages: Vec<Value>,
     registration: Value,
+    /// docs/spec/fields/feeds.yaml, Carried
+    opened: BTreeMap<String, Value>,
 }
 
 impl PageRead {
@@ -249,10 +251,19 @@ impl PageRead {
         }
         let pages = fields.array("pages")?;
         let registration = fields.required("registration")?;
+        let opened = fields
+            .array("opened")?
+            .into_iter()
+            .map(|carried| {
+                let mut carried = Fields::exact(carried, "carried snapshot", &["field", "opened"])?;
+                Ok((carried.string("field")?, carried.required("opened")?))
+            })
+            .collect::<RemoteResult<_>>()?;
         fields.only(&[])?;
         Ok(Answered::Pages(Self {
             pages,
             registration,
+            opened,
         }))
     }
 
@@ -279,6 +290,10 @@ impl PageRead {
                 }
             })
             .collect()
+    }
+
+    pub(crate) fn opened(&mut self) -> BTreeMap<String, Value> {
+        std::mem::take(&mut self.opened)
     }
 
     /// The merge manifests of every page this read answered.

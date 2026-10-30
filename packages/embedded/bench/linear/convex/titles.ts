@@ -1,4 +1,4 @@
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/titles";
@@ -27,6 +27,16 @@ export const list = replicated.query({
   args: {},
   handler: async (ctx) =>
     (await ctx.db.query("titles").collect()).map(({ run, n, title }) => ({ run, n, title })),
+});
+
+/** The titles of `run` in `n` order, a page at a time: a note's blocks, each a collaborative text. */
+export const paged = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
 });
 
 /** `remove` scalars at `pos` of title `id` replaced by `text`. */

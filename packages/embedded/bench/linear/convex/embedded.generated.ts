@@ -227,6 +227,7 @@ export const embeddedManifest = {
     ids: { kind: "query", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
+    paged: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     retitle: { kind: "mutation", placement: "replicated", visibility: "public" },
     search: { kind: "query", placement: "replicated", visibility: "public" },
@@ -256,7 +257,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "ab70f396d102f9137d808a7b9a8d0ff15949eb6dc9ecbd8ea90c76610e5090a0";
+export const moduleGraphHash = "7ad0e00b24892948e78eb54ef748244fab1d53a5cd3f50c26c09940b8fd918aa";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

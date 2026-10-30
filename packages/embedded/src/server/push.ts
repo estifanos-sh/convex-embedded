@@ -9,10 +9,9 @@ import {
 import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import { type Answered, type Read, type Refused, stood } from "../component/sequenced/answers";
-import { capabilityValidator } from "../component/sequenced/capabilities";
 import { Fieldwise } from "../component/sequenced/fieldwise";
-import { namedValidator } from "../component/sequenced/lineage";
 import { runValidator } from "../component/sequenced/held";
+import { shownValidator } from "../component/sequenced/snapshots";
 import type { PinAnswer } from "../component/sequenced/pins";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import {
@@ -108,18 +107,7 @@ const uploadAnswerValidator = v.union(
 );
 type UploadAnswer = Infer<typeof uploadAnswerValidator>;
 
-const openedValidator = v.object({
-  hold: v.optional(v.string()),
-  seq: v.number(),
-  root: v.bytes(),
-  tops: v.bytes(),
-  count: v.number(),
-  held: v.array(runValidator),
-  capability: capabilityValidator,
-  /** The snapshot's first answer page, as `embedded:pull` `snapshot` reads the next. */
-  page: v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
-  named: v.array(namedValidator),
-});
+const openedValidator = v.object({ hold: v.optional(v.string()), ...shownValidator.fields });
 
 const openedAnswerValidator = v.object({
   opened: v.array(v.union(openedValidator, Fieldwise.refusedValidator)),

@@ -11,6 +11,7 @@ import {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
+import { shownValidator } from "../component/sequenced/snapshots";
 import type { Usage } from "../lib/limit";
 import { ReplicaId } from "../component/replicas";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
@@ -20,6 +21,8 @@ import { hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
+import { LIMITS } from "../lib/limits";
+import { Writer } from "../sequence/id";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
@@ -42,6 +45,8 @@ import {
 } from "./query";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
+import { Lineages } from "./lineage";
+import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Cut,
   Rows as RowsRule,
@@ -341,6 +346,8 @@ const heldValidator = v.union(
 export const readValidator = v.object({
   pages: v.array(pageResultValidator),
   registration: registrationValidator,
+  /** {@link Carried} */
+  opened: v.array(v.object({ field: v.string(), opened: shownValidator })),
 });
 
 type Held = Infer<typeof heldValidator>;
@@ -638,6 +645,7 @@ export class Page {
       return {
         pages: named.map((pageId) => ({ pageId, closed: true as const })),
         registration: { scope, groups: named.map((closed) => ({ closed })) },
+        opened: [],
       };
     }
     const groups: Unsigned[] = [];
@@ -706,7 +714,50 @@ export class Page {
             grant: grants[index] ?? "",
           },
     );
-    return { pages: await Page.carried(ctx, pages), registration: { scope, groups: sent } };
+    const answer = {
+      pages: await Page.carried(ctx, pages),
+      registration: { scope, groups: sent },
+    };
+    return { ...answer, opened: await this.whole(ctx, scope, answer) };
+  }
+
+  /** {@link Carried} */
+  private async whole(
+    ctx: Reader,
+    scope: Scope,
+    answer: Omit<Infer<typeof readValidator>, "opened">,
+  ): Promise<Infer<typeof readValidator>["opened"]> {
+    const fields = new Map<string, { field: string; seq: number; cap: string }>();
+    for (const page of answer.pages)
+      if ("merge" in page)
+        for (const { ref, seq, cap } of page.merge)
+          if (seq !== undefined && seq > 0 && cap !== undefined && !fields.has(ref))
+            fields.set(ref, { field: ref, seq, cap });
+    if (fields.size === 0 || !(await new Meter(ctx).reserve(Meter.CALL))) return [];
+    const room = LIMITS.functionResultBytes - DocumentSize.value({ ...answer, opened: [] });
+    const asked = [...fields.values()];
+    const shown = await ctx.runQuery(this.installation.component.sequencer.whole, {
+      writer: Writer.replica(scope.replicaId).bytes.slice().buffer,
+      fields: asked,
+      ids: this.installation.idFields,
+      room,
+      ...(scope.identity === undefined ? {} : { identity: scope.identity }),
+    });
+    const opened: Infer<typeof readValidator>["opened"] = [];
+    let left = room;
+    for (const [index, field] of shown.entries()) {
+      const asking = asked[index];
+      if (field === null || asking === undefined) continue;
+      const { named, place, ...rest } = field;
+      const carried = {
+        field: asking.field,
+        opened: { ...rest, named: Lineages.named(this.installation, place, named) },
+      };
+      left -= DocumentSize.value(carried);
+      if (left < 0) break;
+      opened.push(carried);
+    }
+    return opened;
   }
 
   /**

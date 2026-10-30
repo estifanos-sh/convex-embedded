@@ -13,6 +13,7 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.yaml";
 import type { Partition } from "../../../docs/spec/sync/auth/partitions.yaml";
+import type { Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -25,6 +26,8 @@ const store = makeFunctionReference<"mutation">("attachments:store");
 const stored = makeFunctionReference<"query">("attachments:list");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const standing = makeFunctionReference<"query">("sequencer:standing");
+const titled = makeFunctionReference<"query">("titles:paged");
+const titles = makeFunctionReference<"mutation">("titles:seedMany");
 
 /** What the far device's hop delays each frame by, each way. */
 const LAG = 150;
@@ -39,6 +42,7 @@ const SMALL = 40;
 const WHOLE = 2000;
 const LINE = 120;
 const NOTE = 64;
+const TITLES = 100;
 /** The rows a page of `persisted`'s paginated list holds. */
 const LISTED = 40;
 /**
@@ -64,7 +68,8 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   carried rows (a replica's first open, made before it holds a grant, is answered closed),
  *   whether it carried a pinned `end`, and the bytes its answers carried. It then opens the
  *   queries a note's screen subscribes together and counts the page reads and holds they cost,
- *   and loads a note's 2,000 blocks a page at a time, counting each page's requests and time.
+ *   and loads a note's 2,000 blocks a page at a time, plain and as texts ({@link Snapshot}),
+ *   counting each page's requests and time.
  * - `persisted`: the device holds `scale` queries (`watch:gated`, each a row of its own and the
  *   control row every one reads) and three pages of a paginated list, closes, the deployment
  *   rewrites the control row, and the device opens online again, signing in as it does: its
@@ -134,7 +139,12 @@ export class PagedCheck {
       await seeded(run, 2);
     } else await seeded(run, scale);
     if (this.workload === "paged" || this.workload === "resumed") await seeded(runs.wrapped, scale);
-    if (this.workload === "paged") await seeded(`${run}:whole`, WHOLE, 0, LINE);
+    if (this.workload === "paged") {
+      await seeded(`${run}:whole`, WHOLE, 0, LINE);
+      const title = "x".repeat(LINE);
+      for (let from = 0; from < WHOLE; from += TITLES)
+        await hosted.mutation(titles, { run: `${run}:titles`, n: TITLES, title, from });
+    }
     await hosted.mutation(seed, { run: `${run}:ctl`, count: 1, bytes: SMALL });
     const wire = new Wire();
     const device = new Replica(join(stores, `${this.workload}-${run}.db`), url, {
@@ -204,9 +214,13 @@ export class PagedCheck {
       await remote.open(true);
       const lagged = await PagedCheck.opened(remote, far, run, bounded);
       stage = "whole list";
-      const whole = await PagedCheck.whole(device, wire, `${run}:whole`, bounded);
+      const whole = await PagedCheck.whole(device, wire, paged, `${run}:whole`, bounded);
       stage = "far whole list";
-      const farWhole = await PagedCheck.whole(remote, far, `${run}:whole`, bounded);
+      const farWhole = await PagedCheck.whole(remote, far, paged, `${run}:whole`, bounded);
+      stage = "fielded list";
+      const fielded = await PagedCheck.whole(device, wire, titled, `${run}:titles`, bounded);
+      stage = "far fielded list";
+      const farFielded = await PagedCheck.whole(remote, far, titled, `${run}:titles`, bounded);
       await remote.close();
       hop.close();
       phases = {
@@ -214,6 +228,8 @@ export class PagedCheck {
         [`note open, ${LAG} ms each way`]: lagged,
         "whole list": whole,
         [`whole list, ${LAG} ms each way`]: farWhole,
+        "fielded list": fielded,
+        [`fielded list, ${LAG} ms each way`]: farFielded,
       };
     } else if (this.workload === "resumed") {
       await load("");
@@ -516,6 +532,7 @@ export class PagedCheck {
   private static async whole(
     device: Replica,
     wire: Wire,
+    query: typeof paged,
     run: string,
     bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
   ): Promise<Json> {
@@ -528,10 +545,10 @@ export class PagedCheck {
       const asked = wire.asked();
       const at = performance.now();
       const args: Record<string, Value> = { run, paginationOpts: { numItems: NOTE, cursor } };
-      device.watch(paged, args, () => {});
+      device.watch(query, args, () => {});
       const answer: Page | undefined = await bounded(
         "whole list page",
-        device.until<Page>(paged, args, (page) => page.page.length > 0 || page.isDone),
+        device.until<Page>(query, args, (page) => page.page.length > 0 || page.isDone),
       );
       each.push({ ms: Math.round(performance.now() - at), asked: wire.asked(asked) });
       if (answer === undefined || answer.isDone) break;
@@ -634,8 +651,12 @@ class Wire {
     return asked;
   }
 
-  private ask(kind: string, opens: string[] = []): void {
+  private count(kind: string): void {
     this.requests.set(kind, (this.requests.get(kind) ?? 0) + 1);
+  }
+
+  private ask(kind: string, opens: string[] = []): void {
+    this.count(kind);
     this.log.push({ kind, opens });
     for (const sent of this.waiting.splice(0)) sent();
   }
@@ -699,6 +720,8 @@ class Wire {
     if (frame.type === "Mutation" && typeof frame.requestId === "number") {
       const kind = Wire.kind(frame.args);
       if (frame.udfPath === "embedded:page") this.ask(kind);
+      if (frame.udfPath === "embedded:push" && (kind === "open" || kind === "close"))
+        this.count(`snapshot ${kind}`);
       this.mutations.set(frame.requestId, kind);
       if (kind === "ack") {
         const now = performance.now();
@@ -713,6 +736,8 @@ class Wire {
       const kind = Wire.kind(change.args);
       this.note(`add ${String(change.udfPath)} ${kind}`.trim(), 1);
       if (change.udfPath === "embedded:pull" && kind === "rerun") this.ask(`read ${kind}`);
+      if (change.udfPath === "embedded:pull" && (kind === "snapshot" || kind === "feed"))
+        this.count(kind === "feed" ? "feed" : "snapshot read");
       if (change.udfPath !== "embedded:pull" || kind !== "open") continue;
       const request = Wire.request(change.args);
       const opens = record(request) && Array.isArray(request.opens) ? request.opens : [];

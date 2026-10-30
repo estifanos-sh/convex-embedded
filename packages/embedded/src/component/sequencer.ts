@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { type Infer, v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -56,7 +56,12 @@ import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
 import { handlesValidator, Search, searchValidator, settlementValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
-import { Snapshots, type Version } from "./sequenced/snapshots";
+import {
+  shownValidator,
+  snapshotPageValidator,
+  Snapshots,
+  type Version,
+} from "./sequenced/snapshots";
 import { Store } from "./sequenced/store";
 import { Sweeps } from "./sequenced/sweeps";
 import { Texts } from "./sequenced/texts";
@@ -72,7 +77,13 @@ import {
   query,
   type QueryCtx,
 } from "./server";
-import type { Disclose, Feed, Install, Quiet } from "../../../../docs/spec/fields/feeds.yaml";
+import type {
+  Carried,
+  Disclose,
+  Feed,
+  Install,
+  Quiet,
+} from "../../../../docs/spec/fields/feeds.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Settle } from "../../../../docs/spec/fields/floor.yaml";
@@ -1106,11 +1117,33 @@ async function shownNamed(db: QueryCtx["db"], doc: Doc<"heads">, ids: IdFields) 
   return await new Lineage(db).pairs([shown.value]);
 }
 
-const snapshotPageValidator = v.object({
-  pages: v.array(v.bytes()),
-  next: v.bytes(),
-  done: v.boolean(),
-});
+const placedValidator = v.object({ ...shownValidator.fields, place: v.optional(placeValidator) });
+
+async function shown(
+  db: QueryCtx["db"],
+  doc: Doc<"heads">,
+  page: Infer<typeof snapshotPageValidator>,
+  held: Infer<typeof runValidator>[],
+  capability: Infer<typeof capabilityValidator>,
+  ids: IdFields,
+): Promise<Infer<typeof placedValidator>> {
+  const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
+  return {
+    seq: doc.seq,
+    root: Bytes.buffer(
+      roots === undefined
+        ? await Kinds.root(db, doc)
+        : Texts.root(roots, Texts.of(doc.kind) === "rich"),
+    ),
+    tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
+    count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
+    held,
+    capability,
+    page,
+    named: await shownNamed(db, doc, ids),
+    ...placed(doc),
+  };
+}
 
 /**
  * Open a snapshot: read the head's first answer page and, while pages are left to read, pin the
@@ -1138,18 +1171,7 @@ export const open = mutation({
   },
   returns: v.array(
     v.union(
-      v.object({
-        hold: v.optional(v.string()),
-        seq: v.number(),
-        root: v.bytes(),
-        tops: v.bytes(),
-        count: v.number(),
-        held: v.array(runValidator),
-        capability: capabilityValidator,
-        page: snapshotPageValidator,
-        named: v.array(namedValidator),
-        place: v.optional(placeValidator),
-      }),
+      v.object({ hold: v.optional(v.string()), ...placedValidator.fields }),
       Fieldwise.refusedValidator,
     ),
   ),
@@ -1173,31 +1195,74 @@ export const open = mutation({
         await detached.wake(field);
         woken.push(field);
       }
-      const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
       // A record that has left the queue, merged or Head'ed, was placed by a batch this
       // transaction reads past, so the snapshot holds its entry; every other one the device holds
       // pending is authored again on it. The device's pushes run in order
       // before this, so its replica's admission row answers for each of `pending` it pushed.
       const held = await Held.of(ctx.db, field, hex, pending);
+      const capability = { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) };
       return {
         ...(hold === undefined ? {} : { hold }),
-        seq: doc.seq,
-        root: Bytes.buffer(
-          roots === undefined
-            ? await Kinds.root(ctx.db, doc)
-            : Texts.root(roots, Texts.of(doc.kind) === "rich"),
-        ),
-        tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
-        count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
-        held,
-        capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
-        page,
-        named: await shownNamed(ctx.db, doc, ids),
-        ...placed(doc),
+        ...(await shown(ctx.db, doc, page, held, capability, ids)),
       };
     });
     await Retention.wake(ctx, woken);
     return opened;
+  },
+});
+
+/** A first answer page's most: `snapshotPages` ranges, and `snapshotBytes` past one page. */
+const SNAPSHOT: Partial<Usage> = Meter.plus(Meter.STEP, {
+  databaseQueries: LIMITS.snapshotPages,
+  documentsRead: LIMITS.snapshotPages,
+  bytesRead: LIMITS.snapshotBytes + LIMITS.documentBytes,
+});
+
+/** {@link Carried} */
+export const whole = query({
+  args: {
+    writer: v.bytes(),
+    identity: v.optional(v.string()),
+    fields: v.array(v.object({ field: v.string(), seq: v.number(), cap: v.string() })),
+    ids: idFieldsValidator,
+    room: v.number(),
+  },
+  returns: v.array(v.union(v.null(), placedValidator)),
+  handler: async (ctx, { writer, identity, fields, ids, room }) => {
+    const capabilities = await Capabilities.open(ctx.db);
+    const hex = new Writer(Bytes.of(writer)).hex;
+    const meter = new Meter(ctx);
+    const answers: (Infer<typeof placedValidator> | null)[] = [];
+    let left = room;
+    for (const { field, seq, cap } of fields) {
+      if (!(await meter.reserve(SNAPSHOT))) break;
+      const [doc, pinned, holding] = await Promise.all([
+        new Fields(ctx.db).row(field),
+        ctx.db
+          .query("pins")
+          .withIndex("by_writer_and_field", (q) => q.eq("writer", hex).eq("field", field))
+          .first(),
+        ctx.db
+          .query("snapshots")
+          .withIndex("by_writer_and_field", (q) => q.eq("writer", hex).eq("field", field))
+          .first(),
+      ]);
+      let answer: Infer<typeof placedValidator> | null = null;
+      if (
+        doc !== null &&
+        pinned === null &&
+        holding === null &&
+        capabilities.refusal(identity, field, seq, cap) === undefined
+      ) {
+        const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array());
+        const capability = { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) };
+        if (page.done) answer = await shown(ctx.db, doc, page, [], capability, ids);
+      }
+      left -= DocumentSize.value(answer);
+      if (left < 0) break;
+      answers.push(answer);
+    }
+    return answers;
   },
 });
 

@@ -2632,7 +2632,7 @@ impl RowsLane {
         snapshot: Option<f64>,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
-        let read = match PageRead::decode(read)? {
+        let mut read = match PageRead::decode(read)? {
             Answered::Pages(read) => read,
             Answered::Rebase(era) => {
                 self.rebase(session, era);
@@ -2650,7 +2650,10 @@ impl RowsLane {
         let hold = read.hold(&session.config.runtime, asking.replica.as_str(), self.era)?;
         session.mutation(Self::waiter(front), protocol::page_function()?, hold)?;
         self.reads += 1;
-        pulls.feeds.ahead(session, &read.merges()?, self.reads)?;
+        let carried = read.opened();
+        pulls
+            .feeds
+            .ahead(session, &read.merges()?, carried, snapshot, self.reads)?;
         self.slot(
             front,
             Asking {
@@ -2675,7 +2678,7 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
         asking: Asking,
-        read: PageRead,
+        mut read: PageRead,
         snapshot: Option<f64>,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
@@ -2691,6 +2694,7 @@ impl RowsLane {
             ));
         };
         let merges = read.merges()?;
+        let carried = read.opened();
         let token = value::Hex::encode(&session.entropy.read()[..16]);
         let (answers, registration) = read.stage(&token)?;
         pulls.writes.stage_last(PendingRemoteWrite {
@@ -2711,7 +2715,9 @@ impl RowsLane {
         )?;
         session.mutation(Self::waiter(front), protocol::page_function()?, hold)?;
         self.reads += 1;
-        pulls.feeds.ahead(session, &merges, self.reads)?;
+        pulls
+            .feeds
+            .ahead(session, &merges, carried, snapshot, self.reads)?;
         self.slot(
             front,
             Asking {

@@ -109,11 +109,24 @@ Snapshot:
     it, held at 0 under a later disclosure, or with no entry past it under a later capability. A
     snapshot opens only while no record of the replica is on a call whose answer it has not taken: a
     Head it names may be placed before the open lands, which only its answer tells. A record a call
-    carried that its answer did not admit (rolled back, cut or out of order) is not waited for. It
-    is asked for as soon as a read discloses the field, beside the page's hold, and staged only once
-    the disclosure is held. A disclosure that never lands lets the install go (LetGo).
+    carried that its answer did not admit (rolled back, cut or out of order) is not waited for. A read
+    that discloses the field carries its open's answer (Carried), else it is asked for as soon as
+    the read answers, beside the page's hold; either is staged only once the disclosure is held. A
+    disclosure that never lands lets the install go (LetGo).
   from: [Feed, principles.Cost]
-  checked: [open]
+  checked: [open, paged]
+
+Carried:
+  rule: >-
+    A page read carries, for each field its pages disclose past seq 0 that the replica neither pins
+    nor holds a snapshot of, its open's answer where that open takes no hold, in the order the pages
+    disclose them and as many as its result and transaction hold (runtime/limits/transactions.yaml,
+    Whole): so a page whose fields' snapshots each answer in one page lands whole in one round
+    trip. The device takes such an answer as the open's, at the read's time, for a field it holds
+    nothing of with no record pending in it, while no record of the replica awaits its answer; the
+    rest open as Snapshot states.
+  from: [Snapshot, Install, principles.Authorization, principles.Cost]
+  checked: [paged]
 
 Install:
   rule: >-
