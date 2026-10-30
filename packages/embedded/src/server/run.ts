@@ -3,9 +3,10 @@ import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
-import { hostedError } from "../lib/error";
+import { hostedError, inadmissible } from "../lib/error";
+import { Limit } from "../lib/limit";
+import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
-import { Value } from "../client/value";
 import { Writer } from "../sequence/id";
 import type { Record as SequencedRecord } from "../sequence/op";
 import { Allocations } from "./allocation";
@@ -262,10 +263,9 @@ export class Run {
     const counters = this.counters;
     const moved = COUNTERS.some((counter) => counters[counter] !== this.#held[counter]);
     if (rows.length > 0 || values.length > 0 || effects.length > 0 || moved) {
-      // Values go in calls whose arguments stay within half a function's: what a run writes
-      // between nested calls may pass Convex's bound on one call's arguments, never one value.
+      const path = componentPath(this.installation.component.protocol.flush) ?? "protocol:flush";
       let first = true;
-      for (const batch of Run.#parts(values)) {
+      for (const batch of Run.#parts(path, id, { rows, stamp, effects, counters }, values)) {
         await this.ctx.runMutation(this.installation.component.protocol.flush, {
           id,
           flush: first
@@ -278,22 +278,40 @@ export class Run {
     this.#hold(counters);
   }
 
-  /** `values` in runs that fit half a function's arguments; one run when there are none. */
+  /**
+   * `values` in runs whose call, carrying `first` beside the first and its counters beside the
+   * rest, measures within Convex's bound on a function's arguments ({@link DocumentSize}, convex-js
+   * `getConvexSize`); one run when there are none. A call no run can bring within it is refused
+   * `limitExceeded` in Convex's words.
+   */
   static *#parts<Value extends { value: unknown }>(
     this: void,
+    path: string,
+    id: string,
+    first: { rows: unknown[]; stamp: number; effects: unknown[]; counters: Counters },
     values: readonly Value[],
   ): Generator<Value[]> {
+    const frame = (rows: unknown[], effects: unknown[]) =>
+      DocumentSize.value({
+        id,
+        flush: { rows, values: [], stamp: first.stamp, effects, counters: first.counters },
+      });
+    const rest = frame([], []);
+    let used = frame(first.rows, first.effects);
+    if (used > LIMITS.functionArgumentBytes)
+      throw inadmissible("limitExceeded", Limit.arguments(path, used));
     let batch: Value[] = [];
-    let bytes = 0;
     for (const value of values) {
-      const size = Value.measure({ value: value.value }).bytes;
-      if (batch.length > 0 && bytes + size > LIMITS.functionArgumentBytes / 2) {
+      const size = DocumentSize.value(value);
+      if (used + size > LIMITS.functionArgumentBytes) {
         yield batch;
         batch = [];
-        bytes = 0;
+        used = rest;
+        if (used + size > LIMITS.functionArgumentBytes)
+          throw inadmissible("limitExceeded", Limit.arguments(path, used + size));
       }
       batch.push(value);
-      bytes += size;
+      used += size;
     }
     yield batch;
   }

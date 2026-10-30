@@ -194,13 +194,13 @@ impl Core {
         }
     }
 
-    /// Whether replication is wanted now: started, not ended for good, not held for the install
-    /// underway, and not held for a store that holds an identity while no provider holds the
+    /// Whether replication is wanted now: started, not ended for good, installed (a store whose
+    /// install is underway or failed holds no handlers and never dials), and not held for a store that holds an identity while no provider holds the
     /// session to negotiate it with.
     fn wanted(&self) -> bool {
         self.replication.options.is_some()
             && self.is_open()
-            && !self.routing()
+            && self.handlers.is_some()
             && self.replication.terminal.is_none()
             && (self.replication.holder.is_some() || self.calls.standing().identity.is_none())
     }
