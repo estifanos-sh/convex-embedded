@@ -289,27 +289,12 @@ const CRATES: [(&str, &str); 13] = [
     ("3std", "rust: core/std"),
 ];
 
-/// The system's leaves by what they do: a file system call, the allocator and its copies, a page
-/// mapping the allocator asked for, or one thread waking another.
-const SYSTEM: [(&str, &str); 26] = [
+/// The system's leaves by what they do: the allocator and its copies, a page mapping the
+/// allocator asked for, or one thread waking another, each told by a part of its name.
+const SYSTEM: [(&str, &str); 11] = [
     ("semaphore", "system: thread handoff"),
     ("psynch", "system: thread handoff"),
     ("ulock", "system: thread handoff"),
-    ("getattrlist", "system: file IO"),
-    ("open", "system: file IO"),
-    ("pread", "system: file IO"),
-    ("pwrite", "system: file IO"),
-    ("read", "system: file IO"),
-    ("write", "system: file IO"),
-    ("fsync", "system: file IO"),
-    ("fcntl", "system: file IO"),
-    ("stat", "system: file IO"),
-    ("close", "system: file IO"),
-    ("mkdir", "system: file IO"),
-    ("unlink", "system: file IO"),
-    ("rename", "system: file IO"),
-    ("ftruncate", "system: file IO"),
-    ("getcwd", "system: file IO"),
     ("madvise", "system: page mapping"),
     ("mmap", "system: page mapping"),
     ("munmap", "system: page mapping"),
@@ -320,11 +305,51 @@ const SYSTEM: [(&str, &str); 26] = [
     ("_platform_mem", "system: malloc and copies"),
 ];
 
+/// The file system calls, by their whole name, each its own part: a part of a name would count
+/// `pthread_mutex_lock` (which spells `read`) as file IO.
+const FILES: [(&str, &str); 20] = [
+    ("getattrlist", "system: file IO: getattrlist"),
+    ("open", "system: file IO: open"),
+    ("openat", "system: file IO: openat"),
+    ("pread", "system: file IO: pread"),
+    ("pwrite", "system: file IO: pwrite"),
+    ("read", "system: file IO: read"),
+    ("write", "system: file IO: write"),
+    ("fsync", "system: file IO: fsync"),
+    ("fcntl", "system: file IO: fcntl"),
+    ("stat", "system: file IO: stat"),
+    ("fstat", "system: file IO: fstat"),
+    ("fstat64", "system: file IO: fstat64"),
+    ("fstatat", "system: file IO: fstatat"),
+    ("lstat", "system: file IO: lstat"),
+    ("close", "system: file IO: close"),
+    ("mkdir", "system: file IO: mkdir"),
+    ("unlink", "system: file IO: unlink"),
+    ("rename", "system: file IO: rename"),
+    ("ftruncate", "system: file IO: ftruncate"),
+    ("getcwd", "system: file IO: getcwd"),
+];
+
+/// The file system call `symbol` names, without Darwin's underscores, its `$` variant or its
+/// `_nocancel` twin.
+fn file(symbol: &str) -> Option<&'static str> {
+    let name = symbol.trim_start_matches('_');
+    let name = name.split('$').next().unwrap_or(name);
+    let name = name.strip_suffix("_nocancel").unwrap_or(name);
+    FILES
+        .iter()
+        .find(|(call, _)| *call == name)
+        .map(|(_, part)| *part)
+}
+
 fn leaf(name: Option<&(String, bool)>) -> &'static str {
     let Some((symbol, own)) = name else {
         return "unknown";
     };
     if !own {
+        if let Some(part) = file(symbol) {
+            return part;
+        }
         return SYSTEM
             .iter()
             .find(|(spelled, _)| symbol.contains(spelled))

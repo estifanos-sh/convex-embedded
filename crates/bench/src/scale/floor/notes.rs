@@ -455,7 +455,6 @@ fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Re
                     ("marks", Value::Array(Vec::new())),
                 ]),
             ),
-            ("children", Value::Array(Vec::new())),
         ];
         if let Some(id) = id {
             fields.push(("id", text(id)));
