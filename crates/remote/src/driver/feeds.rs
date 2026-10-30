@@ -3,6 +3,8 @@
 //! release.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+use std::sync::Arc;
 
 use sequence::Kind;
 use storage::{Fed, Field, FieldAt, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
@@ -53,8 +55,8 @@ impl Place {
 }
 
 /// One field the device holds: where, the seq it holds, the newest capability a disclosure or
-/// answer handed it (none for a field a page disclosed unsealed, at seq 0), its feed's
-/// subscription while it follows it, and the held pages that disclose it, by store subscription.
+/// answer handed it (none for a field a page disclosed unsealed, at seq 0) and its feed's
+/// subscription while it follows it.
 struct Feed {
     place: Place,
     seq: u64,
@@ -63,7 +65,6 @@ struct Feed {
     ready: bool,
     capability: Option<Capability>,
     subscriber: Option<SubscriberId>,
-    holders: BTreeSet<String>,
     /// The oldest seq the field keeps but for pins, as its feed last answered.
     kept: u64,
 }
@@ -91,9 +92,13 @@ pub(crate) struct Feeds {
     /// The due fields to look at for their snapshot: all but those parked in `waiting` until a push
     /// answer names them.
     looking: BTreeSet<String>,
-    /// The fields each held page discloses, by the page's store subscription and the row each is
-    /// a field of: each page write replaces what it discloses of the rows it carries.
-    pages: BTreeMap<String, BTreeMap<Row, BTreeSet<String>>>,
+    /// The fields each held page discloses, sorted, by the page's store subscription and the row
+    /// each is a field of: each page write replaces what it discloses of the rows it carries. One
+    /// map over every page and row, so no page or row keeps a tree of its own.
+    pages: BTreeMap<(Arc<str>, Row), Vec<String>>,
+    /// The held pages that disclose each field, by `fieldRef` and store subscription, each page's
+    /// key the one `pages` keeps.
+    holders: BTreeSet<(String, Arc<str>)>,
     /// Fields no held page discloses that a record of this replica is still pending in: each
     /// is followed until its records resolve, then released.
     draining: BTreeSet<String>,
@@ -275,15 +280,24 @@ impl Feeds {
     /// The page whose store subscription was `from` is held under `to`: its hold named the page
     /// its read staged (docs/spec/sync/pages.yaml, Staged).
     pub(crate) fn named(&mut self, from: &str, to: &str) {
-        if let Some(rows) = self.pages.remove(from) {
-            for reference in rows.values().flatten() {
-                if let Some(feed) = self.held.get_mut(reference) {
-                    if feed.holders.remove(from) {
-                        feed.holders.insert(to.to_owned());
-                    }
+        let staged = self.page(from);
+        let named = self.page(to);
+        let rows = self
+            .rows(&staged)
+            .map(|(row, _)| (Arc::clone(&staged), row.clone()))
+            .collect::<Vec<_>>();
+        for key in rows {
+            let Some(references) = self.pages.remove(&key) else {
+                continue;
+            };
+            for reference in &references {
+                let mut holder = (reference.clone(), Arc::clone(&staged));
+                if self.holders.remove(&holder) {
+                    holder.1 = Arc::clone(&named);
+                    self.holders.insert(holder);
                 }
             }
-            self.pages.insert(to.to_owned(), rows);
+            self.pages.insert((Arc::clone(&named), key.1), references);
         }
         if self.stale.remove(from) {
             self.stale.insert(to.to_owned());
@@ -329,7 +343,6 @@ impl Feeds {
                     cap: value::Hex::encode(&field.cap),
                 }),
                 subscriber: None,
-                holders: BTreeSet::new(),
                 kept: 0,
             };
             if !self.held.contains_key(&reference) {
@@ -351,11 +364,7 @@ impl Feeds {
             self.adopt(session, &mut tick, &page, None, rows, &[])?;
         }
         for reference in restored {
-            if self
-                .held
-                .get(&reference)
-                .is_some_and(|feed| feed.holders.is_empty())
-            {
+            if self.held.contains_key(&reference) && self.holding(&reference).next().is_none() {
                 self.release(session, &mut tick, &reference)?;
             }
         }
@@ -491,7 +500,6 @@ impl Feeds {
                             ready,
                             capability,
                             subscriber: None,
-                            holders: BTreeSet::new(),
                             kept: 0,
                         },
                     },
@@ -565,38 +573,47 @@ impl Feeds {
         rows: Vec<(Row, BTreeSet<String>)>,
         removed: &[Row],
     ) -> RemoteResult<()> {
+        let page = self.page(page);
         let mut lost = Vec::new();
         let mut gained = Vec::new();
         let mut followed = Vec::new();
-        {
-            let held = self.pages.entry(page.to_owned()).or_default();
-            if let Some(members) = members {
-                held.retain(|row, references| {
-                    members.contains(row) || {
-                        lost.extend(std::mem::take(references));
-                        false
-                    }
-                });
-            }
-            for row in removed {
-                lost.extend(held.remove(row).unwrap_or_default());
-            }
-            for (row, references) in rows {
-                let before = held.remove(&row).unwrap_or_default();
-                lost.extend(before.difference(&references).cloned());
-                gained.extend(references.difference(&before).cloned());
-                followed.extend(references.iter().cloned());
-                if !references.is_empty() {
-                    held.insert(row, references);
-                }
-            }
-            if held.is_empty() {
-                self.pages.remove(page);
+        let mut gone = removed.to_vec();
+        if let Some(members) = members {
+            gone.extend(
+                self.rows(&page)
+                    .filter(|(row, _)| !members.contains(*row))
+                    .map(|(row, _)| row.clone()),
+            );
+        }
+        for row in gone {
+            lost.extend(
+                self.pages
+                    .remove(&(Arc::clone(&page), row))
+                    .unwrap_or_default(),
+            );
+        }
+        for (row, references) in rows {
+            let key = (Arc::clone(&page), row);
+            let before = self.pages.remove(&key).unwrap_or_default();
+            gained.extend(
+                references
+                    .iter()
+                    .filter(|reference| before.binary_search(reference).is_err())
+                    .cloned(),
+            );
+            lost.extend(
+                before
+                    .into_iter()
+                    .filter(|reference| !references.contains(reference)),
+            );
+            followed.extend(references.iter().cloned());
+            if !references.is_empty() {
+                self.pages.insert(key, references.into_iter().collect());
             }
         }
         for reference in &gained {
-            if let Some(feed) = self.held.get_mut(reference) {
-                feed.holders.insert(page.to_owned());
+            if self.held.contains_key(reference) {
+                self.holders.insert((reference.clone(), Arc::clone(&page)));
                 self.draining.remove(reference);
             }
         }
@@ -623,12 +640,13 @@ impl Feeds {
             }
         }
         for reference in lost {
-            let Some(feed) = self.held.get_mut(&reference) else {
+            if !self.held.contains_key(&reference) {
                 continue;
-            };
-            feed.holders.remove(page);
-            if feed.holders.is_empty() {
-                self.release(session, tick, &reference)?;
+            }
+            let key = (reference, Arc::clone(&page));
+            self.holders.remove(&key);
+            if !self.shared(&key) {
+                self.release(session, tick, &key.0)?;
             }
         }
         Ok(())
@@ -738,7 +756,6 @@ impl Feeds {
                         ready,
                         capability: Some(capability),
                         subscriber: None,
-                        holders: BTreeSet::new(),
                         kept: 0,
                     },
                 );
@@ -1045,9 +1062,48 @@ impl Feeds {
 
     /// The pages that disclose `reference`.
     fn disclosing(&self, reference: &str) -> Vec<String> {
-        self.held
-            .get(reference)
-            .map_or_else(Vec::new, |feed| feed.holders.iter().cloned().collect())
+        self.holding(reference)
+            .map(|page| page.as_ref().to_owned())
+            .collect()
+    }
+
+    /// The held pages that disclose `reference`.
+    fn holding<'a>(&'a self, reference: &'a str) -> impl Iterator<Item = &'a Arc<str>> {
+        self.holders
+            .range((reference.to_owned(), Arc::<str>::default())..)
+            .take_while(move |(held, _)| held == reference)
+            .map(|(_, page)| page)
+    }
+
+    /// Whether a held page other than `key`'s discloses its field, `key` no longer among them.
+    fn shared(&self, key: &(String, Arc<str>)) -> bool {
+        let field = |(reference, _): &(String, Arc<str>)| *reference == key.0;
+        self.holders.range(..key).next_back().is_some_and(field)
+            || self
+                .holders
+                .range((Bound::Excluded(key), Bound::Unbounded))
+                .next()
+                .is_some_and(field)
+    }
+
+    /// The key `pages` keeps for the store subscription `page`, which its rows and holders share.
+    fn page(&self, page: &str) -> Arc<str> {
+        let page = Arc::<str>::from(page);
+        let kept = self
+            .pages
+            .range((Arc::clone(&page), Row::default())..)
+            .next()
+            .filter(|((kept, _), _)| *kept == page)
+            .map(|((kept, _), _)| Arc::clone(kept));
+        kept.unwrap_or(page)
+    }
+
+    /// The rows `page` discloses fields of, each with the fields it discloses.
+    fn rows<'a>(&'a self, page: &'a Arc<str>) -> impl Iterator<Item = (&'a Row, &'a Vec<String>)> {
+        self.pages
+            .range((Arc::clone(page), Row::default())..)
+            .take_while(move |((held, _), _)| held == page)
+            .map(|((_, row), references)| (row, references))
     }
 
     /// A page disclosed `reference` under a capability other than the one its snapshot was
