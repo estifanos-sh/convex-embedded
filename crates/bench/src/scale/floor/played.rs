@@ -416,6 +416,33 @@ impl Played {
         self.doc(id).map(|doc| doc.block.as_str())
     }
 
+    fn bounds(open: &Json, matching: &[&Doc]) -> (usize, usize) {
+        let args = &open["args"];
+        let cursor: Option<Json> = args["paginationOpts"]["cursor"]
+            .as_str()
+            .and_then(|cursor| serde_json::from_str(cursor).ok());
+        let after = open["boundary"]["rowId"].as_str().or_else(|| {
+            cursor
+                .as_ref()
+                .and_then(|cursor| cursor["k"][2][0].as_str())
+        });
+        let from = after
+            .and_then(|row| matching.iter().position(|doc| doc.id == row))
+            .map_or(0, |at| at + 1);
+        let items = usize::try_from(args["paginationOpts"]["numItems"].as_u64().unwrap_or(32))
+            .unwrap_or(32);
+        let to = match open.get("end") {
+            None => from + items,
+            Some(Json::Null) => matching.len(),
+            Some(end) => end["rowId"]
+                .as_str()
+                .and_then(|row| matching.iter().position(|doc| doc.id == row))
+                .map_or(from, |at| at + 1),
+        }
+        .clamp(from, matching.len());
+        (from, to)
+    }
+
     /// The page `open` reads of `function`.
     fn page(&self, function: &str, open: &Json) -> String {
         let args = &open["args"];
@@ -429,14 +456,7 @@ impl Played {
                     .iter()
                     .filter(|doc| word.is_none_or(|word| doc.title.contains(word)))
                     .collect();
-                let after = open["boundary"]["rowId"].as_str();
-                let from = after
-                    .and_then(|row| matching.iter().position(|doc| doc.id == row))
-                    .map_or(0, |at| at + 1);
-                let items =
-                    usize::try_from(args["paginationOpts"]["numItems"].as_u64().unwrap_or(32))
-                        .unwrap_or(32);
-                let to = (from + items).min(matching.len());
+                let (from, to) = Self::bounds(open, &matching);
                 let docs = matching.get(from..to).unwrap_or(&[]);
                 for doc in docs {
                     page.doc(doc);
