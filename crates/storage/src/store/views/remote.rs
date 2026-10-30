@@ -333,6 +333,41 @@ impl Envelope<'_> {
 }
 
 impl Txn<'_> {
+    /// docs/spec/sync/pages.yaml, Attempt
+    fn page_attempted(
+        &self,
+        subscription: &str,
+        receipt: &RemotePageReceipt,
+    ) -> Result<bool, StorageError> {
+        let Some(attempt) = self.page_attempt_read(subscription)? else {
+            if self
+                .page_receipt_read(subscription)?
+                .is_some_and(|held| held.page_id == receipt.page_id)
+            {
+                return Ok(false);
+            }
+            return Err(StorageError::Unsatisfiable(
+                "remote page receipt has no durable attempt".to_owned(),
+            ));
+        };
+        if attempt.page_id != receipt.page_id {
+            return Err(StorageError::Unsatisfiable(
+                "remote page receipt does not match durable attempt".to_owned(),
+            ));
+        }
+        if attempt.opened_by != self.store().owner() {
+            return Err(StorageError::Unsatisfiable(
+                "remote page attempt belongs to a previous store instance".to_owned(),
+            ));
+        }
+        if attempt.ready_to_repull {
+            return Err(StorageError::Unsatisfiable(
+                "remote page attempt requires a newly staged page".to_owned(),
+            ));
+        }
+        Ok(true)
+    }
+
     fn page_forget(&self, subscription: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
@@ -530,45 +565,32 @@ impl RemotePage<'_> {
             let projections = std::mem::take(&mut pull.projections);
             let clock = EmbeddedStore::authoritative_clock(&projections);
             let result = txn.atomic(|| {
-                if let Some(receipt) = receipt {
-                    let attempt = txn.page_attempt_read(&pull.subscription)?.ok_or_else(|| {
-                        StorageError::Unsatisfiable(
-                            "remote page receipt has no durable attempt".to_owned(),
-                        )
-                    })?;
-                    if attempt.page_id != receipt.page_id {
-                        return Err(StorageError::Unsatisfiable(
-                            "remote page receipt does not match durable attempt".to_owned(),
-                        ));
-                    }
-                    if attempt.opened_by != txn.store().owner() {
-                        return Err(StorageError::Unsatisfiable(
-                            "remote page attempt belongs to a previous store instance".to_owned(),
-                        ));
-                    }
-                    if attempt.ready_to_repull {
-                        return Err(StorageError::Unsatisfiable(
-                            "remote page attempt requires a newly staged page".to_owned(),
-                        ));
-                    }
-                }
+                let attempted = match receipt {
+                    Some(receipt) => txn.page_attempted(&pull.subscription, receipt)?,
+                    None => false,
+                };
                 let result = txn.remote_page_write(&pull, projections, &results, held.is_none())?;
                 if result.stale {
-                    if receipt.is_some() {
+                    if let Some(receipt) = receipt {
                         let identity = txn.identity_key.read();
+                        let owner = txn.store().owner();
                         txn.driver.keys(&mut |keys| {
-                            if let Some(held) =
-                                keys.page_attempt_read(&identity, &pull.subscription)?
-                            {
-                                keys.page_attempt_write(
-                                    &identity,
-                                    &RemotePageAttempt {
-                                        ready_to_repull: true,
-                                        ..held
-                                    },
-                                )?;
-                            }
-                            Ok(())
+                            let attempt = keys
+                                .page_attempt_read(&identity, &pull.subscription)?
+                                .unwrap_or_else(|| RemotePageAttempt {
+                                    subscription: pull.subscription.clone(),
+                                    page_id: receipt.page_id.clone(),
+                                    previous_page_id: None,
+                                    opened_by: owner,
+                                    ready_to_repull: true,
+                                });
+                            keys.page_attempt_write(
+                                &identity,
+                                &RemotePageAttempt {
+                                    ready_to_repull: true,
+                                    ..attempt
+                                },
+                            )
                         })?;
                     }
                     return Ok(result);
@@ -577,6 +599,9 @@ impl RemotePage<'_> {
                     let identity = txn.identity_key.read();
                     txn.driver.keys(&mut |keys| {
                         keys.page_receipt_write(&identity, &pull.subscription, &receipt.page_id)?;
+                        if attempted {
+                            keys.page_attempt_delete(&identity, &pull.subscription)?;
+                        }
                         if let Some((held, carried)) = held {
                             keys.held_page_write(&identity, held)?;
                             for other in carried {
@@ -643,7 +668,9 @@ impl PageAttempt<'_> {
                 let previous = txn
                     .page_receipt_read(subscription)?
                     .map(|receipt| receipt.page_id);
-                if let Some(existing) = txn.page_attempt_read(subscription)? {
+                let existing = txn.page_attempt_read(subscription)?;
+                let held = existing.is_none() && previous.as_deref() == Some(page_id);
+                if let Some(existing) = existing {
                     if existing.page_id == page_id {
                         if existing.opened_by == txn.store().owner() {
                             if !existing.ready_to_repull {
@@ -676,6 +703,10 @@ impl PageAttempt<'_> {
                     ready_to_repull: false,
                 };
                 attempt.decode()?;
+                // docs/spec/sync/pages.yaml, Attempt
+                if held {
+                    return Ok(attempt);
+                }
                 let identity = txn.identity_key.read();
                 txn.driver.keys(&mut |keys| {
                     keys.page_attempt_write(

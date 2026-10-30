@@ -1,5 +1,6 @@
 //! `launch`: a relaunched driver's open to a connected socket costs what it touches, never
-//! every field its store holds (docs/spec/fields/feeds.yaml, Durable).
+//! every field its store holds (docs/spec/fields/feeds.yaml, Durable), nor an attempt for each
+//! page the last session wrote (docs/spec/sync/pages.yaml, Attempt).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,8 +13,17 @@ use crate::fixture::device::{field_at, schema};
 use crate::HEAP;
 
 fn page(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
+    held(store, "page:s", &"0".repeat(64), n)
+}
+
+fn held(
+    store: &EmbeddedStore,
+    subscription: &str,
+    page_id: &str,
+    n: usize,
+) -> Result<(), storage::StorageError> {
     let record = RemoteHeldPage {
-        subscription: "page:s".to_owned(),
+        subscription: subscription.to_owned(),
         scope: "notes:list".to_owned(),
         function: "notes:list".to_owned(),
         args: Value::Object(Object::new()),
@@ -29,7 +39,7 @@ fn page(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
         .remote()
         .page()
         .attempt()
-        .write("page:s", &"0".repeat(64))?;
+        .write(subscription, page_id)?;
     let holdings = (0..=n)
         .map(|at| storage::Holding {
             member: storage::RemoteMember {
@@ -42,7 +52,7 @@ fn page(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
         .collect::<Vec<_>>();
     store.remote().held().write(
         RemotePageWrite {
-            subscription: "page:s".to_owned(),
+            subscription: subscription.to_owned(),
             members: storage::Membership::Whole(
                 holdings
                     .iter()
@@ -59,7 +69,7 @@ fn page(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
             observed: None,
         },
         &RemotePageReceipt {
-            page_id: "0".repeat(64),
+            page_id: page_id.to_owned(),
         },
         &record,
         &[],
@@ -89,6 +99,28 @@ fn launched(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     Ok((usage.blocks, usage.allocated))
 }
 
+/// The page attempts a reopen finds after `n` pages were each written twice.
+fn attempts(dir: &Path, n: usize) -> Result<i64, String> {
+    let (store, _) = store(dir, &format!("attempts-{n}"))?;
+    (|| {
+        prepare(&store, &schema())?;
+        for at in 0..n {
+            let subscription = format!("page:{at}");
+            let page_id = format!("{at:064}");
+            held(&store, &subscription, &page_id, 0)?;
+            held(&store, &subscription, &page_id, 0)?;
+        }
+        let mut left = 0;
+        let mut after = String::new();
+        while let Some(attempt) = store.remote().page().attempt().list(&after, 1)?.pop() {
+            after = attempt.subscription;
+            left += 1;
+        }
+        Ok(left)
+    })()
+    .map_err(|error: storage::StorageError| error.to_string())
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 1_000;
     let ((blocks, bytes), (blocks_m, bytes_m)) = (launched(dir, n)?, launched(dir, 10 * n)?);
@@ -109,6 +141,16 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         i64::try_from(bytes_m).unwrap_or(i64::MAX),
         "<= 2x",
         bytes_m <= 2 * bytes.max(1),
+    );
+    let (left, left_m) = (attempts(dir, n)?, attempts(dir, 10 * n)?);
+    held &= report(
+        "launch: page attempts a reopen resolves",
+        "attempts",
+        n,
+        left,
+        left_m,
+        "== 0",
+        left == 0 && left_m == 0,
     );
     Ok(held)
 }

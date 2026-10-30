@@ -48,6 +48,13 @@ Unchanged:
     while it was closed, never every page it holds.
   from: [Base, principles.Cost]
 
+Attempt:
+  rule: >-
+    A page write whose receipt names a page other than the one the store holds is first recorded as
+    an attempt, which the write deletes in its own commit; a reopened store resolves only the
+    attempts no write applied, so its first run never costs the pages the last session wrote.
+  from: [Unchanged, principles.Cost, principles.NoLoss]
+
 Ack:
   rule: >-
     Once the store holds an answer carrying a body, a dropped row or a result part, the device sends
