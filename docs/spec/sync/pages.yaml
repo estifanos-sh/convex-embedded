@@ -127,7 +127,8 @@ Cut:
   rule: >-
     A request is cut only at Convex's limits, the first open always read: a later open crossing a
     limit goes first in the next request, never on a clock, and only a first open is refused
-    `limitExceeded`.
+    `limitExceeded`. What a cut leaves of a query read goes once that read answers, so the reads on
+    the wire never grow with the entries waiting.
   from: [principles.OnePath, principles.Events]
   checked: [withheld]
 

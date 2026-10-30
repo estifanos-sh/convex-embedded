@@ -624,6 +624,9 @@ pub(crate) struct RowsLane {
     /// under (docs/spec/sync/pages.yaml, Order).
     ahead: BTreeMap<u64, Asking>,
     fronts: u64,
+    /// The interactive read a cut left entries behind, which go once it answers
+    /// (docs/spec/sync/pages.yaml, Cut).
+    cut: Option<u64>,
     /// The reads answered, each numbering the snapshots its disclosures opened.
     reads: u64,
     pass: Pass,
@@ -2210,10 +2213,14 @@ impl RowsLane {
     /// traffic and any such read on the wire. Only once the lane stands on the session's replica,
     /// which a pass's first stage takes up.
     fn front(&mut self, session: &mut Session, pulls: &PullLane) -> RemoteResult<()> {
-        if !self.front.waits() || self.retiring.as_deref() != Some(session.replica()?.as_str()) {
+        if self.cut.is_some_and(|cut| self.ahead.contains_key(&cut))
+            || !self.front.waits()
+            || self.retiring.as_deref() != Some(session.replica()?.as_str())
+        {
             return Ok(());
         }
         let mut batch = Batch::open(session, self.era)?;
+        let mut cut = false;
         while let Some(key) = self.front.next() {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
@@ -2226,6 +2233,7 @@ impl RowsLane {
             let open = Self::begin(&key, &subscription, start);
             if let Err(key) = batch.add(open) {
                 self.front.again(&key);
+                cut = true;
                 break;
             }
         }
@@ -2233,6 +2241,7 @@ impl RowsLane {
             return Ok(());
         }
         self.fronts += 1;
+        self.cut = cut.then_some(self.fronts);
         self.send(session, batch, Some(self.fronts))
     }
 
