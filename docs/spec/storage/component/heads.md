@@ -27,8 +27,10 @@ rewritten by the one whose floor expires it or a reclaim renaming it.
 ## Outside
 
 A placement reads the writers it places and those its floor may expire, and of other writers only
-whether an entry names a dropped run's ids (an index range per override id) and their least override
-floor (one range): a batch costs the entries it changes, and no head read carries them.
+the ids their entries name, a range on each of the two id indexes per writer whose ids a purge asks
+about, never per run, and their least override floor (one range): every entry of a writer a batch
+has not loaded was placed past its floor, so a batch costs the entries it changes and those
+standing, and no head read carries them.
 
 ## Own
 

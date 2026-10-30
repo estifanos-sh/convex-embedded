@@ -15,16 +15,9 @@ import type {
   Tracks as TracksLaw,
 } from "../../../../../docs/spec/storage/component/heads.md";
 
-/** Whether an entry of a writer not loaded names any of `first..first + len`, not asked yet. */
+/** Which of a writer's ids the entries of writers not loaded name, not asked yet. */
 export class Named {
-  constructor(
-    readonly first: Ident,
-    readonly len: number,
-  ) {}
-
-  get key(): string {
-    return `${this.first.writer.hex}:${this.first.clock}:${this.len}`;
-  }
+  constructor(readonly writer: Writer) {}
 
   /** The question an `EmbeddedUnloadedError` from `Standing.names` carries, or `undefined`. */
   static decode(this: void, error: unknown): Named | undefined {
@@ -42,6 +35,12 @@ export class Least {
       ? error.need
       : undefined;
   }
+}
+
+/** An id an entry names, and the writer whose entry it is. */
+interface Naming {
+  readonly clock: number;
+  readonly writer: string;
 }
 
 /** A loaded writer's row, and its size. */
@@ -68,7 +67,7 @@ export class Standing implements Outside {
   /** Each loaded writer's rows, by the entry each holds. */
   readonly #loaded = new Map<string, Map<string, Track>>();
   readonly #writers = new Map<string, Writer>();
-  readonly #named = new Map<string, boolean>();
+  readonly #named = new Map<string, readonly Naming[]>();
   #least: number | undefined;
 
   constructor(
@@ -84,8 +83,6 @@ export class Standing implements Outside {
       const rows = new Map<string, Track>();
       this.#loaded.set(writer.hex, rows);
       this.#writers.set(writer.hex, writer);
-      // What the writers not loaded hold is asked again: this one's entries are now the text's.
-      this.#named.clear();
       this.#least = undefined;
       for await (const row of this.#rows(writer.hex)) {
         rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
@@ -121,10 +118,21 @@ export class Standing implements Outside {
   }
 
   names(first: Ident, len: number): boolean {
-    const named = new Named(first, len);
-    const held = this.#named.get(named.key);
-    if (held === undefined) throw new EmbeddedUnloadedError(named);
-    return held;
+    const named = this.#named.get(first.writer.hex);
+    if (named === undefined) throw new EmbeddedUnloadedError(new Named(first.writer));
+    let low = 0;
+    let high = named.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if ((named[mid]?.clock ?? Number.POSITIVE_INFINITY) < first.clock) low = mid + 1;
+      else high = mid;
+    }
+    for (let at = low; at < named.length; at++) {
+      const naming = named[at];
+      if (naming === undefined || naming.clock >= first.clock + len) break;
+      if (!this.#loaded.has(naming.writer)) return true;
+    }
+    return false;
   }
 
   least(): number {
@@ -136,7 +144,7 @@ export class Standing implements Outside {
   async fetch(error: unknown): Promise<boolean> {
     const named = Named.decode(error);
     if (named !== undefined) {
-      this.#named.set(named.key, await this.#names(named));
+      this.#named.set(named.writer.hex, await this.#names(named.writer.hex));
       return true;
     }
     if (Least.decode(error) === undefined) return false;
@@ -233,28 +241,21 @@ export class Standing implements Outside {
     return row.seq <= this.version && !this.#loaded.has(row.writer);
   }
 
-  async #names(named: Named): Promise<boolean> {
-    const { first, len } = named;
-    for (const index of ["by_field_and_first", "by_field_and_under"] as const) {
-      const query =
-        index === "by_field_and_first"
-          ? this.db.query("tracks").withIndex(index, (q) =>
-              q
-                .eq("field", this.field)
-                .eq("first", first.writer.hex)
-                .gte("firstClock", first.clock)
-                .lt("firstClock", first.clock + len),
-            )
-          : this.db.query("tracks").withIndex(index, (q) =>
-              q
-                .eq("field", this.field)
-                .eq("under", first.writer.hex)
-                .gte("underClock", first.clock)
-                .lt("underClock", first.clock + len),
-            );
-      for await (const row of query) if (this.#outside(row)) return true;
-    }
-    return false;
+  async #names(hex: string): Promise<Naming[]> {
+    const named: Naming[] = [];
+    const first = this.db
+      .query("tracks")
+      .withIndex("by_field_and_first", (q) => q.eq("field", this.field).eq("first", hex));
+    for await (const row of first)
+      if (row.seq <= this.version && row.firstClock !== undefined)
+        named.push({ clock: row.firstClock, writer: row.writer });
+    const under = this.db
+      .query("tracks")
+      .withIndex("by_field_and_under", (q) => q.eq("field", this.field).eq("under", hex));
+    for await (const row of under)
+      if (row.seq <= this.version && row.underClock !== undefined)
+        named.push({ clock: row.underClock, writer: row.writer });
+    return named.sort((a, b) => a.clock - b.clock);
   }
 
   static #encode(this: void, write: (out: Bytes) => void): Uint8Array {

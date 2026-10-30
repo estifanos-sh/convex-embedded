@@ -73,9 +73,10 @@ export class HeadCost {
    */
   static async drain(
     tombstones: number,
-  ): Promise<{ steps: number; tests: number; read: number; batches: number }> {
+  ): Promise<{ steps: number; tests: number; read: number; ranges: number; batches: number }> {
     const simulation = await HeadCost.#deleted(tombstones);
     const read = simulation.batch.documentsRead;
+    const ranges = simulation.batch.databaseQueries;
     let batches = 0;
     const { steps, tests } = await HeadCost.#counted(async () => {
       for (;;) {
@@ -89,6 +90,7 @@ export class HeadCost {
       steps: +(steps / tombstones).toFixed(2),
       tests: +(tests / tombstones).toFixed(2),
       read: +((simulation.batch.documentsRead - read) / tombstones).toFixed(2),
+      ranges: +((simulation.batch.databaseQueries - ranges) / tombstones).toFixed(2),
       batches,
     };
   }

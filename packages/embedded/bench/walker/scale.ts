@@ -115,6 +115,7 @@ export class Scale {
       ["drain walk", "order tests a tombstone", "tests"],
       ["drain steps", "find steps a tombstone", "steps"],
       ["drain reads", "documents a tombstone", "read"],
+      ["drain ranges", "index ranges a tombstone", "ranges"],
     ] as const)
       gates.push({
         item: "C2",
