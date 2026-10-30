@@ -15,7 +15,7 @@
 //!   index churn leave, and the entries a scan parses (`lsm.rs`);
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a field the
 //!   device let go of, asked for again (`reopened.rs`), a reopened store's held pages
-//!   watched again (`rewatch.rs`), and a record Head'ed in a field it does not write
+//!   watched again (`rewatch.rs`), a reopened store's first turns (`launch.rs`), and a record Head'ed in a field it does not write
 //!   (`headwait.rs`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
@@ -64,6 +64,8 @@ mod fresh;
 mod headwait;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod host;
+#[cfg(not(target_arch = "wasm32"))]
+mod launch;
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod order;
@@ -286,6 +288,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("driver") => driver::run(),
         #[cfg(not(target_arch = "wasm32"))]
+        Some("launch") => stores(args, &|dir| {
+            verdict(
+                launch::run(dir).map_err(storage::StorageError::Invariant),
+                "a relaunched driver costs what the store holds",
+            )
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
         Some("reopened") => stores(args, &|dir| {
             verdict(
                 reopened::run(dir).map_err(storage::StorageError::Invariant),
@@ -322,7 +331,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir] | typing <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir] | typing <pack> [dir]"
             );
             ExitCode::FAILURE
         }

@@ -5,6 +5,7 @@ use value::Value;
 
 use super::scoped;
 use crate::fields::{Authored, Disclosed, Fed, Field, Pinned, Replica};
+use crate::keyspace::holders::Mark;
 use crate::store::StorageError;
 
 scoped! {
@@ -201,10 +202,44 @@ impl Fields<'_> {
         self.store.lock().fields_again(counters)
     }
 
-    /// Every field held under a capability a page disclosed, which the replica follows again
-    /// after a restart.
-    pub fn list(&self) -> Result<Vec<Disclosed>, StorageError> {
-        self.store.lock().fields_list()
+    pub fn dropped(&self) -> Result<Vec<Disclosed>, StorageError> {
+        self.store.lock().fields_marked(Mark::Dropped)
+    }
+
+    pub fn draining(&self) -> Result<Vec<Disclosed>, StorageError> {
+        self.store.lock().fields_marked(Mark::Draining)
+    }
+
+    pub fn followed(&self) -> Result<Vec<Disclosed>, StorageError> {
+        self.store.lock().fields_marked(Mark::Followed)
+    }
+
+    pub fn unpinned(&self) -> Result<Vec<String>, StorageError> {
+        self.store.lock().fields_unpinned()
+    }
+
+    pub fn pinning(&self) -> Result<Vec<Disclosed>, StorageError> {
+        self.store.lock().fields_marked(Mark::Pinning)
+    }
+
+    pub fn every(&self) -> Result<Vec<Disclosed>, StorageError> {
+        self.store.lock().fields_every()
+    }
+
+    pub fn disclosed(&self, name: &str) -> Result<bool, StorageError> {
+        self.store.lock().fields_disclosed(name)
+    }
+
+    pub fn disclosers(&self, name: &str) -> Result<Vec<String>, StorageError> {
+        self.store.lock().fields_disclosers(name)
+    }
+
+    pub fn sealed(&self, field: &Field<'_>) -> Result<bool, StorageError> {
+        self.store.lock().fields_sealed(field)
+    }
+
+    pub fn pin_of(&self, name: &str) -> Result<Option<u64>, StorageError> {
+        self.store.lock().fields_pin_of(name)
     }
 
     /// Each record of `counters`' after-image of `field`

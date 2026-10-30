@@ -1496,11 +1496,7 @@ impl RemoteDriver {
         }
         let (mut tick, disclosed) = PullLane::complete_write(applied)?;
         if let Some(disclosed) = disclosed {
-            tick.merge(
-                self.pulls
-                    .feeds
-                    .disclose(&mut self.session, &subscription, disclosed)?,
-            );
+            tick.merge(self.pulls.feeds.disclose(&mut self.session, disclosed)?);
         }
         if downloads {
             self.downloads.owe();

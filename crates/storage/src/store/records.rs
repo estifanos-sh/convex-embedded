@@ -993,6 +993,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldPending
         | Table::FieldPins
         | Table::FieldSteps => crate::fields::Samples::write(keys, table)?,
+        Table::FieldNames => keys.field_name_write(IDENTITY, "body", (TABLE, ROW, "body"))?,
+        Table::FieldMarks => {
+            keys.field_mark(IDENTITY, crate::keyspace::holders::Mark::Followed, "body")?;
+        }
         Table::FieldBases => keys.field_bases_write(
             IDENTITY,
             "mutation",
@@ -1008,6 +1012,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::MutationsByOwner
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
+        | Table::FieldDisclosers
         | Table::RemoteSettledRows
         | Table::Subscriptions
         | Table::IdMappingsDeletedByConvex

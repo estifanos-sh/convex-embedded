@@ -14,7 +14,7 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::types::RemoteMember;
 
-const NAMES: u8 = 0;
+pub(crate) const NAMES: u8 = 0;
 const NEXT: u8 = 1;
 
 #[cold]
@@ -144,11 +144,13 @@ impl Keys<'_> {
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
+        let old = self.membership_listed(&key)?;
         let mut record = Record::default().count(fields.len());
         for field in fields {
             record = record.text(field);
         }
         self.write(key, record.into_bytes());
+        self.field_disclosers_moved(identity, page, &old, fields)?;
         let row = self
             .membership_row_key(identity, page, member)?
             .into_bytes();
@@ -165,12 +167,27 @@ impl Keys<'_> {
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
+        let old = self.membership_listed(&key)?;
         self.delete(key);
+        self.field_disclosers_moved(identity, page, &old, &[])?;
         let row = self
             .membership_row_key(identity, page, member)?
             .into_bytes();
         self.delete(row);
         Ok(())
+    }
+
+    fn membership_listed(&self, key: &[u8]) -> Result<Vec<String>, StorageError> {
+        let Some(bytes) = self.read(key)? else {
+            return Ok(Vec::new());
+        };
+        let mut values = Values::new(&bytes);
+        let count = values.count()?;
+        let refs = (0..count)
+            .map(|_| values.text())
+            .collect::<Result<Vec<_>, _>>()?;
+        values.end()?;
+        Ok(refs)
     }
 
     /// Whether the subscription whose rows are under `page` holds `table`'s row
@@ -253,6 +270,20 @@ impl Keys<'_> {
             },
         )?;
         Ok(out)
+    }
+
+    pub(crate) fn membership_superseded(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<(), StorageError> {
+        let Some(page) = self.membership_page(identity, subscription)? else {
+            return Ok(());
+        };
+        for (_, refs) in self.membership_fields(identity, subscription)? {
+            self.field_disclosers_moved(identity, page, &refs, &[])?;
+        }
+        Ok(())
     }
 
     /// Every subscription holding a row, in order.

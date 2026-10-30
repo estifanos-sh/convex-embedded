@@ -100,6 +100,9 @@ pub(crate) enum Table {
     Subscriptions = 95,
     RemoteHolds = 96,
     RemoteSettledRows = 97,
+    FieldNames = 98,
+    FieldDisclosers = 99,
+    FieldMarks = 100,
 }
 
 impl Table {
@@ -113,7 +116,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 56] = [
+    pub(crate) const GENERATION: [Self; 59] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -170,6 +173,9 @@ impl Table {
         Self::FieldFloors,
         Self::FieldUnanswered,
         Self::FieldBases,
+        Self::FieldNames,
+        Self::FieldDisclosers,
+        Self::FieldMarks,
     ];
 
     /// What a candidate copies from its source generation entry for entry (its keys name every
@@ -179,8 +185,11 @@ impl Table {
     /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
     /// outlives a schema change: the queue's floors (`FieldBases`) are written again with each
     /// push the candidate keeps queued.
-    pub(crate) const CARRIED: [Self; 35] = [
+    pub(crate) const CARRIED: [Self; 38] = [
         Self::FieldMeta,
+        Self::FieldNames,
+        Self::FieldDisclosers,
+        Self::FieldMarks,
         Self::FieldOrder,
         Self::FieldView,
         Self::FieldGone,
@@ -386,11 +395,6 @@ impl Keys<'_> {
     /// The store table a key's next field names.
     pub(crate) fn table_of(&self, fields: &mut Fields<'_>) -> Result<String, StorageError> {
         self.named(Kind::Table, fields.ordinal()?)
-    }
-
-    /// The field a key's next field names.
-    pub(crate) fn field_of(&self, fields: &mut Fields<'_>) -> Result<String, StorageError> {
-        self.named(Kind::Field, fields.ordinal()?)
     }
 
     /// The prefix every key of `table` shares, in the active generation.

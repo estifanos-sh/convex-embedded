@@ -22,23 +22,16 @@ pub(crate) struct PendingRemoteWrite {
 /// A row by its table and hosted id.
 pub(crate) type Row = (String, String);
 
-/// What a page write changes of the fields its page discloses (docs/spec/fields/feeds.yaml,
-/// HeldFields): each row it carries with its merge manifests, the rows it lets go of, and, for a
-/// write that names every row the page holds, those rows, the page letting go of every other.
+/// docs/spec/fields/feeds.yaml, `HeldFields`
 #[derive(Default)]
 pub(crate) struct Disclosure {
-    pub members: Option<std::collections::BTreeSet<Row>>,
     pub rows: Vec<(Row, Vec<pull::PullMerge>)>,
-    pub removed: Vec<Row>,
 }
 
 impl Disclosure {
     /// A page that holds nothing any longer.
     pub(crate) fn cleared() -> Self {
-        Self {
-            members: Some(std::collections::BTreeSet::new()),
-            ..Self::default()
-        }
+        Self::default()
     }
 }
 
@@ -171,24 +164,12 @@ impl PullLane {
                 })
                 .collect()
         };
-        let named = |members: &[pull::PullMember]| -> Vec<Row> {
-            members
-                .iter()
-                .map(|member| (member.table.clone(), member.id.clone()))
-                .collect()
-        };
         let mut disclosure = Disclosure::default();
         let members = match &page.members {
-            pull::PullMembers::Whole(members) => {
-                disclosure.members = Some(named(members).into_iter().collect());
-                storage::Membership::Whole(rows(members))
-            }
-            pull::PullMembers::Changed { removed } => {
-                disclosure.removed = named(removed);
-                storage::Membership::Changed {
-                    removed: rows(removed),
-                }
-            }
+            pull::PullMembers::Whole(members) => storage::Membership::Whole(rows(members)),
+            pull::PullMembers::Changed { removed } => storage::Membership::Changed {
+                removed: rows(removed),
+            },
         };
         let mut manifests = BTreeMap::<Row, Vec<pull::PullMerge>>::new();
         for merge in page.merge {

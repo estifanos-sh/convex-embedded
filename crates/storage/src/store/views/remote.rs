@@ -191,6 +191,7 @@ impl HeldPage<'_> {
                     .keys(&mut |keys| keys.memberships(&identity, subscription))?;
                 txn.membership_keep(subscription, &members, &[])?;
                 txn.driver.keys(&mut |keys| {
+                    keys.membership_superseded(&identity, subscription)?;
                     let Some(held) = keys.held_page_read(&identity, subscription)? else {
                         return Ok(());
                     };

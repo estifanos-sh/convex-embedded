@@ -83,7 +83,10 @@ use value::Object;
 use crate::fixture::device::{field_at, schema};
 use crate::HEAP;
 
-fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
+pub(super) fn store(
+    dir: &Path,
+    name: &str,
+) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let path = dir.join(name);
     std::fs::remove_dir_all(&path).ok();
     std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
@@ -106,7 +109,10 @@ fn laid(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), 
 
 /// Lays `store` out for `schema` as one that has read its epoch: a store sends no push
 /// before an identity read names one (docs/spec/sync/reset.md, Pushed).
-fn prepare(store: &EmbeddedStore, schema: &StoreSchema) -> Result<(), storage::StorageError> {
+pub(super) fn prepare(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+) -> Result<(), storage::StorageError> {
     store.migration().prepare(schema)?;
     store.deployment().epoch_write(&Epoch::Before)
 }
@@ -324,7 +330,7 @@ fn crowded(
 }
 
 /// A driver whose socket is connected.
-fn linked(
+pub(super) fn linked(
     store: Arc<EmbeddedStore>,
     mut entropy: value::Entropy,
 ) -> Result<(RemoteDriver, u32), String> {
@@ -367,7 +373,7 @@ fn feeds(dir: &Path, n: usize) -> Result<u64, String> {
 }
 
 /// The row a page holds as `holding`, which names one field of it.
-fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRow {
+pub(super) fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRow {
     let id = holding.member.server_document_id.clone();
     let mut row = Object::new();
     row.insert("_id", Value::String(id.clone()));
@@ -2646,6 +2652,7 @@ pub(crate) fn run() -> ExitCode {
         let begun = begun(&dir)?;
         let reopened = super::reopened::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?;
+        let launched = super::launch::run(&dir)?;
         let headed = super::headwait::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
@@ -2654,6 +2661,7 @@ pub(crate) fn run() -> ExitCode {
             && begun
             && reopened
             && rewatched
+            && launched
             && headed)
     });
     std::fs::remove_dir_all(&dir).ok();

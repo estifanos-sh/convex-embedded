@@ -22,7 +22,7 @@
 
 use std::ops::ControlFlow;
 
-use super::documents::{id_field, read_id};
+use super::documents::id_field;
 use super::key::Key;
 use super::names::Kind;
 use super::table::Table;
@@ -130,32 +130,6 @@ impl Keys<'_> {
         })
     }
 
-    /// Every field `identity` keeps a meta for, with its table, row and field.
-    pub(crate) fn field_metas(
-        &self,
-        identity: &str,
-    ) -> Result<Vec<(FieldPlace, Meta)>, StorageError> {
-        let prefix = self.scoped(Table::FieldMeta, identity)?;
-        let keys = self;
-        let mut out = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let table = keys.table_of(&mut fields)?;
-                let row = read_id(&mut fields, &table)?;
-                let field = keys.field_of(&mut fields)?;
-                let meta =
-                    Meta::decode(value).map_err(|refusal| corrupt("a field's meta", &refusal))?;
-                out.push(((table, row, field), meta));
-                Ok(true)
-            },
-        )?;
-        Ok(out)
-    }
-
     /// Files every field of `table`'s row `from` under `to`: its meta, pages, run index, reclaim
     /// list, records and steps, each key keeping its tail, and each unresolved record naming the
     /// row naming it as `to`. A reclaim list's range names the pages it reaches by their whole
@@ -179,6 +153,7 @@ impl Keys<'_> {
             .map(|space| Ok((row(self, space, from)?, row(self, space, to)?)))
             .collect::<Result<Vec<_>, StorageError>>()?;
         let mut counters = Vec::new();
+        let mut names = Vec::new();
         for space in [
             Table::FieldMeta,
             Table::FieldOrder,
@@ -200,8 +175,19 @@ impl Keys<'_> {
                     Ok(value)
                 }
                 Table::FieldGone => Self::gone_rekey(&reached, value),
+                Table::FieldMeta => {
+                    let meta = Meta::decode(&value)
+                        .map_err(|refusal| corrupt("a field's meta", &refusal))?;
+                    names.push(String::from_utf8_lossy(&meta.name).into_owned());
+                    Ok(value)
+                }
                 _ => Ok(value),
             })?;
+        }
+        for name in names {
+            if let Some((_, _, field)) = self.field_name_read(identity, &name)? {
+                self.field_name_write(identity, &name, (table, to, &field))?;
+            }
         }
         counters.sort_unstable();
         counters.dedup();
@@ -562,6 +548,21 @@ impl Keys<'_> {
             Some(error) => Err(error),
             None => Ok(pins),
         }
+    }
+
+    pub(crate) fn field_pin_read(
+        &self,
+        identity: &str,
+        field: &str,
+    ) -> Result<Option<u64>, StorageError> {
+        let key = self.keyed(Table::FieldPins, identity, &[field])?;
+        self.read(&key)?
+            .map(|bytes| {
+                Pinned::decode(&bytes)
+                    .map(|pinned| pinned.seq)
+                    .map_err(|refusal| corrupt("a pin", &refusal))
+            })
+            .transpose()
     }
 
     /// Forgets every pin `identity`'s replica holds: a replica it takes on holds none of them.

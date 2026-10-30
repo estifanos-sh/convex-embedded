@@ -22,6 +22,7 @@ use crate::fields::{
 };
 use crate::keyspace::documents::Texts;
 use crate::keyspace::fields::Place;
+use crate::keyspace::holders::Mark;
 use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
 use crate::types::push::Image;
@@ -493,6 +494,9 @@ impl Txn<'_> {
             replica.writer = Some(to);
             replica.reclaimed = None;
             keys.field_replica_write(&identity, &replica)?;
+            for mark in [Mark::Unpinned, Mark::Pinning] {
+                keys.field_marks_clear(&identity, mark)?;
+            }
             keys.field_pins_clear(&identity)
         })?;
         // Every resident field was opened under the writer the replica left.
@@ -521,6 +525,12 @@ impl Txn<'_> {
         self.fields_run(&mut |_, keys, _| {
             for (field, seq) in pins {
                 keys.field_pin_write(&identity, field, *seq)?;
+                let mark = if seq.is_some() {
+                    Mark::Pinning
+                } else {
+                    Mark::Unpinned
+                };
+                keys.field_unmark(&identity, mark, field)?;
             }
             Ok(())
         })
@@ -561,6 +571,7 @@ impl Txn<'_> {
                         staged.put(prefix.meta.clone(), encoded);
                         staged.apply(keys);
                     }
+                    Self::marked(keys, &identity, field.name, &meta, true)?;
                     return Ok((meta.seq, meta.ready));
                 }
             }
@@ -569,6 +580,7 @@ impl Txn<'_> {
                 .is_none()
             {
                 let meta = Meta::new(field.kind.clone(), field.name.to_vec());
+                keys.field_name_write(&identity, &String::from_utf8_lossy(field.name), place)?;
                 let writer = keys.field_replica_read(&identity)?.writer;
                 touched
                     .0
@@ -580,6 +592,7 @@ impl Txn<'_> {
             let meta = held.meta_mut();
             meta.disclose(seq, cap);
             let at = (meta.seq, meta.ready);
+            Self::marked(keys, &identity, field.name, held.meta(), true)?;
             held.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);
             Ok(at)
@@ -1153,29 +1166,115 @@ impl Txn<'_> {
         })
     }
 
-    /// Every field this partition holds under a page's capability: where it is filed, its name
-    /// and kind, the seq it holds, and the capability of the newest seq a page disclosed.
-    pub(crate) fn fields_list(&self) -> Result<Vec<Disclosed>, StorageError> {
+    pub(crate) fn fields_marked(&self, mark: Mark) -> Result<Vec<Disclosed>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {
-            Ok(keys
-                .field_metas(&identity)?
-                .into_iter()
-                .filter_map(|((table, row, field), meta)| {
-                    Some(Disclosed {
-                        table,
-                        row,
-                        field,
-                        cap: meta.cap?,
-                        due: meta.due,
-                        seq: meta.seq,
-                        ready: meta.ready,
-                        kind: meta.kind,
-                        name: meta.name,
-                    })
-                })
-                .collect())
+            let mut marked = Vec::new();
+            for name in keys.field_marks(&identity, mark)? {
+                match Self::described(keys, &identity, name)? {
+                    Ok(field) => marked.push(field),
+                    Err(name) => keys.field_unmark(&identity, mark, &name)?,
+                }
+            }
+            Ok(marked)
         })
+    }
+
+    pub(crate) fn fields_every(&self) -> Result<Vec<Disclosed>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            let mut every = Vec::new();
+            for name in keys.field_names(&identity)? {
+                every.extend(Self::described(keys, &identity, name)?.ok());
+            }
+            Ok(every)
+        })
+    }
+
+    fn described(
+        keys: &Keys<'_>,
+        identity: &str,
+        name: String,
+    ) -> Result<Result<Disclosed, String>, StorageError> {
+        let Some((table, row, field)) = keys.field_name_read(identity, &name)? else {
+            return Ok(Err(name));
+        };
+        let prefix = Self::prefix(keys, identity, (&table, &row, &field))?;
+        let Some(bytes) = keys.read(&prefix.meta)? else {
+            return Ok(Err(name));
+        };
+        let meta = stored(&bytes)?;
+        Ok(Ok(Disclosed {
+            table,
+            row,
+            field,
+            cap: meta.cap,
+            due: meta.due,
+            seq: meta.seq,
+            ready: meta.ready,
+            kind: meta.kind,
+            name: meta.name,
+        }))
+    }
+
+    pub(crate) fn fields_unpinned(&self) -> Result<Vec<String>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_marks(&identity, Mark::Unpinned))
+    }
+
+    pub(crate) fn fields_disclosed(&self, name: &str) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_disclosed(&identity, name))
+    }
+
+    pub(crate) fn fields_disclosers(&self, name: &str) -> Result<Vec<String>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_disclosers(&identity, name))
+    }
+
+    pub(crate) fn fields_sealed(&self, field: &Field<'_>) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        let place = Self::place(field);
+        self.fields_run(&mut |_, keys, _| {
+            let prefix = Self::prefix(keys, &identity, place)?;
+            let Some(bytes) = keys.read(&prefix.meta)? else {
+                return Ok(false);
+            };
+            Ok(stored(&bytes)?.cap.is_some())
+        })
+    }
+
+    pub(crate) fn fields_pin_of(&self, name: &str) -> Result<Option<u64>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_pin_read(&identity, name))
+    }
+
+    fn marked(
+        keys: &mut Keys<'_>,
+        identity: &str,
+        name: &[u8],
+        meta: &Meta,
+        holding: bool,
+    ) -> Result<(), StorageError> {
+        let name = String::from_utf8_lossy(name);
+        if meta.due > 0 && !keys.field_marked(identity, Mark::Followed, &name)? {
+            keys.field_mark(identity, Mark::Followed, &name)?;
+        }
+        if holding
+            && meta.cap.is_some()
+            && !keys.field_disclosed(identity, &name)?
+            && !keys.field_marked(identity, Mark::Draining, &name)?
+        {
+            keys.field_mark(identity, Mark::Draining, &name)?;
+        }
+        if holding
+            && meta.cap.is_some()
+            && keys.field_pin_read(identity, &name)?.is_none()
+            && !keys.field_marked(identity, Mark::Pinning, &name)?
+        {
+            keys.field_mark(identity, Mark::Pinning, &name)?;
+        }
+        Ok(())
     }
 
     /// Forgets a field no held page discloses any more (the Held law): its meta, pages, copy,
@@ -1188,10 +1287,15 @@ impl Txn<'_> {
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
+            let name = String::from_utf8_lossy(field.name);
             let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
                 return Ok(true);
             };
             if held.pending() > 0 {
+                if keys.field_marked(&identity, Mark::Dropped, &name)? {
+                    keys.field_unmark(&identity, Mark::Dropped, &name)?;
+                    keys.field_mark(&identity, Mark::Draining, &name)?;
+                }
                 return Ok(false);
             }
             // The search indexes over the text hold its terms only while the store holds it.
@@ -1210,6 +1314,13 @@ impl Txn<'_> {
                 .lock()
                 .remove(&Self::resident(&identity, place));
             keys.delete(prefix.meta.clone());
+            keys.field_name_delete(&identity, &name)?;
+            for mark in [Mark::Dropped, Mark::Draining, Mark::Followed, Mark::Pinning] {
+                keys.field_unmark(&identity, mark, &name)?;
+            }
+            if keys.field_pin_read(&identity, &name)?.is_some() {
+                keys.field_mark(&identity, Mark::Unpinned, &name)?;
+            }
             for range in prefix.ranges() {
                 keys.delete_range(range.clone(), Prefix::end(range));
             }
@@ -1260,6 +1371,8 @@ impl Txn<'_> {
                 if let Some((seq, cap)) = capability {
                     meta.disclose(seq, Some(cap));
                 }
+                Self::marked(keys, &identity, field.name, held.meta(), false)?;
+                let meta = held.meta_mut();
                 // A field becoming ready to read is a change every read of it waits for.
                 *moved |= !meta.ready && meta.seq >= meta.due;
                 meta.ready |= meta.seq >= meta.due;
@@ -1699,6 +1812,8 @@ impl Txn<'_> {
             if let (Some((seq, cap)), Some(_)) = (capability, root) {
                 meta.disclose(seq, Some(cap));
             }
+            Self::marked(keys, &identity, field.name, held_field.meta(), false)?;
+            let meta = held_field.meta_mut();
             meta.ready |= meta.seq >= meta.due;
             held_field.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);

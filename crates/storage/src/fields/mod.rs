@@ -132,9 +132,6 @@ enum Standing {
     Apart,
 }
 
-/// A field the store holds under a capability a page disclosed: where it is filed, its name on
-/// the wire and its kind, the seq it holds, and the capability of `due`, the newest seq a page
-/// disclosed, which its feed reads under.
 #[derive(Clone, Debug)]
 pub struct Disclosed {
     pub table: String,
@@ -144,7 +141,7 @@ pub struct Disclosed {
     pub kind: Kind,
     pub seq: u64,
     pub due: u64,
-    pub cap: [u8; 16],
+    pub cap: Option<[u8; 16]>,
     /// Whether it reads at `seq`: one the device created holds its log from its start.
     pub ready: bool,
 }

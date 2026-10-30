@@ -520,7 +520,7 @@ impl PushLane {
         if current {
             self.unpinned.extend(carried.map(|pin| pin.field));
             for (field, seq) in answers.iter().flat_map(RecordAnswer::pins) {
-                if !self.pins.contains_key(field) {
+                if Self::pinned(&mut self.pins, session, field)?.is_none() {
                     self.pins.insert(field.to_owned(), seq);
                     taken.push((field.to_owned(), Some(seq)));
                 }
@@ -613,7 +613,7 @@ impl PushLane {
         let replica = session.replica()?;
         if self.replica.as_ref() != Some(&replica) {
             if self.replica.is_some() {
-                feeds.repin();
+                feeds.repin(session)?;
             }
             self.failure = Failed::None;
             self.pins.clear();
@@ -626,19 +626,33 @@ impl PushLane {
                 .read(|store| Ok(store.fields().replica()?.reclaimed))?;
             self.replica = Some(replica);
         }
-        feeds.refused(std::mem::take(&mut self.refused));
+        feeds.refused(session, std::mem::take(&mut self.refused))?;
         self.unpinned.append(&mut feeds.pinning());
         if self.loaded || !feeds.restored() {
             return Ok(());
         }
-        for pinned in session.store.read(|store| Ok(store.fields().pins()?))? {
-            if feeds.pin(&pinned.field).is_none() {
-                self.unpinned.insert(pinned.field.clone());
-            }
-            self.pins.insert(pinned.field, pinned.seq);
-        }
+        self.unpinned
+            .extend(session.store.read(|store| Ok(store.fields().unpinned()?))?);
         self.loaded = true;
         Ok(())
+    }
+
+    fn pinned(
+        pins: &mut BTreeMap<String, u64>,
+        session: &Session,
+        field: &str,
+    ) -> RemoteResult<Option<u64>> {
+        if let Some(seq) = pins.get(field) {
+            return Ok(Some(*seq));
+        }
+        let name = field.to_owned();
+        let seq = session
+            .store
+            .read(move |store| Ok(store.fields().pin_of(&name)?))?;
+        if let Some(seq) = seq {
+            pins.insert(field.to_owned(), seq);
+        }
+        Ok(seq)
     }
 
     /// Whether no call may go: one is on the wire, or one the deployment failed untyped waits for
@@ -660,7 +674,7 @@ impl PushLane {
         let mut pins = Vec::new();
         let mut rising = Vec::new();
         for field in std::mem::take(&mut self.unpinned) {
-            let held = self.pins.get(&field).copied();
+            let held = Self::pinned(&mut self.pins, session, &field)?;
             let Some((seq, kept, capability)) = feeds.pin(&field) else {
                 if held.is_some() {
                     pins.push(Pin {
