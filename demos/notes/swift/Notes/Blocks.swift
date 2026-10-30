@@ -320,6 +320,10 @@ final class Body {
       changed?()
       return
     }
+    guard blocks.failure == nil else {
+      changed?()
+      return
+    }
     if blocks.status == .canLoadMore { blocks.loadMore() }
     let grew = blocks.status == .exhausted && !whole
     let results = blocks.results
@@ -380,6 +384,7 @@ final class Body {
     laid.reserveCapacity(rows.count)
     var seen: Set<String> = []
     let last = lines.last?.id
+    let shown: Set<String> = whole ? [] : Set(lines.map(\.id))
     var passed = last == nil
     var ended = false
     var missing: Int?
@@ -388,7 +393,7 @@ final class Body {
       for id in ids {
         if ended { return }
         guard let row = rows[id] else {
-          if !whole {
+          if !whole, !shown.contains(id) {
             missing = missing ?? laid.count
             ended = passed
           }

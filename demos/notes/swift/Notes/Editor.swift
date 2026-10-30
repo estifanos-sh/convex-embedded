@@ -217,7 +217,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       snapshot.reloadItems(reshaped.map(item))
       source.apply(snapshot, animatingDifferences: dropped)
       dropped = false
-      for path in collection.indexPathsForVisibleItems where lines.indices.contains(path.item) {
+      var shown = Set(collection.indexPathsForVisibleItems)
+      if let active, let at = places[active.id] { shown.insert(IndexPath(item: at, section: 0)) }
+      for path in shown where lines.indices.contains(path.item) {
         let line = lines[path.item]
         guard let at = wasPlaces[line.id], !reshaped.contains(line.id), stale.contains(line.id) || was[at] != line else { continue }
         refill(line.id)

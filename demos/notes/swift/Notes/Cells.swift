@@ -96,6 +96,7 @@ final class TextCell: UICollectionViewCell {
   private var bottom: CGFloat = 3
   /// The input's height at a width, measured once per text: the cell states its height, unsolved.
   private var measured: (width: CGFloat, height: CGFloat)?
+  private var refit = false
   private var tap: (() -> Void)?
 
   override init(frame: CGRect) {
@@ -124,7 +125,7 @@ final class TextCell: UICollectionViewCell {
     glyph.isUserInteractionEnabled = false
     hint.textColor = .placeholderText
     hint.isUserInteractionEnabled = false
-    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: TextCell, _) in cell.changed() }
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: TextCell, _) in cell.resized() }
   }
 
   required init?(coder: NSCoder) { nil }
@@ -170,6 +171,10 @@ final class TextCell: UICollectionViewCell {
     }
     let grip = handle.intrinsicContentSize.height
     handle.frame = CGRect(x: lead - 24, y: marker.frame.midY - grip / 2, width: 22, height: grip)
+    if refit {
+      refit = false
+      fit()
+    }
   }
 
   /// Shows `row` as `line` lays it out; an input being typed into keeps its text until its
@@ -261,7 +266,13 @@ final class TextCell: UICollectionViewCell {
     setNeedsLayout()
   }
 
-  /// The input's text, or the size it is drawn at, changed: its height is measured again.
+  /// The input's fonts follow a size change after this runs, so its height is measured in layout.
+  func resized() {
+    measured = nil
+    refit = true
+    setNeedsLayout()
+  }
+
   func changed() {
     measured = nil
     refresh()
