@@ -19,6 +19,7 @@ import { type Largest, type Placed, PlannedCost } from "./planned";
 import { QueueCost } from "./queue";
 import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
+import { StaleWriter } from "./stale";
 import { Race } from "./v2";
 import { WriteCost } from "./writes";
 
@@ -137,6 +138,20 @@ export class Scale {
         n: 300,
         small: standing[0]?.[key] ?? 0,
         large: standing[1]?.[key] ?? 0,
+      });
+    const faults = [await StaleWriter.faults(100), await StaleWriter.faults(1_000)];
+    for (const [name, unit, at] of [
+      ["purge held", "purges taking a held run in seeded traces", 0],
+      ["purge left", "due dropped runs left once the floor passes in seeded traces", 1],
+    ] as const)
+      gates.push({
+        item: "C2",
+        name,
+        unit,
+        n: 100,
+        small: faults[0]?.[at] ?? 0,
+        large: faults[1]?.[at] ?? 0,
+        bound: 0,
       });
     gates.push({
       item: "C2",

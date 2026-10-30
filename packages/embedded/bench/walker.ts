@@ -60,6 +60,7 @@ import { OpenCost } from "./walker/opens";
 import { Scale } from "./walker/scale";
 import { PagedParity } from "./walker/paged";
 import { OwnExpiry } from "./walker/own";
+import { StaleWriter } from "./walker/stale";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
@@ -105,6 +106,18 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
     process.stdout.write(
       `${JSON.stringify({ tombstones, standing: await HeadCost.standing(tombstones), drain: await HeadCost.drain(tombstones) })}\n`,
     );
+} else if (command === "v2" && rest[0] === "stale" && rest.length > 3) {
+  const [, devices = "4", steps = "60", ...seeds] = rest;
+  for (const seed of seeds) {
+    const run = await StaleWriter.run(Number(seed), Number(devices), Number(steps));
+    process.stdout.write(`${JSON.stringify(run)}\n`);
+    if (
+      run.violation !== undefined ||
+      run.thrown !== undefined ||
+      (run.held === 0 && run.diverged < Number(devices) && run.audited.due > 0)
+    )
+      process.exitCode = 1;
+  }
 } else if (command === "v2" && rest[0] === "handed") {
   process.stdout.write(`${JSON.stringify(await Simulation.handed())}\n`);
 } else if (command === "v2" && rest[0] === "chains") {

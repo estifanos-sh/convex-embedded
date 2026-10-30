@@ -10,7 +10,8 @@ import { decodeEntry } from "../../src/sequence/op";
 import type { Value } from "convex/values";
 import { createHash } from "node:crypto";
 
-import { Writer } from "../../src/sequence/id";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Id, Writer } from "../../src/sequence/id";
 import type { Kind } from "../../src/sequence/schema";
 import { Diff } from "../../src/sequence/diff";
 import type { Change, Record as Pushed } from "../../src/sequence/op";
@@ -21,7 +22,7 @@ import { Mint } from "../../src/sequence/v2/mint";
 import { Edit } from "../../src/sequence/v2/ops";
 import { Tag } from "../../src/sequence/v2/tag";
 import { Text } from "../../src/sequence/v2/text";
-import type { Id, MutationCtx } from "../../src/component/server";
+import type { Doc, Id as Key, MutationCtx } from "../../src/component/server";
 import { Branch } from "../../src/component/sequenced/branch";
 import { Named, Standing } from "../../src/component/sequenced/standing";
 import { Bytes } from "../../src/component/sequenced/bytes";
@@ -41,6 +42,7 @@ import { Texts } from "../../src/component/sequenced/texts";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Deployment, Spent } from "./deployment";
 import type { Purge } from "../../../../docs/spec/fields/drops.yaml";
+import type { Floored } from "../../../../docs/spec/fields/pins.yaml";
 
 interface Txn {
   readonly patches: readonly (readonly [number, number, string])[];
@@ -75,6 +77,14 @@ const RICH = process.env.EMBEDDED_RICH === "1";
 const KIND: Kind | undefined = RICH ? { kind: "rich" } : undefined;
 
 const SECRET = new Uint8Array(32).fill(7);
+
+interface Dropped {
+  readonly atoms: ReadonlyMap<string, readonly [Writer, number, number]>;
+  readonly floor: number;
+  readonly least: number;
+  readonly due: number;
+  readonly overrides: Text["overrides"];
+}
 
 class Device {
   readonly text = RICH ? Text.rich(0) : new Text(0);
@@ -173,7 +183,13 @@ export class Simulation {
   /** Device `w` types `patches` as one record, pushed at once. */
   async author(w: number, patches: Txn["patches"]): Promise<void> {
     const device = this.devices[w] as Device;
-    const rec = Simulation.#record(device, patches);
+    let rec: Rec | undefined;
+    try {
+      rec = Simulation.#record(device, patches);
+    } catch (error) {
+      if (!this.audit || !(error instanceof EmbeddedInvariantError)) throw error;
+      this.diverge(w);
+    }
     if (rec === undefined) return;
     const { spent } = await this.deployment.run("push", async (ctx: MutationCtx) =>
       this.#push(ctx, new Base(ctx.db, SECRET), device, rec),
@@ -370,6 +386,7 @@ export class Simulation {
     for (;;) {
       const queued = [...this.deployment.tables.table("queue").docs.values()];
       if (queued.length === 0) break;
+      const watch = this.audit ? await this.#dropped() : undefined;
       const placed = await this.deployment.run("batch", async (ctx: MutationCtx) => {
         const doc = await ctx.db
           .query("heads")
@@ -378,7 +395,7 @@ export class Simulation {
         if (doc === null) throw new Error("no head");
         const waiting = [];
         for (const { _id } of queued.slice(0, 32)) {
-          const held = await ctx.db.get(_id as Id<"queue">);
+          const held = await ctx.db.get(_id as Key<"queue">);
           const record = held === null ? null : await ctx.db.get(held.record);
           if (held !== null && record !== null) waiting.push({ record, entry: held._id });
         }
@@ -387,7 +404,8 @@ export class Simulation {
       this.batches += 1;
       this.batch.add(placed.spent);
       await this.collect();
-      if (Simulation.AUDIT) await this.#audit();
+      if (watch !== undefined) await this.#purged(watch);
+      if (this.audit) await this.#audit();
     }
     this.learn(w);
     await this.pins();
@@ -395,8 +413,124 @@ export class Simulation {
 
   /** `EMBEDDED_NAMED_AUDIT=1`: check the head's tracks rows after every batch (`#audit`). */
   static readonly AUDIT = process.env.EMBEDDED_NAMED_AUDIT === "1";
-  /** What the audit checked: dropped runs, those an entry names, and answers that parted. */
-  readonly audited = { batches: 0, dropped: 0, named: 0, outside: 0, parted: 0, least: 0 };
+  audit = Simulation.AUDIT;
+  /** What the audit checked: dropped runs, those an entry names, answers that parted, runs purged. */
+  readonly audited = {
+    batches: 0,
+    dropped: 0,
+    named: 0,
+    outside: 0,
+    parted: 0,
+    least: 0,
+    purged: 0,
+    violations: 0,
+    due: 0,
+    standing: false,
+  };
+  violation: string | undefined;
+
+  async #open(ctx: MutationCtx, standing: Standing): Promise<{ doc: Doc<"heads">; text: Text }> {
+    const doc = await ctx.db
+      .query("heads")
+      .withIndex("by_field", (q) => q.eq("field", FIELD))
+      .unique();
+    if (doc?.roots === undefined) throw new Error("no head");
+    const roots = decodeRoots(Bytes.of(doc.roots));
+    const store = new Store(ctx.db, FIELD, "", doc.seq);
+    const descent = await Branch.open(
+      store,
+      roots,
+      { overrides: [], marks: [] },
+      Texts.of(doc.kind) === "rich",
+      new Ids(store, doc.seq),
+      standing,
+    );
+    const stack = Store.tops(roots).filter((key) => key.position.tree === "order");
+    for (;;) {
+      const key = stack.pop();
+      if (key === undefined) break;
+      const page = await store.fetch(key);
+      descent.text.load(page, key);
+      stack.push(...Store.children(page));
+    }
+    return { doc, text: descent.text };
+  }
+
+  async #every(ctx: MutationCtx): Promise<{ doc: Doc<"heads">; text: Text; standing: Standing }> {
+    const writers = new Map<string, Writer>();
+    for (const row of await ctx.db
+      .query("tracks")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", FIELD))
+      .collect())
+      writers.set(row.writer, new Writer(Uint8Array.from(Buffer.from(row.writer, "hex"))));
+    const doc = await ctx.db
+      .query("heads")
+      .withIndex("by_field", (q) => q.eq("field", FIELD))
+      .unique();
+    const standing = new Standing(ctx.db, FIELD, doc?.seq ?? 0);
+    const open = await this.#open(ctx, standing);
+    await standing.load(open.text, writers.values());
+    return { ...open, standing };
+  }
+
+  async #dropped(): Promise<Dropped> {
+    const { result } = await this.deployment.run("audit", async (ctx: MutationCtx) => {
+      const { text } = await this.#every(ctx);
+      const atoms = new Map<string, readonly [Writer, number, number]>();
+      const floor = (await new Floors(ctx.db).row(FIELD))?.floor ?? 0;
+      const least = text.overrides.least();
+      let due = 0;
+      for (const run of text.order.runs()) {
+        if (run.dropped === undefined) continue;
+        if (
+          run.dropped <= Math.min(floor, least) &&
+          run.named <= floor &&
+          !text.overrides.names(run.first, run.len)
+        )
+          due += run.len;
+        for (let at = 0; at < run.len; at++) {
+          const clock = run.first.clock + at;
+          atoms.set(`${run.first.writer.hex}:${clock}`, [run.first.writer, clock, run.dropped]);
+        }
+      }
+      return { atoms, floor, least, due, overrides: text.overrides };
+    });
+    return result;
+  }
+
+  /** {@link Purge}: a purged id was dropped at or below the floor and the least override's, and no standing override names it. */
+  async #purged(before: Dropped): Promise<void> {
+    const after = await this.#dropped();
+    const limit = Math.min(after.floor, after.least);
+    let run: [Writer, number, number, number] | undefined;
+    const close = () => {
+      if (run === undefined) return;
+      const [writer, first, len, dropped] = run;
+      this.audited.purged += len;
+      const named = after.overrides.names(new Id(writer, first), len);
+      if ((named || dropped > limit) && this.violation === undefined)
+        this.violation = `batch ${this.audited.batches + 1}: run ${writer.hex}:${first}+${len} dropped at ${dropped}, floor ${after.floor}, least ${after.least}, named ${named}`;
+      if (named || dropped > limit) this.audited.violations += 1;
+      run = undefined;
+    };
+    for (const [key, [writer, clock, dropped]] of before.atoms) {
+      if (after.atoms.has(key)) continue;
+      if (
+        run !== undefined &&
+        run[0].equals(writer) &&
+        run[1] + run[2] === clock &&
+        run[3] === dropped
+      )
+        run[2] += 1;
+      else {
+        close();
+        run = [writer, clock, 1, dropped];
+      }
+    }
+    close();
+    this.audited.due = after.due;
+    this.audited.standing = Number.isFinite(after.least);
+  }
 
   /**
    * The purge rule against the rows ({@link Purge}): for every dropped run of the head,
@@ -406,43 +540,9 @@ export class Simulation {
    */
   async #audit(): Promise<void> {
     await this.deployment.run("audit", async (ctx: MutationCtx) => {
-      const doc = await ctx.db
-        .query("heads")
-        .withIndex("by_field", (q) => q.eq("field", FIELD))
-        .unique();
-      if (doc?.roots === undefined) throw new Error("no head");
-      const roots = decodeRoots(Bytes.of(doc.roots));
-      const rich = Texts.of(doc.kind) === "rich";
-      const open = async (standing: Standing) => {
-        const store = new Store(ctx.db, FIELD, "", doc.seq);
-        const descent = await Branch.open(
-          store,
-          roots,
-          { overrides: [], marks: [] },
-          rich,
-          new Ids(store, doc.seq),
-          standing,
-        );
-        const stack = Store.tops(roots).filter((key) => key.position.tree === "order");
-        for (;;) {
-          const key = stack.pop();
-          if (key === undefined) break;
-          const page = await store.fetch(key);
-          descent.text.load(page, key);
-          stack.push(...Store.children(page));
-        }
-        return descent.text;
-      };
-      const writers = new Map<string, Writer>();
-      for (const row of await ctx.db
-        .query("tracks")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", FIELD))
-        .collect())
-        writers.set(row.writer, new Writer(Uint8Array.from(Buffer.from(row.writer, "hex"))));
-      const every = new Standing(ctx.db, FIELD, doc.seq);
-      const all = await open(every);
-      await every.load(all, writers.values());
-      const none = new Standing(ctx.db, FIELD, doc.seq);
+      const every = await this.#every(ctx);
+      const all = every.text;
+      const none = new Standing(ctx.db, FIELD, every.doc.seq);
       const ask = async <T>(question: () => T): Promise<T> => {
         for (;;)
           try {
@@ -481,8 +581,26 @@ export class Simulation {
     }
   }
 
+  /** Devices a stale record parted from the feed ({@link Floored}). */
+  readonly diverged = new Set<number>();
+
   /** Device `w` applies every entry up to the head: its own placed, the others applied. */
   learn(w: number): void {
+    if (!this.audit) return this.#learn(w);
+    try {
+      this.#learn(w);
+    } catch (error) {
+      if (!(error instanceof EmbeddedInvariantError)) throw error;
+      this.diverge(w);
+    }
+  }
+
+  diverge(w: number): void {
+    this.diverged.add(w);
+    this.away.add(w);
+  }
+
+  #learn(w: number): void {
     const device = this.devices[w] as Device;
     const rows = [...this.deployment.tables.table("logPages").docs.values()]
       .flatMap((page) => page.rows as Row[])
