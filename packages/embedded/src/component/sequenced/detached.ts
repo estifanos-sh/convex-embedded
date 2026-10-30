@@ -252,7 +252,7 @@ export class Detached {
         (take) =>
           db
             .query("floors")
-            .withIndex("by_field", (q) => q.eq("field", field))
+            .withIndex("by_field_and_floor", (q) => q.eq("field", field))
             .take(take),
       ],
       [

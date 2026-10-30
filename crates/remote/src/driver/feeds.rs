@@ -860,7 +860,7 @@ impl Feeds {
             };
             self.queries.remove(&tails.subscriber.query());
             session.base.unsubscribe(tails.subscriber);
-            let mut rest = tails
+            let rest = tails
                 .fields
                 .into_iter()
                 .filter(|reference| {
@@ -874,12 +874,10 @@ impl Feeds {
                 })
                 .collect::<Vec<_>>();
             let size = cut.unwrap_or_else(|| rest.len().div_ceil(2)).max(1);
-            while rest.len() > size {
-                let tail = rest.split_off(size);
-                begun.push(rest);
-                rest = tail;
+            let mut rest = rest.into_iter().peekable();
+            while rest.peek().is_some() {
+                begun.push(rest.by_ref().take(size).collect());
             }
-            begun.push(rest);
         }
         begun.push(
             std::mem::take(&mut self.joining)

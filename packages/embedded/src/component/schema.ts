@@ -315,7 +315,10 @@ export default defineSchema({
    * A field's floor (`Floors`): the log is kept from it, the oldest base the copy keeps, and below
    * no held seq. A row of its own, so moving it meets no hosted write or push; absent is 0.
    */
-  floors: defineTable({ field: v.string(), floor: v.number() }).index("by_field", ["field"]),
+  floors: defineTable({ field: v.string(), floor: v.number() }).index("by_field_and_floor", [
+    "field",
+    "floor",
+  ]),
   /**
    * A field's sweep (`Sweeps`), present while one is scheduled or running: the floor it collects
    * below. Only the sweep writes it once it stands, so a floor move meets no slice.

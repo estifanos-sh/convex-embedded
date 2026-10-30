@@ -1007,9 +1007,10 @@ export const feed = query({
       );
       const reached = rows.at(-1)?.seq ?? after;
       const newest = Math.max(reached, seq);
-      if (rows.length === 0 && newest <= after) return null;
+      const floors = new Floors(ctx.db);
+      if (rows.length === 0 && newest <= after && !(await floors.above(field, seq))) return null;
       doc ??= await heads.row(field);
-      const floor = await new Floors(ctx.db).of(field);
+      const floor = await floors.of(field);
       capabilities.check(identity, field, seq, cap, floor);
       return {
         entries: rows.map((row) => row.entry),

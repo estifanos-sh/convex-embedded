@@ -1,4 +1,5 @@
 import type { Doc, MutationCtx, QueryCtx } from "../server";
+import type { Quiet } from "../../../../../docs/spec/fields/feeds.yaml";
 
 /**
  * Each field's floor (`floors`), apart from its head: only a batch's floor step and the floor pass
@@ -28,7 +29,16 @@ export class Floors {
   async row(field: string): Promise<Doc<"floors"> | null> {
     return await this.db
       .query("floors")
-      .withIndex("by_field", (q) => q.eq("field", field))
+      .withIndex("by_field_and_floor", (q) => q.eq("field", field))
       .unique();
+  }
+
+  /** Whether `field`'s floor stands above `seq`, read as that range alone ({@link Quiet}). */
+  async above(field: string, seq: number): Promise<boolean> {
+    const row = await this.db
+      .query("floors")
+      .withIndex("by_field_and_floor", (q) => q.eq("field", field).gt("floor", seq))
+      .first();
+    return row !== null;
   }
 }
