@@ -620,7 +620,7 @@ pub(crate) struct RowsLane {
     /// The page request of the hold's own traffic on the wire, and the pass it belongs to; a
     /// reconcile asked for while one is under way runs once it ends.
     asking: Option<Asking>,
-    /// The first pages' reads on the wire beside it, each with its hold, by the number each went
+    /// The interactive reads on the wire beside it, each with its hold, by the number each went
     /// under (docs/spec/sync/pages.yaml, Order).
     ahead: BTreeMap<u64, Asking>,
     fronts: u64,
@@ -702,7 +702,7 @@ pub(crate) struct RowsLane {
     pins: BTreeMap<Arc<str>, String>,
     /// Entries whose pin moved, or whose restored pages are not yet checked against it.
     repinning: BTreeSet<Arc<str>>,
-    /// The entries whose first page an application waits on, opened ahead of the hold's traffic.
+    /// The entries whose page an application waits on, opened ahead of the hold's traffic.
     front: Front,
     /// Each staged page its hold has named, by the id it was staged under, until the write that
     /// moves it lands: a write staged for it before lands under that id.
@@ -1024,9 +1024,7 @@ impl RowsLane {
                 );
             } else if self.entry_pages(key).next().is_none() {
                 self.opening.insert(Arc::clone(key));
-                if matches!(self.start(subscription), Start::First) {
-                    self.front.push(key);
-                }
+                self.front.push(key);
             }
         }
     }
@@ -2220,10 +2218,12 @@ impl RowsLane {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
             };
-            if !matches!(self.start(&subscription), Start::First) {
-                continue;
-            }
-            let open = Self::begin(&key, &subscription, Start::First);
+            let start = match self.start(&subscription) {
+                Start::Orphan => continue,
+                Start::Lone { .. } if self.awaits(&subscription) => continue,
+                start => start,
+            };
+            let open = Self::begin(&key, &subscription, start);
             if let Err(key) = batch.add(open) {
                 self.front.again(&key);
                 break;

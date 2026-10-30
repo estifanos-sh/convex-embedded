@@ -107,17 +107,19 @@ Withheld:
 
 Order:
   rule: >-
-    Page requests of the hold's own traffic (later pages, re-runs, `ack`s, closes) go one at a
-    time. A query's first page's read goes on the wire in the turn the query arrives, beside them
-    and beside every such read already on the wire, whose answer or hold it never waits for, so a
-    query asked while another opens costs its own round trips alone. The read's hold follows the
-    mutations already sent, as Convex runs a client's mutations in order.
+    Page requests of the hold's own traffic (re-runs, `ack`s, closes, and the pages a pass opens)
+    go one at a time. A query's read goes on the wire in the turn the query arrives, beside them
+    and beside every such read already on the wire, whose answer or hold it never waits for: a
+    later page whose predecessor is not yet held opens past its cursor's row, unless a pending page
+    of its query may yet hold that row. So a query asked while another opens costs its own round
+    trips alone, and a list loaded a page at a time costs one round trip a page. The read's hold
+    follows the mutations already sent, as Convex runs a client's mutations in order.
   from: [principles.Events]
   checked: [paged, priority, open]
 
 Together:
   rule: >-
-    Every first page waiting goes in one `embedded:pull` `open` at one snapshot, read in the order
+    Every page waiting goes in one `embedded:pull` `open` at one snapshot, read in the order
     named, and one `embedded:page` `hold`; closes batch alike.
   from: [Order, principles.Cost]
 

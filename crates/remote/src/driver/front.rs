@@ -1,5 +1,5 @@
 //! The rows lane's interactive class (docs/spec/sync/pages.yaml, Order): the scope entries whose
-//! first page an application waits on, read beside the hold's own traffic in the turn they arrive.
+//! page an application waits on, read beside the hold's own traffic in the turn they arrive.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ pub(crate) struct Front {
 }
 
 impl Front {
-    /// `key`'s first page waits to open; an entry already waiting keeps its place.
+    /// `key`'s page waits to open; an entry already waiting keeps its place.
     pub(crate) fn push(&mut self, key: &Arc<str>) {
         if self.waiting.contains_key(key) {
             return;

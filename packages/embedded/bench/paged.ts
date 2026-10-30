@@ -35,6 +35,10 @@ const PAGE = 500;
 const BODY = 1500;
 /** `persisted`'s held queries' body: small, as the count of queries is what it measures. */
 const SMALL = 40;
+/** `paged`'s whole list: a 2,000-block note's rows, a block's line each, read 64 a page. */
+const WHOLE = 2000;
+const LINE = 120;
+const NOTE = 64;
 /** The rows a page of `persisted`'s paginated list holds. */
 const LISTED = 40;
 /**
@@ -59,7 +63,8 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   the report counts every `embedded:pull` open by the page it opens, the opens whose answer
  *   carried rows (a replica's first open, made before it holds a grant, is answered closed),
  *   whether it carried a pinned `end`, and the bytes its answers carried. It then opens the
- *   queries a note's screen subscribes together and counts the page reads and holds they cost.
+ *   queries a note's screen subscribes together and counts the page reads and holds they cost,
+ *   and loads a note's 2,000 blocks a page at a time, counting each page's requests and time.
  * - `persisted`: the device holds `scale` queries (`watch:gated`, each a row of its own and the
  *   control row every one reads) and three pages of a paginated list, closes, the deployment
  *   rewrites the control row, and the device opens online again, signing in as it does: its
@@ -105,9 +110,9 @@ export class PagedCheck {
     const hosted = new ConvexHttpClient(url);
     const bytes = this.workload === "persisted" ? SMALL : BODY;
     /** Seeds `count` rows of `into` from `from`. */
-    const seeded = async (into: string, count: number, from = 0) => {
+    const seeded = async (into: string, count: number, from = 0, size = bytes) => {
       for (let at = from; at < from + count; at += SEED) {
-        const args = { run: into, count: Math.min(SEED, from + count - at), bytes, from: at };
+        const args = { run: into, count: Math.min(SEED, from + count - at), bytes: size, from: at };
         // The local backend writes at most 4 MiB a second: a seed past it waits out the second.
         while (
           await hosted.mutation(seed, args).then(
@@ -129,6 +134,7 @@ export class PagedCheck {
       await seeded(run, 2);
     } else await seeded(run, scale);
     if (this.workload === "paged" || this.workload === "resumed") await seeded(runs.wrapped, scale);
+    if (this.workload === "paged") await seeded(`${run}:whole`, WHOLE, 0, LINE);
     await hosted.mutation(seed, { run: `${run}:ctl`, count: 1, bytes: SMALL });
     const wire = new Wire();
     const device = new Replica(join(stores, `${this.workload}-${run}.db`), url, {
@@ -197,9 +203,18 @@ export class PagedCheck {
       stage = "far open";
       await remote.open(true);
       const lagged = await PagedCheck.opened(remote, far, run, bounded);
+      stage = "whole list";
+      const whole = await PagedCheck.whole(device, wire, `${run}:whole`, bounded);
+      stage = "far whole list";
+      const farWhole = await PagedCheck.whole(remote, far, `${run}:whole`, bounded);
       await remote.close();
       hop.close();
-      phases = { "note open": local, [`note open, ${LAG} ms each way`]: lagged };
+      phases = {
+        "note open": local,
+        [`note open, ${LAG} ms each way`]: lagged,
+        "whole list": whole,
+        [`whole list, ${LAG} ms each way`]: farWhole,
+      };
     } else if (this.workload === "resumed") {
       await load("");
       const hold = wire.report();
@@ -491,6 +506,51 @@ export class PagedCheck {
       writeFileSync(file, JSON.stringify(report, null, 2));
     }
     if (failures.length > 0) verdict.fail(failures.join("; "));
+  }
+
+  /**
+   * Loads `WHOLE` rows of `run` as a note's body loads its blocks: `NOTE` a page, each later page
+   * watched from the `continueCursor` of the page before the moment that page answers. Counts the
+   * page requests sent and the milliseconds from each page's watch to its answer, by page.
+   */
+  private static async whole(
+    device: Replica,
+    wire: Wire,
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+  ): Promise<Json> {
+    await bounded("whole list idle", device.idle());
+    const before = wire.asked();
+    const started = performance.now();
+    const each: { ms: number; asked: Record<string, number> }[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const asked = wire.asked();
+      const at = performance.now();
+      const args: Record<string, Value> = { run, paginationOpts: { numItems: NOTE, cursor } };
+      device.watch(paged, args, () => {});
+      const answer: Page | undefined = await bounded(
+        "whole list page",
+        device.until<Page>(paged, args, (page) => page.page.length > 0 || page.isDone),
+      );
+      each.push({ ms: Math.round(performance.now() - at), asked: wire.asked(asked) });
+      if (answer === undefined || answer.isDone) break;
+      cursor = answer.continueCursor;
+    }
+    const ms = Math.round(performance.now() - started);
+    const later = each.slice(1);
+    const median = (values: number[]) => values.sort((a, b) => a - b)[values.length >> 1] ?? 0;
+    const sum = (page: { asked: Record<string, number> }) =>
+      Object.values(page.asked).reduce((total, count) => total + count, 0);
+    return {
+      pages: each.length,
+      ms,
+      "first page ms": each[0]?.ms ?? 0,
+      "later page ms, median": median(later.map((page) => page.ms)),
+      "page requests a later page, median": median(later.map(sum)),
+      asked: wire.asked(before),
+      each,
+    };
   }
 
   /**
