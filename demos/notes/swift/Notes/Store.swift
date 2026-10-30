@@ -114,6 +114,8 @@ final class Live<Value: Decodable & Equatable> {
   }
 
   private(set) var state: State = .loading
+  /// How many times `state` moved: an equal answer leaves it as it was.
+  @ObservationIgnored private(set) var answers = 0
   @ObservationIgnored var changed: (() -> Void)?
   @ObservationIgnored private var subscription: AnyCancellable?
   @ObservationIgnored private let name: String
@@ -135,6 +137,7 @@ final class Live<Value: Decodable & Equatable> {
   func reopen() {
     guard failure != nil else { return }
     state = .loading
+    answers += 1
     watched = .now
     subscribe()
   }
@@ -169,7 +172,10 @@ final class Live<Value: Decodable & Equatable> {
       Perf.watch(name, since: watched)
     }
     // An answer equal to the one held is not news: assigning it would render every view that reads it.
-    if next != state { state = next }
+    if next != state {
+      state = next
+      answers += 1
+    }
     changed?()
   }
 }
@@ -187,6 +193,9 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
   @ObservationIgnored var changed: (() -> Void)?
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
+  @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
+  @ObservationIgnored private var seen = Set<String>()
+  @ObservationIgnored private var rewrote = Int.max
 
   init(
     _ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?] = [:],
@@ -225,25 +234,43 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
   /// When the read under way began: what a reader of the pages times its own work from.
   @ObservationIgnored private(set) var began: ContinuousClock.Instant = .now
 
+  /// The first index of `results` a read rewrote since the last call, then none.
+  func take() -> Int {
+    defer { rewrote = Int.max }
+    return min(rewrote, results.count)
+  }
+
   private func read() {
     began = .now
-    var seen = Set<String>()
+    var first = 0
+    var kept = 0
+    while first < taken.count, first < pages.count, pages[first].answers == taken[first].answers {
+      kept += taken[first].given
+      first += 1
+    }
+    for item in results[kept...] { seen.remove(item.id) }
+    taken.removeSubrange(first...)
     var items: [Item] = []
-    var failed: String?
     var loading = false
-    for page in pages {
-      if failed == nil { failed = page.failure }
+    var failed: String?
+    for page in pages[first...] {
       guard let result = page.value else {
         loading = true
+        failed = page.failure
         break
       }
+      let before = items.count
       for item in result.page where seen.insert(item.id).inserted { items.append(item) }
+      taken.append((page.answers, items.count - before))
     }
     let next: Status =
       pages.first?.value == nil
       ? .loadingFirstPage
       : loading ? .loadingMore : (pages.last?.value?.isDone ?? false) ? .exhausted : .canLoadMore
-    if items != results { results = items }
+    if !results[kept...].elementsEqual(items) {
+      results.replaceSubrange(kept..., with: items)
+      rewrote = min(rewrote, kept)
+    }
     if next != status { status = next }
     if failed != failure { failure = failed }
     changed?()

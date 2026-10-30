@@ -32,6 +32,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var source: UICollectionViewDiffableDataSource<Int, String>!
   private var lines: [Line] = []
   private var places: [String: Int] = [:]
+  private var walks = 0
   private var items: [String: String] = [:]
   private weak var active: BlockTextView?
   /// Where the caret goes once the block a structural intent made or kept is laid out.
@@ -182,11 +183,18 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let next = content.lines
     var stale = changed
     if let active { stale.insert(active.id) }
-    let same = next.count == lines.count && zip(next, lines).allSatisfy { $0.id == $1.id }
-    if same {
-      for (index, line) in next.enumerated() where line != lines[index] { stale.insert(line.id) }
-      lines = next
-      var snapshot = source.snapshot()
+    let resumed = walks == content.walks && next.count >= lines.count
+    walks = content.walks
+    if resumed || (next.count == lines.count && zip(next, lines).allSatisfy { $0.id == $1.id }) {
+      let from = lines.count
+      if resumed {
+        for id in stale {
+          if let at = places[id], at < from, next[at] != lines[at] { lines[at] = next[at] }
+        }
+      } else {
+        for (index, line) in next.enumerated() where line != lines[index] { stale.insert(line.id) }
+        lines = next
+      }
       let reshaped = stale.filter { id in
         guard let path = places[id].map({ IndexPath(item: $0, section: 0) }) else { return false }
         let cell = collection.cellForItem(at: path)
@@ -194,7 +202,13 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         let has: Shape? = cell is TextCell ? .text : cell is RuleCell ? .rule : cell is MediaCell ? .media : nil
         return has != nil && has != want
       }
-      if !reshaped.isEmpty {
+      if from < next.count || !reshaped.isEmpty {
+        var snapshot = source.snapshot()
+        if from < next.count {
+          for at in from..<next.count { places[next[at].id] = at }
+          lines.append(contentsOf: next[from...])
+          snapshot.appendItems(next[from...].map { item($0.id) })
+        }
         snapshot.reloadItems(reshaped.map(item))
         source.apply(snapshot, animatingDifferences: false)
       }

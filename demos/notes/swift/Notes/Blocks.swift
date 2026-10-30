@@ -211,6 +211,7 @@ final class Body {
   /// Shows or hides a toggle's children.
   func fold(_ id: String) {
     if collapsed.remove(id) == nil { collapsed.insert(id) }
+    frames = nil
     lay()
     answered?([id])
   }
@@ -327,7 +328,7 @@ final class Body {
     if blocks.status == .canLoadMore { blocks.loadMore() }
     let grew = blocks.status == .exhausted && !whole
     let results = blocks.results
-    var start = 0
+    var start = min(blocks.take(), held.count)
     while start < results.count, start < held.count, results[start] === held[start] { start += 1 }
     var end = 0
     while end < results.count - start, end < held.count - start,
@@ -335,29 +336,42 @@ final class Body {
     {
       end += 1
     }
+    var relay = order != top
     var moved: Set<String> = []
     var arrived: Set<String> = []
+    var added: [String] = []
     for row in results[start..<(results.count - end)] {
       arrived.insert(row.id)
-      if rows[row.id] != row { moved.insert(row.id) }
-      rows[row.id] = row
+      let was = rows.updateValue(row, forKey: row.id)
+      if was != row { moved.insert(row.id) }
+      if let was {
+        if seen.contains(row.id),
+          was.type != row.type || was.children != row.children || was.props["start"] != row.props["start"]
+        {
+          relay = true
+        }
+      } else {
+        added.append(row.id)
+        if holes.contains(row.id) { relay = true }
+      }
     }
     for row in held[start..<(held.count - end)] where !arrived.contains(row.id) {
       rows[row.id] = nil
       moved.insert(row.id)
+      relay = true
     }
-    held = results
+    held.replaceSubrange(start..<(held.count - end), with: results[start..<(results.count - end)])
     for (id, live) in made {
       guard let now = live.value, now != id else { continue }
       live.close()
       made[id] = nil
+      relay = true
       if let now {
         rename(id, now)
         renamed?(id, now)
       }
     }
-    let reordered = order != top
-    guard !moved.isEmpty || reordered || grew || !loaded || drained else {
+    guard !moved.isEmpty || relay || grew || !loaded || drained else {
       changed?()
       return
     }
@@ -368,7 +382,17 @@ final class Body {
       guard case .string(let id)? = intent.args["id"], intent.name != "blocks:remove" else { return false }
       return rows[id] == nil && intent.name != "blocks:insert"
     }
-    lay()
+    if relay || !loaded { frames = nil }
+    if frames != nil {
+      for id in added {
+        guard let at = owed.removeValue(forKey: id), at < lines.count else { continue }
+        let line = lines[at]
+        lines[at] = Line(
+          id: line.id, parent: line.parent, depth: line.depth, number: line.number, children: line.children + 1)
+        moved.insert(line.id)
+      }
+    }
+    if frames == nil || !added.isEmpty || grew { lay() }
     if !loaded { loaded = true }
     answered?(moved)
     changed?()
@@ -376,45 +400,84 @@ final class Body {
 
   @ObservationIgnored private var top: [String] = []
 
+  private struct Frame {
+    let ids: [String]
+    let parent: String?
+    let depth: Int
+    var at = 0
+    var number = 0
+  }
+
+  /// Where the last walk stopped, at the first block no page held; nil when the next walk starts over.
+  @ObservationIgnored private var frames: [Frame]?
+  @ObservationIgnored private var seen: Set<String> = []
+  @ObservationIgnored private var holes: Set<String> = []
+  /// The line of each laid block counting a child that no page held yet.
+  @ObservationIgnored private var owed: [String: Int] = [:]
+  /// How many walks started over: lines another walk has not restarted only grow at their end.
+  @ObservationIgnored private(set) var walks = 0
+
   /// The lines the rows spell: each block once, in its parent's order, beneath a toggle only when
   /// the toggle is open; until every page answered, the order's prefix up to the first block no page
   /// held (`docs/spec/principles.yaml, Deterministic`), skipping one missing inside the lines shown.
   private func lay() {
+    let resumed = frames
+    var walk = resumed ?? [Frame(ids: top, parent: nil, depth: 0)]
     var laid: [Line] = []
-    laid.reserveCapacity(rows.count)
-    var seen: Set<String> = []
-    let last = lines.last?.id
-    let shown: Set<String> = whole ? [] : Set(lines.map(\.id))
+    var last: String?
+    var shown: Set<String> = []
+    if resumed == nil {
+      last = lines.last?.id
+      if !whole { shown = Set(lines.map(\.id)) }
+      laid.reserveCapacity(rows.count)
+      seen.removeAll(keepingCapacity: true)
+      holes.removeAll()
+      owed.removeAll()
+      walks += 1
+    } else {
+      swap(&laid, &lines)
+    }
     var passed = last == nil
-    var ended = false
     var missing: Int?
-    func walk(_ ids: [String], parent: String?, depth: Int) {
-      var number = 0
-      for id in ids {
-        if ended { return }
-        guard let row = rows[id] else {
-          if !whole, !shown.contains(id) {
-            missing = missing ?? laid.count
-            ended = passed
-          }
-          continue
+    while let inner = walk.indices.last {
+      guard walk[inner].at < walk[inner].ids.count else {
+        walk.removeLast()
+        continue
+      }
+      let id = walk[inner].ids[walk[inner].at]
+      guard let row = rows[id] else {
+        if !whole, !shown.contains(id) {
+          missing = missing ?? laid.count
+          if passed { break }
         }
-        guard seen.insert(id).inserted else { continue }
-        if id == last { passed = true }
-        if row.type == "numberedListItem" {
-          number = number == 0 ? Int(row.props["start"]?.number ?? 1) : number + 1
-        } else {
-          number = 0
-        }
-        let children = (row.children.blocks ?? []).filter { rows[$0] != nil }
-        laid.append(Line(id: id, parent: parent, depth: depth, number: number, children: children.count))
-        if !collapsed.contains(id) || row.type != "toggleListItem" {
-          walk(children, parent: id, depth: depth + 1)
-        }
+        holes.insert(id)
+        walk[inner].at += 1
+        continue
+      }
+      walk[inner].at += 1
+      guard seen.insert(id).inserted else { continue }
+      if id == last { passed = true }
+      if row.type == "numberedListItem" {
+        walk[inner].number = walk[inner].number == 0 ? Int(row.props["start"]?.number ?? 1) : walk[inner].number + 1
+      } else {
+        walk[inner].number = 0
+      }
+      let ids = row.children.blocks ?? []
+      var children = 0
+      for child in ids {
+        if rows[child] != nil { children += 1 } else { owed[child] = laid.count }
+      }
+      let frame = walk[inner]
+      laid.append(Line(id: id, parent: frame.parent, depth: frame.depth, number: frame.number, children: children))
+      if !collapsed.contains(id) || row.type != "toggleListItem" {
+        walk.append(Frame(ids: ids, parent: id, depth: frame.depth + 1))
       }
     }
-    walk(top, parent: nil, depth: 0)
-    if !passed, let missing { laid.removeSubrange(missing...) }
+    frames = walk
+    if !passed, let missing {
+      laid.removeSubrange(missing...)
+      frames = nil
+    }
     lines = laid
   }
 }
