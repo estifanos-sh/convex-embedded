@@ -8,12 +8,18 @@ final class Node {
     case number(NSNumber)
     case string(String)
     case array([Node])
-    case object([String: Node])
+    /// Sorted by key: a dictionary's buckets would hold each object half empty.
+    case object([Field])
   }
+
+  typealias Field = (key: String, node: Node)
 
   struct Unlanded: Error {}
 
   let kind: Kind
+  /// What the last decode made of it, a `Decoded`, which a later decode reaches again while it
+  /// stays held.
+  fileprivate var decoded: AnyObject?
 
   init(_ kind: Kind) {
     self.kind = kind
@@ -34,7 +40,8 @@ final class Node {
       kind = CFGetTypeID(number) == CFBooleanGetTypeID() ? .bool(number.boolValue) : .number(number)
     case let text as String: kind = .string(text)
     case let items as [Any]: kind = .array(try items.map { try Node(foundation: $0) })
-    case let fields as [String: Any]: kind = .object(try fields.mapValues { try Node(foundation: $0) })
+    case let fields as [String: Any]:
+      kind = .object(try fields.map { (key: $0.key, node: try Node(foundation: $0.value)) }.sorted { $0.key < $1.key })
     default: throw Unlanded()
     }
   }
@@ -53,7 +60,7 @@ final class Node {
     case .number(let value): value
     case .string(let value): value
     case .array(let items): items.map(\.foundation)
-    case .object(let fields): fields.mapValues(\.foundation)
+    case .object(let fields): Dictionary(uniqueKeysWithValues: fields.map { ($0.key, $0.node.foundation) })
     }
   }
 
@@ -104,11 +111,20 @@ final class Node {
     let last = rest.isEmpty && !whole
     switch kind {
     case .object(var fields):
+      let at = Node.index(fields, key)
+      let found = at < fields.count && fields[at].key == key
+      let changed: Node?
       if last {
-        fields[key] = try change(fields[key])
+        changed = try change(found ? fields[at].node : nil)
       } else {
-        guard let held = fields[key] else { throw Unlanded() }
-        fields[key] = try held.edited(rest, whole: whole, change)
+        guard found else { throw Unlanded() }
+        changed = try fields[at].node.edited(rest, whole: whole, change)
+      }
+      switch (found, changed) {
+      case (true, let node?): fields[at].node = node
+      case (true, nil): fields.remove(at: at)
+      case (false, let node?): fields.insert((key: key, node: node), at: at)
+      case (false, nil): break
       }
       return Node(.object(fields))
     case .array(var items):
@@ -124,40 +140,37 @@ final class Node {
       throw Unlanded()
     }
   }
+
+  fileprivate static func index(_ fields: [Field], _ key: String) -> Int {
+    var (low, high) = (0, fields.count)
+    while low < high {
+      let middle = (low + high) / 2
+      if fields[middle].key < key { low = middle + 1 } else { high = middle }
+    }
+    return low
+  }
+
+  fileprivate static func field(_ fields: [Field], _ key: String) -> Node? {
+    let at = index(fields, key)
+    return at < fields.count && fields[at].key == key ? fields[at].node : nil
+  }
+
+  func decode<T: Decodable>(_ type: T.Type) throws -> T {
+    try TreeDecoder(node: self, codingPath: []).decode(type)
+  }
 }
 
-final class Memo {
-  private struct Entry {
-    let node: Node
-    var values: [ObjectIdentifier: Any]
-  }
+private final class Decoded<T> {
+  let value: T
 
-  private var last: [ObjectIdentifier: Entry] = [:]
-  private var next: [ObjectIdentifier: Entry] = [:]
-
-  func value<T>(_ node: Node, _ make: () throws -> T) rethrows -> T {
-    let id = ObjectIdentifier(node)
-    let type = ObjectIdentifier(T.self)
-    if let held = next[id]?.values[type] as? T { return held }
-    if let held = last[id]?.values[type] as? T {
-      next[id, default: Entry(node: node, values: [:])].values[type] = held
-      return held
-    }
-    let made = try make()
-    next[id, default: Entry(node: node, values: [:])].values[type] = made
-    return made
-  }
-
-  func decode<T: Decodable>(_ type: T.Type, from node: Node) throws -> T {
-    defer { (last, next) = (next, [:]) }
-    return try TreeDecoder(node: node, memo: self, codingPath: []).decode(type)
+  init(_ value: T) {
+    self.value = value
   }
 }
 
 /// Reads as `JSONDecoder` with its default strategies.
 private struct TreeDecoder: Decoder {
   let node: Node
-  let memo: Memo
   let codingPath: [CodingKey]
   var userInfo: [CodingUserInfoKey: Any] { [:] }
 
@@ -174,7 +187,7 @@ private struct TreeDecoder: Decoder {
   func singleValueContainer() throws -> SingleValueDecodingContainer { Single(decoder: self) }
 
   func child(_ node: Node, _ key: CodingKey) -> TreeDecoder {
-    TreeDecoder(node: node, memo: memo, codingPath: codingPath + [key])
+    TreeDecoder(node: node, codingPath: codingPath + [key])
   }
 
   func mismatch(_ type: Any.Type) -> DecodingError {
@@ -206,7 +219,11 @@ private struct TreeDecoder: Decoder {
       return value
     }
     switch node.kind {
-    case .array, .object: return try memo.value(node) { try T(from: self) }
+    case .array, .object:
+      if let held = node.decoded as? Decoded<T> { return held.value }
+      let made = try T(from: self)
+      node.decoded = Decoded(made)
+      return made
     default: return try T(from: self)
     }
   }
@@ -276,15 +293,15 @@ private struct Named: CodingKey {
 }
 
 private struct Keyed<Key: CodingKey>: KeyedDecodingContainerProtocol {
-  let fields: [String: Node]
+  let fields: [Node.Field]
   let decoder: TreeDecoder
   var codingPath: [CodingKey] { decoder.codingPath }
-  var allKeys: [Key] { fields.keys.compactMap { Key(stringValue: $0) } }
+  var allKeys: [Key] { fields.compactMap { Key(stringValue: $0.key) } }
 
-  func contains(_ key: Key) -> Bool { fields[key.stringValue] != nil }
+  func contains(_ key: Key) -> Bool { Node.field(fields, key.stringValue) != nil }
 
   private func at(_ key: Key) throws -> TreeDecoder {
-    guard let node = fields[key.stringValue] else {
+    guard let node = Node.field(fields, key.stringValue) else {
       throw DecodingError.keyNotFound(
         key,
         .init(codingPath: codingPath, debugDescription: "No value associated with key \(key) (\"\(key.stringValue)\")."))
@@ -320,11 +337,11 @@ private struct Keyed<Key: CodingKey>: KeyedDecodingContainerProtocol {
   }
 
   func superDecoder() throws -> Decoder {
-    decoder.child(fields["super"] ?? Node(.null), Named(stringValue: "super"))
+    decoder.child(Node.field(fields, "super") ?? Node(.null), Named(stringValue: "super"))
   }
 
   func superDecoder(forKey key: Key) throws -> Decoder {
-    decoder.child(fields[key.stringValue] ?? Node(.null), key)
+    decoder.child(Node.field(fields, key.stringValue) ?? Node(.null), key)
   }
 }
 

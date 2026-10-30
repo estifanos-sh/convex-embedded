@@ -14,7 +14,67 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 
-internal fun tree(bytes: ByteArray): JsonElement = jsonApi.parseToJsonElement(Native.jsonWrite(bytes))
+internal fun tree(bytes: ByteArray): JsonElement = tree(Native.jsonWrite(bytes))
+
+internal fun tree(json: String): JsonElement = compact(jsonApi.parseToJsonElement(json))
+
+private fun compact(node: JsonElement): JsonElement = when (node) {
+    is JsonObject -> JsonObject(fields(node, ::compact))
+    is JsonArray -> JsonArray(Array(node.size) { compact(node[it]) }.asList())
+    else -> node
+}
+
+private fun fields(node: JsonObject, each: (JsonElement) -> JsonElement = { it }): Fields {
+    val sorted = node.entries.sortedBy { it.key }
+    return Fields(Array(sorted.size) { sorted[it].key }, Array(sorted.size) { each(sorted[it].value) })
+}
+
+/** An object's fields sorted by key: a `LinkedHashMap` keeps a table and an entry object per field. */
+private class Fields(private val names: Array<String>, private val nodes: Array<JsonElement>) : AbstractMap<String, JsonElement>() {
+    override val size: Int get() = names.size
+
+    override val entries: Set<Map.Entry<String, JsonElement>>
+        get() = object : AbstractSet<Map.Entry<String, JsonElement>>() {
+            override val size: Int get() = names.size
+
+            override fun iterator(): Iterator<Map.Entry<String, JsonElement>> =
+                names.indices.asSequence().map { java.util.AbstractMap.SimpleImmutableEntry(names[it], nodes[it]) }.iterator()
+        }
+
+    override val keys: Set<String>
+        get() = object : AbstractSet<String>() {
+            override val size: Int get() = names.size
+
+            override fun iterator(): Iterator<String> = names.iterator()
+
+            override fun contains(element: String): Boolean = containsKey(element)
+        }
+
+    override val values: Collection<JsonElement> get() = nodes.asList()
+
+    override fun containsKey(key: String): Boolean = names.binarySearch(key) >= 0
+
+    override fun get(key: String): JsonElement? = names.binarySearch(key).let { if (it >= 0) nodes[it] else null }
+
+    fun with(key: String, value: JsonElement?): Fields {
+        val at = names.binarySearch(key)
+        return when {
+            at >= 0 && value != null -> Fields(names, nodes.copyOf().also { it[at] = value })
+            at >= 0 -> Fields(
+                names.filterIndexed { index, _ -> index != at }.toTypedArray(),
+                nodes.filterIndexed { index, _ -> index != at }.toTypedArray(),
+            )
+            value != null -> {
+                val into = -at - 1
+                Fields(
+                    Array(names.size + 1) { if (it < into) names[it] else if (it == into) key else names[it - 1] },
+                    Array(names.size + 1) { if (it < into) nodes[it] else if (it == into) value else nodes[it - 1] },
+                )
+            }
+            else -> this
+        }
+    }
+}
 
 /** Copies only the containers on each edit's path (docs/spec/queries/watches.yaml, Shared). */
 internal fun JsonElement.landing(edits: List<WatchEdit>, encoded: ByteArray): JsonElement {
@@ -62,10 +122,8 @@ private fun JsonElement.edited(
     val last = depth == path.size - 1 && !whole
     return when (this) {
         is JsonObject -> {
-            val fields = LinkedHashMap(this)
-            val next = if (last) change(fields[key]) else (fields[key] ?: throw unlanded()).edited(path, depth + 1, whole, change)
-            if (next == null) fields.remove(key) else fields[key] = next
-            JsonObject(fields)
+            val next = if (last) change(this[key]) else (this[key] ?: throw unlanded()).edited(path, depth + 1, whole, change)
+            JsonObject(fields(this).with(key, next))
         }
         is JsonArray -> {
             val index = key.toIntOrNull()?.takeIf { it in indices } ?: throw unlanded()
@@ -81,30 +139,32 @@ internal fun unlanded(): ClientException = ClientException.EmbeddedException(
     "the core's watch edits do not land over the value the subscription holds", "EMBEDDED_INVARIANT", null)
 
 internal class Memo {
-    private var last = IdentityHashMap<JsonElement, IdentityHashMap<DeserializationStrategy<*>, Any?>>()
-    private var next = IdentityHashMap<JsonElement, IdentityHashMap<DeserializationStrategy<*>, Any?>>()
+    private class Made(val deserializer: DeserializationStrategy<*>, val value: Any?)
 
-    fun <T> decode(deserializer: DeserializationStrategy<T>, tree: JsonElement): T =
+    private var last = IdentityHashMap<JsonElement, Made>(0)
+    private var next = last
+
+    fun <T> decode(deserializer: DeserializationStrategy<T>, tree: JsonElement): T {
+        next = IdentityHashMap(last.size)
         try {
-            value(deserializer, tree)
+            return value(deserializer, tree)
         } finally {
             last = next
-            next = IdentityHashMap()
         }
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun <T> value(deserializer: DeserializationStrategy<T>, node: JsonElement): T {
         if (node !is JsonObject && node !is JsonArray) return jsonApi.decodeFromJsonElement(deserializer, node)
-        next[node]?.let { if (it.containsKey(deserializer)) return it[deserializer] as T }
+        next[node]?.let { if (it.deserializer === deserializer) return it.value as T }
         last[node]?.let {
-            if (it.containsKey(deserializer)) {
-                val held = it[deserializer] as T
-                next.getOrPut(node) { IdentityHashMap() }[deserializer] = held
-                return held
+            if (it.deserializer === deserializer) {
+                next[node] = it
+                return it.value as T
             }
         }
         val made = jsonApi.decodeFromJsonElement(Reading(deserializer, this), node)
-        next.getOrPut(node) { IdentityHashMap() }[deserializer] = made
+        next[node] = Made(deserializer, made)
         return made
     }
 }

@@ -266,7 +266,7 @@ class MobileConvexClient(
                 when {
                     answer is CoreAnswer.Returned -> {
                         val json = json(answer.value)
-                        landed(jsonApi.parseToJsonElement(json), json)
+                        landed(tree(json), json)
                     }
                     answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
                     answer is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))

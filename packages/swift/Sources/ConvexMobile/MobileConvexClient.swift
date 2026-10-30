@@ -261,8 +261,9 @@ private actor Opening {
 /// `QuerySubscriber.onError` takes, which drop its code.
 protocol TypedSubscriber: QuerySubscriber {
   func onError(_ error: ClientError)
-  /// Decodes `node` now, off the main thread, reusing what `memo` kept, and answers what sends it.
-  func decoded(node: Node, memo: Memo) -> () -> Void
+  /// Decodes `node` now, off the main thread, reusing what its held parts decoded to, and answers
+  /// what sends it.
+  func decoded(node: Node) -> () -> Void
 }
 
 /// A subscription's handler: a typed subscriber decodes the tree, any other reads Convex JSON.
@@ -271,7 +272,6 @@ private final class Watcher: Watching {
   private var held: Node?
   /// It told the core it holds no answer, and waits for one whole.
   private var waiting = false
-  private let memo = Memo()
 
   init(_ subscriber: QuerySubscriber) {
     self.subscriber = subscriber
@@ -298,7 +298,7 @@ private final class Watcher: Watching {
         let json = try MobileConvexClient.json(value)
         let node = try Node.read(json: json)
         self.held = node
-        if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node, memo: memo) }
+        if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node) }
         return { subscriber.onUpdate(value: json) }
       case .threw(let failure)?:
         guard failure.data == nil, let typed = subscriber as? TypedSubscriber else {
@@ -326,7 +326,7 @@ private final class Watcher: Watching {
 
   private func deliver(_ node: Node) throws -> () -> Void {
     held = node
-    if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node, memo: memo) }
+    if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node) }
     let json = try node.json
     return { [subscriber] in subscriber.onUpdate(value: json) }
   }

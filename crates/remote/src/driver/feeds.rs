@@ -2,6 +2,7 @@
 //! fields' feeds, their snapshots and their release. docs/spec/fields/feeds.yaml, Joined
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sequence::Kind;
 use storage::{Fed, Field, FieldAt, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
@@ -29,7 +30,8 @@ struct Place {
     table: String,
     row: String,
     field: String,
-    reference: String,
+    /// Shared with the key `Feeds::held` files the feed under.
+    reference: Arc<str>,
     kind: Kind,
 }
 
@@ -84,7 +86,7 @@ struct Held {
 /// The feeds a replica follows (docs/spec/fields/feeds.yaml, `HeldFields`).
 #[derive(Default)]
 pub(crate) struct Feeds {
-    held: BTreeMap<String, Feed>,
+    held: BTreeMap<Arc<str>, Feed>,
     tails: BTreeMap<u64, Tails>,
     queries: BTreeMap<QueryId, u64>,
     numbered: u64,
@@ -226,7 +228,7 @@ impl Feeds {
         refused: BTreeMap<String, Capability>,
     ) -> RemoteResult<()> {
         for (reference, capability) in refused {
-            if !self.held.contains_key(&reference) {
+            if !self.held.contains_key(reference.as_str()) {
                 continue;
             }
             self.stale.extend(Self::disclosing(session, &reference)?);
@@ -271,7 +273,7 @@ impl Feeds {
         references
             .iter()
             .filter_map(|(reference, _)| {
-                let feed = self.held.get(reference)?;
+                let feed = self.held.get(reference.as_str())?;
                 let live = feed.follows || self.due.contains(reference);
                 let sealed = feed
                     .capability
@@ -331,16 +333,17 @@ impl Feeds {
 
     fn adopted(&mut self, field: storage::Disclosed) -> String {
         let reference = String::from_utf8_lossy(&field.name).into_owned();
-        if !self.held.contains_key(&reference) {
+        if !self.held.contains_key(reference.as_str()) {
             self.pinning.insert(reference.clone());
+            let shared: Arc<str> = Arc::from(reference.as_str());
             self.held.insert(
-                reference.clone(),
+                Arc::clone(&shared),
                 Feed {
                     place: Place {
                         table: field.table,
                         row: field.row,
                         field: field.field,
-                        reference: reference.clone(),
+                        reference: shared,
                         kind: field.kind,
                     },
                     seq: field.seq,
@@ -419,7 +422,7 @@ impl Feeds {
                 if self.known(&merge) {
                     references.insert(merge.reference);
                 } else if !matches!(merge.disclosed, Disclosed::Lazy)
-                    || !self.held.contains_key(&merge.reference)
+                    || !self.held.contains_key(merge.reference.as_str())
                 {
                     merges.push((index, merge));
                 }
@@ -443,7 +446,7 @@ impl Feeds {
                 references.insert(reference.clone());
             }
             // docs/spec/fields/feeds.yaml, Arrives
-            if feed.ready && !sealed && !self.held.contains_key(&reference) {
+            if feed.ready && !sealed && !self.held.contains_key(reference.as_str()) {
                 tick.row(feed.place.changed());
             }
             self.held_again(reference, feed);
@@ -471,7 +474,7 @@ impl Feeds {
                     kind: store.fields().kind(&merge.table, &merge.field)?,
                     table: merge.table,
                     field: merge.field,
-                    reference: merge.reference,
+                    reference: Arc::from(merge.reference),
                 };
                 let capability = match merge.disclosed {
                     Disclosed::Lazy => {
@@ -495,7 +498,7 @@ impl Feeds {
                 held.push((
                     index,
                     Held {
-                        reference: place.reference.clone(),
+                        reference: place.reference.to_string(),
                         feed: Feed {
                             place,
                             seq,
@@ -516,7 +519,7 @@ impl Feeds {
     /// `reference`, as a page disclosed it, is held: a field the driver already follows takes up
     /// a newer capability, and any other is followed from here.
     fn held_again(&mut self, reference: String, feed: Feed) {
-        if let Some(known) = self.held.get_mut(&reference) {
+        if let Some(known) = self.held.get_mut(reference.as_str()) {
             if let Some(capability) = feed.capability {
                 match &known.capability {
                     Some(held) if held.seq > capability.seq => {}
@@ -537,8 +540,8 @@ impl Feeds {
             }
             self.raised(&reference);
         } else {
-            self.pinning.insert(reference.clone());
-            self.held.insert(reference, feed);
+            self.pinning.insert(reference);
+            self.held.insert(Arc::clone(&feed.place.reference), feed);
         }
     }
 
@@ -546,7 +549,7 @@ impl Feeds {
     /// or past it: holding it again changes nothing in the store or here, and it only stays
     /// among the page's.
     fn known(&self, merge: &PullMerge) -> bool {
-        let Some(feed) = self.held.get(&merge.reference) else {
+        let Some(feed) = self.held.get(merge.reference.as_str()) else {
             return false;
         };
         if self.redisclosing.contains_key(&merge.reference) {
@@ -663,7 +666,7 @@ impl Feeds {
     ) -> RemoteResult<()> {
         for (reference, capability, counter) in owned {
             // A field already followed under a capability as new reads its own entries already.
-            if self.held.get(&reference).is_some_and(|feed| {
+            if self.held.get(reference.as_str()).is_some_and(|feed| {
                 feed.follows
                     && feed
                         .capability
@@ -672,7 +675,10 @@ impl Feeds {
             }) {
                 continue;
             }
-            let known = self.held.get(&reference).map(|feed| feed.place.clone());
+            let known = self
+                .held
+                .get(reference.as_str())
+                .map(|feed| feed.place.clone());
             let name = reference.clone();
             let cap = capability.clone();
             let held = session.store.write(move |store| {
@@ -689,7 +695,7 @@ impl Feeds {
                         table,
                         row,
                         field,
-                        reference: name,
+                        reference: Arc::from(name),
                     }
                 };
                 let held = store.fields().hold(&place.field(), cap.seq, cap.bytes())?;
@@ -698,7 +704,7 @@ impl Feeds {
             let Some((place, (seq, ready))) = held else {
                 continue;
             };
-            if let Some(feed) = self.held.get_mut(&reference) {
+            if let Some(feed) = self.held.get_mut(reference.as_str()) {
                 match &feed.capability {
                     Some(held) if held.seq >= capability.seq => {}
                     Some(_) => feed.capability = Some(capability),
@@ -712,7 +718,7 @@ impl Feeds {
                 self.pinning.insert(reference.clone());
                 self.draining.insert(reference.clone());
                 self.held.insert(
-                    reference.clone(),
+                    Arc::clone(&place.reference),
                     Feed {
                         place,
                         seq,
@@ -724,7 +730,10 @@ impl Feeds {
                     },
                 );
             }
-            let followed = self.held.get(&reference).is_some_and(|feed| feed.follows);
+            let followed = self
+                .held
+                .get(reference.as_str())
+                .is_some_and(|feed| feed.follows);
             if !followed && !self.due.contains(&reference) {
                 self.subscribe(&reference);
             }
@@ -813,7 +822,7 @@ impl Feeds {
                 .into_iter()
                 .filter(|reference| {
                     self.held
-                        .get_mut(reference)
+                        .get_mut(reference.as_str())
                         .filter(|feed| feed.tails == Some(number))
                         .is_some_and(|feed| {
                             feed.tails = None;
@@ -832,7 +841,7 @@ impl Feeds {
                 .into_iter()
                 .filter(|reference| {
                     self.held
-                        .get(reference)
+                        .get(reference.as_str())
                         .is_some_and(|feed| feed.follows && feed.tails.is_none())
                 })
                 .collect(),
@@ -847,7 +856,7 @@ impl Feeds {
         let entries = fields
             .into_iter()
             .filter_map(|reference| {
-                let feed = self.held.get(&reference)?;
+                let feed = self.held.get(reference.as_str())?;
                 let capability = feed.capability.as_ref()?;
                 let field = FeedPage::field(&reference, feed.seq, capability);
                 Some((field, reference))
@@ -866,7 +875,7 @@ impl Feeds {
             let number = self.numbered;
             self.numbered += 1;
             for reference in &fields {
-                if let Some(feed) = self.held.get_mut(reference) {
+                if let Some(feed) = self.held.get_mut(reference.as_str()) {
                     feed.tails = Some(number);
                 }
             }
@@ -898,7 +907,11 @@ impl Feeds {
             if !self.waiting.contains(reference) || self.due.contains(reference) {
                 continue;
             }
-            let Some(number) = self.held.get(reference).and_then(|feed| feed.tails) else {
+            let Some(number) = self
+                .held
+                .get(reference.as_str())
+                .and_then(|feed| feed.tails)
+            else {
                 continue;
             };
             if let Some(only) = looked
@@ -1122,7 +1135,7 @@ impl Feeds {
             self.waiting.remove(&reference);
             let current = self
                 .held
-                .get(&reference)
+                .get(reference.as_str())
                 .and_then(|feed| feed.capability.as_ref());
             if current.is_some() && self.reopening.get(&reference) == current {
                 continue;
@@ -1248,7 +1261,7 @@ impl Feeds {
             .filter_map(|merge| match &merge.disclosed {
                 Disclosed::Sealed(capability)
                     if capability.seq > 0
-                        && !self.held.contains_key(&merge.reference)
+                        && !self.held.contains_key(merge.reference.as_str())
                         && !self.installs.contains_key(&merge.reference) =>
                 {
                     Some((merge.reference.clone(), (merge.clone(), capability.clone())))
@@ -1272,7 +1285,7 @@ impl Feeds {
                     kind: fields.kind(&merge.table, &merge.field)?,
                     table: merge.table,
                     field: merge.field,
-                    reference,
+                    reference: Arc::from(reference),
                 };
                 if fields.held(&place.field())? {
                     continue;
@@ -1291,7 +1304,7 @@ impl Feeds {
         })?;
         for (place, capability, pending) in opens {
             let install = Install {
-                reference: place.reference.clone(),
+                reference: place.reference.to_string(),
                 capability,
                 place,
                 pending,
@@ -1343,7 +1356,7 @@ impl Feeds {
                 continue;
             };
             install.disclosing = disclosing;
-            if let Some(feed) = self.held.get(&reference) {
+            if let Some(feed) = self.held.get(reference.as_str()) {
                 install.place = feed.place.clone();
             }
             match step {
@@ -1653,7 +1666,7 @@ impl Feeds {
         let mut tick = RemoteTick::default();
         let staged = match result {
             // docs/spec/fields/feeds.yaml, LetGo
-            FunctionResult::Value(_) if !self.held.contains_key(&install.reference) => None,
+            FunctionResult::Value(_) if !self.held.contains_key(install.reference.as_str()) => None,
             FunctionResult::Value(page) => {
                 let SnapshotPage { pages, next, done } = SnapshotPage::decode(page)?;
                 if !done && next == after {
@@ -1756,7 +1769,7 @@ impl Feeds {
             }
         }
         pushes.wait_for(at);
-        if disclosing != Disclosing::Held || !self.held.contains_key(&reference) {
+        if disclosing != Disclosing::Held || !self.held.contains_key(reference.as_str()) {
             return Ok(tick);
         }
         let Some(installed) = staged else {
@@ -1771,7 +1784,7 @@ impl Feeds {
         let seq = session
             .store
             .read(move |store| Ok(store.fields().seq(&place.field())?))?;
-        if let Some(feed) = self.held.get_mut(&reference) {
+        if let Some(feed) = self.held.get_mut(reference.as_str()) {
             feed.seq = seq;
             if feed
                 .capability

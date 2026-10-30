@@ -600,8 +600,8 @@ where S.Input: Decodable, S.Failure == ClientError {
     decoded { try JSONDecoder().decode(S.Input.self, from: Data(value.utf8)) }()
   }
 
-  func decoded(node: Node, memo: Memo) -> () -> Void {
-    decoded { try memo.decode(S.Input.self, from: node) }
+  func decoded(node: Node) -> () -> Void {
+    decoded { try node.decode(S.Input.self) }
   }
 
   private func decoded(_ decode: () throws -> S.Input) -> () -> Void {
