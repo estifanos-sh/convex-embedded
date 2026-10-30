@@ -89,6 +89,13 @@ Writer:
     writer pushing every round trip delays the page until its writes pause.
   from: [Settled]
 
+Behind:
+  rule: >-
+    A re-run's read held back by Settled leaves its page as the device held it, and holds each piece
+    the read's hold registered past it with no rows, each re-run before the page, so no range the
+    deployment tiled is one the device does not hold.
+  from: [Settled, queries/pagination.Split]
+
 Refused:
   rule: >-
     A page the deployment refuses reports it once and is asked again, never on a clock, only when its

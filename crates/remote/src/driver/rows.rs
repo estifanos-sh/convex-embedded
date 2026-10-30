@@ -2777,7 +2777,26 @@ impl RowsLane {
             );
         }
         match then {
-            Then::Rerun { page_id } => self.backlog.push_back(Arc::clone(page_id)),
+            // docs/spec/queries/watches.yaml, Behind
+            Then::Rerun { page_id } => {
+                let pieces = answers
+                    .into_iter()
+                    .filter(|answer| answer.page_id() != &**page_id)
+                    .map(|answer| match answer {
+                        PageAnswer::Rows { page_id, .. } => PageAnswer::Pending { page_id },
+                        answer => answer,
+                    })
+                    .collect::<Vec<_>>();
+                for piece in &pieces {
+                    if matches!(piece, PageAnswer::Pending { .. }) {
+                        self.backlog.push_back(self.page_key(piece.page_id()));
+                    }
+                }
+                self.backlog.push_back(Arc::clone(page_id));
+                if !pieces.is_empty() {
+                    return Some(pieces);
+                }
+            }
             Then::Open { opens, groups } => self.behind(opens, groups, answers, ahead),
             Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } | Then::Hold { .. } => {}
         }
@@ -3012,26 +3031,24 @@ impl RowsLane {
         page_id: &str,
         answers: Vec<PageAnswer>,
     ) -> RemoteResult<RemoteTick> {
-        let mut held: Option<HeldPage> = None;
-        let mut parent = String::new();
+        let mut held = self.pages.get(page_id).map(HeldPage::asked);
+        if let Some(page) = &mut held {
+            if let Some(entry) = pulls.scope.get(&page.scope) {
+                page.rekey(entry);
+            }
+        }
+        let parent = held
+            .as_ref()
+            .map_or_else(String::new, |page| page.position.clone());
         let mut pieces = 0;
         let mut owned = Vec::with_capacity(answers.len());
         let mut answers = answers.into_iter().peekable();
         while let Some(answer) = answers.next() {
-            if answer.page_id() == page_id {
-                held = self.pages.get(answer.page_id()).map(HeldPage::asked);
+            if answer.page_id() != page_id {
                 if let Some(page) = &mut held {
-                    if let Some(entry) = pulls.scope.get(&page.scope) {
-                        page.rekey(entry);
-                    }
+                    pieces += 1;
+                    page.position = self.piece(&page.scope, &parent, pieces);
                 }
-                parent = held
-                    .as_ref()
-                    .map_or_else(String::new, |page| page.position.clone());
-                pieces = 0;
-            } else if let Some(page) = &mut held {
-                pieces += 1;
-                page.position = self.piece(&page.scope, &parent, pieces);
             }
             let more = answers.peek().is_some_and(|next| next.page_id() != page_id);
             let Some(page) = (if more { held.clone() } else { held.take() }) else {
