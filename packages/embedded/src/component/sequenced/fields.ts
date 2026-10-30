@@ -19,6 +19,15 @@ export class Fields {
       .unique();
   }
 
+  async at(table: string, rowId: string, name: string): Promise<Head | null> {
+    return await this.db
+      .query("heads")
+      .withIndex("by_table_and_rowid_and_name", (q) =>
+        q.eq("table", table).eq("rowId", rowId).eq("name", name),
+      )
+      .unique();
+  }
+
   /** Whether the row holds a field named `name`: whether a write has started it. */
   async has(table: string, rowId: string, name: string): Promise<boolean> {
     const head = await this.db

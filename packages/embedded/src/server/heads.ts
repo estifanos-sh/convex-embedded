@@ -1,9 +1,10 @@
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError, type Infer, type Value } from "convex/values";
 
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
 import { Meter } from "../component/meter";
 import type { Based } from "../component/sequenced/answers";
+import type { placedValidator } from "../component/sequenced/snapshots";
 import { hostedError } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -14,6 +15,9 @@ import type { Installation } from "./installation";
 import type { Capability, Started } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Span } from "../../../../docs/spec/sync/pages.yaml";
+import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
+
+export type Opened = Infer<typeof placedValidator>;
 
 /** One collaborative field of a row as a read answers it. */
 export interface Held {
@@ -29,6 +33,8 @@ export interface Held {
    */
   readonly seq?: number;
   readonly cap?: string;
+  /** {@link Carried} */
+  readonly opened?: Opened;
 }
 
 /** A row's lineage id and its collaborative fields, as a read answers them. */
@@ -91,6 +97,7 @@ export class Heads implements Source {
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery" | "meta" | "auth">,
     private readonly installation: Installation,
+    private readonly carry?: ArrayBuffer,
   ) {
     this.#meter = new Meter(ctx);
   }
@@ -155,6 +162,9 @@ export class Heads implements Source {
         rows: asked,
         built: [...built],
         ...(identity === undefined ? {} : { identity }),
+        ...(this.carry === undefined
+          ? {}
+          : { carry: { writer: this.carry, ids: this.installation.idFields } }),
       });
       const after = await this.#meter.used();
       const spent: Partial<Record<Metric, number>> = {};
@@ -165,11 +175,12 @@ export class Heads implements Source {
         if (rowId === undefined) return;
         out.set(rowId, {
           lineage: answer.lineage,
-          fields: answer.fields.map(({ field, ref, seq, cap, value }) => ({
+          fields: answer.fields.map(({ field, ref, seq, cap, value, opened }) => ({
             field,
             ref,
             ...(seq === undefined ? {} : { seq }),
             ...(cap === undefined ? {} : { cap }),
+            ...(opened === undefined ? {} : { opened }),
             ...(builds.has(field)
               ? { value: value ?? Heads.empty(this.installation, table, field) }
               : {}),

@@ -390,6 +390,7 @@ export class Capture implements HostedWriter, Reader {
             return definition.kind;
           }),
           ...Capture.#sync(this.#syncs.get(key)),
+          ...Capture.#opened(this.#syncs.get(key)),
         });
       }
       if (this.disclosure === undefined) return materialized;
@@ -422,6 +423,13 @@ export class Capture implements HostedWriter, Reader {
     return { sync: { lineage: read.lineage, fields } };
   }
 
+  static #opened(read: Row | undefined) {
+    const opened = (read?.fields ?? []).flatMap(({ ref, opened }) =>
+      opened === undefined ? [] : [{ ref, opened }],
+    );
+    return opened.length === 0 ? {} : { opened };
+  }
+
   /** Rows a nested replicated query read, joined to this capture's. */
   add(rows: QueryRow[]): void {
     for (const row of rows) {
@@ -451,11 +459,13 @@ export class Capture implements HostedWriter, Reader {
         if (fields !== undefined && !disclosed.has(field))
           assignFieldPath(fields, field, DELETE_FIELD);
       }
+      const opened = [...(row.opened ?? []), ...(other?.opened ?? [])];
       return [
         {
           ...row,
           fields: other === undefined ? fields : { ...fields, ...record(other.fields) },
           ...(narrower ? { disclosedFields: [...disclosed].sort() } : {}),
+          ...(opened.length === 0 ? {} : { opened }),
         },
       ];
     });

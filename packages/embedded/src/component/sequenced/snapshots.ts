@@ -7,6 +7,7 @@ import { Detached } from "./detached";
 import type { Head } from "./fields";
 import { runValidator } from "./held";
 import { namedValidator } from "./lineage";
+import { placeValidator } from "./rendered";
 import { Retention } from "./retention";
 import type { Handles } from "./search";
 import type { Install } from "../../../../../docs/spec/fields/feeds.yaml";
@@ -27,6 +28,11 @@ export const shownValidator = v.object({
   capability: capabilityValidator,
   page: snapshotPageValidator,
   named: v.array(namedValidator),
+});
+
+export const placedValidator = v.object({
+  ...shownValidator.fields,
+  place: v.optional(placeValidator),
 });
 
 /** A version of a field's head a snapshot reads: a hold's fields, written or not. */
@@ -54,6 +60,25 @@ export class Snapshots {
   }
 
   /** The version of `doc`'s head a snapshot of it for `writer` reads, held or not. */
+  static async unheld(
+    this: void,
+    db: QueryCtx["db"],
+    writer: string,
+    field: string,
+  ): Promise<boolean> {
+    const [pinned, holding] = await Promise.all([
+      db
+        .query("pins")
+        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
+        .first(),
+      db
+        .query("snapshots")
+        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
+        .first(),
+    ]);
+    return pinned === null && holding === null;
+  }
+
   static version(this: void, doc: Head, writer: string): Version {
     return {
       field: doc.field,

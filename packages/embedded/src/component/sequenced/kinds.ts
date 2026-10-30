@@ -120,12 +120,13 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     writer: string,
     after: Uint8Array,
   ): Promise<{ pages: Uint8Array[]; next: Uint8Array; done: boolean }> {
+    const store = new Store(db, field, "", version.seq);
     const directory = Field.directory(version.tops);
     const tops =
       directory === undefined
-        ? Kinds.#walked(Field.roots(new Store(db, field, "", version.seq), version.tops))
+        ? Kinds.#walked(Field.roots(store, version.tops))
         : [{ key: directory, aliases: Aliases.empty }];
-    return await Texts.snapshot(db, field, version.seq, tops, writer, after, Kinds.#below);
+    return await Texts.snapshot(db, field, version.seq, tops, writer, after, Kinds.#below, store);
   }
 
   /** Below a level-0 page of the directory, the containers its entries name; else its children. */

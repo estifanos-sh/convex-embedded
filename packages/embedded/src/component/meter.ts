@@ -147,12 +147,19 @@ export class Meter {
    */
   async within(need: Partial<Usage>, reserve: Partial<Usage>): Promise<Usage | string> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
-    return Meter.#short(metrics, need) ?? this.#hand(metrics, reserve);
+    return Meter.short(metrics, need) ?? this.#hand(metrics, reserve);
   }
 
   /** What the transaction has spent of each metric. */
   async used(): Promise<Usage> {
-    const metrics = await this.ctx.meta.getTransactionMetrics();
+    return Meter.usage(await this.metrics());
+  }
+
+  async metrics(): Promise<TransactionMetrics> {
+    return await this.ctx.meta.getTransactionMetrics();
+  }
+
+  static usage(this: void, metrics: TransactionMetrics): Usage {
     const used = { ...Limit.OF };
     for (const metric of Limit.METRICS) used[metric] = metrics[metric].used;
     return used;
@@ -174,6 +181,12 @@ export class Meter {
     for (const metric of Limit.METRICS)
       most[metric] = Math.max(a[metric] ?? 0, after[metric] - before[metric]);
     return most;
+  }
+
+  static times(this: void, a: Partial<Usage>, n: number): Partial<Usage> {
+    const sum = { ...a };
+    for (const metric of Limit.METRICS) sum[metric] = (a[metric] ?? 0) * n;
+    return sum;
   }
 
   /** Per metric, `a` and `b` together. */
@@ -228,10 +241,10 @@ export class Meter {
    * nothing while it holds `reserve` back.
    */
   async shortfall(reserve: Partial<Usage>): Promise<string | undefined> {
-    return Meter.#short(await this.ctx.meta.getTransactionMetrics(), reserve);
+    return Meter.short(await this.ctx.meta.getTransactionMetrics(), reserve);
   }
 
-  static #short(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>) {
+  static short(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>) {
     const left = Meter.#left(metrics, reserve);
     const short = Limit.METRICS.find((metric) => left[metric] < 0);
     if (short === undefined) return undefined;

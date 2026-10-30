@@ -50,14 +50,14 @@ import { Log } from "./sequenced/log";
 import { Rows } from "./sequenced/rows";
 import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
-import { type Place, placeValidator, Rendered } from "./sequenced/rendered";
+import { type Place, placeValidator, Rendered, type Shown } from "./sequenced/rendered";
 import { Reads } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
 import { handlesValidator, Search, searchValidator, settlementValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import {
-  shownValidator,
+  placedValidator,
   snapshotPageValidator,
   Snapshots,
   type Version,
@@ -869,14 +869,20 @@ export const disclose = query({
  * left out ({@link Absent}). Each row reads its lineage and starts in one index range no
  * batch writes, and each field it builds in one more, which every placement that moves the field
  * rewrites: so a page re-runs when a field its run read moves, and for no other field but its
- * start. It renders the rows in order, a row's fields together, and answers the prefix it took:
+ * start, and for a page read's replica (`carry`) each built field's open ({@link Carried}). It
+ * renders the rows in order, a row's fields together, and answers the prefix it took:
  * past the first, it stops before a row once the transaction cannot hold back what its costliest
  * row so far spent (`short`, Convex's text for the limit that row would cross), or before the row
  * that would carry its result past Convex's limit on a function's result ({@link Whole}), where
  * its caller asks again from there.
  */
 export const render = query({
-  args: { rows: rowsValidator, built: v.array(v.string()), identity: v.optional(v.string()) },
+  args: {
+    rows: rowsValidator,
+    built: v.array(v.string()),
+    identity: v.optional(v.string()),
+    carry: v.optional(v.object({ writer: v.bytes(), ids: idFieldsValidator })),
+  },
   returns: v.object({
     rows: v.array(
       v.object({
@@ -888,39 +894,76 @@ export const render = query({
             seq: v.optional(v.number()),
             cap: v.optional(v.string()),
             value: v.optional(v.any()),
+            opened: v.optional(placedValidator),
           }),
         ),
       }),
     ),
     short: v.optional(v.string()),
   }),
-  handler: async (ctx, { rows, built, identity }) => {
+  handler: async (ctx, { rows, built, identity, carry }) => {
     await new Stamp(ctx.db).ensure();
     const rendered = new Rendered(ctx.db);
+    const heads = new Fields(ctx.db);
     const secret = await Secret.find(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const builds = new Set(built);
     const meter = new Meter(ctx);
+    const opener =
+      carry === undefined || capabilities === undefined
+        ? undefined
+        : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids, capabilities };
     const answered = [];
     let most: Partial<Usage> = {};
     const empty = DocumentSize.value({ rows: [] });
     let bytes = empty;
+    let metrics = await meter.metrics();
     for (const [index, { table, rowId, fields }] of rows.entries()) {
-      const before = await meter.used();
-      const held = await rendered.row(table, rowId);
+      const before = Meter.usage(metrics);
+      const carrier =
+        opener !== undefined &&
+        Meter.short(
+          metrics,
+          Meter.plus(
+            most,
+            Meter.times(SNAPSHOT, fields.filter(({ field }) => builds.has(field)).length),
+          ),
+        ) === undefined
+          ? opener
+          : undefined;
+      const texts = fields.filter(
+        ({ field, kind }) => builds.has(field) && Texts.of(kind) !== undefined,
+      );
+      const [held, found] = await Promise.all([
+        rendered.row(table, rowId),
+        Promise.all(texts.map(({ field }) => heads.at(table, rowId, field))),
+      ]);
+      const headed = new Map(texts.map(({ field }, at) => [field, found[at] ?? null]));
       const lineage = held.lineage ?? rowId;
       const answer = {
         lineage,
         fields: (
           await Promise.all(
-            fields.map(async ({ field, kind, optional }) => {
+            fields.map(async ({ field, optional }) => {
               const started = held.started.get(field);
               if (!builds.has(field) && started !== undefined) return { field, ref: started };
-              const shown = !builds.has(field)
-                ? undefined
-                : Texts.of(kind) === undefined
-                  ? await rendered.shown(table, rowId, field)
-                  : await Texts.shown(ctx.db, table, rowId, field);
+              const head = headed.get(field);
+              const store =
+                head === undefined || head === null
+                  ? undefined
+                  : new Store(ctx.db, head.field, "", head.seq);
+              const [shown, unheld] = await Promise.all([
+                !builds.has(field)
+                  ? undefined
+                  : head === undefined
+                    ? rendered.shown(table, rowId, field)
+                    : head === null || store === undefined
+                      ? undefined
+                      : Texts.shown(ctx.db, head, store),
+                carrier === undefined || head === undefined || head === null || head.seq === 0
+                  ? undefined
+                  : Snapshots.unheld(ctx.db, carrier.hex, head.field),
+              ]);
               if (
                 optional === true &&
                 started === undefined &&
@@ -931,6 +974,10 @@ export const render = query({
                 return undefined;
               const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
               const seq = shown?.seq ?? 0;
+              const opened =
+                carrier === undefined || shown === undefined || seq === 0 || unheld === false
+                  ? undefined
+                  : await carried(ctx, carrier, identity, ref, head ?? undefined, store, shown);
               return {
                 field,
                 ref,
@@ -939,14 +986,16 @@ export const render = query({
                   ? {}
                   : { cap: capabilities.cap(identity, ref, seq) }),
                 ...(shown === undefined ? {} : { value: shown.value }),
+                ...(opened === undefined ? {} : { opened }),
               };
             }),
           )
         ).filter((answered) => answered !== undefined),
       };
-      most = Meter.most(most, before, await meter.used());
+      metrics = await meter.metrics();
+      most = Meter.most(most, before, Meter.usage(metrics));
       const size = DocumentSize.value(answer);
-      const short = index + 1 < rows.length ? await meter.shortfall(most) : undefined;
+      const short = index + 1 < rows.length ? Meter.short(metrics, most) : undefined;
       const tail = short === undefined ? 0 : DocumentSize.value({ rows: [], short }) - empty;
       if (answered.length > 0 && bytes + size + tail > LIMITS.functionResultBytes) break;
       bytes += size;
@@ -956,6 +1005,26 @@ export const render = query({
     return { rows: answered };
   },
 });
+
+/** {@link Carried} */
+async function carried(
+  ctx: QueryCtx,
+  opener: { hex: string; ids: IdFields; capabilities: Capabilities },
+  identity: string | undefined,
+  ref: string,
+  head: Doc<"heads"> | undefined,
+  store: Store | undefined,
+  shown: Shown,
+): Promise<Infer<typeof placedValidator> | undefined> {
+  const { hex, ids, capabilities } = opener;
+  if (head === undefined && !(await Snapshots.unheld(ctx.db, hex, ref))) return undefined;
+  const doc = head ?? (await new Fields(ctx.db).row(ref));
+  if (doc === null) return undefined;
+  const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array(), store);
+  if (!page.done) return undefined;
+  const capability = { seq: doc.seq, cap: capabilities.cap(identity, ref, doc.seq) };
+  return await opening(ctx.db, doc, page, [], capability, ids, shown);
+}
 
 const tailValidator = v.object({
   entries: v.array(v.bytes()),
@@ -1061,6 +1130,7 @@ async function snapshotPage(
   db: QueryCtx["db"],
   hold: Version,
   after: Uint8Array,
+  store?: Store,
 ): Promise<{ pages: ArrayBuffer[]; next: ArrayBuffer; done: boolean }> {
   let page: { pages: Uint8Array[]; next: Uint8Array; done: boolean };
   if (hold.tops !== undefined)
@@ -1082,6 +1152,8 @@ async function snapshotPage(
       Store.tops(roots).map((key) => ({ key, aliases: roots.aliases })),
       hold.writer,
       after,
+      Texts.below,
+      store,
     );
   }
   return {
@@ -1104,12 +1176,17 @@ function placed(doc: Doc<"heads"> | null): { place?: Place } {
  * that writes a rope (every kind but a text) has one at its head's seq; its value is read only for
  * a field whose validator types `v.id`, since no other names a pair.
  */
-async function shownNamed(db: QueryCtx["db"], doc: Doc<"heads">, ids: IdFields) {
+async function shownNamed(
+  db: QueryCtx["db"],
+  doc: Doc<"heads">,
+  ids: IdFields,
+  rendered: Shown | undefined,
+) {
   const { table, rowId, name } = doc;
   if (doc.roots !== undefined || table === undefined || rowId === undefined || name === undefined)
     return [];
   if (!Lineage.typed(ids, doc)) return [];
-  const shown = await new Rendered(db).shown(table, rowId, name);
+  const shown = rendered ?? (await new Rendered(db).shown(table, rowId, name));
   if (shown?.seq !== doc.seq)
     throw new EmbeddedInvariantError(
       `sequencer: ${doc.field} is at seq ${doc.seq}, its rendered value at ${shown?.seq}`,
@@ -1117,15 +1194,14 @@ async function shownNamed(db: QueryCtx["db"], doc: Doc<"heads">, ids: IdFields) 
   return await new Lineage(db).pairs([shown.value]);
 }
 
-const placedValidator = v.object({ ...shownValidator.fields, place: v.optional(placeValidator) });
-
-async function shown(
+async function opening(
   db: QueryCtx["db"],
   doc: Doc<"heads">,
   page: Infer<typeof snapshotPageValidator>,
   held: Infer<typeof runValidator>[],
   capability: Infer<typeof capabilityValidator>,
   ids: IdFields,
+  rendered?: Shown,
 ): Promise<Infer<typeof placedValidator>> {
   const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
   return {
@@ -1140,7 +1216,7 @@ async function shown(
     held,
     capability,
     page,
-    named: await shownNamed(db, doc, ids),
+    named: await shownNamed(db, doc, ids, rendered),
     ...placed(doc),
   };
 }
@@ -1203,7 +1279,7 @@ export const open = mutation({
       const capability = { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) };
       return {
         ...(hold === undefined ? {} : { hold }),
-        ...(await shown(ctx.db, doc, page, held, capability, ids)),
+        ...(await opening(ctx.db, doc, page, held, capability, ids)),
       };
     });
     await Retention.wake(ctx, woken);
@@ -1216,54 +1292,6 @@ const SNAPSHOT: Partial<Usage> = Meter.plus(Meter.STEP, {
   databaseQueries: LIMITS.snapshotPages,
   documentsRead: LIMITS.snapshotPages,
   bytesRead: LIMITS.snapshotBytes + LIMITS.documentBytes,
-});
-
-/** {@link Carried} */
-export const whole = query({
-  args: {
-    writer: v.bytes(),
-    identity: v.optional(v.string()),
-    fields: v.array(v.object({ field: v.string(), seq: v.number(), cap: v.string() })),
-    ids: idFieldsValidator,
-    room: v.number(),
-  },
-  returns: v.array(v.union(v.null(), placedValidator)),
-  handler: async (ctx, { writer, identity, fields, ids, room }) => {
-    const capabilities = await Capabilities.open(ctx.db);
-    const hex = new Writer(Bytes.of(writer)).hex;
-    const meter = new Meter(ctx);
-    const answers: (Infer<typeof placedValidator> | null)[] = [];
-    let left = room;
-    for (const { field, seq, cap } of fields) {
-      if (!(await meter.reserve(SNAPSHOT))) break;
-      const [doc, pinned, holding] = await Promise.all([
-        new Fields(ctx.db).row(field),
-        ctx.db
-          .query("pins")
-          .withIndex("by_writer_and_field", (q) => q.eq("writer", hex).eq("field", field))
-          .first(),
-        ctx.db
-          .query("snapshots")
-          .withIndex("by_writer_and_field", (q) => q.eq("writer", hex).eq("field", field))
-          .first(),
-      ]);
-      let answer: Infer<typeof placedValidator> | null = null;
-      if (
-        doc !== null &&
-        pinned === null &&
-        holding === null &&
-        capabilities.refusal(identity, field, seq, cap) === undefined
-      ) {
-        const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array());
-        const capability = { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) };
-        if (page.done) answer = await shown(ctx.db, doc, page, [], capability, ids);
-      }
-      left -= DocumentSize.value(answer);
-      if (left < 0) break;
-      answers.push(answer);
-    }
-    return answers;
-  },
 });
 
 /**

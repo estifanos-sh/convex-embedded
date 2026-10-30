@@ -14,6 +14,7 @@ import { Hashes, type Item, type Leaf } from "../../sequence/v2/view";
 import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
 import { Branch } from "./branch";
+import type { Head } from "./fields";
 import { Bytes } from "./bytes";
 import { Ids } from "./ids";
 import type { Shown } from "./rendered";
@@ -50,27 +51,20 @@ export class Texts {
     return Text.open(0, roots, [], [], rich).root(new Hashes());
   }
 
-  /** The text `name` of a row as a hosted read renders it, at its head; nothing while it has none. */
+  /** The text `head` heads as a hosted read renders it, at its head; nothing while it has none. */
   static async shown(
     this: void,
     db: QueryCtx["db"],
-    table: string,
-    rowId: string,
-    name: string,
+    head: Head,
+    store: Store,
   ): Promise<Shown | undefined> {
-    const head = await db
-      .query("heads")
-      .withIndex("by_table_and_rowid_and_name", (q) =>
-        q.eq("table", table).eq("rowId", rowId).eq("name", name),
-      )
-      .unique();
-    if (head?.roots === undefined) return undefined;
+    if (head.roots === undefined) return undefined;
     const roots = decodeRoots(Bytes.of(head.roots));
     const rich = Texts.of(head.kind) === "rich";
     return {
       ref: head.field,
       seq: head.seq,
-      value: await Texts.value(db, head.field, head.seq, roots, rich),
+      value: await Texts.value(db, head.field, head.seq, roots, rich, store),
     };
   }
 
@@ -90,8 +84,8 @@ export class Texts {
     seq: number,
     roots: Tops,
     rich: boolean,
+    store = new Store(db, field, "", seq),
   ): Promise<Value> {
-    const store = new Store(db, field, "", seq);
     if (rich) {
       const descent = await Branch.open(
         store,
@@ -150,8 +144,8 @@ export class Texts {
     writer: string,
     after: Uint8Array,
     below: (above: Walked, page: Page) => Walked[] = Texts.below,
+    store = new Store(db, field, "", seq),
   ): Promise<{ pages: Uint8Array[]; next: Uint8Array; done: boolean }> {
-    const store = new Store(db, field, "", seq);
     const path: number[] = [];
     const reader = new Reader(after);
     while (!reader.done) path.push(reader.u32());

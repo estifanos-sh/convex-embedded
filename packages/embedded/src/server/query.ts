@@ -44,6 +44,7 @@ import type { Installation } from "./installation";
 import { Transport } from "./transport";
 import { Disclosure } from "../schema/disclosure";
 import { Meter } from "../component/meter";
+import { placedValidator } from "../component/sequenced/snapshots";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
@@ -119,6 +120,7 @@ const transportValidator = v.object({
    * the handler reads, it builds then (`Disclosure`).
    */
   built: v.optional(v.array(v.string())),
+  carry: v.optional(v.bytes()),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
@@ -142,6 +144,7 @@ const trackedRowValidator = v.object({
   disclosedFields: v.array(v.string()).optional(),
   /** The row's sync state on the deployment, from which its page answers. */
   sync: syncWireValidator.optional(),
+  opened: v.optional(v.array(v.object({ ref: v.string(), opened: placedValidator }))),
 });
 
 const transportResultValidator = v.union(
@@ -357,7 +360,7 @@ class QueryRun {
     let capture: Capture | undefined;
     const pages: Capture["pages"] = new Map();
     const paged: Capture["paged"] = { documentsRead: 0, bytesRead: 0 };
-    const heads = new Heads(ctx, installation);
+    const heads = new Heads(ctx, installation, transport?.carry);
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
     const pass = async (disclosure: Disclosure): Promise<unknown> => {
@@ -397,6 +400,7 @@ class QueryRun {
                       stack,
                       ...(transport.page === undefined ? {} : { page: transport.page }),
                       ...(transport.built === undefined ? {} : { built: transport.built }),
+                      ...(transport.carry === undefined ? {} : { carry: transport.carry }),
                     }),
                     options,
                   ),
@@ -501,6 +505,7 @@ export async function invokeQueryCapture(
   boundary?: Boundary,
   measure?: Boundary,
   fields?: readonly string[],
+  carry?: ArrayBuffer,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -522,6 +527,7 @@ export async function invokeQueryCapture(
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
         ...(fields === undefined ? {} : { built: [...fields] }),
+        ...(carry === undefined ? {} : { carry }),
       }),
       { transactionLimits: limits },
     ),

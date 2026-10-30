@@ -1265,6 +1265,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           built: Array<string>;
+          carry?: {
+            ids: Array<{ field: string; table: string }>;
+            writer: ArrayBuffer;
+          };
           identity?: string;
           rows: Array<{
             fields: Array<{ field: string; kind?: any; optional?: boolean }>;
@@ -1277,6 +1281,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             fields: Array<{
               cap?: string;
               field: string;
+              opened?: {
+                capability: { cap: string; seq: number };
+                count: number;
+                held: Array<{ high: number; low: number }>;
+                named: Array<{ id: string; lineage: string; table: string }>;
+                page: {
+                  done: boolean;
+                  next: ArrayBuffer;
+                  pages: Array<ArrayBuffer>;
+                };
+                place?: { field: string; rowId: string; table: string };
+                root: ArrayBuffer;
+                seq: number;
+                tops: ArrayBuffer;
+              };
               ref: string;
               seq?: number;
               value?: any;
@@ -1338,29 +1357,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
         },
         null,
-        Name
-      >;
-      whole: FunctionReference<
-        "query",
-        "internal",
-        {
-          fields: Array<{ cap: string; field: string; seq: number }>;
-          identity?: string;
-          ids: Array<{ field: string; table: string }>;
-          room: number;
-          writer: ArrayBuffer;
-        },
-        Array<null | {
-          capability: { cap: string; seq: number };
-          count: number;
-          held: Array<{ high: number; low: number }>;
-          named: Array<{ id: string; lineage: string; table: string }>;
-          page: { done: boolean; next: ArrayBuffer; pages: Array<ArrayBuffer> };
-          place?: { field: string; rowId: string; table: string };
-          root: ArrayBuffer;
-          seq: number;
-          tops: ArrayBuffer;
-        }>,
         Name
       >;
       write: FunctionReference<

@@ -122,9 +122,11 @@ Carried:
     nor holds a snapshot of, its open's answer where that open takes no hold, in the order the pages
     disclose them and as many as its result and transaction hold (runtime/limits/transactions.yaml,
     Whole): so a page whose fields' snapshots each answer in one page lands whole in one round
-    trip. The device takes such an answer as the open's, at the read's time, for a field it holds
-    nothing of with no record pending in it, while no record of the replica awaits its answer; the
-    rest open as Snapshot states.
+    trip. The render that builds a field's value for the read reads its open's answer from the same
+    head and pages, so a carried field's head and pages are read once a read. The device takes such
+    an answer as the open's, at the read's time, for a field it holds nothing of with no record
+    pending in it, while no record of the replica awaits its answer; the rest open as Snapshot
+    states.
   from: [Snapshot, Install, principles.Authorization, principles.Cost]
   checked: [paged]
 

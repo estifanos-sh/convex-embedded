@@ -23,6 +23,7 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Writer } from "../sequence/id";
+import type { Opened } from "./heads";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
@@ -554,7 +555,7 @@ export class Page {
   }
 
   /** The pieces an open tiles its page into, read at `ctx`'s snapshot. */
-  private async opened(ctx: Reader, scope: Scope, request: Opening) {
+  private async opened(ctx: Reader, scope: Scope, request: Opening, carry: ArrayBuffer) {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -594,7 +595,7 @@ export class Page {
     const pin = typeof numItems === "number" ? request.end : undefined;
     // A page pinned at the range's end reads to it, whatever its count.
     const count = pin === null || typeof numItems !== "number" ? undefined : numItems;
-    return await this.tile(ctx, span, count, pin ?? undefined);
+    return await this.tile(ctx, span, count, pin ?? undefined, carry);
   }
 
   /** Each piece's answer, named by `ids` in order; the first names what the page no longer holds. */
@@ -651,6 +652,13 @@ export class Page {
     const groups: Unsigned[] = [];
     const pages: PageResult[] = [];
     if (era !== request.era) return { kind: "era", era };
+    const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
+    const carried = new Map<string, Opened>();
+    const take = (pieces: readonly Piece[]) => {
+      for (const { run } of pieces)
+        for (const row of run?.rows ?? [])
+          for (const { ref, opened } of row.opened ?? []) carried.set(ref, opened);
+    };
     if (request.kind === "open") {
       // The opens a read leaves past its transaction's limits, or past the one Convex `paginate`
       // a search spent, are answered by no group: the replica asks for them in its next read,
@@ -666,7 +674,7 @@ export class Page {
         let pieces: Piece[];
         let answered: PageResult[];
         try {
-          pieces = await this.opened(ctx, scope, opening);
+          pieces = await this.opened(ctx, scope, opening, carry);
           answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
         } catch (error) {
           const why = Page.failed(error);
@@ -682,6 +690,7 @@ export class Page {
         }
         if (index > 0 && pieces.some((piece) => piece.run?.refused?.refusal === "limitExceeded"))
           break;
+        take(pieces);
         groups.push({ pages: Page.registered(pieces, answered) });
         pages.push(...answered);
         most = Meter.most(most, before, await meter.used());
@@ -695,8 +704,9 @@ export class Page {
         groups.push({ closed: request.pageId });
         pages.push({ pageId: request.pageId, closed: true });
       } else {
-        const { pieces, prior, removed } = await this.reread(ctx, page, request.base);
+        const { pieces, prior, removed } = await this.reread(ctx, page, request.base, carry);
         const answered = await this.answers(ctx, request.runtime, pieces, [], prior, removed);
+        take(pieces);
         groups.push({ replaces: page._id, pages: Page.registered(pieces, answered) });
         pages.push(...answered);
       }
@@ -718,44 +728,33 @@ export class Page {
       pages: await Page.carried(ctx, pages),
       registration: { scope, groups: sent },
     };
-    return { ...answer, opened: await this.whole(ctx, scope, answer) };
+    return { ...answer, opened: this.whole(answer, carried) };
   }
 
   /** {@link Carried} */
-  private async whole(
-    ctx: Reader,
-    scope: Scope,
+  private whole(
     answer: Omit<Infer<typeof readValidator>, "opened">,
-  ): Promise<Infer<typeof readValidator>["opened"]> {
-    const fields = new Map<string, { field: string; seq: number; cap: string }>();
-    for (const page of answer.pages)
-      if ("merge" in page)
-        for (const { ref, seq, cap } of page.merge)
-          if (seq !== undefined && seq > 0 && cap !== undefined && !fields.has(ref))
-            fields.set(ref, { field: ref, seq, cap });
-    if (fields.size === 0 || !(await new Meter(ctx).reserve(Meter.CALL))) return [];
-    const room = LIMITS.functionResultBytes - DocumentSize.value({ ...answer, opened: [] });
-    const asked = [...fields.values()];
-    const shown = await ctx.runQuery(this.installation.component.sequencer.whole, {
-      writer: Writer.replica(scope.replicaId).bytes.slice().buffer,
-      fields: asked,
-      ids: this.installation.idFields,
-      room,
-      ...(scope.identity === undefined ? {} : { identity: scope.identity }),
-    });
+    carried: ReadonlyMap<string, Opened>,
+  ): Infer<typeof readValidator>["opened"] {
     const opened: Infer<typeof readValidator>["opened"] = [];
-    let left = room;
-    for (const [index, field] of shown.entries()) {
-      const asking = asked[index];
-      if (field === null || asking === undefined) continue;
-      const { named, place, ...rest } = field;
-      const carried = {
-        field: asking.field,
-        opened: { ...rest, named: Lineages.named(this.installation, place, named) },
-      };
-      left -= DocumentSize.value(carried);
-      if (left < 0) break;
-      opened.push(carried);
+    const seen = new Set<string>();
+    let left = LIMITS.functionResultBytes - DocumentSize.value({ ...answer, opened: [] });
+    for (const page of answer.pages) {
+      if (!("merge" in page)) continue;
+      for (const { ref, seq, cap } of page.merge) {
+        const found = carried.get(ref);
+        if (seq === undefined || seq === 0 || cap === undefined || found === undefined) continue;
+        if (seen.has(ref) || found.seq !== seq) continue;
+        seen.add(ref);
+        const { named, place, ...rest } = found;
+        const field = {
+          field: ref,
+          opened: { ...rest, named: Lineages.named(this.installation, place, named) },
+        };
+        left -= DocumentSize.value(field);
+        if (left < 0) return opened;
+        opened.push(field);
+      }
     }
     return opened;
   }
@@ -951,6 +950,7 @@ export class Page {
     span: Span,
     rows: number | undefined,
     pin?: Boundary,
+    carry?: ArrayBuffer,
   ): Promise<Piece[]> {
     const pieces: Piece[] = [];
     const meter = new Meter(ctx);
@@ -958,7 +958,7 @@ export class Page {
     let next: Rest | undefined = { span, rows, pin };
     while (next !== undefined) {
       const before = await meter.used();
-      const { tiled, rest, run } = await this.step(ctx, next.span, next.rows, next.pin);
+      const { tiled, rest, run } = await this.step(ctx, next.span, next.rows, next.pin, carry);
       if (tiled !== undefined) {
         const part = resultPart(tiled.run.result, tiled.run.rows);
         const named = await this.named(ctx, tiled.run.rows);
@@ -988,13 +988,14 @@ export class Page {
     span: Span,
     rows: number | undefined,
     pin: Boundary | undefined,
+    carry: ArrayBuffer | undefined,
   ): Promise<{ tiled?: Tiled; rest?: Rest; run: Run }> {
     const asked = record(span.args.paginationOpts)?.numItems;
     const most = typeof asked === "number" ? asked : 2 * PAGE_ROWS;
     const size = Math.min(most, PAGE_ROWS);
     if (span.end !== undefined) {
       if (rows === undefined || rows <= 2 * PAGE_ROWS) {
-        const run = await this.run(ctx, span, undefined);
+        const run = await this.run(ctx, span, undefined, { carry });
         const { paged, continueCursor } = run;
         if (
           run.refused !== undefined ||
@@ -1016,7 +1017,7 @@ export class Page {
         };
       }
       const at: Span = { ...span, end: undefined };
-      const run = await this.run(ctx, at, size);
+      const run = await this.run(ctx, at, size, { carry });
       if (run.refused !== undefined)
         return { tiled: { span, run, endCursor: span.end.endCursor }, run };
       const { paged, continueCursor } = run;
@@ -1044,7 +1045,7 @@ export class Page {
       pin !== undefined || (rows !== undefined && rows > 2 * PAGE_ROWS)
         ? size
         : Math.min(most, rows ?? 2 * PAGE_ROWS);
-    const run = await this.run(ctx, span, numItems, { measure: pin });
+    const run = await this.run(ctx, span, numItems, { measure: pin, carry });
     let pinned = pin;
     const { paged, continueCursor, measured } = run;
     if (pinned !== undefined) {
@@ -1270,9 +1271,9 @@ export class Page {
    * hold, the members a replica holding `page` at `base` holds (none at another base, so every
    * body goes), and the rows the pieces no longer return.
    */
-  private async reread(ctx: Reader, page: HeldPage, base: number | null) {
+  private async reread(ctx: Reader, page: HeldPage, base: number | null, carry?: ArrayBuffer) {
     const span = Page.covered(page);
-    const pieces = (await this.tile(ctx, span, page.rows, page.pin)).map((piece, index) =>
+    const pieces = (await this.tile(ctx, span, page.rows, page.pin, carry)).map((piece, index) =>
       index === 0 ? { ...piece, input: { ...piece.input, base: page.base + 2 } } : piece,
     );
     const members = page.members.map(
@@ -1301,7 +1302,7 @@ export class Page {
     ctx: Reader,
     span: Span,
     numItems: number | undefined,
-    { measure }: { measure?: Boundary } = {},
+    { measure, carry }: { measure?: Boundary; carry?: ArrayBuffer | undefined } = {},
   ): Promise<Run> {
     // A query the deployment does not place as a replicated one (a deployment older or newer than
     // its device's bundle) refuses its page as a run that threw would, so the call answers.
@@ -1342,6 +1343,7 @@ export class Page {
       span.boundary,
       measure,
       span.built,
+      carry,
     );
     const answered = record(ran.result);
     const continueCursor =
