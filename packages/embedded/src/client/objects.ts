@@ -10,6 +10,7 @@ import type { BlobUrlSurface, FileMetadata } from "../storage/types";
  */
 export class Objects {
   private readonly urls = new Map<string, string>();
+  private readonly locals = new Map<string, string>();
   private readonly minting = new Map<string, Promise<string | undefined>>();
   private readonly holders = new Map<string, number>();
   private readonly pinned = new Set<string>();
@@ -43,11 +44,16 @@ export class Objects {
           return undefined;
         }
         this.urls.set(local, url);
+        this.locals.set(url, local);
         return url;
       });
       this.minting.set(local, minting);
     }
     return await minting;
+  }
+
+  named(url: string): string | undefined {
+    return this.locals.get(url);
   }
 
   /** Counts one more holder of each of `locals`. */
@@ -78,13 +84,17 @@ export class Objects {
   clear(): void {
     for (const url of this.urls.values()) this.minted.delete(url);
     this.urls.clear();
+    this.locals.clear();
     this.pinned.clear();
     this.holders.clear();
   }
 
   private giveUp(local: string): void {
     const url = this.urls.get(local);
-    if (url !== undefined) this.minted.delete(url);
+    if (url !== undefined) {
+      this.minted.delete(url);
+      this.locals.delete(url);
+    }
     this.urls.delete(local);
   }
 }

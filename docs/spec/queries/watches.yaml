@@ -139,6 +139,13 @@ Publish:
     and before the settlement of any write that changed it, so hosts check nothing for staleness.
   from: [mutations/settlement.Answered, Fan]
 
+Shared:
+  rule: >-
+    A publication's edits are from the answer each of its subscribers was handed last, the same for
+    all of them, and a JavaScript host lands them over that answer: every part no edit reaches keeps
+    its identity, so what a reader of the answer redoes follows what changed, not the answer's size.
+  from: [Publish, principles.Cost]
+
 Transition:
   rule: >-
     The answers one turn of the core publishes reach their subscribers as one transition, as

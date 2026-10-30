@@ -5,7 +5,7 @@ import {
   type HostedSource,
 } from "../lib/error";
 import { Reader, type Spot } from "../lib/reader";
-import type { CoreAnswer } from "../storage/call";
+import type { CoreAnswer, WatchEdit } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
 import type { Lease } from "./objects";
 import type { Core } from "./core";
@@ -53,13 +53,39 @@ export class Answers {
   }
 
   private static decode(bytes: Uint8Array): Decoded {
-    const input = new Reader(bytes, (text) => text.startsWith("http") && text.includes(FILE));
+    const input = new Reader(bytes, Answers.named);
     const value = input.value();
     input.finish();
     return new Decoded(value, input.spots);
   }
 
-  private static file(this: void, spot: Spot): string {
+  static edited(bytes: Uint8Array, edits: readonly WatchEdit[]): Decoded {
+    const payloads: unknown[] = [];
+    const spots: Spot[] = [];
+    for (const edit of edits) {
+      if (edit.kind === "remove") {
+        payloads.push(undefined);
+        continue;
+      }
+      const input = new Reader(bytes, Answers.named);
+      input.seek(edit.path);
+      payloads.push(edit.kind === "set" ? input.value() : input.window(edit.at, edit.put));
+      for (const spot of input.spots) {
+        if (spot.holder === undefined) {
+          spot.holder = payloads;
+          spot.key = payloads.length - 1;
+        }
+        spots.push(spot);
+      }
+    }
+    return new Decoded(payloads, spots);
+  }
+
+  private static named(this: void, text: string): boolean {
+    return text.startsWith("http") && text.includes(FILE);
+  }
+
+  static file(this: void, spot: Spot): string {
     return spot.text.slice(spot.text.indexOf(FILE) + FILE.length);
   }
 

@@ -10,6 +10,7 @@ import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
 import { Functions } from "./described";
 import { Patch, type WatchPatch } from "./patch";
+import type { Shared } from "../../../../docs/spec/queries/watches.yaml";
 import type { Transition } from "../lib/transition";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
@@ -43,6 +44,7 @@ class Publication {
     readonly transition: Transition | undefined,
     private readonly lease: Lease | undefined,
     recipients: number,
+    readonly files: ReadonlyMap<string, number> = new Map(),
   ) {
     this.holders = recipients;
   }
@@ -58,6 +60,7 @@ class Subscriber implements WatchHandler {
   id = 0;
   closed = false;
   held: Publication | undefined;
+  last: Publication | Promise<Publication> | undefined;
 
   constructor(
     private readonly watch: Watch,
@@ -148,7 +151,9 @@ export class Watch {
    * for the promise answered.
    */
   publish(subscriber: Subscriber, released: Released): Promise<void> | undefined {
-    return this.hand(subscriber, this.decoded(released));
+    const publication = this.decoded(released, subscriber.last);
+    subscriber.last = publication;
+    return this.hand(subscriber, publication);
   }
 
   /** Hands `subscriber` `publication` behind every delivery still waiting on a decode. */
@@ -170,44 +175,91 @@ export class Watch {
     return queued;
   }
 
-  /** `released` decoded once: the host hands one answer to its subscribers one after another. */
-  private decoded(released: Released): Publication | Promise<Publication> {
+  /** `released` decoded once for every subscriber it reaches ({@link Shared}). */
+  private decoded(
+    released: Released,
+    base: Publication | Promise<Publication> | undefined,
+  ): Publication | Promise<Publication> {
     if (this.current?.released === released) return this.current.publication;
-    const publication = this.decode(released);
+    const publication =
+      released.edits !== undefined && base instanceof Promise
+        ? base.then((held) => this.decode(released, held))
+        : this.decode(released, base instanceof Promise ? undefined : base);
     this.current = { released, publication };
     return publication;
   }
 
-  private decode({
-    answer,
-    edits,
-    transition,
-    recipients,
-  }: Released): Publication | Promise<Publication> {
+  private decode(
+    { answer, edits, transition, recipients }: Released,
+    base: Publication | undefined,
+  ): Publication | Promise<Publication> {
     const failed = (error: unknown) =>
       new Publication({ kind: "error", error }, undefined, transition, undefined, recipients);
     if (answer === undefined)
       return new Publication({ kind: "loading" }, undefined, transition, undefined, recipients);
+    const over =
+      edits !== undefined && base?.shown.kind === "value" && answer.kind === "returned"
+        ? { edits, base, held: base.shown.value }
+        : undefined;
     let decoded: Decoded;
     try {
-      decoded = Answers.plain(answer);
+      decoded =
+        over !== undefined && answer.kind === "returned"
+          ? Answers.edited(answer.value, over.edits)
+          : Answers.plain(answer);
     } catch (error) {
       return failed(error);
     }
     const lease = this.core.objects.lease();
-    const shown = (value: unknown) =>
-      new Publication(
-        { kind: "value", value },
-        Watch.patch(edits, value),
-        transition,
-        lease,
-        recipients,
-      );
+    const shown = (value: unknown): Publication => {
+      const files = new Map(over?.base.files);
+      try {
+        let landed = value;
+        let patch: WatchPatch | undefined;
+        if (over === undefined) patch = Watch.patch(edits, value);
+        else {
+          patch = Patch.of(over.edits, value);
+          landed = Patch.apply(over.held, patch, (old) => this.forget(old, files));
+        }
+        for (const spot of decoded.spots) {
+          const url = spot.holder === undefined ? value : Reflect.get(spot.holder, spot.key);
+          const local = Answers.file(spot);
+          if (typeof url === "string") files.set(local, (files.get(local) ?? 0) + 1);
+        }
+        for (const local of files.keys()) lease.take(local);
+        return new Publication(
+          { kind: "value", value: landed },
+          patch,
+          transition,
+          lease,
+          recipients,
+          files,
+        );
+      } catch (error) {
+        callSafely(() => lease.release());
+        return failed(error);
+      }
+    };
     if (decoded.spots.length === 0) return shown(decoded.value);
     return this.answers.swapped(decoded, lease).then(shown, (error: unknown) => {
       callSafely(() => lease.release());
       return failed(error);
     });
+  }
+
+  private forget(old: unknown, files: Map<string, number>): void {
+    if (typeof old === "string") {
+      const local = this.core.objects.named(old);
+      const count = local === undefined ? undefined : files.get(local);
+      if (local === undefined || count === undefined) return;
+      if (count > 1) files.set(local, count - 1);
+      else files.delete(local);
+    } else if (Array.isArray(old)) for (const item of old) this.forget(item, files);
+    else {
+      const fields = Value.plain(old);
+      if (fields !== undefined)
+        for (const field of Object.values(fields)) this.forget(field, files);
+    }
   }
 
   /** The patch the core's edits make, or none when they do not fit: the answer goes whole. */

@@ -396,6 +396,88 @@ export class Reader {
     return this.nested(0);
   }
 
+  /** Refuses a run of records (`Tag.RECORDS`), which no answer holds. */
+  seek(path: readonly string[]): void {
+    for (const key of path) {
+      const start = this.at;
+      const tag = this.byte();
+      const count = this.count();
+      if (tag === Tag.ARRAY) {
+        const index = Number(key);
+        if (!Number.isInteger(index) || index < 0 || index >= count) this.refuse("an array index");
+        for (let at = 0; at < index; at++) this.skip();
+      } else if (tag === Tag.OBJECT) {
+        let found = false;
+        for (let at = 0; at < count && !found; at++) {
+          found = this.name() === key;
+          if (!found) this.skip();
+        }
+        if (!found) this.refuse(`the field ${key}`);
+      } else {
+        this.at = start;
+        this.refuse("an array or object on the path");
+      }
+    }
+  }
+
+  window(from: number, count: number): ConvexValue[] | string {
+    const start = this.at;
+    const tag = this.byte();
+    if (tag === Tag.STRING || tag === Tag.ID) {
+      this.at = start;
+      const text = this.nested(0);
+      if (typeof text !== "string" || from + count > text.length)
+        this.refuse("units within a string");
+      return text.slice(from, from + count);
+    }
+    if (tag !== Tag.ARRAY) this.refuse("an array or a string");
+    if (from + count > this.count()) this.refuse("items within the array");
+    for (let at = 0; at < from; at++) this.skip();
+    const items: ConvexValue[] = [];
+    while (items.length < count) {
+      items.push(this.nested(1));
+      this.place(items, items.length - 1);
+    }
+    return items;
+  }
+
+  private skip(): void {
+    const start = this.at;
+    switch (this.byte()) {
+      case Tag.NULL:
+      case Tag.FALSE:
+      case Tag.TRUE:
+      case Tag.COMMIT_TS:
+        return;
+      case Tag.INT64:
+        this.wide();
+        return;
+      case Tag.FLOAT64:
+        this.f64();
+        return;
+      case Tag.STRING:
+      case Tag.BYTES:
+        this.take(this.count());
+        return;
+      case Tag.ID:
+        this.take(this.count());
+        this.take(16);
+        return;
+      case Tag.ARRAY:
+        for (let count = this.count(); count > 0; count--) this.skip();
+        return;
+      case Tag.OBJECT:
+        for (let count = this.count(); count > 0; count--) {
+          this.take(this.count());
+          this.skip();
+        }
+        return;
+      default:
+        this.at = start;
+        this.refuse("a value tag outside a run of records");
+    }
+  }
+
   /**
    * A value one level inside a document, as a stored row holds its fields. A row's fields are
    * mostly strings and numbers, read here without the calls the general path makes for each,

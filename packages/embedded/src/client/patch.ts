@@ -49,6 +49,25 @@ export class Patch {
     };
   }
 
+  static of(edits: readonly CoreEdit[], payloads: unknown): WatchPatch {
+    if (!Array.isArray(payloads)) throw Patch.broken();
+    return {
+      edits: edits.map((edit, at): WatchEdit => {
+        switch (edit.kind) {
+          case "set":
+            return { path: edit.path, value: payloads[at] };
+          case "remove":
+            return { path: edit.path, remove: true };
+          case "splice": {
+            const insert = payloads[at];
+            if (typeof insert !== "string" && !Array.isArray(insert)) throw Patch.broken();
+            return { at: edit.at, cut: edit.cut, insert, path: edit.path };
+          }
+        }
+      }),
+    };
+  }
+
   private static at(root: unknown, path: readonly string[]): unknown {
     let node = root;
     for (const key of path) {
@@ -59,10 +78,10 @@ export class Patch {
   }
 
   /** `value` with `patch` applied, sharing every container no edit reaches. */
-  static apply(value: unknown, patch: WatchPatch): unknown {
+  static apply(value: unknown, patch: WatchPatch, removed?: (old: unknown) => void): unknown {
     const fresh = new WeakSet<object>();
     let root = value;
-    for (const edit of patch.edits) root = Patch.edit(root, edit, 0, fresh);
+    for (const edit of patch.edits) root = Patch.edit(root, edit, 0, fresh, removed);
     return root;
   }
 
@@ -71,12 +90,14 @@ export class Patch {
     edit: WatchEdit,
     depth: number,
     fresh: WeakSet<object>,
+    removed: ((old: unknown) => void) | undefined,
   ): unknown {
     if (depth === edit.path.length) {
       if (!("insert" in edit)) throw Patch.broken();
       if (typeof node === "string" && typeof edit.insert === "string")
         return node.slice(0, edit.at) + edit.insert + node.slice(edit.at + edit.cut);
       if (!Array.isArray(node) || !Array.isArray(edit.insert)) throw Patch.broken();
+      removed?.(node.slice(edit.at, edit.at + edit.cut));
       const spliced = [
         ...node.slice(0, edit.at),
         ...edit.insert,
@@ -89,11 +110,12 @@ export class Patch {
     const copy = Patch.copy(node, fresh);
     if (key === undefined || copy === undefined) throw Patch.broken();
     if (depth === edit.path.length - 1 && !("insert" in edit)) {
+      removed?.(Reflect.get(copy, key));
       if ("remove" in edit) Reflect.deleteProperty(copy, key);
       else Reflect.set(copy, key, edit.value);
       return copy;
     }
-    Reflect.set(copy, key, Patch.edit(Reflect.get(copy, key), edit, depth + 1, fresh));
+    Reflect.set(copy, key, Patch.edit(Reflect.get(copy, key), edit, depth + 1, fresh, removed));
     return copy;
   }
 
