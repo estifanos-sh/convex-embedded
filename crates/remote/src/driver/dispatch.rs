@@ -519,18 +519,13 @@ impl PushLane {
         }
         if current {
             self.unpinned.extend(carried.map(|pin| pin.field));
-            for (field, seq) in answers.iter().flat_map(RecordAnswer::pins) {
-                if Self::pinned(&mut self.pins, session, field)?.is_none() {
-                    self.pins.insert(field.to_owned(), seq);
-                    taken.push((field.to_owned(), Some(seq)));
-                }
-            }
-            // docs/spec/fields/disclosure.yaml, Follow
-            self.unpinned.extend(
-                answers
-                    .iter()
-                    .flat_map(|answer| answer.heads.iter().map(|(field, _)| field.clone())),
-            );
+            Self::follow(
+                &mut self.pins,
+                &mut self.unpinned,
+                session,
+                &answers,
+                &mut taken,
+            )?;
         }
         if !taken.is_empty() {
             let replica = call.replica.clone();
@@ -548,6 +543,33 @@ impl PushLane {
         }
         call.answers = Some(answers.into());
         Ok(true)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Follow
+    fn follow(
+        pins: &mut BTreeMap<String, u64>,
+        unpinned: &mut BTreeSet<String>,
+        session: &Session,
+        answers: &[RecordAnswer],
+        taken: &mut Vec<(String, Option<u64>)>,
+    ) -> RemoteResult<()> {
+        let released: BTreeSet<String> = taken
+            .iter()
+            .filter(|(_, seq)| seq.is_none())
+            .map(|(field, _)| field.clone())
+            .collect();
+        for (field, seq) in answers.iter().flat_map(RecordAnswer::pins) {
+            if !released.contains(field) && Self::pinned(pins, session, field)?.is_none() {
+                pins.insert(field.to_owned(), seq);
+                taken.push((field.to_owned(), Some(seq)));
+            }
+        }
+        unpinned.extend(
+            answers
+                .iter()
+                .flat_map(|answer| answer.heads.iter().map(|(field, _)| field.clone())),
+        );
+        Ok(())
     }
 
     /// A transient failure leaves the turn to go on; any other ends the driver, and what settled

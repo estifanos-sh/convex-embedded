@@ -82,7 +82,8 @@ Follow:
     field the device waits in is collected under it whatever became of its own pin, and hands no
     capability for it. The device waits for that entry only in a field it follows under a page's
     capability, takes each pin up, keeps it as the field's own pin while a page discloses the
-    field, and releases it otherwise.
+    field, and releases it otherwise. A push takes its pins after its records, so a field whose pin
+    the same push released holds none, and the device takes up no pin of it from the answer.
   from: [Capability, fields/feeds.HeldFields, fields/pins.Carried]
   checked: [unread]
 
