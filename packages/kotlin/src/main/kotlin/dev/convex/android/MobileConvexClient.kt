@@ -242,14 +242,28 @@ class MobileConvexClient(
 
     private class Watcher(private val subscriber: QuerySubscriber) : Watching {
         private var tree: JsonElement? = null
+
+        /** It told the core it holds no answer, and waits for one whole. */
+        private var waiting = false
         private val memo = Memo()
 
-        override fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?): (() -> Unit)? {
+        override fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?, unheld: () -> Unit): (() -> Unit)? {
             val held = tree
             tree = null
+            if (edits != null) {
+                val node = try {
+                    puts?.let { held?.landing(edits, it) }
+                } catch (_: Exception) {
+                    null
+                }
+                if (node != null) return landed(node, null)
+                if (!waiting) unheld()
+                waiting = true
+                return null
+            }
+            waiting = false
             return try {
                 when {
-                    edits != null -> landed((held ?: throw unlanded()).landing(edits, puts ?: throw unlanded()), null)
                     answer is CoreAnswer.Returned -> {
                         val json = json(answer.value)
                         landed(jsonApi.parseToJsonElement(json), json)

@@ -74,9 +74,10 @@ internal class Deployment(val url: String, val clientId: String)
 internal interface Watching {
   /**
    * Reads [answer] or [edits] on the host's thread and returns what hands it to the subscriber,
-   * run on the main thread with the rest of its turn's answers; `null` hands nothing.
+   * run on the main thread with the rest of its turn's answers; `null` hands nothing. [unheld]
+   * tells the core it holds no answer to land edits over (docs/spec/queries/watches.yaml, Unheld).
    */
-  fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?): (() -> Unit)?
+  fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?, unheld: () -> Unit): (() -> Unit)?
 }
 
 /**
@@ -237,7 +238,7 @@ internal class Device private constructor(
       watches[watch] = handler
     } else {
       val failure = (closed.error as? StoreFailure)?.failure ?: ENDED
-      handler.publish(CoreAnswer.Failed(failure), null, null)?.let { hand -> main { hand() } }
+      handler.publish(CoreAnswer.Failed(failure), null, null) {}?.let { hand -> main { hand() } }
     }
     return watch
   }
@@ -323,7 +324,9 @@ internal class Device private constructor(
       }
       is CoreEffect.Publish ->
         effect.subscribers.forEach { subscriber ->
-          watches[subscriber]?.publish(effect.answer, effect.edits, effect.puts)?.let { landing.add(it) }
+          watches[subscriber]
+            ?.publish(effect.answer, effect.edits, effect.puts) { give(CoreInput.Unheld(subscriber)) }
+            ?.let { landing.add(it) }
         }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)

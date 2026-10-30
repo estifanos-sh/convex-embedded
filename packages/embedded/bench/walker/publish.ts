@@ -50,6 +50,7 @@ export class PublishCost {
           return 1;
         },
         close: () => undefined,
+        unheld: () => undefined,
         commit: () => Promise.resolve(0),
       },
       {
@@ -108,6 +109,7 @@ export class PublishCost {
       {
         open: (opened: WatchHandler) => host.watching(opened),
         close: (id: number) => host.unwatch(id),
+        unheld: () => undefined,
         commit: () => Promise.resolve(0),
       },
       {

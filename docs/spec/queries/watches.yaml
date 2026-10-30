@@ -162,6 +162,17 @@ Shared:
     reader of the answer redoes follows what changed, not the answer's size.
   from: [Publish, principles.Cost]
 
+Unheld:
+  rule: >-
+    A host's subscriber that cannot land a publication's edits (what they put fails to decode, an
+    edit misses its path, a file URL fails its swap), or holds no answer to land them over, hands
+    its listeners nothing for it, keeps what it showed, and tells the core once, which hands that
+    subscriber its watch's last answer whole at once, as one that joins is handed it; edits that
+    reach the subscriber before that answer are dropped, so a watch never stays on an error while
+    its query answers, and nothing a failed landing made is kept.
+  from: [Shared, principles.Deterministic, principles.Events]
+  checked: [watch]
+
 Transition:
   rule: >-
     The answers one turn of the core publishes reach their subscribers as one transition, as

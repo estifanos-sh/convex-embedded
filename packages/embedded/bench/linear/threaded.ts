@@ -14,6 +14,7 @@ export type Asked =
   | { readonly op: "untap" }
   /** Arms the bench's fault: every store turn from the next on throws (`fault.ts`). */
   | { readonly op: "fault"; readonly id: number }
+  | { readonly op: "unland"; readonly id: number; readonly count: number }
   /** Arms or disarms the frames' tamper (`tamper.ts`), answered with the frames it altered. */
   | { readonly op: "tamper"; readonly id: number; readonly breaks: Breaks | null }
   /** Builds a side against another wire contract, or neither on `null` (`tamper.ts`). */
@@ -222,6 +223,12 @@ export class Threaded {
   /** Arms the store thread's fault, answered once armed: every turn from the next on throws. */
   async fault(): Promise<void> {
     await this.ask((id) => ({ id, op: "fault" }));
+  }
+
+  /** Fails the landing of the next `count` publications' edits; answers the landings failed so far. */
+  async unland(count: number): Promise<number> {
+    const thrown = await this.ask((id) => ({ count, id, op: "unland" }));
+    return typeof thrown === "number" ? thrown : 0;
   }
 
   /** Arms the received frames' tamper with what it breaks, or disarms it on `null`; answers the frames it altered so far. */

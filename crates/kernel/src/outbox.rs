@@ -138,7 +138,8 @@ impl Outbox {
         }
     }
 
-    /// Hands `subscriber`, which just joined a watch, the answer that watch last published.
+    /// Hands `subscriber`, which just joined a watch or holds no answer of it
+    /// (docs/spec/queries/watches.yaml, Unheld), the answer that watch last published.
     pub(crate) fn joined(&mut self, subscriber: u32) {
         if let Some((watch, at, answer)) = self.fan.held(subscriber) {
             CoreEffect::Publish {

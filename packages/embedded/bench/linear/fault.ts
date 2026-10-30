@@ -1,3 +1,6 @@
+import { Answers } from "../../src/client/answers";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+
 /**
  * A fault in the store thread's host loop, for the `ended` check alone: once armed, the next turn's
  * `exchange` throws as a host bug inside a turn does (a write into a detached buffer, `db7f4bd7`),
@@ -46,5 +49,25 @@ export class Fault {
         return (...args: unknown[]) => Reflect.apply(value, target, args);
       },
     });
+  }
+}
+
+/** Fails the landing of the next `count` publications' edits on the store thread, for the `watch` check. */
+export class Unlanding {
+  private left = 0;
+  thrown = 0;
+
+  constructor() {
+    const edited = Answers.edited.bind(Answers);
+    Reflect.set(Answers, "edited", (...args: Parameters<typeof Answers.edited>) => {
+      if (this.left === 0) return edited(...args);
+      this.left -= 1;
+      this.thrown += 1;
+      throw new EmbeddedInvariantError("the bench failed a publication's landing");
+    });
+  }
+
+  arm(count: number): void {
+    this.left = count;
   }
 }

@@ -999,6 +999,7 @@ impl Core {
             | CoreInput::Open { .. }
             | CoreInput::Release { .. }) => self.files(now, input),
             input @ (CoreInput::Watch { .. } | CoreInput::Unwatch { .. }) => self.watch(input),
+            CoreInput::Unheld { watch } => self.outbox.joined(watch),
             CoreInput::Commit { call, change } => {
                 self.replication.owe();
                 let at = self.watches.commit(&change, &mut self.outbox);

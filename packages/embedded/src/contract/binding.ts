@@ -462,8 +462,11 @@ export const BINDING_DECLARATION = {
         // provider and request however many subscribe; that watch reads the deployment's copy
         // while any of its subscribers is \`hosted\`, and closes with its last \`unwatch\`. The
         // call of a commit is answered once every watch it changed has published, never before.
+        // \`unheld\`: a subscriber could not land a publication's edits, so the core hands it its
+        // watch's last answer whole.
         watch: { watch: "u32", provider: "u32", request: "CallRequest", hosted: "bool" },
         unwatch: { watch: "u32" },
+        unheld: { watch: "u32" },
         // A change the host made to the store itself (the devtools' rows, a file an upload
         // stored, a remote turn's rows): the watches it reaches run again, and its call is
         // answered once every one of them has published.

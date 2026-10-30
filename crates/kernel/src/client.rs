@@ -318,6 +318,7 @@ impl Client {
             | CoreInput::Auth { .. }
             | CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
+            | CoreInput::Unheld { .. }
             | CoreInput::Commit { .. }
             | CoreInput::Call { .. }
             | CoreInput::Install { .. }

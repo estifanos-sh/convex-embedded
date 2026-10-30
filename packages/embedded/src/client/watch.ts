@@ -1,5 +1,4 @@
 import { Value } from "./value";
-import { EmbeddedInvariantError } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
@@ -11,7 +10,7 @@ import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
 import { Functions } from "./described";
 import { Patch, type WatchPatch } from "./patch";
-import type { Shared } from "../../../../docs/spec/queries/watches.yaml";
+import type { Shared, Unheld } from "../../../../docs/spec/queries/watches.yaml";
 import type { Transition } from "../lib/transition";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
@@ -27,7 +26,8 @@ export type StopOnUpdate = Stop;
 type Shown =
   | { kind: "value"; value: unknown }
   | { kind: "loading" }
-  | { kind: "error"; error: unknown };
+  | { kind: "error"; error: unknown }
+  | { kind: "unlanded" };
 
 /**
  * One answer the core released, decoded and its file URLs swapped once for every subscriber it
@@ -61,6 +61,8 @@ class Publication {
 class Subscriber implements WatchHandler {
   id = 0;
   closed = false;
+  /** It told the core it holds no answer, and waits for one whole ({@link Unheld}). */
+  unheld = false;
   held: Publication | undefined;
   last: Publication | Promise<Publication> | undefined;
 
@@ -195,22 +197,20 @@ export class Watch {
     { answer, edits, puts, transition, recipients }: Released,
     base: Publication | undefined,
   ): Publication | Promise<Publication> {
-    const failed = (error: unknown, held?: { value: unknown }) =>
+    const failed = (error: unknown) =>
       new Publication(
-        { kind: "error", error },
+        edits === undefined ? { kind: "error", error } : { kind: "unlanded" },
         undefined,
         transition,
         undefined,
         recipients,
-        undefined,
-        held,
       );
     const held = base?.held;
     let decoded: Decoded;
     let patch: WatchPatch | undefined;
     try {
       if (edits !== undefined) {
-        if (held === undefined) throw Watch.unheld();
+        if (held === undefined) return failed(undefined);
         ({ decoded, patch } = Answers.edited(edits, puts));
       } else if (answer === undefined)
         return new Publication({ kind: "loading" }, undefined, transition, undefined, recipients);
@@ -235,7 +235,7 @@ export class Watch {
         for (const local of files.keys()) lease.take(local);
         return new Publication(
           { kind: "value", value: next },
-          base?.shown.kind === "error" ? undefined : patch,
+          patch,
           transition,
           lease,
           recipients,
@@ -250,18 +250,8 @@ export class Watch {
     if (decoded.spots.length === 0) return shown(decoded.value);
     return this.answers.swapped(decoded, lease).then(shown, (error: unknown) => {
       callSafely(() => lease.release());
-      let kept: { value: unknown } | undefined;
-      try {
-        kept = { value: landed(decoded.value, new Map()) };
-      } catch {}
-      return failed(error, kept);
+      return failed(error);
     });
-  }
-
-  private static unheld(): EmbeddedInvariantError {
-    return new EmbeddedInvariantError(
-      "the core edited a watch answer its subscriber does not hold",
-    );
   }
 
   private forget(old: unknown, files: Map<string, number>): void {
@@ -281,10 +271,19 @@ export class Watch {
 
   private deliver(subscriber: Subscriber, publication: Publication): void {
     if (subscriber.closed) return publication.release();
+    if (publication.shown.kind === "unlanded") {
+      publication.release();
+      if (subscriber.unheld) return;
+      subscriber.unheld = true;
+      return this.core.store.watch.unheld(subscriber.id);
+    }
+    const whole = subscriber.unheld || subscriber.held?.shown.kind !== "value";
+    subscriber.unheld = false;
     // The new answer's lease already holds what it names; the last one lets go after it.
     subscriber.held?.release();
     subscriber.held = publication;
-    const { shown, patch, transition } = publication;
+    const { shown, transition } = publication;
+    const patch = whole ? undefined : publication.patch;
     if (shown.kind === "error") {
       if (subscriber.onError) callSafely(() => subscriber.onError?.(shown.error, { transition }));
       return;

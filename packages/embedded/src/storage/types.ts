@@ -352,6 +352,8 @@ export interface WatchSurface {
    */
   open(handler: WatchHandler, provider: number, request: CallRequest, hosted: boolean): number;
   close(watch: number): void;
+  /** The subscriber `watch` holds no answer to land edits over: the core hands it one whole. */
+  unheld(watch: number): void;
   /**
    * Reports what a change the host made to the store reached. Resolves with the commit sequence
    * once every watch it reached has published its answer, never before.

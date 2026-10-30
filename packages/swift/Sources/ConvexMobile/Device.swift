@@ -13,7 +13,11 @@ struct Deployment {
 protocol Watching: AnyObject {
   /// Reads `answer` or `edits` on the host's queue and answers what hands it to the subscriber,
   /// which runs on the main thread with the rest of its turn's answers; nil hands nothing.
-  func publish(_ answer: Wire.CoreAnswer?, _ edits: [Wire.WatchEdit]?, _ puts: [UInt8]?) -> (() -> Void)?
+  /// `unheld` tells the core it holds no answer to land edits over
+  /// (docs/spec/queries/watches.yaml, Unheld).
+  func publish(
+    _ answer: Wire.CoreAnswer?, _ edits: [Wire.WatchEdit]?, _ puts: [UInt8]?, unheld: () -> Void
+  ) -> (() -> Void)?
 }
 
 /// A token source: the ID token the application's provider holds, fresh when `refresh` asks.
@@ -365,7 +369,8 @@ final class Device: CorePerformer, @unchecked Sendable {
       onStatus?(status)
     case .publish(_, let subscribers, _, let answer, let edits, let puts):
       for subscriber in subscribers {
-        if let hand = watches[subscriber]?.publish(answer, edits, puts) { landing.append(hand) }
+        let hand = watches[subscriber]?.publish(answer, edits, puts) { give(.unheld(watch: subscriber)) }
+        if let hand { landing.append(hand) }
       }
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")

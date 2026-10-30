@@ -8,7 +8,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Halves, Position, Unnamed } from "../../../docs/spec/queries/pagination.yaml";
-import type { Refused } from "../../../docs/spec/queries/watches.yaml";
+import type { Refused, Unheld } from "../../../docs/spec/queries/watches.yaml";
 import type { Cost } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
@@ -32,6 +32,9 @@ type Json = Record<string, unknown>;
  * the next, so every change is its own transition. A watch must send the body of the row that
  * changed and no other: the row bytes it sent grow with the changes, not with their square.
  *
+ * Then {@link Unheld}: the store thread fails to land the edits of one publication of a held
+ * watch; the watch hands no error, answers the change it carried, and lands the next one's edits.
+ *
  * Then {@link Refused} and Principle 3: the deployment refuses the page while it is
  * reachable, and the device writes `operations` rows of its own, each settled, so its session
  * stays busy with events while the page stays refused. A refused page is asked again only on its
@@ -49,7 +52,7 @@ export class WatchCheck {
   constructor(private readonly setting: Setting) {}
 
   async run(): Promise<void> {
-    const { url, scale, operations, out, stores, guardMs } = this.setting;
+    const { url, scale, operations, out, stores, guardMs, settleMs } = this.setting;
     const verdict = new Verdict(out, scale, "watch");
     const guard = setTimeout(() => verdict.fail("the watch check stalled past its guard"), guardMs);
     const run = crypto.randomUUID().slice(0, 8);
@@ -107,6 +110,49 @@ export class WatchCheck {
     stop();
     const bodiesSent = bodies;
     const bodyBytesSent = bytes;
+
+    let rows: Array<{ n: number; body: string }> = [];
+    let landingErrors = 0;
+    let woken = (): void => {};
+    const kept = device.watch<Array<{ n: number; body: string }>>(
+      window,
+      args,
+      (answer) => {
+        rows = answer;
+        woken();
+      },
+      () => {
+        landingErrors += 1;
+      },
+    );
+    const shows = async (n: number, body: string): Promise<boolean> => {
+      const shown = () => rows.some((row) => row.n === n && row.body === body);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const answered = await Promise.race([
+        new Promise<true>((resolve) => {
+          woken = () => {
+            if (shown()) resolve(true);
+          };
+          woken();
+        }),
+        new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), settleMs))),
+      ]);
+      clearTimeout(timer);
+      return answered;
+    };
+    await shows(scale - 1, `changed:${scale - 1}:`.padEnd(BODY, "y"));
+    await device.idle();
+    await device.unland(1);
+    const unheldBody = "unheld:0:".padEnd(BODY, "u");
+    await hosted.mutation(bump, { run, n: 0, body: unheldBody });
+    const healed = await shows(0, unheldBody);
+    await device.idle();
+    const landingsFailed = await device.unland(0);
+    const nextBody = "unheld:1:".padEnd(BODY, "u");
+    await hosted.mutation(bump, { run, n: 1, body: nextBody });
+    const landedAfter = await shows(1, nextBody);
+    await device.idle();
+    kept();
 
     const control = `${run}:ctl`;
     await hosted.mutation(seed, { run: control, count: 1, bytes: BODY });
@@ -196,6 +242,14 @@ export class WatchCheck {
     await device.close();
     clearTimeout(guard);
     const failures = [
+      ...(landingsFailed === 1 ? [] : [`the bench failed ${landingsFailed} landings, not 1`]),
+      ...(landingErrors === 0
+        ? []
+        : [`a watch whose landing failed handed ${landingErrors} errors`]),
+      ...(healed ? [] : ["a watch whose landing failed never answered the change it carried"]),
+      ...(landedAfter
+        ? []
+        : ["a watch whose landing failed never answered the next change's edits"]),
       ...(readsWhileRefused === 0
         ? []
         : [`a refused page was read ${readsWhileRefused} times before its event`]),
@@ -222,6 +276,7 @@ export class WatchCheck {
       changes: scale,
       bodiesSent,
       bodyBytesSent,
+      unheld: { landingsFailed, landingErrors, healed, landedAfter },
       refusedWrites: operations,
       readsWhileRefused,
       readsAfterEvent,

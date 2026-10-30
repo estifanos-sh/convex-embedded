@@ -2233,6 +2233,9 @@ pub enum CoreInput<'a> {
     Unwatch {
         watch: u32,
     },
+    Unheld {
+        watch: u32,
+    },
     Commit {
         call: u32,
         change: WatchChange,
@@ -2393,18 +2396,22 @@ impl<'a> CoreInput<'a> {
                 out.u64(7);
                 out.u32(*watch);
             }
-            Self::Commit { call, change } => {
+            Self::Unheld { watch } => {
                 out.u64(8);
+                out.u32(*watch);
+            }
+            Self::Commit { call, change } => {
+                out.u64(9);
                 out.u32(*call);
                 change.encode(out);
             }
             Self::Call { call, request } => {
-                out.u64(9);
+                out.u64(10);
                 out.u32(*call);
                 request.encode(out);
             }
             Self::Abandon { call } => {
-                out.u64(10);
+                out.u64(11);
                 out.u32(*call);
             }
             Self::Install {
@@ -2415,7 +2422,7 @@ impl<'a> CoreInput<'a> {
                 key,
                 cache,
             } => {
-                out.u64(11);
+                out.u64(12);
                 out.u32(*call);
                 out.str(root);
                 out.list(files, &mut |out, v0| {
@@ -2432,7 +2439,7 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Fetched { op, reply, failure } => {
-                out.u64(12);
+                out.u64(13);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2442,7 +2449,7 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Arrive { call, hosted } => {
-                out.u64(13);
+                out.u64(14);
                 out.u32(*call);
                 out.bool(*hosted);
             }
@@ -2455,7 +2462,7 @@ impl<'a> CoreInput<'a> {
                 reset,
                 carried,
             } => {
-                out.u64(14);
+                out.u64(15);
                 out.u32(*call);
                 out.str(worker);
                 out.bool(*hosted);
@@ -2470,18 +2477,18 @@ impl<'a> CoreInput<'a> {
                 worker,
                 mutation_ids,
             } => {
-                out.u64(15);
+                out.u64(16);
                 out.str(worker);
                 out.list(mutation_ids, &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Gone { worker } => {
-                out.u64(16);
+                out.u64(17);
                 out.str(worker);
             }
             Self::Heard { fence, leader } => {
-                out.u64(17);
+                out.u64(18);
                 out.str(fence);
                 out.str(leader);
             }
@@ -2491,61 +2498,61 @@ impl<'a> CoreInput<'a> {
                 source,
                 fresh,
             } => {
-                out.u64(18);
+                out.u64(19);
                 out.u32(*call);
                 out.u32(*provider);
                 out.bool(*source);
                 out.bool(*fresh);
             }
             Self::Retire { provider } => {
-                out.u64(19);
+                out.u64(20);
                 out.u32(*provider);
             }
             Self::Jobs { local } => {
-                out.u64(20);
+                out.u64(21);
                 out.bool(*local);
             }
             Self::Stage { call, url } => {
-                out.u64(21);
+                out.u64(22);
                 out.u32(*call);
                 out.option(url.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Write { call, op, input } => {
-                out.u64(22);
+                out.u64(23);
                 out.u32(*call);
                 out.u32(*op);
                 input.encode(out);
             }
             Self::Open { call, sha256 } => {
-                out.u64(23);
+                out.u64(24);
                 out.u32(*call);
                 out.str(sha256);
             }
             Self::Release { op } => {
-                out.u64(24);
+                out.u64(25);
                 out.u32(*op);
             }
             Self::Connected { socket, failure } => {
-                out.u64(25);
+                out.u64(26);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(26);
+                out.u64(27);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(27);
+                out.u64(28);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(28);
+                out.u64(29);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -2555,7 +2562,7 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(29);
+                out.u64(30);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2569,7 +2576,7 @@ impl<'a> CoreInput<'a> {
                 status,
                 failure,
             } => {
-                out.u64(30);
+                out.u64(31);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -2579,14 +2586,14 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Network { online } => {
-                out.u64(31);
+                out.u64(32);
                 out.bool(*online);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(32)? {
+        Ok(match input.tag(33)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2609,16 +2616,19 @@ impl<'a> CoreInput<'a> {
             7 => Self::Unwatch {
                 watch: input.u32()?,
             },
-            8 => Self::Commit {
+            8 => Self::Unheld {
+                watch: input.u32()?,
+            },
+            9 => Self::Commit {
                 call: input.u32()?,
                 change: WatchChange::decode(input)?,
             },
-            9 => Self::Call {
+            10 => Self::Call {
                 call: input.u32()?,
                 request: CallRequest::decode(input)?,
             },
-            10 => Self::Abandon { call: input.u32()? },
-            11 => Self::Install {
+            11 => Self::Abandon { call: input.u32()? },
+            12 => Self::Install {
                 call: input.u32()?,
                 root: input.str()?,
                 files: input.list(&mut |input| PackFile::decode(input))?,
@@ -2626,16 +2636,16 @@ impl<'a> CoreInput<'a> {
                 key: input.option(&mut |input| input.str())?,
                 cache: input.option(&mut |input| input.str())?,
             },
-            12 => Self::Fetched {
+            13 => Self::Fetched {
                 op: input.u32()?,
                 reply: input.option(&mut |input| FetchReply::decode(input))?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            13 => Self::Arrive {
+            14 => Self::Arrive {
                 call: input.u32()?,
                 hosted: input.bool()?,
             },
-            14 => Self::Attach {
+            15 => Self::Attach {
                 call: input.u32()?,
                 worker: input.str()?,
                 hosted: input.bool()?,
@@ -2644,66 +2654,66 @@ impl<'a> CoreInput<'a> {
                 reset: input.bool()?,
                 carried: input.list(&mut |input| Carried::decode(input))?,
             },
-            15 => Self::Ack {
+            16 => Self::Ack {
                 worker: input.str()?,
                 mutation_ids: input.list(&mut |input| input.str())?,
             },
-            16 => Self::Gone {
+            17 => Self::Gone {
                 worker: input.str()?,
             },
-            17 => Self::Heard {
+            18 => Self::Heard {
                 fence: input.str()?,
                 leader: input.str()?,
             },
-            18 => Self::Auth {
+            19 => Self::Auth {
                 call: input.u32()?,
                 provider: input.u32()?,
                 source: input.bool()?,
                 fresh: input.bool()?,
             },
-            19 => Self::Retire {
+            20 => Self::Retire {
                 provider: input.u32()?,
             },
-            20 => Self::Jobs {
+            21 => Self::Jobs {
                 local: input.bool()?,
             },
-            21 => Self::Stage {
+            22 => Self::Stage {
                 call: input.u32()?,
                 url: input.option(&mut |input| input.str())?,
             },
-            22 => Self::Write {
+            23 => Self::Write {
                 call: input.u32()?,
                 op: input.u32()?,
                 input: FileStoreInput::decode(input)?,
             },
-            23 => Self::Open {
+            24 => Self::Open {
                 call: input.u32()?,
                 sha256: input.str()?,
             },
-            24 => Self::Release { op: input.u32()? },
-            25 => Self::Connected {
+            25 => Self::Release { op: input.u32()? },
+            26 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            26 => Self::Frame {
+            27 => Self::Frame {
                 socket: input.u32()?,
                 text: input.text().map(Cow::Borrowed)?,
             },
-            27 => Self::Closed {
+            28 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            28 => Self::Token {
+            29 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            29 => Self::Uploaded {
+            30 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            30 => Self::Downloaded {
+            31 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
@@ -2744,6 +2754,7 @@ impl<'a> CoreInput<'a> {
                 hosted,
             },
             Self::Unwatch { watch } => CoreInput::Unwatch { watch },
+            Self::Unheld { watch } => CoreInput::Unheld { watch },
             Self::Commit { call, change } => CoreInput::Commit { call, change },
             Self::Call { call, request } => CoreInput::Call { call, request },
             Self::Abandon { call } => CoreInput::Abandon { call },

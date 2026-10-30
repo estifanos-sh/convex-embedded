@@ -18,7 +18,7 @@ import type { TransferSurface } from "../../src/storage/types";
 import { Crossings as Calls } from "../ab/crossings";
 import { Allocations } from "./allocations";
 import { benchApplication } from "./application";
-import { Fault } from "./fault";
+import { Fault, Unlanding } from "./fault";
 import { Outage } from "./outage";
 import { Tamper, type Speaks } from "./tamper";
 import type { Asked, Told, Withholding } from "./threaded";
@@ -109,6 +109,7 @@ class DeviceHost implements ThreadHost {
   /** Every store call the addon answers, counted from before the store opens. */
   private readonly calls: Calls;
   private readonly fault: Fault;
+  private readonly unlanding = new Unlanding();
   private readonly tamper = new Tamper();
   private store: NativeStore | undefined;
   private readonly asked = new Map<number, () => void>();
@@ -189,6 +190,9 @@ class DeviceHost implements ThreadHost {
       case "fault":
         this.fault.arm();
         return this.reply(asked.id, null);
+      case "unland":
+        this.unlanding.arm(asked.count);
+        return this.reply(asked.id, this.unlanding.thrown);
       case "tamper":
         this.tamper.breaks = asked.breaks;
         return this.reply(asked.id, this.tamper.tampered);

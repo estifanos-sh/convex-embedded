@@ -269,21 +269,30 @@ protocol TypedSubscriber: QuerySubscriber {
 private final class Watcher: Watching {
   private let subscriber: QuerySubscriber
   private var held: Node?
+  /// It told the core it holds no answer, and waits for one whole.
+  private var waiting = false
   private let memo = Memo()
 
   init(_ subscriber: QuerySubscriber) {
     self.subscriber = subscriber
   }
 
-  func publish(_ answer: Wire.CoreAnswer?, _ edits: [Wire.WatchEdit]?, _ puts: [UInt8]?) -> (() -> Void)? {
+  func publish(
+    _ answer: Wire.CoreAnswer?, _ edits: [Wire.WatchEdit]?, _ puts: [UInt8]?, unheld: () -> Void
+  ) -> (() -> Void)? {
     let subscriber = self.subscriber
     let held = self.held
     self.held = nil
     do {
       if let edits {
-        guard let held, let puts else { throw Node.Unlanded() }
-        return try deliver(held.landing(edits, puts))
+        guard let held, let puts, let node = try? held.landing(edits, puts) else {
+          if !waiting { unheld() }
+          waiting = true
+          return nil
+        }
+        return try deliver(node)
       }
+      waiting = false
       switch answer {
       case .returned(let value)?:
         let json = try MobileConvexClient.json(value)

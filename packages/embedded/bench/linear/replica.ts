@@ -283,6 +283,11 @@ export class Replica implements ReplicaPort {
     return this.opened.fault();
   }
 
+  /** Fails the landing of the next `count` publications' edits; answers the landings failed so far. */
+  unland(count: number): Promise<number> {
+    return this.opened.unland(count);
+  }
+
   /** The device's network, which its store's thread dials over. */
   get network(): Threaded["network"] {
     return this.opened.network;
