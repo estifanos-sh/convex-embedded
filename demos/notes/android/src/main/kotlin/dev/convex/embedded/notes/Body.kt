@@ -648,7 +648,7 @@ class Body(
     /** The address [url] names, as the watch of a device file's token answers it, else [url] itself; an error leaves the last. */
     fun resolve(url: String): Flow<String?> {
         val token = token(url)
-        val addresses = if (token == null) {
+        val addresses: Flow<String?> = if (token == null) {
             flowOf(url)
         } else {
             flow {
