@@ -8,6 +8,7 @@ import type { GenericId } from "convex/values";
 
 import { EmbeddedInvariantError } from "../src/lib/error";
 import { Minted } from "../src/lib/minted";
+import { record, text } from "../src/lib/record";
 import { Walk } from "../src/schema/id";
 import schema from "./linear/convex/schema";
 import { Footprint } from "./linear/footprint";
@@ -20,7 +21,7 @@ import { Verdict } from "./verdict";
 import type { Release } from "../../../docs/spec/sync/pages.yaml";
 import type { Pending } from "../../../docs/spec/files/reads.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
-import type { Bind } from "../../../docs/spec/files/upload.yaml";
+import type { Bind, One } from "../../../docs/spec/files/upload.yaml";
 import type { Downloads, Missing, Refused } from "../../../docs/spec/files/hosted.yaml";
 
 /**
@@ -126,7 +127,14 @@ type Folder = {
  * ({@link Bind}). In steps 9 and 10 a device whose downloads answer 404 ({@link Missing}), and one
  * whose downloads answer other bytes ({@link Refused}), each answer no watch online and are refused
  * `EMBEDDED_FIELD_PENDING` offline, `PULLS` local commits read none of their files again past one
- * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL. The report counts the property reads of the schema walk
+ * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL.
+ * In step 11 a device whose every transfer is refused at connect, uploads and downloads alike, as an
+ * Android emulator's loopback refuses a backend's URL naming its host, holds a row naming a file the
+ * deployment stored and places its own file by a device-only action calling `attachments:attach`
+ * (`linear/local/files.ts`, `fileAttached`), as the notes demo places an image: while its upload is
+ * refused and tried again its watch of the URLs answers no error and no `null` and replication reads
+ * `online`, since a refused transfer is a wait, not the deployment out of reach ({@link One},
+ * {@link Pending}); once the transfers read, both URLs answer and the deployment holds both rows. The report counts the property reads of the schema walk
  * (`schema/id.ts`) over a folder of `WALKED` and of ten times `WALKED` entries, and over a row of
  * a table typing no id. Waits are
  * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
@@ -610,6 +618,74 @@ export class StoredCheck {
         failures.push(`${withholding} download: ${JSON.stringify(refusedDownloads[withholding])}`);
     }
 
+    stage = "refused transfers";
+    const refusedRun = `${run}-refused`;
+    await hosted.mutation(store, { run: refusedRun, n: 0, bytes: of(0), type: "" });
+    let downloadRefused: () => void = () => {};
+    const downloadsRefused = new Promise<void>((resolve) => {
+      downloadRefused = resolve;
+    });
+    let uploadsTried = 0;
+    let uploadRetried: () => void = () => {};
+    const uploadsRetried = new Promise<void>((resolve) => {
+      uploadRetried = resolve;
+    });
+    const unreachable = new Replica(join(stores, `stored-${run}-refused`, "store.db"), url, {
+      withheld: () => downloadRefused(),
+      sent: () => {
+        uploadsTried += 1;
+        if (uploadsTried >= 2) uploadRetried();
+      },
+    });
+    await unreachable.open(true);
+    await unreachable.withhold("refused");
+    const unreachableAnswers: Url[][] = [];
+    const unreachableErrors: string[] = [];
+    const unwatchUnreachable = unreachable.watch<Url[]>(
+      urls,
+      { run: refusedRun },
+      (answer) => unreachableAnswers.push(answer),
+      (error) => unreachableErrors.push(String(error).slice(0, 200)),
+    );
+    await bounded("the deployment's file's download to be refused", downloadsRefused);
+    await unreachable.action(files.fileAttached, { run: refusedRun, n: 1, bytes: of(1) });
+    await bounded("the device's own upload to be refused and tried again", uploadsRetried);
+    const replicationStatus = text(record(record(unreachable.state())?.replication)?.status);
+    const shownRefused = unreachableAnswers.length;
+    await unreachable.withhold("read");
+    await bounded(
+      "both files' URLs once the transfers read",
+      unreachable
+        .until<Url[]>(
+          urls,
+          { run: refusedRun },
+          (answer) => answer.length === 2 && answer.every(({ url }) => url !== null),
+        )
+        .then(() => {}),
+    );
+    await bounded("the device's own file to land", unreachable.idle());
+    unwatchUnreachable();
+    await unreachable.destroy();
+    const refusedThere = (await hosted.query(list, { run: refusedRun })) as Listed[];
+    const refusedTransfers = {
+      uploadsTried,
+      replication: replicationStatus ?? null,
+      shownWhileRefused: shownRefused,
+      errors: unreachableErrors,
+      rowsThere: refusedThere.map(({ n, size }) => ({ n, size })),
+    };
+    if (
+      unreachableErrors.length > 0 ||
+      unreachableAnswers.some((answer) => answer.some(({ url }) => url === null)) ||
+      replicationStatus !== "online" ||
+      JSON.stringify(refusedThere.map(({ n, size }) => [n, size])) !==
+        JSON.stringify([
+          [0, held(0).length],
+          [1, held(1).length],
+        ])
+    )
+      failures.push(`refused transfers: ${JSON.stringify(refusedTransfers)}`);
+
     const tables = schema.analysis.storeSchema.tables;
     const walkOf = (name: string) =>
       Walk.compile(tables.find((table) => table.name === name)?.document);
@@ -676,6 +752,7 @@ export class StoredCheck {
       pending: pendingFiles,
       garbledUpload,
       refusedDownloads,
+      refusedTransfers,
       check: { pass: failures.length === 0, failures },
     };
     console.log(JSON.stringify({ ...report, rows: undefined }));

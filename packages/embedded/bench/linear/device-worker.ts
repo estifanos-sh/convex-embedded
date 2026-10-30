@@ -331,7 +331,8 @@ class Posts implements Transfer {
  * Node's transfer that withholds each download as `downloads` says, told to the main thread by its
  * URL: `unavailable` fails it unread as a server answering 503 fails it, `missing` as a deleted
  * file's 404, and `garbled` reads it whole with its first byte flipped, so the device holds a row
- * naming a file whose bytes it lacks for as long as a check needs. With `garbles`, each upload's
+ * naming a file whose bytes it lacks for as long as a check needs; `refused` fails it, and every
+ * upload with it, unanswered, as a host refusing the connection does. With `garbles`, each upload's
  * first byte is flipped as it is sent, so the file the deployment stores is not the one reserved;
  * each POST is told to the main thread.
  */
@@ -344,6 +345,7 @@ class Withheld implements Transfer {
 
   upload(store: TransferSurface, upload: Outgoing): Promise<{ status: number; body: string }> {
     this.told({ op: "sent", garbled: this.garbles });
+    if (this.downloads === "refused") return Promise.reject(Withheld.#refused());
     if (!this.garbles) return this.inner.upload(store, upload);
     const garbled: TransferSurface = {
       chunk: async (op, index) => {
@@ -358,6 +360,7 @@ class Withheld implements Transfer {
   async download(store: TransferSurface, download: Incoming, signal: AbortSignal) {
     if (this.downloads === "read") return await this.inner.download(store, download, signal);
     this.told({ op: "withheld", url: download.url });
+    if (this.downloads === "refused") throw Withheld.#refused();
     if (this.downloads === "unavailable") return 503;
     if (this.downloads === "missing") return 404;
     let first = true;
@@ -370,6 +373,10 @@ class Withheld implements Transfer {
       },
     };
     return await this.inner.download(garbled, download, signal);
+  }
+
+  static #refused(this: void): TypeError {
+    return new TypeError("fetch failed: connect ECONNREFUSED");
   }
 
   static #flipped(this: void, piece: Uint8Array): Uint8Array {

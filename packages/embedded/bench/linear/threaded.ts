@@ -61,9 +61,10 @@ export type Told =
 
 /**
  * How a withholding device answers its downloads: `read` reads them, `unavailable` fails them as a
- * 503, `missing` as a deleted file's 404, `garbled` reads them whole with their first byte flipped.
+ * 503, `missing` as a deleted file's 404, `garbled` reads them whole with their first byte flipped,
+ * `refused` fails them and every upload unanswered, as a host refusing the connection does.
  */
-export type Withholding = "read" | "unavailable" | "missing" | "garbled";
+export type Withholding = "read" | "unavailable" | "missing" | "garbled" | "refused";
 
 /** How a check instruments its device's socket and uploads, which run on the store's thread. */
 export interface Instruments {

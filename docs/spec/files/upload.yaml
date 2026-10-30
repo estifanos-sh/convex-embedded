@@ -25,9 +25,13 @@ Reserve:
 One:
   rule: >-
     A lane moves one file at a time, at most one unbound reservation, a new one retiring it; a
-    failing upload holds back none behind it and is tried again on the reconnect clock.
-  from: [principles.Events, sync/driver.Backoff]
-  checked: [files]
+    failing upload holds back none behind it and is tried again on the reconnect clock. A POST the
+    network refused or lost is a wait, as a failing download is, never a diagnostic holding
+    replication in `error`, so no watch reads the deployment as out of reach for it
+    (queries/watches.yaml, Connected) and a file it reads that is pending loads (files/reads.yaml,
+    Pending).
+  from: [principles.Events, principles.Deterministic, sync/driver.Backoff]
+  checked: [files, stored]
 
 Bind:
   rule: >-

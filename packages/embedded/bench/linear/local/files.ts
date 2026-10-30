@@ -1,3 +1,4 @@
+import { makeFunctionReference } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
 import { local } from "../convex/embedded.generated";
@@ -35,6 +36,26 @@ export const fileGet = local.action({
 export const fileUrl = local.action({
   args: { id: v.id("_storage") },
   handler: (ctx, { id }): Promise<string | null> => ctx.storage.getUrl(id),
+});
+
+const attach = makeFunctionReference<
+  "mutation",
+  { run: string; n: number; file: GenericId<"_storage"> },
+  null
+>("attachments:attach");
+
+/**
+ * Stores `bytes` on the device and names the file in row `n` of `run` by the replicated
+ * `attachments:attach` from this action, online or offline, as the notes demo places an image
+ * (`demos/notes/local/attachments.ts`).
+ */
+export const fileAttached = local.action({
+  args: { run: v.string(), n: v.number(), bytes: v.bytes() },
+  handler: async (ctx, { run, n, bytes }): Promise<GenericId<"_storage">> => {
+    const file = await ctx.storage.store(new Blob([bytes]));
+    await ctx.runMutation(attach, { run, n, file });
+    return file;
+  },
 });
 
 /**

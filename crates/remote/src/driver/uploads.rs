@@ -413,14 +413,17 @@ impl Uploads {
     }
 
     /// Reports a failure an answer's turn outlives: one the deployment answered, or a lost
-    /// transfer, which the next walk moves again.
+    /// transfer, which the next walk moves again and so never holds the session in error
+    /// (docs/spec/files/upload.yaml, One).
     fn survive(tick: &mut RemoteTick, error: RemoteError) -> RemoteResult<()> {
-        if matches!(error, RemoteError::Protocol(_)) || error.is_transient() {
+        if matches!(error, RemoteError::Protocol(_)) {
             tick.diagnostic(error.cause());
-            Ok(())
+        } else if error.is_transient() {
+            tick.notice(error.cause());
         } else {
-            Err(error)
+            return Err(error);
         }
+        Ok(())
     }
 
     fn release(&mut self, session: &Session, uploads: Vec<String>) -> RemoteResult<()> {
