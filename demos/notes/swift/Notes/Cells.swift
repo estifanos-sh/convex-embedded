@@ -84,6 +84,7 @@ final class Handle: UIImageView {
 final class TextCell: UICollectionViewCell {
   let input = BlockTextView(frame: .zero)
   let marker = UIButton(type: .custom)
+  private let glyph = UILabel()
   private let bar = UIView()
   private let chrome = UIView()
   private let hint = UILabel()
@@ -97,7 +98,7 @@ final class TextCell: UICollectionViewCell {
   override init(frame: CGRect) {
     super.init(frame: frame)
     contentView.layer.cornerRadius = 8
-    for view in [chrome, bar, marker, input, hint] as [UIView] {
+    for view in [chrome, bar, marker, glyph, input, hint] as [UIView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       contentView.addSubview(view)
     }
@@ -116,6 +117,8 @@ final class TextCell: UICollectionViewCell {
     marker.tintColor = .secondaryLabel
     marker.contentHorizontalAlignment = .center
     marker.addAction(UIAction { [weak self] _ in self?.tap?() }, for: .touchUpInside)
+    glyph.textAlignment = .center
+    glyph.isUserInteractionEnabled = false
     hint.textColor = .placeholderText
     hint.isUserInteractionEnabled = false
     lead = marker.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28)
@@ -129,6 +132,9 @@ final class TextCell: UICollectionViewCell {
       marker.topAnchor.constraint(equalTo: input.topAnchor),
       input.leadingAnchor.constraint(equalTo: marker.trailingAnchor),
       input.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+      glyph.leadingAnchor.constraint(equalTo: marker.leadingAnchor),
+      glyph.trailingAnchor.constraint(equalTo: marker.trailingAnchor),
+      glyph.centerYAnchor.constraint(equalTo: marker.centerYAnchor),
       bar.leadingAnchor.constraint(equalTo: marker.leadingAnchor, constant: 4),
       bar.widthAnchor.constraint(equalToConstant: 3),
       bar.topAnchor.constraint(equalTo: input.topAnchor),
@@ -176,12 +182,13 @@ final class TextCell: UICollectionViewCell {
     var config = UIButton.Configuration.plain()
     config.contentInsets = .zero
     config.baseForegroundColor = .label
+    var title: (String, UIFont)?
     var width: CGFloat = 26
     switch type {
     case "bulletListItem":
-      config.attributedTitle = AttributedString(["•", "◦", "▪"][line.depth % 3], attributes: .init([.font: font]))
+      title = (["•", "◦", "▪"][line.depth % 3], font)
     case "numberedListItem":
-      config.attributedTitle = AttributedString("\(line.number).", attributes: .init([.font: font.withSize(font.pointSize - 1)]))
+      title = ("\(line.number).", font.withSize(font.pointSize - 1))
       width = line.number >= 10 ? 34 : 26
     case "checkListItem":
       let checked = row.props["checked"] == .bool(true)
@@ -195,7 +202,7 @@ final class TextCell: UICollectionViewCell {
       config.baseForegroundColor = line.children > 0 ? .label : .tertiaryLabel
       tap = { [weak editor] in editor?.fold(row.id) }
     case "callout":
-      config.attributedTitle = AttributedString(row.props["emoji"]?.string ?? "💡", attributes: .init([.font: font]))
+      title = (row.props["emoji"]?.string ?? "💡", font)
       width = 30
     case "quote":
       width = 18
@@ -203,6 +210,8 @@ final class TextCell: UICollectionViewCell {
       width = 0
     }
     marker.configuration = config
+    glyph.text = title?.0
+    glyph.font = title?.1
     marker.isUserInteractionEnabled = tap != nil
     markerWidth.constant = width
     marker.accessibilityLabel =
