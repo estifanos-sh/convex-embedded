@@ -147,7 +147,11 @@ export class Place {
     const purge = new Walk();
     let outstanding = doc.droppedAt;
     if (dropped.length > 0) outstanding = Math.min(outstanding ?? seq, seq);
-    const walks = !swept && outstanding !== undefined && outstanding <= floor;
+    const walks =
+      !swept &&
+      outstanding !== undefined &&
+      outstanding <= floor &&
+      outstanding <= (await head.read((text) => text.overrides.least()));
     const walked = walks && (await head.walk((text) => Drops.purge(text, floor, purge), lined));
     let settled = walked;
     if (walks)

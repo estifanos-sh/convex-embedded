@@ -24,9 +24,18 @@ A text's standing overrides and own-authored-delete marks are rows (`tracks`), e
 was placed at, its floor and an override's ids: written by the placement placing it, deleted or
 rewritten by the one whose floor expires it or a reclaim renaming it.
 
+## Expires
+
+Each writer with tracks has one row more, its `expiry`: the least floor at which a batch expires
+any of its entries, the least seq of an override at or above which every later override's floor
+stands (fields/conflicts.yaml, Expiry), or its least mark's seq. The placement writing a writer's
+tracks rewrites its expiry, and a batch reads for expiry only the writers whose expiry its floor
+reaches, so a writer whose own frame holds its entries is read again only once its floor expires
+some.
+
 ## Outside
 
-A placement reads the writers it places and those its floor may expire, and of other writers only
+A placement reads the writers it places and those its floor expires (Expires), and of other writers only
 the ids their entries name, read on each of the two id indexes per writer whose runs a purge
 asks about, covering the clocks of those runs and no more, a page at a time as the batch's meter
 leaves room for, so a walk its meter cuts decides only the runs the pages read answer

@@ -28,9 +28,9 @@ Purge:
 
 Walk:
   rule: >-
-    A batch whose floor stands below every dropped run's drop walks for no purge, and a floor that
-    moves again walks the tombstones by the order's summaries, skipping what is not due, never by
-    position, since inserts shift it.
+    A batch whose floor, or the lowest standing override's floor, stands below every dropped run's
+    drop walks for no purge, and a floor that moves again walks the tombstones by the order's
+    summaries, skipping what is not due, never by position, since inserts shift it.
   from: [Purge, principles.Cost]
 
 Cut:

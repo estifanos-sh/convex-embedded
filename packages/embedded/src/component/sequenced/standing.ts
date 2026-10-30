@@ -14,6 +14,7 @@ import { Bytes as Buffers } from "./bytes";
 import { type Count, Store } from "./store";
 import { Tracks } from "./tracks";
 import type {
+  Expires as ExpiresLaw,
   Outside as OutsideLaw,
   Tracks as TracksLaw,
 } from "../../../../../docs/spec/storage/component/heads.md";
@@ -88,6 +89,8 @@ export class Standing implements Outside {
   /** Each loaded writer's rows, by the entry each holds. */
   readonly #loaded = new Map<string, Map<string, Track>>();
   readonly #writers = new Map<string, Writer>();
+  /** Each read writer's `expiry` row ({@link ExpiresLaw}). */
+  readonly #expiries = new Map<string, Doc<"tracks">>();
   readonly #named = new Map<string, Cover[]>();
   #least: number | undefined;
   #row: Partial<Usage> | undefined;
@@ -108,6 +111,10 @@ export class Standing implements Outside {
       this.#least = undefined;
       if (this.version === 0) continue;
       for await (const row of this.#rows(writer.hex)) {
+        if (row.kind === "expiry") {
+          this.#expiries.set(writer.hex, row);
+          continue;
+        }
         rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
         if (row.kind === "override") text.overrides.push(Standing.#override(row));
         else text.marks.push(Standing.#mark(row));
@@ -123,21 +130,17 @@ export class Standing implements Outside {
       );
   }
 
-  /** Load every writer holding an entry placed at or below `floor`: those its expiry may take. */
+  /** Load every writer whose expiry `floor` reaches ({@link ExpiresLaw}): those its expiry takes from. */
   async expiring(text: Text, floor: number): Promise<void> {
-    const writers = new Map<string, Writer>();
+    const writers: Writer[] = [];
     const query = this.db
       .query("tracks")
-      .withIndex("by_field_and_seq", (q) =>
-        q.eq("field", this.field).lte("seq", Math.min(floor, this.version)),
+      .withIndex("by_field_and_kind_and_pin", (q) =>
+        q.eq("field", this.field).eq("kind", "expiry").lte("pin", Math.min(floor, this.version)),
       );
     for await (const row of query)
-      if (!this.#loaded.has(row.writer) && !writers.has(row.writer))
-        writers.set(
-          row.writer,
-          row.kind === "override" ? Standing.#override(row).writer : Standing.#mark(row).writer,
-        );
-    await this.load(text, writers.values());
+      if (!this.#loaded.has(row.writer)) writers.push(new Writer(Buffers.of(row.entry)));
+    await this.load(text, writers);
   }
 
   names(first: Ident, len: number): boolean {
@@ -316,7 +319,8 @@ export class Standing implements Outside {
         rows = new Map();
         if (this.version > 0)
           for await (const row of this.#rows(hex))
-            rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
+            if (row.kind === "expiry") this.#expiries.set(hex, row);
+            else rows.set(Standing.#key(row.kind, Buffers.of(row.entry)), Standing.#track(row));
       }
       const kept = new Set<string>();
       const overrides = text.overrides.of(writer);
@@ -360,8 +364,43 @@ export class Standing implements Outside {
           count -= 1;
           bytes -= size;
         }
+      const expires = Standing.#expires(overrides, marks);
+      const expiry = this.#expiries.get(hex);
+      if (expiry !== undefined && !Number.isFinite(expires)) {
+        await db.delete(expiry._id);
+        count -= 1;
+        bytes -= Store.size(expiry);
+      } else if (expiry === undefined && Number.isFinite(expires))
+        await insert({
+          field: this.field,
+          writer: hex,
+          kind: "expiry",
+          seq: this.version,
+          pin: expires,
+          entry: Buffers.buffer(writer.bytes),
+        });
+      else if (expiry !== undefined && expiry.pin !== expires)
+        await db.patch(expiry._id, { pin: expires });
     }
     return { rows: count, bytes };
+  }
+
+  /** The least floor expiring any of a writer's `overrides` or `marks` ({@link ExpiresLaw}). */
+  static #expires(this: void, overrides: readonly Override[], marks: readonly Mark[]): number {
+    let expires = marks[0]?.seq ?? Number.POSITIVE_INFINITY;
+    let later = Number.POSITIVE_INFINITY;
+    let same = Number.POSITIVE_INFINITY;
+    let seq: number | undefined;
+    for (const override of [...overrides].reverse()) {
+      if (override.placed.seq !== seq) {
+        seq = override.placed.seq;
+        later = Math.min(later, same);
+        same = Number.POSITIVE_INFINITY;
+        if (later >= seq) expires = Math.min(expires, seq);
+      }
+      same = Math.min(same, override.pin);
+    }
+    return expires;
   }
 
   static #track(this: void, row: Doc<"tracks">): Track {

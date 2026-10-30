@@ -182,20 +182,20 @@ export default defineSchema({
    * A text's standing overrides and own-authored-delete marks (`sequenced/standing.ts`), a row each: written by the placement that places it, deleted by the
    * one whose floor expires it or renamed by a reclaim, so a batch writes the entries it changes. A
    * placement reads the writers it places and those the floor expires
-   * (`by_field_and_writer_and_seq`, `by_field_and_seq`), the least floor across writers from
-   * `by_field_and_kind_and_pin`, and a purge whether any entry names a dropped run's ids from the
+   * (`by_field_and_writer_and_seq`; an `expiry` row each, on `by_field_and_kind_and_pin`), the
+   * least floor across writers from `by_field_and_kind_and_pin`, and a purge whether any entry names a dropped run's ids from the
    * two indexes on the ids an override names, which hold exactly what the index of named ids
    * (`Held.names`) counts. A `B` at a version reads its writer's placed at or below it.
    */
   tracks: defineTable({
     field: v.string(),
     writer: v.string(),
-    kind: v.union(v.literal("override"), v.literal("mark")),
+    kind: v.union(v.literal("override"), v.literal("mark"), v.literal("expiry")),
     /** The seq it was placed at. */
     seq: v.number(),
-    /** The floor of the record that placed it. */
+    /** The floor of the record that placed it; an `expiry` row's, the least floor that expires any. */
     pin: v.number(),
-    /** The entry (`Standing.encode`). */
+    /** The entry (`Standing.encode`); an `expiry` row's, its writer. */
     entry: v.bytes(),
     /** An override's run's first item and its placement, each as its writer and clock. */
     first: v.optional(v.string()),
