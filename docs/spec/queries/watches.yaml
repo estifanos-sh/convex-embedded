@@ -8,6 +8,14 @@ Online:
   from: [principles.Deterministic]
   checked: [unlanded]
 
+Kept:
+  rule: >-
+    A hosted watch's run that answered `undefined` while the deployment's copy had not answered it
+    is kept: when that copy lands and nothing the run read moved since, the kept run answers, so a
+    query runs once over the same reads, never a second time to answer what the first already
+    computed.
+  from: [Online]
+
 Connected:
   rule: >-
     A replicating device is connected until replication reports `offline`, `error` or `closed`, since

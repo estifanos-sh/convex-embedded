@@ -523,7 +523,7 @@ impl Core {
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls);
                     self.watches.write(&lens, client);
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
-                    self.watches.took(&lens);
+                    self.watches.took(&lens, &mut self.outbox);
                     self.watches.report(&mut self.outbox);
                     let report = client.report();
                     self.reported(report);

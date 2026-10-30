@@ -93,6 +93,7 @@ pub(crate) struct Context<'a> {
 }
 
 /// What a run read, which a watch matches commits against.
+#[derive(Clone)]
 pub(crate) struct Reads {
     pub(crate) set: ReadSet,
     pub(crate) pages: Vec<Paged>,

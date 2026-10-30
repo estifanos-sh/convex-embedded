@@ -2,7 +2,6 @@
 //! view's own values and its answer back to the declared type.
 
 use storage::{EmbeddedStore, StorageError};
-use value::Value;
 
 use crate::{
     Bound, Failure, FieldPlace, FileMetadata, FileStoreInput, Handler, IdMapping, IdentityState,
@@ -26,15 +25,6 @@ impl From<StorageError> for Failure {
 #[inline(never)]
 fn invalid(what: &str) -> Failure {
     StorageError::InvalidArgument(format!("invalid {what}")).into()
-}
-
-#[cold]
-#[inline(never)]
-fn invalid_json(error: &str) -> Failure {
-    StorageError::InvalidArgument(format!(
-        "Invalid JSON in a table's document validator: {error}"
-    ))
-    .into()
 }
 
 impl From<Scalar> for storage::ColValue {
@@ -304,14 +294,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                     })
                     .collect(),
                 merge_fields,
-                document: table
-                    .document
-                    .map(|text| {
-                        Value::parse(&text)
-                            .map(|_| text)
-                            .map_err(|error| invalid_json(&error))
-                    })
-                    .transpose()?,
+                document: table.document,
                 indexes,
             }));
         }

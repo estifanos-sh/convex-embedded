@@ -282,7 +282,7 @@ impl Txn<'_> {
             }
             let mut push = envelope_decode(record)?;
             self.queued_read(generation, &record.identity_key, &mut push)?;
-            if !target.admits(&push, &self.numbers()) {
+            if !target.admits(&push, &self.numbers())? {
                 thresholds
                     .entry(record.identity_key.as_str())
                     .and_modify(|seq: &mut i64| *seq = (*seq).min(push.commit_seq))

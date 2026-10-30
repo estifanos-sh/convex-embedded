@@ -822,13 +822,13 @@ impl TableDef {
     /// The validator the table's document is checked against, read from its text.
     ///
     /// # Errors
-    /// [`StorageError::Invariant`] for text a held schema cannot hold: `setup` read it already.
+    /// [`StorageError::InvalidArgument`] for text that is not JSON.
     pub fn validator(&self) -> Result<Option<Value>, StorageError> {
         self.document
             .as_deref()
             .map(Value::parse)
             .transpose()
-            .map_err(|error| StorageError::Invariant(format!("a held validator: {error}")))
+            .map_err(|error| unparsed(&error))
     }
 
     fn decode_layout(&self) -> Result<(), StorageError> {
@@ -1007,3 +1007,11 @@ const KEYWORDS: [&str; 30] = [
     "index", "insert", "into", "is", "key", "limit", "not", "null", "on", "or", "order", "primary",
     "select", "table", "unique", "update", "values", "where",
 ];
+
+#[cold]
+#[inline(never)]
+fn unparsed(error: &str) -> StorageError {
+    StorageError::InvalidArgument(format!(
+        "Invalid JSON in a table's document validator: {error}"
+    ))
+}

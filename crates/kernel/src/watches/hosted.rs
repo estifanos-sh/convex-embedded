@@ -350,8 +350,8 @@ impl Watches {
 
     /// Takes up what remote turns changed, once the watches' subscriptions are formed: a
     /// subscription filed under a changed table is formed again, and every watch answering into
-    /// a rewritten or refused result runs again.
-    pub(crate) fn took(&mut self, lens: &Lens<'_>) {
+    /// a rewritten or refused result answers again.
+    pub(crate) fn took(&mut self, lens: &Lens<'_>, outbox: &mut Outbox) {
         if self.hosts.moved.is_empty()
             && self.hosts.results.is_empty()
             && self.hosts.refused.is_empty()
@@ -382,8 +382,36 @@ impl Watches {
             }
         }
         for watch in again {
-            self.again(watch);
+            self.landing(watch, lens, outbox);
         }
+    }
+
+    /// docs/spec/queries/watches.yaml, Kept
+    fn landing(&mut self, watch: Watch, lens: &Lens<'_>, outbox: &mut Outbox) {
+        let kept = self
+            .watched
+            .get_mut(&watch)
+            .and_then(|entry| entry.kept.take());
+        match kept {
+            Some(kept) if !self.queued.contains(&watch) => self.ran(
+                watch,
+                kept.run,
+                Some((Done::Returned(kept.bytes), kept.value, kept.reads)),
+                lens,
+                outbox,
+            ),
+            _ => self.again(watch),
+        }
+    }
+
+    /// Whether a run of `watch` that answers `undefined` now is kept.
+    pub(super) fn loading(&self, watch: Watch) -> bool {
+        self.online()
+            && self.hosts.scoped.contains(&watch)
+            && self
+                .watched
+                .get(&watch)
+                .is_some_and(|entry| matches!(entry.view.last, Last::None | Last::Loading))
     }
 
     /// Hands the client what moved in the scope: everything, to a client that holds none of it.

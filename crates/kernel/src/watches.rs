@@ -35,6 +35,15 @@ struct Watched {
     run: u32,
     reads: ReadSet,
     view: View,
+    kept: Option<Kept>,
+}
+
+/// docs/spec/queries/watches.yaml, Kept
+struct Kept {
+    run: u32,
+    bytes: Vec<u8>,
+    value: Option<Value>,
+    reads: Reads,
 }
 
 pub(crate) struct Watches {
@@ -100,6 +109,7 @@ impl Watches {
                 run: 0,
                 reads: ReadSet::empty(),
                 view: View::new(&args, hosted),
+                kept: None,
             }),
         );
         self.rescope(watch);
@@ -194,6 +204,7 @@ impl Watches {
         let watch = self.queued.pop_first()?;
         let entry = self.watched.get_mut(&watch)?;
         entry.run = entry.run.wrapping_add(1);
+        entry.kept = None;
         self.runs += 1;
         let mut pins = Pins {
             ends: entry.view.ends.clone(),
@@ -230,16 +241,29 @@ impl Watches {
         {
             return;
         }
-        let (shown, reads) = match outcome {
-            Some((done, value, reads)) => (
-                self.evaluated(watch, Some((done, value, &reads)), lens),
-                reads.set,
-            ),
-            None => (self.evaluated(watch, None, lens), ReadSet::empty()),
+        let (shown, reads, kept) = match outcome {
+            Some((done, value, reads)) => {
+                let kept = match &done {
+                    Done::Returned(bytes) if self.loading(watch) => Some(Kept {
+                        run,
+                        bytes: bytes.clone(),
+                        value: value.clone(),
+                        reads: reads.clone(),
+                    }),
+                    _ => None,
+                };
+                (
+                    self.evaluated(watch, Some((done, value, &reads)), lens),
+                    reads.set,
+                    kept,
+                )
+            }
+            None => (self.evaluated(watch, None, lens), ReadSet::empty(), None),
         };
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
+        entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Loading));
         if entry.reads != reads {
             self.readers.refile(watch, &entry.reads, &reads);
             entry.reads = reads;

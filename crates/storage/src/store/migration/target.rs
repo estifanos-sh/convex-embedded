@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use rustc_hash::FxHashMap;
 use value::{Reader, Validator, Value};
 
@@ -12,12 +14,12 @@ use crate::types::{MergeFieldKind, Order};
 /// The rows one step of a check reads, at most.
 const CHECK_PAGE: usize = 512;
 
-/// The schema a migration moves the store to, its validators compiled once: each table's as a
-/// queued push's after-image must hold it, collaborative fields free to be absent since the wire
-/// leaves them out, and as a hydrated row must hold it whole.
+/// The schema a migration moves the store to, its validators compiled once, by the first step
+/// that checks a row: each table's as a queued push's after-image must hold it, collaborative
+/// fields free to be absent since the wire leaves them out, and as a hydrated row must hold it whole.
 pub struct Target {
     schema: StoreSchema,
-    tables: FxHashMap<String, Table>,
+    tables: OnceCell<FxHashMap<String, Table>>,
 }
 
 struct Table {
@@ -37,8 +39,18 @@ pub struct Check {
 impl Target {
     pub fn new(schema: StoreSchema) -> Result<Self, StorageError> {
         StoreSchema::decode(&schema)?;
+        Ok(Self {
+            schema,
+            tables: OnceCell::new(),
+        })
+    }
+
+    fn tables(&self) -> Result<&FxHashMap<String, Table>, StorageError> {
+        if let Some(tables) = self.tables.get() {
+            return Ok(tables);
+        }
         let mut tables = FxHashMap::default();
-        for def in &schema.tables {
+        for def in &self.schema.tables {
             let document = def.validator()?;
             let absent: Vec<&str> = def
                 .merge_fields
@@ -58,7 +70,7 @@ impl Target {
                 },
             );
         }
-        Ok(Self { schema, tables })
+        Ok(self.tables.get_or_init(|| tables))
     }
 
     #[must_use]
@@ -66,42 +78,47 @@ impl Target {
         &self.schema
     }
 
-    fn replicated(&self, name: &str) -> Option<&Table> {
-        self.tables
-            .get(name)
-            .filter(|table| table.def.placement == TablePlacement::Replicated)
-    }
-
     /// Whether the target accepts the queued `push`: every table it touches replicated there, and
     /// every row it leaves held to its table's validator.
-    pub(crate) fn admits(&self, push: &Push, numbers: &dyn Fn(&str) -> Option<u32>) -> bool {
+    pub(crate) fn admits(
+        &self,
+        push: &Push,
+        numbers: &dyn Fn(&str) -> Option<u32>,
+    ) -> Result<bool, StorageError> {
+        let tables = self.tables()?;
+        let replicated = |name: &str| {
+            tables
+                .get(name)
+                .filter(|table| table.def.placement == TablePlacement::Replicated)
+        };
         for image in &push.after_images {
             match image {
                 Image::Deleted { table, .. } => {
-                    if self.replicated(table).is_none() {
-                        return false;
+                    if replicated(table).is_none() {
+                        return Ok(false);
                     }
                 }
                 Image::Value { table, value, .. } => {
-                    let Some(held) = self.replicated(table) else {
-                        return false;
+                    let Some(held) = replicated(table) else {
+                        return Ok(false);
                     };
                     if held
                         .wire
                         .as_ref()
                         .is_some_and(|wire| wire.refusal(value, &held.def.name, numbers).is_some())
                     {
-                        return false;
+                        return Ok(false);
                     }
                 }
             }
         }
-        push.revision_checkpoints
+        Ok(push
+            .revision_checkpoints
             .iter()
             .map(|checkpoint| &checkpoint.table)
             .chain(push.inserts.iter().map(|insert| &insert.table))
             .chain(push.reads.iter().map(|read| &read.table))
-            .all(|table| self.replicated(table).is_some())
+            .all(|table| replicated(table).is_some()))
     }
 }
 
@@ -120,7 +137,7 @@ impl Txn<'_> {
                 records: 0,
             });
         };
-        let Some(table) = target.tables.get(&def.name) else {
+        let Some(table) = target.tables()?.get(&def.name) else {
             return Err(held(&def.name));
         };
         let spec = ReadSpec {
