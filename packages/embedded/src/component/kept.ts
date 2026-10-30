@@ -47,7 +47,7 @@ export type Working =
 /** Microseconds of Convex's execution per unit, fitted to the reset check's slices. */
 const RATE = {
   kept: 460,
-  write: 2060,
+  write: 1700,
   keptByte: 0.033,
   plannedByte: 0.078,
   placedByte: 0.08,
@@ -72,7 +72,11 @@ export type Plans = Doc<"plans">;
  * none places it ({@link Unplaced}).
  */
 export class Kept {
-  constructor(private readonly ctx: MutationCtx) {}
+  readonly #writes: Writes;
+
+  constructor(private readonly ctx: MutationCtx) {
+    this.#writes = new Writes(ctx.db);
+  }
 
   /** {@link Cost} */
   static reading(this: void, header: Header): Partial<Usage> {
@@ -286,24 +290,25 @@ export class Kept {
     });
   }
 
-  async shared(): Promise<Shared> {
+  /** The secret row a start reads, or none once this slice's first start made sure of it. */
+  async shared(): Promise<Shared | undefined> {
+    if (this.#writes.shared) return undefined;
     const db = this.ctx.db;
     return { secret: await db.query("keys").first() };
   }
 
-  static starting(this: void, header: Header, shared: Shared): Partial<Usage> {
-    const { secret } = shared;
-    const read = secret === null ? 0 : Store.size(secret);
-    const written = secret === null ? Store.size({ secret: new ArrayBuffer(Secret.BYTES) }) : 0;
+  static starting(this: void, header: Header, shared: Shared | undefined): Partial<Usage> {
     const own = 3 * (Store.size(header) + BUDGET);
     const pages = Kept.#TREES + Segments.LEVELS;
-    return {
-      databaseQueries: 2,
+    const started = { documentsWritten: 5 + pages, bytesWritten: own + pages * BUDGET };
+    if (shared === undefined) return started;
+    const { secret } = shared;
+    return Meter.plus(started, {
+      databaseQueries: 1,
       documentsRead: 1,
-      bytesRead: read,
-      documentsWritten: 5 + pages,
-      bytesWritten: written + own + pages * BUDGET,
-    };
+      bytesRead: secret === null ? 0 : Store.size(secret),
+      bytesWritten: secret === null ? Store.size({ secret: new ArrayBuffer(Secret.BYTES) }) : 0,
+    });
   }
 
   static #read(this: void, shown: Count, text: "text" | "rich" | undefined): Partial<Usage> {
@@ -466,21 +471,19 @@ export class Kept {
   }
 
   /**
-   * Start the field `header` names, of `kind`, at its row as `sequencer.write` starts one with no
-   * head: a value its kind's empty one holds whole needs no write.
+   * Start the field `header` names, of `kind`, which has no head, at its row as `sequencer.write`
+   * starts one with no head: a value its kind's empty one holds whole needs no write.
    */
-  async start(header: Header, kind: Kind, search: Searched | undefined): Promise<Writes> {
+  async start(header: Header, kind: Kind, search: Searched | undefined): Promise<void> {
     const { table, rowId, name } = header;
     if (table === undefined || rowId === undefined || name === undefined)
       throw new EmbeddedInvariantError("reset: a kept value's header names no row");
-    const writes = new Writes(this.ctx.db);
-    await writes.create(header.ref, kind, { table, rowId, field: name }, search);
-    return writes;
+    await this.#writes.start(header.ref, kind, { table, rowId, field: name }, search);
   }
 
   /** The head of the field `header` names, if it has one. */
   async head(header: Header): Promise<Head | null> {
-    return await new Writes(this.ctx.db).row(header.ref);
+    return await this.#writes.row(header.ref);
   }
 
   /**

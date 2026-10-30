@@ -156,8 +156,8 @@ a write deletes, patches or replaces read again as Convex reads it: a delete the
 rich text's every row), its admission, the header and parts its Convex JSON writes (at most six
 bytes for each byte of a text's copy, a composite's copy itself) and the value kept for it before;
 a plan the kept value's parts, which its header counts, and its refusal; a field's start its head, version, rendered
-root, empty pages and ids, each at most a page (`BUDGET`) beside the names its header holds, and the
-secret and driver rows as read before it, each written when none is yet; a plan's writes, once made, the rows that hold them; a write every row its field's version reaches, which its head counts
+root, empty pages and ids, each at most a page (`BUDGET`) beside the names its header holds, and,
+for the slice's first start, the secret row as read before it, written when none is yet; a plan's writes, once made, the rows that hold them; a write every row its field's version reaches, which its head counts
 (`stored`), each read, every bucket of its ids probed at each level, and written again, the rendered
 copy it writes read back (its changes once), three times
 its changes (its log row, pages and plan's row each carry them), what its leaves add to its pages

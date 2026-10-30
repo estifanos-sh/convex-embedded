@@ -23,7 +23,7 @@ import { Key, type Page } from "../../sequence/v2/store";
 import { Tag } from "../../sequence/v2/tag";
 import { Hashes, ViewPage } from "../../sequence/v2/view";
 import { Meter } from "../meter";
-import type { Id, MutationCtx, QueryCtx } from "../server";
+import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Ancestry } from "./ancestry";
 import type { Folded } from "./branch";
 import { Bytes } from "./bytes";
@@ -402,18 +402,18 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       await db.delete(entry);
     }
     if (rows.length === 0) return head.signals;
-    const floors = await new Floors(db).row(doc.field);
-    const kept = floors?.floor ?? 0;
-    const floor = hosted
-      ? kept
-      : await Retention.settle(
-          db,
-          doc.field,
-          await Retention.floor(db, doc, kept, seq),
-          kept,
-          new Meter(ctx, Meter.LINE),
-        );
+    let raised: { readonly floor: number; readonly floors: Doc<"floors"> | null } | undefined;
     if (!hosted) {
+      const floors = await new Floors(db).row(doc.field);
+      const kept = floors?.floor ?? 0;
+      const floor = await Retention.settle(
+        db,
+        doc.field,
+        await Retention.floor(db, doc, kept, seq),
+        kept,
+        new Meter(ctx, Meter.LINE),
+      );
+      if (floor > kept) raised = { floor, floors };
       await head.run((field) => Composite.expire(field, floor));
       const queued = await db
         .query("queue")
@@ -458,9 +458,9 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       stored: Store.plus(Store.plus(doc.stored, stored), shown),
       shown: Store.plus(doc.shown, shown),
     });
-    if (!hosted && floor > kept) {
-      await Floors.move(db, doc.field, floor, floors);
-      await Sweeps.wake(ctx, doc.field, floor);
+    if (raised !== undefined) {
+      await Floors.move(db, doc.field, raised.floor, raised.floors);
+      await Sweeps.wake(ctx, doc.field, raised.floor);
     }
     return head.signals;
   }

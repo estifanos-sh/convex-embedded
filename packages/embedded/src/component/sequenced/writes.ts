@@ -28,6 +28,10 @@ export class Writes extends Fields {
   /** Whether this call has made sure of the secret every field shares. */
   #shared = false;
 
+  get shared(): boolean {
+    return this.#shared;
+  }
+
   static readonly #none = { rows: 0, bytes: 0 };
 
   /**

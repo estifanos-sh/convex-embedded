@@ -282,13 +282,14 @@ export class Reset {
         continue;
       }
       const search = target.searched ? { table, id: rowId, field: name } : undefined;
-      if (!(await kept.planning(header.ref)) && (await kept.head(header)) === null) {
+      let head = await kept.head(header);
+      if (head === null && !(await kept.planning(header.ref))) {
         const planned = await this.#plan(slice, kept, header, attempt, target, handed);
         if (planned === "refused") continue;
         if (planned === undefined) return await this.#defer(slice);
         if (planned !== "planned") return await this.#next(planned);
       }
-      if ((await kept.head(header)) === null) {
+      if (head === null) {
         const shared = await kept.shared();
         await slice.begin();
         const starting = Kept.starting(header, shared);
@@ -298,7 +299,7 @@ export class Reset {
         });
       }
       for await (const write of kept.planned(header.ref)) {
-        const head = await kept.head(header);
+        head ??= await kept.head(header);
         if (head === null) throw new EmbeddedInvariantError("reset: a started field's head");
         await slice.begin();
         const changes = write.changes.byteLength;
@@ -315,6 +316,7 @@ export class Reset {
           async () => await kept.place(header, target.kind, write, this.handles, doc),
           (runs) => ({ changes, runs }),
         );
+        head = null;
       }
       await slice.begin();
       const dropping = Kept.dropping(header);
