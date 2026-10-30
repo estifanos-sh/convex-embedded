@@ -337,6 +337,10 @@ class Body(
     /** The rows as the editor shows them, taken once both reads and the first page of blocks answered. */
     private fun read() {
         val order = outline.value ?: return
+        if (pages.broken) {
+            changed?.invoke()
+            return
+        }
         if (pages.status == Pages.Status.LoadingFirstPage) return
         if (pages.status == Pages.Status.CanLoadMore) pages.loadMore()
         val results = pages.results
@@ -367,7 +371,7 @@ class Body(
         for (at in start until results.size - end) {
             val row = results[at]
             val was = rows.put(row.id, row)
-            if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.children != row.children))) reshaped = true
+            if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.children != row.children || was.props["start"] != row.props["start"]))) reshaped = true
             if (was == null) grown = true
             val block = blocks.getOrPut(row.id) { Block(row.id) }
             block.read(row)
@@ -393,7 +397,7 @@ class Body(
         val resumed = frames
         val walk = resumed ?: arrayListOf(Frame(order, null, 0))
         val next = ArrayList<Entry>()
-        val last = if (resumed != null) null else entries.lastOrNull()?.id
+        val last = if (resumed != null) null else entries.lastOrNull { it.id in rows }?.id
         if (resumed == null) {
             seen.clear()
             holes.clear()

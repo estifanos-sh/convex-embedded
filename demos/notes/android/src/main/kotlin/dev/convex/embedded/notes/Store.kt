@@ -184,8 +184,13 @@ class Pages<Item>(
         private set
     var failure: String? by mutableStateOf(null)
         private set
+
+    /** A page that answered has failed or is being held again: [results] stop short of rows already taken. */
+    var broken: Boolean by mutableStateOf(false)
+        private set
     var changed: (() -> Unit)? = null
     private val pages = mutableListOf<Live<PageResult<Item>>>()
+    private var healing = false
 
     /** Each page's answer as last taken, compared by identity: [Live] keeps the answer it holds when an equal one lands. */
     private val taken = ArrayList<PageResult<Item>>()
@@ -202,7 +207,10 @@ class Pages<Item>(
         if (!last.isDone) add(last.continueCursor)
     }
 
-    fun reopen() = pages.forEach { it.reopen() }
+    fun reopen() {
+        healing = healing || pages.any { it.failure != null }
+        pages.forEach { it.reopen() }
+    }
 
     fun close() {
         pages.forEach { it.close() }
@@ -246,6 +254,9 @@ class Pages<Item>(
             if (failed == null) failed = page.failure
             if (page.value == null) break
         }
+        if (healing && pages.all { it.value != null }) healing = false
+        val hurt = failed != null || healing
+        if (hurt != broken) broken = hurt
         val next = when {
             pages.firstOrNull()?.value == null -> Status.LoadingFirstPage
             loading -> Status.LoadingMore
