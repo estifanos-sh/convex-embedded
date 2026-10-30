@@ -98,7 +98,12 @@ export class Watch {
   private subscribers = 0;
   /** The answer the core released last, decoded, which each of its subscribers is handed. */
   private current:
-    | { released: Released; publication: Publication | Promise<Publication> }
+    | {
+        released: Released;
+        publication: Publication | Promise<Publication>;
+        blind: boolean;
+        handed: number;
+      }
     | undefined;
   /** The deliveries waiting on a decode, in the order the core released them. */
   private queue: Promise<void> | undefined;
@@ -179,23 +184,32 @@ export class Watch {
     return queued;
   }
 
-  /** `released` decoded once for every subscriber it reaches ({@link Shared}). */
+  /** `released` decoded once for every subscriber it reaches ({@link Shared}, {@link Unheld}). */
   private decoded(
     released: Released,
     base: Publication | Promise<Publication> | undefined,
   ): Publication | Promise<Publication> {
-    if (this.current?.released === released) return this.current.publication;
+    const blind =
+      released.edits !== undefined && !(base instanceof Promise) && base?.held === undefined;
+    const current = this.current?.released === released ? this.current : undefined;
+    if (current !== undefined && (blind || !current.blind)) {
+      current.handed += 1;
+      return current.publication;
+    }
+    const handed = current?.handed ?? 0;
+    const recipients = released.recipients - handed;
     const publication =
       released.edits !== undefined && base instanceof Promise
-        ? base.then((held) => this.decode(released, held))
-        : this.decode(released, base instanceof Promise ? undefined : base);
-    this.current = { released, publication };
+        ? base.then((held) => this.decode(released, held, recipients))
+        : this.decode(released, base instanceof Promise ? undefined : base, recipients);
+    this.current = { released, publication, blind, handed: handed + 1 };
     return publication;
   }
 
   private decode(
-    { answer, edits, puts, transition, recipients }: Released,
+    { answer, edits, puts, transition }: Released,
     base: Publication | undefined,
+    recipients: number,
   ): Publication | Promise<Publication> {
     const failed = (error: unknown) =>
       new Publication(
