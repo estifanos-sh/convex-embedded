@@ -860,9 +860,9 @@ export const disclose = query({
  * rewrites: so a page re-runs when a field its run read moves, and for no other field but its
  * start. It renders the rows in order, a row's fields together, and answers the prefix it took:
  * past the first, it stops before a row once the transaction cannot hold back what its costliest
- * row so far spent (`short`, Convex's text for the limit that row would cross), or once an answer
- * as large as its largest so far would carry its result past Convex's limit on a function's
- * result, where its caller asks again from there.
+ * row so far spent (`short`, Convex's text for the limit that row would cross), or before the row
+ * that would carry its result past Convex's limit on a function's result ({@link Whole}), where
+ * its caller asks again from there.
  */
 export const render = query({
   args: { rows: rowsValidator, built: v.array(v.string()), identity: v.optional(v.string()) },
@@ -892,13 +892,11 @@ export const render = query({
     const meter = new Meter(ctx);
     const answered = [];
     let most: Partial<Usage> = {};
-    let bytes = 0;
-    let largest = 0;
+    let bytes = DocumentSize.value({ rows: [] });
     for (const { table, rowId, fields } of rows) {
       if (answered.length > 0) {
         const short = await meter.shortfall(most);
         if (short !== undefined) return { rows: answered, short };
-        if (bytes + largest > LIMITS.functionResultBytes) return { rows: answered };
       }
       const before = await meter.used();
       const held = await rendered.row(table, rowId);
@@ -940,8 +938,8 @@ export const render = query({
       };
       most = Meter.most(most, before, await meter.used());
       const size = DocumentSize.value(answer);
+      if (answered.length > 0 && bytes + size > LIMITS.functionResultBytes) break;
       bytes += size;
-      largest = Math.max(largest, size);
       answered.push(answer);
     }
     return { rows: answered };
