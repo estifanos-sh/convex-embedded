@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use binding::{CallRequest, CoreAnswer, CoreInput, Writer};
+use value::{Digest, Domain};
 
 /// The watches the core opens for itself to answer a query call carry this bit, which no host's
 /// subscriber numbering reaches, and no watch a subscriber shares.
@@ -17,7 +18,30 @@ struct Shared {
     /// How many of them do.
     hosted: usize,
     /// What it last published, which every subscriber holds; none while it loads.
-    last: Option<(i64, CoreAnswer)>,
+    last: Option<(i64, Last)>,
+}
+
+enum Last {
+    Value(Vec<u8>),
+    Other(Box<CoreAnswer>),
+}
+
+impl Last {
+    fn new(answer: CoreAnswer) -> Self {
+        match answer {
+            CoreAnswer::Returned { value } => Self::Value(value),
+            answer => Self::Other(Box::new(answer)),
+        }
+    }
+
+    fn answer(&self) -> CoreAnswer {
+        match self {
+            Self::Value(value) => CoreAnswer::Returned {
+                value: value.clone(),
+            },
+            Self::Other(answer) => (**answer).clone(),
+        }
+    }
 }
 
 impl Shared {
@@ -46,18 +70,18 @@ pub(crate) enum Left {
     Unknown,
 }
 
-/// The key a watch is shared under: its provider and its request's encoding.
-fn key(provider: u32, request: &CallRequest) -> Vec<u8> {
+/// The key a watch is shared under: a digest of its provider and its request's encoding.
+fn key(provider: u32, request: &CallRequest) -> Digest {
     let mut key = Writer::default();
     key.u32(provider);
     request.encode(&mut key);
-    key.finish()
+    Domain::VALUE.hash(&key.finish())
 }
 
 #[derive(Default)]
 pub(crate) struct Fan {
     by_subscriber: BTreeMap<u32, u32>,
-    by_key: BTreeMap<Vec<u8>, u32>,
+    by_key: BTreeMap<Digest, u32>,
     /// Boxed, as `Watches` holds its watches: the ids only grow, so inline its nodes would sit
     /// half full.
     shared: BTreeMap<u32, Box<Shared>>,
@@ -177,14 +201,21 @@ impl Fan {
     /// is handed whole.
     pub(crate) fn held(&self, subscriber: u32) -> Option<(u32, i64, CoreAnswer)> {
         let watch = *self.by_subscriber.get(&subscriber)?;
-        let (at, answer) = self.shared.get(&watch)?.last.as_ref()?;
-        Some((watch, *at, answer.clone()))
+        let (at, last) = self.shared.get(&watch)?.last.as_ref()?;
+        Some((watch, *at, last.answer()))
     }
 
     /// Whether any subscriber of `watch` asks for the deployment's copy; `None` for a watch no
     /// subscriber holds.
     pub(crate) fn hosted(&self, watch: u32) -> Option<bool> {
         Some(self.shared.get(&watch)?.hosted > 0)
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn shed_answers(&mut self) {
+        for shared in self.shared.values_mut() {
+            shared.last = None;
+        }
     }
 
     /// Forgets the answer `subscriber`'s watch last published: the watch and the sequence it
@@ -195,17 +226,21 @@ impl Fan {
         Some((watch, at))
     }
 
-    /// The subscribers of `watch` and the answer they hold, as it publishes: `None` for a watch
+    /// The subscribers of `watch` and the value they hold, as it publishes: `None` for a watch
     /// no subscriber holds.
-    pub(crate) fn reach(&self, watch: u32) -> Option<(Vec<u32>, Option<&CoreAnswer>)> {
+    pub(crate) fn reach(&self, watch: u32) -> Option<(Vec<u32>, Option<&[u8]>)> {
         let shared = self.shared.get(&watch)?;
-        Some((shared.ids(), shared.last.as_ref().map(|(_, answer)| answer)))
+        let value = match &shared.last {
+            Some((_, Last::Value(value))) => Some(value.as_slice()),
+            _ => None,
+        };
+        Some((shared.ids(), value))
     }
 
     /// `watch` published `answer` at `at`, which each of its subscribers holds from now on.
     pub(crate) fn published(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
         if let Some(shared) = self.shared.get_mut(&watch) {
-            shared.last = answer.map(|answer| (at, answer));
+            shared.last = answer.map(|answer| (at, Last::new(answer)));
         }
     }
 

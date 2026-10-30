@@ -60,10 +60,9 @@ struct Described {
     whole: bool,
 }
 
-/// A retained result as the store held it at `digest` under `key`, and what reading it back
-/// keeps, once a run read it back.
+/// A retained result as the store held it at `digest`, and what reading it back keeps, once a
+/// run read it back.
 struct Kept {
-    key: String,
     digest: Digest,
     entry: ResultEntry,
     reading: Option<Reading>,
@@ -73,12 +72,11 @@ struct Kept {
 pub(super) struct View {
     /// The host reads the deployment's copy for it while the store replicates.
     hosted: bool,
-    args: Value,
     /// The pagination cursor its arguments carry, at its pointer; `Err` for more than one.
-    cursor: Result<Option<(String, Cursor)>, ()>,
+    cursor: Result<Option<Box<(String, Cursor)>>, ()>,
     /// The `endCursor` its arguments pin their paginated read at, at the pointer of the pagination
     /// options naming it (docs/spec/queries/pagination.yaml, Halves).
-    end: Option<(String, Cursor)>,
+    end: Option<Box<(String, Cursor)>>,
     described: Option<Described>,
     /// The retained result the last run decoded, under the digest the store held it at.
     retained: Option<Kept>,
@@ -86,7 +84,7 @@ pub(super) struct View {
     edits: Edits,
     cover: Cover,
     /// The result the last run could not read back, at its skeleton.
-    unresolved: Option<(String, Digest)>,
+    unresolved: Option<Box<(String, Digest)>>,
     /// The failure its subscription could not be formed under, last reported.
     faulted: Option<String>,
     /// The last run failed before it read anything: no write can change what it read, so it
@@ -104,19 +102,18 @@ pub(super) struct View {
 }
 
 impl View {
-    pub(super) fn new(args: Value, hosted: bool) -> Self {
+    pub(super) fn new(args: &Value, hosted: bool) -> Self {
         let mut cursors = Vec::new();
         let mut ends = Vec::new();
-        paginated(&args, &mut String::new(), &mut cursors, &mut ends);
+        paginated(args, &mut String::new(), &mut cursors, &mut ends);
         let cursor = match (cursors.len(), ends.len()) {
-            (0 | 1, 0 | 1) => Ok(cursors.pop()),
+            (0 | 1, 0 | 1) => Ok(cursors.pop().map(Box::new)),
             _ => Err(()),
         };
         Self {
             hosted,
-            args,
             cursor,
-            end: ends.pop(),
+            end: ends.pop().map(Box::new),
             described: None,
             retained: None,
             edits: Edits::default(),
@@ -128,6 +125,16 @@ impl View {
             ends: BTreeMap::new(),
             anchors: Vec::new(),
             filed: BTreeSet::new(),
+        }
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn shed(&mut self, part: crate::Part) {
+        match part {
+            crate::Part::Retained => self.retained = None,
+            crate::Part::Edits => self.edits = Edits::default(),
+            crate::Part::Described => self.described = None,
+            _ => {}
         }
     }
 
@@ -175,6 +182,17 @@ pub(super) struct Hosts {
     /// The uploads the replication client last held: one that leaves maps or drops its file,
     /// which writes no row a turn reports.
     uploads: usize,
+}
+
+impl Hosts {
+    #[cfg(feature = "bench")]
+    pub(super) fn shed(&mut self, part: crate::Part) {
+        match part {
+            crate::Part::Scope => self.scope = Scope::default(),
+            crate::Part::Hosts => *self = Self::default(),
+            _ => {}
+        }
+    }
 }
 
 /// The watches filed under one table's rows: by row, and each with how many of its rows it is
@@ -658,10 +676,10 @@ impl Watches {
             return Ok(None);
         };
         let view = &entry.view;
-        let mut args = view.args.clone();
+        let mut args = Value::decode(&entry.request.args).unwrap_or(Value::Null);
         let mut pointers = Vec::new();
         if let Some(walk) = walk {
-            walk.references(&view.args, "", &mut pointers);
+            walk.references(&args, "", &mut pointers);
         }
         for pointer in pointers {
             let Some(Value::String(local)) = args.pointer(&pointer) else {
@@ -690,15 +708,16 @@ impl Watches {
             return Ok(None);
         }
         // docs/spec/queries/pagination.yaml, Halves
-        if let Some((at, _)) = &view.end {
+        if let Some(end) = &view.end {
             let apart = cursor
                 .as_ref()
-                .is_some_and(|(path, _)| path.strip_suffix("/cursor") != Some(at.as_str()));
+                .is_some_and(|cursor| cursor.0.strip_suffix("/cursor") != Some(end.0.as_str()));
             if pinned.is_some() || apart {
                 return Ok(None);
             }
         }
-        let asked = view.end.as_ref().map(|(_, end)| {
+        let asked = view.end.as_ref().map(|end| {
+            let end = &end.1;
             end.pin
                 .as_deref()
                 .and_then(|pin| self.hosts.starts.get(pin))
@@ -715,7 +734,7 @@ impl Watches {
             Boundary::End => Some(boundary(Value::Null)),
             Boundary::Row(row) => Some(boundary(row)),
         };
-        let Some((path, cursor)) = cursor else {
+        let Some((path, cursor)) = cursor.as_deref() else {
             return Ok(Some(Formed {
                 args,
                 cursor: None,
@@ -1248,8 +1267,8 @@ impl Watches {
             // lands.
             Err(error) => {
                 let seen = (result.key.clone(), result.skeleton_hash);
-                if entry.view.unresolved.as_ref() != Some(&seen) {
-                    entry.view.unresolved = Some(seen);
+                if entry.view.unresolved.as_deref() != Some(&seen) {
+                    entry.view.unresolved = Some(Box::new(seen));
                     entry.view.cover = Cover::Uncovered;
                     self.hosts
                         .faults
@@ -1280,7 +1299,7 @@ impl Watches {
         // (docs/spec/queries/pagination.yaml, Position). An end re-anchored at another page's pin
         // formed the subscription at that pin instead.
         let asked = self.watched.get(&watch).and_then(|entry| {
-            let (_, end) = entry.view.end.as_ref()?;
+            let end = &entry.view.end.as_ref()?.1;
             let whole = entry.view.described.as_ref()?.whole;
             let anchored = end
                 .pin
@@ -1704,7 +1723,7 @@ fn retained(
     let known = view
         .retained
         .as_ref()
-        .filter(|kept| kept.key == key)
+        .filter(|kept| kept.entry.key == key)
         .map(|kept| kept.digest);
     let Some(since) = store
         .result()
@@ -1725,7 +1744,6 @@ fn retained(
         }
     };
     view.retained = Some(Kept {
-        key: key.to_owned(),
         digest: since.digest,
         entry,
         reading: None,

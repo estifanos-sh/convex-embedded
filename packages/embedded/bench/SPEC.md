@@ -388,6 +388,15 @@ node packages/embedded/dist/internal/platform.mjs pack . target/corefloor notes 
   lockf /tmp/heavy.lock target/release-native/bench core target/corefloor/notes.pack target/corefloor/run --n 1000 --rounds 30
 ```
 
+`--held <k>` counts what the kernel keeps for each note held open (its five watches) at `k` and
+`10k` held, over a store of `--n` documents, on the counting allocator (QuickJS's blocks counted
+only in a `--features device,runtime/heap` build): the live bytes their opening added, and what
+dropping each part of the core in turn frees (`Core::shed`: the fan's last answers and the rest
+of it, each watch's retained result, edits, reads, the readers index, the subscriptions described
+and the scope holding them, the watches, the handlers, the replication driver's parts), the
+store engine's memtables and cache, and the rest, each less the same at none held, a note. One
+`held` line a count, and an `H7` gate line: the bytes a note at `10k` at most twice those at `k`.
+
 `--trace` runs the session at `--n` alone, unsampled, and prints each keystroke's hops as a
 timeline (`crates/bench/src/scale/floor/trace.rs`): on the kernel each `Core::run`; through the
 C ABI `cem_give`, the core thread's pass starting (its first allocation after the performer

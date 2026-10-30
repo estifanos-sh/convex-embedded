@@ -116,10 +116,9 @@ impl Outbox {
             return;
         };
         let edits = match (held, &answer) {
-            (
-                Some(CoreAnswer::Returned { value: previous }),
-                Some(CoreAnswer::Returned { value }),
-            ) => edits::between(previous, value),
+            (Some(previous), Some(CoreAnswer::Returned { value })) => {
+                edits::between(previous, value)
+            }
             _ => None,
         };
         let effect = CoreEffect::Publish {

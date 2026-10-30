@@ -108,6 +108,25 @@ impl Driver {
         self.core.watch_runs()
     }
 
+    pub(super) fn store_held(&self) -> i64 {
+        i64::try_from(self.core.store_held()).unwrap_or(i64::MAX)
+    }
+
+    pub(super) fn shed(&mut self, part: kernel::Part) -> i64 {
+        let kept = HEAP.thread().live;
+        self.core.shed(part);
+        kept - HEAP.thread().live
+    }
+
+    pub(super) fn end(mut self) -> i64 {
+        self.settled.clear();
+        self.published.clear();
+        self.wire.clear();
+        let kept = HEAP.thread().live;
+        drop(self.core);
+        kept - HEAP.thread().live
+    }
+
     /// Whether the core is busy after `reply`, keeping what it settled, published and sent.
     fn read(&mut self, reply: &[u8]) -> Result<bool, String> {
         let settled = &mut self.settled;

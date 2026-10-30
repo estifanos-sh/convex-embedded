@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
+
 use storage::walk::Walk;
 use storage::{
     EmbeddedStore, Filing, IdMappingContent, ResultEntry, RowKey, StorageError, TablePlacement,
@@ -153,9 +155,8 @@ pub(super) struct Edits {
     partition: Option<String>,
     since: Option<i64>,
     /// By local id: what the store answered, and whether the current run returned it.
-    rows: BTreeMap<String, Edit>,
+    rows: FxHashMap<String, Edit>,
     pass: u32,
-    replicated: BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -206,7 +207,7 @@ impl Edits {
         if known == Some(false) {
             return Ok(false);
         }
-        let edited = edited(store, &mut self.replicated, id)?;
+        let edited = edited(store, id)?;
         match self.rows.get_mut(id) {
             Some(edit) => edit.edited = edited,
             None => {
@@ -395,12 +396,11 @@ impl<'a> Retained<'a> {
     /// path declares, else the table its table number names. A row this device inserted under the
     /// id it minted is named by that id; every other id is the one its row is filed under.
     fn localize(&mut self, root: &mut Value, returns: Option<&Walk>) -> Result<(), StorageError> {
-        let mut replicated: BTreeMap<String, bool> = BTreeMap::new();
         if let Some(walk) = returns {
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
                 let typed: Vec<&String> = tables
                     .iter()
-                    .filter(|table| is_replicated(self.store, &mut replicated, table))
+                    .filter(|table| replicated(self.store, table))
                     .collect();
                 let typed = match typed.as_slice() {
                     [table] => Some((*table).clone()),
@@ -480,22 +480,16 @@ fn mapped(
         }))
 }
 
-fn is_replicated(store: &EmbeddedStore, held: &mut BTreeMap<String, bool>, table: &str) -> bool {
-    *held.entry(table.to_owned()).or_insert_with(|| {
-        store
-            .table(table)
-            .is_ok_and(|def| def.placement == TablePlacement::Replicated)
-    })
+fn replicated(store: &EmbeddedStore, table: &str) -> bool {
+    store
+        .table(table)
+        .is_ok_and(|def| def.placement == TablePlacement::Replicated)
 }
 
 /// Whether the row `id` is a local edit worth showing over a retained result
 /// (docs/spec/queries/watches.yaml, Overlay). Each is a probe of the row's keys, never of its
 /// value.
-fn edited(
-    store: &EmbeddedStore,
-    replicated: &mut BTreeMap<String, bool>,
-    id: &str,
-) -> Result<bool, StorageError> {
+fn edited(store: &EmbeddedStore, id: &str) -> Result<bool, StorageError> {
     // A list item's or tree node's `_id` names no table, and so no row.
     let Some(row) = value::RowId::decode(id) else {
         return Ok(false);
@@ -506,7 +500,7 @@ fn edited(
     let table = table.as_str();
     // A row of the device's own tables is one the deployment never received, and no mapping
     // names it.
-    if !is_replicated(store, replicated, table) {
+    if !replicated(store, table) {
         return Ok(true);
     }
     // A hosted id no mapping names is a row the device does not hold, which it never wrote.

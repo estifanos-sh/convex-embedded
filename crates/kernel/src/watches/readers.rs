@@ -11,6 +11,7 @@ use binding::{Scalar, WatchChange};
 use storage::ColValue;
 use value::Value;
 
+use crate::few::Few;
 use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadPoint, ReadSet};
 
 use super::intervals::{End, Intervals};
@@ -110,18 +111,20 @@ struct Index {
 type ByTable<T> = BTreeMap<String, T>;
 type ByRow<T> = BTreeMap<Arc<str>, T>;
 type Set = BTreeSet<Reader>;
+type Filers = Few<Reader>;
+type ByField = Vec<(String, Filers)>;
 type Scans = BTreeMap<Vec<u8>, BTreeMap<Reader, Vec<Matcher>>>;
 
 #[derive(Default)]
 pub(crate) struct Readers {
-    tables: ByTable<Set>,
-    whole: ByTable<Set>,
+    tables: ByTable<Filers>,
+    whole: ByTable<Filers>,
     /// The readers of each table read wholesale by each collaborative field they disclosed of it:
     /// a change to some of a row's collaborative fields moves no key, so only these see it.
-    whole_fields: ByTable<ByTable<Set>>,
-    rows: ByTable<ByRow<Set>>,
+    whole_fields: ByTable<ByTable<Filers>>,
+    rows: ByTable<ByRow<Filers>>,
     /// The readers of each row by each collaborative field they disclosed of its table.
-    fields: ByTable<ByRow<ByTable<Set>>>,
+    fields: ByTable<ByRow<ByField>>,
     points: ByTable<ByTable<Scans>>,
     windows: ByTable<ByTable<Index>>,
     /// The id each window was filed under and its lower end, so it leaves exactly that.
@@ -246,7 +249,7 @@ impl Readers {
         if let Some(readers) = self.tables.get_mut(table) {
             readers.insert(reader);
         } else {
-            self.tables.insert(table.to_owned(), Set::from([reader]));
+            self.tables.insert(table.to_owned(), Filers::one(reader));
         }
     }
 
@@ -291,7 +294,11 @@ impl Readers {
         for id in ids {
             let by_field = by_row.entry(Arc::clone(id)).or_default();
             for field in named {
-                by_field.entry((*field).clone()).or_default().insert(reader);
+                if let Some((_, readers)) = by_field.iter_mut().find(|(held, _)| held == *field) {
+                    readers.insert(reader);
+                } else {
+                    by_field.push(((*field).clone(), Filers::one(reader)));
+                }
             }
         }
     }
@@ -313,8 +320,11 @@ impl Readers {
                 continue;
             };
             for field in named {
-                leave(by_field, field, reader);
+                if let Some((_, readers)) = by_field.iter_mut().find(|(held, _)| held == *field) {
+                    readers.remove(&reader);
+                }
             }
+            by_field.retain(|(_, readers)| !readers.is_empty());
             if by_field.is_empty() {
                 by_row.remove(id);
             }
@@ -445,7 +455,15 @@ impl Readers {
                     .and_then(|by_row| by_row.get(row.id.as_str()));
                 let whole_by = self.whole_fields.get(table);
                 for field in fields {
-                    extend(into, by_field.and_then(|by_field| by_field.get(field)));
+                    extend(
+                        into,
+                        by_field.and_then(|by_field| {
+                            by_field
+                                .iter()
+                                .find(|(held, _)| held == field)
+                                .map(|(_, readers)| readers)
+                        }),
+                    );
                     extend(into, whole_by.and_then(|whole_by| whole_by.get(field)));
                 }
                 continue;
@@ -607,13 +625,17 @@ fn differ(old: &[Arc<str>], new: &[Arc<str>]) -> (Vec<Arc<str>>, Vec<Arc<str>>) 
     (gone, came)
 }
 
-fn extend(into: &mut Set, readers: Option<&Set>) {
+fn extend(into: &mut Set, readers: Option<&Filers>) {
     if let Some(readers) = readers {
         into.extend(readers);
     }
 }
 
-fn leave<K: std::borrow::Borrow<str> + Ord>(map: &mut BTreeMap<K, Set>, key: &str, reader: Reader) {
+fn leave<K: std::borrow::Borrow<str> + Ord>(
+    map: &mut BTreeMap<K, Filers>,
+    key: &str,
+    reader: Reader,
+) {
     let Some(readers) = map.get_mut(key) else {
         return;
     };

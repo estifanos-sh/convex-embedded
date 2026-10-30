@@ -99,7 +99,7 @@ impl Watches {
                 request,
                 run: 0,
                 reads: ReadSet::empty(),
-                view: View::new(args, hosted),
+                view: View::new(&args, hosted),
             }),
         );
         self.rescope(watch);
@@ -157,6 +157,25 @@ impl Watches {
 
     fn again_all(&mut self) {
         self.queued.extend(self.watched.keys().copied());
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn shed(&mut self, part: crate::Part) {
+        match part {
+            crate::Part::Reads => {
+                for watched in self.watched.values_mut() {
+                    watched.reads = ReadSet::empty();
+                }
+            }
+            crate::Part::Readers => self.readers = Readers::default(),
+            crate::Part::Watched => self.watched.clear(),
+            _ => {
+                for watched in self.watched.values_mut() {
+                    watched.view.shed(part);
+                }
+                self.hosts.shed(part);
+            }
+        }
     }
 
     #[cfg(feature = "bench")]

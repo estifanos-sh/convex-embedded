@@ -498,3 +498,95 @@ fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Re
     }
     Ok(())
 }
+
+pub(super) struct Held {
+    pub(super) live: i64,
+    pub(super) parts: Vec<(&'static str, i64)>,
+}
+
+impl Held {
+    pub(super) fn freed(&self) -> i64 {
+        self.parts.iter().map(|(_, bytes)| bytes).sum()
+    }
+}
+
+const PARTS: [(&str, kernel::Part); 17] = [
+    ("answers", kernel::Part::Answers),
+    ("fan", kernel::Part::Fan),
+    ("retained", kernel::Part::Retained),
+    ("edits", kernel::Part::Edits),
+    ("reads", kernel::Part::Reads),
+    ("readers", kernel::Part::Readers),
+    ("described", kernel::Part::Described),
+    ("scope", kernel::Part::Scope),
+    ("hosts", kernel::Part::Hosts),
+    ("watched", kernel::Part::Watched),
+    ("handlers", kernel::Part::Handlers),
+    (
+        "remote rows",
+        kernel::Part::Remote(remote::driver::Part::Rows),
+    ),
+    (
+        "remote feeds",
+        kernel::Part::Remote(remote::driver::Part::Feeds),
+    ),
+    (
+        "remote sync",
+        kernel::Part::Remote(remote::driver::Part::Client),
+    ),
+    (
+        "remote scope",
+        kernel::Part::Remote(remote::driver::Part::Scope),
+    ),
+    ("client", kernel::Part::Client),
+    ("kernel rest", kernel::Part::Rest),
+];
+
+pub(super) fn held(
+    run: &Run,
+    root: &str,
+    image: &Path,
+    seeded: &Played,
+    count: usize,
+) -> Result<Held, String> {
+    let dir = run.dir.join(format!("held-{count}"));
+    copy(image, &dir)?;
+    let (mut driver, _) = super::kernel::Driver::open(&dir.join("store"))?;
+    let mut played = seeded.clone();
+    install(&mut driver, &mut played, root)?;
+    let mut inputs = start(&mut driver);
+    inputs.push(watch(
+        LIST,
+        "documents:list",
+        &object(vec![("paginationOpts", paging(32.0, Value::Null))]),
+    ));
+    inputs.push(watch(PINS, "local/pins:pinned", &object(Vec::new())));
+    driver.run(&mut played, inputs, &[Until::Landed(LIST)])?;
+    let ids: Vec<String> = played
+        .docs
+        .iter()
+        .take(count)
+        .map(|doc| doc.id.clone())
+        .collect();
+    if ids.len() < count {
+        return Err(format!("{count} notes held of {} documents", ids.len()));
+    }
+    let before = HEAP.thread().live;
+    let engine = driver.store_held();
+    for (at, id) in ids.iter().enumerate() {
+        let first = 100 + u32::try_from(at).unwrap_or(0) * 5;
+        driver.run(&mut played, note(id, first), &landed(first))?;
+    }
+    let live = HEAP.thread().live - before;
+    let engine = driver.store_held() - engine;
+    let mut parts: Vec<(&'static str, i64)> = PARTS
+        .iter()
+        .map(|(name, part)| (*name, driver.shed(*part)))
+        .collect();
+    let end = driver.end();
+    parts.push(("store engine", engine));
+    parts.push(("store rest, calls and identity", end - engine));
+    drop(played);
+    std::fs::remove_dir_all(&dir).ok();
+    Ok(Held { live, parts })
+}

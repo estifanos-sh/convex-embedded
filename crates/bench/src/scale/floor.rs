@@ -423,7 +423,7 @@ fn flag(args: &[String], name: &str) -> Option<usize> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--rounds <r>] [--trace | --launch]");
+        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--rounds <r>] [--trace | --launch | --held <notes>]");
         return ExitCode::FAILURE;
     };
     let dir = args
@@ -436,6 +436,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         traced(pack, &dir, n, rounds)
     } else if args.iter().any(|arg| arg == "--launch") {
         launched(pack, &dir, n, rounds)
+    } else if let Some(notes) = flag(args, "--held") {
+        resident(pack, &dir, n, notes)
     } else {
         measure(pack, &dir, n, rounds)
     };
@@ -522,6 +524,67 @@ fn launched(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String>
     };
     let (image, seeded) = notes::seed(&mut run, &placed.root)?;
     notes::launch(&run, &placed.root, &image, &seeded)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "bytes per note printed as averages"
+)]
+fn resident(pack: &str, dir: &Path, n: u64, notes: usize) -> Result<(), String> {
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let placed = super::device::place(pack, &dir.join("pack"))?;
+    let mut run = Run {
+        dir: dir.join(format!("n{n}")),
+        n,
+        rounds: 1,
+        table: Table::default(),
+        traced: BTreeMap::new(),
+    };
+    let (image, seeded) = notes::seed(&mut run, &placed.root)?;
+    let base = notes::held(&run, &placed.root, &image, &seeded, 0)?;
+    let mut freed = Vec::new();
+    for count in [notes, 10 * notes] {
+        let kept = notes::held(&run, &placed.root, &image, &seeded, count)?;
+        let per = |bytes: i64, at: i64| (bytes - at) as f64 / count as f64;
+        let mut json = String::new();
+        for ((name, bytes), (_, at)) in kept.parts.iter().zip(&base.parts) {
+            write!(
+                json,
+                "{}\"{name}\":{:.0}",
+                if json.is_empty() { "" } else { "," },
+                per(*bytes, *at)
+            )
+            .ok();
+        }
+        println!(
+            "held {{\"notes\":{count},\"live\":{:.0},\"freed\":{:.0},\"parts\":{{{json}}}}}",
+            per(kept.live, base.live),
+            per(kept.freed(), base.freed()),
+        );
+        freed.push(per(kept.freed(), base.freed()));
+    }
+    let [small, large] = freed[..] else {
+        return Err("a held count went unmeasured".to_owned());
+    };
+    let held = large <= 2.0 * small.max(1.0);
+    println!(
+        "{}",
+        super::gate(
+            "H7",
+            "held notes: the core's share",
+            "live bytes a note",
+            (notes as u64, 10 * notes as u64),
+            (small.round(), large.round()),
+            "<= 2x",
+            held
+        )
+    );
+    if held {
+        Ok(())
+    } else {
+        Err("the core's bytes a held note grew past twice".to_owned())
+    }
 }
 
 /// `--trace`: the session at `n` documents on the kernel and then through the C ABI, unsampled,

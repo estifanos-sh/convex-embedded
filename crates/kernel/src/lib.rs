@@ -18,6 +18,7 @@ mod client;
 mod dispatch;
 mod edits;
 mod fan;
+mod few;
 mod files;
 mod handlers;
 mod hosted;
@@ -92,6 +93,25 @@ pub fn sync_url(deployment: &str) -> Option<String> {
 #[must_use]
 pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
     edits::between(previous, next).map(|edits| edits.len())
+}
+
+#[cfg(feature = "bench")]
+#[derive(Debug, Clone, Copy)]
+pub enum Part {
+    Answers,
+    Fan,
+    Retained,
+    Edits,
+    Reads,
+    Readers,
+    Described,
+    Scope,
+    Hosts,
+    Watched,
+    Handlers,
+    Remote(remote::driver::Part),
+    Client,
+    Rest,
 }
 
 pub struct Core {
@@ -670,6 +690,48 @@ impl Core {
     #[must_use]
     pub const fn hosted_visits(&self) -> u64 {
         self.hosted.visits()
+    }
+
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_held(&self) -> u64 {
+        self.store.maintenance().held().unwrap_or(0)
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn shed(&mut self, part: Part) {
+        match part {
+            Part::Answers => self.outbox.fan.shed_answers(),
+            Part::Fan => self.outbox.fan = fan::Fan::default(),
+            Part::Retained
+            | Part::Edits
+            | Part::Reads
+            | Part::Readers
+            | Part::Described
+            | Part::Scope
+            | Part::Hosts
+            | Part::Watched => {
+                self.watches.shed(part);
+            }
+            Part::Handlers => self.handlers = None,
+            Part::Remote(part) => {
+                if let ClientState::Active(client) = &mut self.client {
+                    client.shed(part);
+                }
+            }
+            Part::Client => self.client = ClientState::default(),
+            Part::Rest => {
+                self.outbox = Outbox::default();
+                self.hosted = Hosted::default();
+                self.replication = Replication::default();
+                self.watches = Watches::new(Arc::clone(&self.store));
+                self.scope = Scope::default();
+                self.journal = Journal::default();
+                self.posted = VecDeque::new();
+                self.awaiting = BTreeMap::new();
+                self.answers = Vec::new();
+            }
+        }
     }
 
     /// Ends the store instance under the core as a panicking store job does, which the reopen
