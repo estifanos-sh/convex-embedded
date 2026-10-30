@@ -150,7 +150,7 @@ export const heads = query({
   handler: (ctx, { id, rows }) => Joins.heads(ctx.db, id, rows),
 });
 
-/** The values a joined run's join holds under `ids`, in their order. */
+/** The values a joined run's join holds under `ids`, in their order, as many as its result holds. */
 export const values = query({
   args: { id: v.id("joins"), ids: v.array(v.id("joinValues")) },
   returns: v.array(v.any()),

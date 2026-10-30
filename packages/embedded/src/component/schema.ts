@@ -531,7 +531,6 @@ export default defineSchema({
     field: v.string(),
     order: v.number(),
     stamp: v.number(),
-    bytes: v.number(),
     edit: v.optional(v.literal(true)),
   }).index("by_join_and_field", ["join", "table", "rowId", "field"]),
   joinParts: defineTable({

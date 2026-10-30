@@ -324,12 +324,13 @@ export class Run {
           return out;
         },
         values: async (heads) => {
+          const ids = heads.map((head) => head.id);
           const out: unknown[] = [];
-          for (const batch of Run.#batches(heads))
+          while (out.length < ids.length)
             out.push(
               ...(await this.ctx.runQuery(component.protocol.values, {
                 id,
-                ids: batch.map((head) => head.id),
+                ids: ids.slice(out.length, out.length + LIMITS.arrayItems),
               })),
             );
           return await Promise.all(heads.map((head, at) => this.#value(head, out[at])));
@@ -354,22 +355,6 @@ export class Run {
     if (base === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A join's edit names a field with no B.");
     return Deltas.apply(Heads.value(base.base), delta);
-  }
-
-  /** `heads` in runs whose values fit half a function's result, each run holding at least one. */
-  static *#batches(this: void, heads: readonly Head[]): Generator<Head[]> {
-    let batch: Head[] = [];
-    let bytes = 0;
-    for (const head of heads) {
-      if (batch.length > 0 && bytes + head.bytes > LIMITS.functionResultBytes / 2) {
-        yield batch;
-        batch = [];
-        bytes = 0;
-      }
-      batch.push(head);
-      bytes += head.bytes;
-    }
-    if (batch.length > 0) yield batch;
   }
 
   /** The run's mutation context, whose `ctx.storage.delete` forgets the bound upload ({@link Provenance}, {@link Elsewhere}). */

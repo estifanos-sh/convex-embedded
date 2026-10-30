@@ -25,6 +25,7 @@ import { Hex } from "../lib/digest";
 import { hostedError, redacted } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
 import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/id";
 import { decodeRecord, type Record as Authored } from "../sequence/op";
@@ -49,7 +50,7 @@ import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.ya
 import type { Adopted, Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Line, Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
  * What `embedded:push` takes: a batch, an upload and its landing, a snapshot's `open` and `close`
@@ -330,10 +331,42 @@ export class Push {
         answers.push({ outcome: "out-of-order", seq: 0, readyThrough: reclaimed, rows: [] });
         continue;
       }
-      // A record whose `B` the read-ahead did not read reads it in its run, a read a stored page:
-      // it starts only while the call holds those reads back too. A segment's first record was
-      // checked before its read-ahead.
-      const read = predicted && at - prepared.from < prepared.reads.length;
+      const { args, ...rest } = pushed;
+      const authored = recordOf(args) ?? {};
+      const run = (ahead: Read | undefined) => {
+        const standing = stood(ahead).filter((top) => !settled.has(Push.#top(top)));
+        return {
+          standing,
+          argument: {
+            ...authored,
+            [Transport.FIELD]: {
+              replay: {
+                deployment,
+                replicaId,
+                replicaRoot,
+                contractId: runtime.contractId,
+                acked,
+                pushed: rest,
+                pending: request.pending,
+                wake: !woken,
+                ...(ahead === undefined ? {} : { ahead }),
+                stood: standing,
+              },
+            },
+          },
+        };
+      };
+      /**
+       * A record whose `B` the read-ahead did not read, or whose run's arguments do not hold it
+       * ({@link Whole}), reads it in its run, a read a stored page: it starts only while the call
+       * holds those reads back too. A segment's first record was checked before its read-ahead.
+       */
+      const offered = predicted ? prepared.reads[at - prepared.from] : undefined;
+      const carried = run(offered);
+      const read =
+        offered !== undefined &&
+        DocumentSize.value([carried.argument]) <= LIMITS.functionArgumentBytes;
+      const { standing, argument } = read || offered === undefined ? carried : run(undefined);
       const pages = read ? 0 : (prepared.pages[at - prepared.from] ?? 0);
       const limits = await meter.within(
         pages > 0 ? Meter.plus(need, { databaseQueries: pages }) : due ? {} : need,
@@ -361,39 +394,17 @@ export class Push {
         answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal));
         continue;
       }
-      const { args, ...rest } = pushed;
-      const ahead = predicted ? prepared.reads[at - prepared.from] : undefined;
-      const standing = stood(ahead).filter((top) => !settled.has(Push.#top(top)));
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
-        const authored = recordOf(args) ?? {};
         if (Object.hasOwn(authored, Transport.FIELD))
           throw hostedError(
             "EMBEDDED_INVALID_ARGUMENT",
             `Embedded mutation argument ${Transport.FIELD} is reserved.`,
           );
         const answer = Push.#answer(
-          await ctx.runMutation(
-            Transport.reference<"mutation">(pushed.functionName),
-            {
-              ...authored,
-              [Transport.FIELD]: {
-                replay: {
-                  deployment,
-                  replicaId,
-                  replicaRoot,
-                  contractId: runtime.contractId,
-                  acked,
-                  pushed: rest,
-                  pending: request.pending,
-                  wake: !woken,
-                  ...(ahead === undefined ? {} : { ahead }),
-                  stood: standing,
-                },
-              },
-            },
-            { transactionLimits: limits },
-          ),
+          await ctx.runMutation(Transport.reference<"mutation">(pushed.functionName), argument, {
+            transactionLimits: limits,
+          }),
         );
         for (const top of standing) settled.add(Push.#top(top));
         predicted &&= answer.outcome === "merge";

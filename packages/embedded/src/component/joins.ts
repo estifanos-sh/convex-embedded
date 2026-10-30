@@ -3,10 +3,12 @@ import { convexToJson, type Infer, jsonToConvex, v } from "convex/values";
 import { revisionValidator } from "../contract/revision";
 import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
 import type { Meter } from "./meter";
 import { carriedValidator } from "./uploads";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** One revision checkpoint a device's run made, in run order ({@link Join}). */
 export const checkpointValidator = v.union(
@@ -83,8 +85,8 @@ export type JoinValue = Omit<Infer<typeof joinValueValidator>, "value"> & { valu
 
 /**
  * Where a join holds one field's value: the flush that wrote it last (its `stamp`, which no other
- * flush of the join shares, a rolled-back one leaving none behind) and its bytes as JSON, so a run
- * reads again only the values it does not hold as that flush wrote them.
+ * flush of the join shares, a rolled-back one leaving none behind), so a run reads again only the
+ * values it does not hold as that flush wrote them.
  */
 export const joinHeadValidator = v.object({
   id: v.id("joinValues"),
@@ -93,7 +95,6 @@ export const joinHeadValidator = v.object({
   field: v.string(),
   order: v.number(),
   stamp: v.number(),
-  bytes: v.number(),
   edit: v.optional(v.literal(true)),
 });
 export type JoinHead = Infer<typeof joinHeadValidator>;
@@ -208,7 +209,7 @@ export class Joins {
     return out;
   }
 
-  /** The values `ids` head, in their order. */
+  /** The values `ids` head, in their order: the prefix a function's result holds ({@link Whole}). */
   static async values(
     this: void,
     db: Reader,
@@ -217,13 +218,17 @@ export class Joins {
   ): Promise<unknown[]> {
     await Joins.#live(db, join);
     const out = [];
+    let bytes = DocumentSize.value([]);
     for (const id of ids) {
       let json = "";
       for await (const { json: part } of db
         .query("joinParts")
         .withIndex("by_join_and_value", (q) => q.eq("join", join).eq("value", id)))
         json += part;
-      out.push(jsonToConvex(JSON.parse(json)));
+      const value = jsonToConvex(JSON.parse(json));
+      bytes += DocumentSize.value(value);
+      if (out.length > 0 && bytes > LIMITS.functionResultBytes) break;
+      out.push(value);
     }
     return out;
   }
@@ -266,8 +271,8 @@ export class Joins {
   }
 
   static #head(this: void, head: Doc<"joinValues">): JoinHead {
-    const { _id, table, rowId, field, order, stamp, bytes, edit } = head;
-    return { id: _id, table, rowId, field, order, stamp, bytes, ...(edit ? { edit } : {}) };
+    const { _id, table, rowId, field, order, stamp, edit } = head;
+    return { id: _id, table, rowId, field, order, stamp, ...(edit ? { edit } : {}) };
   }
 
   /** Opens a join, with its replay's bases and checkpoints when it joins a device's record. */
@@ -335,7 +340,6 @@ export class Joins {
           field,
           order,
           stamp,
-          bytes: json.length,
           ...(edit ? { edit } : {}),
         });
       else {
@@ -347,7 +351,6 @@ export class Joins {
         await db.patch(id, {
           order: Math.min(order, head.order),
           stamp,
-          bytes: json.length,
           edit,
         });
       }

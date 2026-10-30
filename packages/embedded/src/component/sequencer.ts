@@ -82,6 +82,7 @@ import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
 import type { Absent, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
+import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 // The sequencer's functions: the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
@@ -99,14 +100,14 @@ import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 /**
  * A device batch's records before their handlers run, in order: what each gets without
  * running (`admit`: a receipt, an acknowledged, out-of-order or clock-refused counter), and,
- * while the transaction holds room for one more record as costly as the costliest before it, the
- * `B` of every field of each row the admitted record's run reads, as it stands once the records
- * before it in the batch merged as they were authored, which is exactly the record rows each
- * one's push writes when it merges. A later record's `B` holds only while every
- * record before it merged; past one that did not, its handler reads `ahead`. It reads only the
- * fields the device names, at the seqs it names them, from documents a later batch never rewrites
- * and collects only once a floor passes them; a field the device did not name stands at its head,
- * which the run reads (`ahead`) in the push's own transaction ({@link Run}) ({@link DriverLaw}).
+ * while the transaction holds room for one more record as costly as the costliest before it and
+ * its answer holds the read ({@link Whole}), the `B` of every field of each row the admitted
+ * record's run reads, as it stands once the records before it in the batch merged as they were
+ * authored, which is exactly the record rows each one's push writes when it merges. A later
+ * record's `B` holds only while every record before it merged; past one that did not, its handler
+ * reads `ahead`. It reads only the fields the device names, at the seqs it names them, from
+ * documents a later batch never rewrites and collects only once a floor passes them; a field the
+ * device did not name stands at its head, which the run reads (`ahead`) in the push's own transaction ({@link Run}) ({@link DriverLaw}).
  */
 export const prepare = query({
   args: {
@@ -158,10 +159,7 @@ export const prepare = query({
     const reads: Read[] = [];
     const lineages = new Map<string, string>();
     let costliest: Partial<Usage> = {};
-    // Each read travels in this answer and again as its record's run's argument: the reads ahead
-    // stay within half of what Convex takes as a function's arguments, and the rest are read in a
-    // later call.
-    let carried = 0;
+    let carried = DocumentSize.value({ answers, reads, pages: records.map(() => 0) });
     for (const [at, { rows, bases }] of records.entries()) {
       const record = claimed[at]?.record;
       if (answers[at] !== null || record === undefined) break;
@@ -182,7 +180,7 @@ export const prepare = query({
       const read = await reader.read(rows);
       costliest = Meter.most(costliest, before, await meter.used());
       carried += DocumentSize.value(read);
-      if (at > 0 && carried > LIMITS.functionArgumentBytes / 2) break;
+      if (carried > LIMITS.functionResultBytes) break;
       reads.push(read);
       reader.merged(record, read);
     }

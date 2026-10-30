@@ -127,7 +127,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             ordinal: number;
           }>;
           heads: Array<{
-            bytes: number;
             edit?: true;
             field: string;
             id: string;
@@ -203,7 +202,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { id: string; rows: Array<{ rowId: string; table: string }> },
         Array<{
-          bytes: number;
           edit?: true;
           field: string;
           id: string;
