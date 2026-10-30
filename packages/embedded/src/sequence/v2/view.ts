@@ -20,6 +20,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest } from "../digest";
 import { ID } from "../id";
+import { Logged } from "../logged";
 import { Values } from "../values";
 import { Codec } from "./codec";
 import { BUDGET, Key, Need, type Nodes, Position, type Tree } from "./store";
@@ -43,7 +44,10 @@ export interface Leaf {
 }
 
 /** A value digest's bytes. */
-const DIGEST = 32;
+export const DIGEST = 32;
+
+/** The most a varint of a number below 2^53 takes. */
+const COUNT = 8;
 
 const SLAB = 4096;
 
@@ -292,6 +296,15 @@ export class ViewPage {
         at += count;
       }
     });
+  }
+
+  /** A leaf's packed size, no prefix shared, and its share of the parent item at twice 2^-5. */
+  static entry(this: void, key: number, bytes: number, data: number): number {
+    const lp = (len: number): number => Logged.prefix(len) + len;
+    const leaf = 2 + lp(key) + COUNT + lp(bytes) + lp(data) + 1;
+    const position = 1 + COUNT + 1 + lp(key);
+    const item = 1 + position + 2 * COUNT + 1 + lp(key) + 1 + DIGEST + 1 + 3 * COUNT;
+    return leaf + Math.ceil(item * (2 / 32 + leaf / BUDGET));
   }
 
   /** The encoded size of one page's leaves packed as a row of their own. */

@@ -16,6 +16,7 @@ import { Bytes } from "./sequenced/bytes";
 import type { Head } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
 import { Rendered } from "./sequenced/rendered";
+import { Rope } from "./sequenced/rope";
 import type { Handles, Searched } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Segments } from "./sequenced/segments";
@@ -29,6 +30,7 @@ import type {
   Kept as KeptLaw,
   Restored,
   Unplaced,
+  Work,
 } from "../../../../docs/spec/sync/reset.md";
 
 /**
@@ -37,10 +39,24 @@ import type {
  */
 const PART = Math.floor(LIMITS.documentBytes / 4);
 
+export type Working =
+  | { readonly step: "keep"; readonly head: Doc<"heads"> }
+  | { readonly step: "plan"; readonly header: Header }
+  | { readonly step: "place"; readonly write: Plans };
+
+/** Microseconds of Convex's execution per unit, fitted to the reset check's slices. */
+const RATE = {
+  kept: 460,
+  write: 2060,
+  keptByte: 0.033,
+  plannedByte: 0.078,
+  placedByte: 0.08,
+  entry: 0.4,
+};
+
 /** A kept value's first row, which names its field and row, and its refusal once unplaced. */
 export type Header = Doc<"kept">;
 
-/** The rows every field's start reads beside its own, as a start reads them. */
 export interface Shared {
   readonly secret: Doc<"keys"> | null;
   readonly driver: Doc<"sequencers"> | null;
@@ -59,10 +75,7 @@ export type Plans = Doc<"plans">;
 export class Kept {
   constructor(private readonly ctx: MutationCtx) {}
 
-  /**
-   * What reading a kept value's parts spends ({@link Cost}): one range, and each part, its JSON
-   * at most `bytes` together, a part at least `PART` less one UTF-16 unit but the last.
-   */
+  /** {@link Cost} */
   static reading(this: void, header: Header): Partial<Usage> {
     const parts = Kept.#parts(header.bytes ?? LIMITS.documentBytes);
     return {
@@ -72,10 +85,6 @@ export class Kept {
     };
   }
 
-  /**
-   * What deleting the value `header` keeps spends: its header and parts read, read again as each is
-   * deleted ({@link Slice.again}), and deleted.
-   */
   static dropping(this: void, header: Header | null): Partial<Usage> {
     if (header === null) return {};
     const parts = Kept.#parts(header.bytes ?? LIMITS.documentBytes);
@@ -90,13 +99,6 @@ export class Kept {
     };
   }
 
-  /**
-   * What keeping `head`'s value spends, in place of what `header` keeps: its rendered copy read
-   * whole (a rich text's every row, its marks resolved through its order), its admission row, and
-   * the header and parts its Convex JSON writes, which spells each byte the copy holds in at most
-   * six (a text's escapes) and is the copy itself for any other kind; and the head deleted. None for
-   * a head written before its rows were counted.
-   */
   static keeping(
     this: void,
     head: Doc<"heads">,
@@ -123,25 +125,25 @@ export class Kept {
     );
   }
 
-  /** What holding `writes`, a value's plan, writes: a `plans` row each. */
   static writing(this: void, ref: string, writes: readonly Planned[]): Partial<Usage> {
-    const row = Store.size({ ref, write: 0, changes: new ArrayBuffer(0), clock: 0, minted: 0 });
+    const row = Store.size({
+      ref,
+      write: 0,
+      changes: new ArrayBuffer(0),
+      clock: 0,
+      minted: 0,
+      entries: 0,
+      rendered: 0,
+      edits: 0,
+      levels: 0,
+      height: 0,
+    });
     return {
       documentsWritten: writes.length,
       bytesWritten: writes.reduce((sum, { changes }) => sum + row + changes.length, 0),
     };
   }
 
-  /**
-   * What placing `write` spends on the field `head` heads ({@link Cost}): every row its version reaches read, each id lookup probing every level of its
-   * bucket, and written again, the rendered copy it writes read back (its changes once), as a write may replace each; what its changes add (the log row, the
-   * pages and the rendered copy each carry them once, pages close about every {@link BUDGET}
-   * bytes, and each tree and each level of its ids opens a row more); the rows beside the field it
-   * reads and writes (its admission, floor and ancestry, its version and head each at most the head
-   * and what the write adds, its log row, rendered start and plan's row, the retirement entries); for a searched
-   * text the nested call, the version it replaces and the one it writes, each at most the value,
-   * and its marks. None for a head whose rows were never counted.
-   */
   static placing(
     this: void,
     header: Header,
@@ -150,12 +152,18 @@ export class Kept {
     searched: boolean,
   ): Partial<Usage> | undefined {
     const stored = head.stored;
-    if (stored === undefined) return undefined;
+    const { table, rowId, name } = header;
+    if (stored === undefined || table === undefined || rowId === undefined || name === undefined)
+      return undefined;
     const changes = write.changes.byteLength;
     const writer = new Hosted(header.ref, undefined).writer.hex;
-    const added = 3 * changes;
+    const added = 3 * changes + write.entries;
+    const levels = Kept.#TREES * write.height + write.levels;
+    const splices = write.rendered > 0 ? write.edits : 0;
+    const place = { table, rowId, field: name };
+    const rope = Rope.grown(place, header.ref, write.rendered, splices, head.shown?.rows ?? 0);
     const read = {
-      databaseQueries: Segments.LEVELS * stored.rows + 4,
+      databaseQueries: Segments.LEVELS * stored.rows + rope.queries + 4,
       documentsRead: stored.rows + Math.ceil(changes / BUDGET),
       bytesRead:
         stored.bytes +
@@ -163,6 +171,7 @@ export class Kept {
         Store.size({ field: header.ref, floor: 0 }) +
         Kept.#ancestry(writer),
     };
+    const plan = Slice.again(Store.size(write));
     const written = {
       documentsWritten:
         stored.rows +
@@ -170,11 +179,15 @@ export class Kept {
         Kept.#TREES +
         Segments.LEVELS +
         Math.ceil(stored.rows / Store.CHUNK) +
+        rope.rows +
+        levels +
         3,
       bytesWritten:
         stored.bytes +
         added +
-        (Math.ceil(added / BUDGET) + Kept.#TREES + Segments.LEVELS) * Kept.#opened(header.ref) +
+        (Math.ceil(added / BUDGET) + Kept.#TREES + Segments.LEVELS + levels) *
+          Kept.#opened(header.ref) +
+        rope.bytes +
         Store.size(write) +
         stored.rows * DocumentSize.id(LIMITS.longestId) +
         Store.size({ table: "", rowId: "", start: "", ref: header.ref }),
@@ -198,30 +211,47 @@ export class Kept {
     return Meter.plus(
       Meter.plus(
         Meter.plus(read, written),
-        Meter.plus(Kept.#head(head, changes), Kept.#admission(writer)),
+        Meter.plus(Kept.#head(head, write.entries), Kept.#admission(writer)),
       ),
-      search,
+      Meter.plus(search, plan),
     );
   }
 
-  /** The parts a value's Convex JSON of `bytes` UTF-8 bytes is kept in, at most. */
+  /** {@link Work} */
+  static work(this: void, of: Working): number {
+    switch (of.step) {
+      case "keep": {
+        const { head } = of;
+        const shown = Texts.of(head.kind) === "rich" ? head.stored : head.shown;
+        return RATE.kept + RATE.keptByte * (shown?.bytes ?? LIMITS.documentBytes);
+      }
+      case "plan":
+        return RATE.plannedByte * (of.header.bytes ?? LIMITS.documentBytes);
+      case "place": {
+        const { write } = of;
+        return (
+          RATE.write +
+          RATE.placedByte * (write.changes.byteLength + write.rendered) +
+          RATE.entry * write.entries
+        );
+      }
+    }
+  }
+
   static #parts(this: void, bytes: number): number {
     return Math.ceil(bytes / (PART - 1));
   }
 
-  /** A part's size but its JSON. */
   static #part(this: void, ref: string): number {
     return Store.size({ ref, part: 0, json: "" });
   }
 
-  /** A header keeping `head`'s value written, its row and name as the head holds them. */
   static #header(this: void, head: Doc<"heads">): Partial<Usage> {
     const { table, rowId, name } = head;
     const row = { ref: head.field, part: 0, json: "", table, rowId, name, bytes: 0, clock: 0 };
     return { documentsWritten: 1, bytesWritten: Store.size({ ...row, tried: "" }) };
   }
 
-  /** A writer's admission row read and written. */
   static #admission(this: void, writer: string): Partial<Usage> {
     const bytes = Store.size({ writer, readyThrough: 0, clock: 0, acked: 0, released: 0 });
     return {
@@ -233,51 +263,35 @@ export class Kept {
     };
   }
 
-  /** A writer's ancestry row, were it a replica's. */
   static #ancestry(this: void, writer: string): number {
     const id = new ArrayBuffer(writer.length / 2);
     return Store.size({ root: writer, writer: id, hex: writer, prior: id });
   }
 
-  /**
-   * The trees a field's store pages (`Tree` in sequence/v2/store.ts): a write may open a page in
-   * each beside those its bytes fill.
-   */
+  /** One per `Tree` in sequence/v2/store.ts. */
   static readonly #TREES = 5;
 
   /** The fields Convex adds to every row, which a read counts. */
   static readonly #system = { _id: "x".repeat(LIMITS.longestId), _creationTime: 0 };
 
-  /** A page or ids row a write opens, but what it holds. */
   static #opened(this: void, ref: string): number {
     const key = "x".repeat(LIMITS.longestId);
     return Store.size({ ...Kept.#system, field: ref, key, data: new ArrayBuffer(0), seq: 0 });
   }
 
-  /**
-   * What placing on the field `head` heads writes of its own: its head and its version, each at most
-   * the head as read and the write's changes.
-   */
-  static #head(this: void, head: Head, changes: number): Partial<Usage> {
-    const bytes = Store.size(head) + changes;
+  static #head(this: void, head: Head, entries: number): Partial<Usage> {
+    const bytes = Store.size(head) + entries;
     return Meter.plus(Slice.again(Store.size(head)), {
       documentsWritten: 2,
       bytesWritten: 2 * bytes,
     });
   }
 
-  /** The secret and driver rows every field's start reads, as they stand: `null` for one not yet written. */
   async shared(): Promise<Shared> {
     const db = this.ctx.db;
     return { secret: await db.query("keys").first(), driver: await db.query("sequencers").first() };
   }
 
-  /**
-   * What starting the field `header` keeps reads and writes (`Writes.start`): its head looked for,
-   * the secret and driver rows every field shares, `shared` as read before it, each written when
-   * none is yet, and its head, version and rendered root, each naming the row the header names,
-   * and the empty value's pages and ids, none past a page's {@link BUDGET}.
-   */
   static starting(this: void, header: Header, shared: Shared): Partial<Usage> {
     const { secret, driver } = shared;
     const read =
@@ -296,7 +310,6 @@ export class Kept {
     };
   }
 
-  /** What reading a rendered copy of `shown` rows spends: a range each for a text's pages. */
   static #read(this: void, shown: Count, text: "text" | "rich" | undefined): Partial<Usage> {
     return {
       databaseQueries:
@@ -447,13 +460,12 @@ export class Kept {
 
   /** Hold `writes`, the plan placing `ref`'s value. */
   async plan(ref: string, writes: readonly Planned[]): Promise<void> {
-    for (const [write, { changes, clock, minted }] of writes.entries())
+    for (const [write, planned] of writes.entries())
       await this.ctx.db.insert("plans", {
+        ...planned,
         ref,
         write,
-        changes: Bytes.buffer(changes),
-        clock,
-        minted,
+        changes: Bytes.buffer(planned.changes),
       });
   }
 

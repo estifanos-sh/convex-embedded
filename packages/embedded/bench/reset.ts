@@ -12,7 +12,6 @@ import { Lineage } from "../src/component/sequenced/lineage";
 import { Slice as Sliced } from "../src/component/slice";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { Limit } from "../src/lib/limit";
-import { LIMITS } from "../src/lib/limits";
 import { record, text } from "../src/lib/record";
 import { Kinds as KindOf } from "../src/server/kinds";
 import { SearchCopy } from "../src/server/search";
@@ -35,6 +34,7 @@ import type {
   Slices,
   Undeclared,
   Unplaced,
+  Work,
 } from "../../../docs/spec/sync/reset.md";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
@@ -118,6 +118,8 @@ interface Step {
   first: unknown;
   changes: number;
   runs: number;
+  work: number;
+  heaviest: number;
 }
 
 /** One slice of a reset, as the function log reports its execution. */
@@ -598,12 +600,10 @@ export class ResetCheck {
       unfit.length === 0,
       `${unfit.length} writes were admitted on more than a fresh slice holds: ${JSON.stringify(unfit.slice(0, 4))}`,
     );
-    const overplaced = phases.flatMap((slices) =>
-      slices.filter((slice) => ResetCheck.placed(slice).changes > LIMITS.documentBytes),
-    );
+    const overworked = phases.flatMap((slices) => ResetCheck.overworked(slices));
     check(
-      overplaced.length === 0,
-      `${overplaced.length} slices placed more than a document's bytes of changes`,
+      overworked.length === 0,
+      `${overworked.length} slices took on work past a slice's but for one step alone: ${JSON.stringify(overworked.slice(0, 4))}`,
     );
     check(
       mixed.length === 0,
@@ -947,6 +947,8 @@ export class ResetCheck {
           first: parsed.first,
           changes: Number(parsed.changes ?? 0),
           runs: Number(parsed.runs ?? 0),
+          work: Number(parsed.work ?? 0),
+          heaviest: Number(parsed.heaviest ?? 0),
         },
       ];
     });
@@ -1000,14 +1002,27 @@ export class ResetCheck {
     );
   }
 
-  static placed(this: void, slice: Slice): { changes: number; runs: number; writes: number } {
+  /** {@link Work} */
+  static overworked(this: void, slices: readonly Slice[]): { slice: number; work: number }[] {
+    return slices.flatMap((slice, at) => {
+      const work = slice.steps.reduce((sum, step) => sum + step.work, 0);
+      const heaviest = Math.max(0, ...slice.steps.map((step) => step.heaviest));
+      return work > Math.max(Sliced.WORK, heaviest) ? [{ slice: at, work }] : [];
+    });
+  }
+
+  static placed(
+    this: void,
+    slice: Slice,
+  ): { changes: number; runs: number; writes: number; work: number } {
     return slice.steps.reduce(
       (sum, step) => ({
         changes: sum.changes + step.changes,
         runs: sum.runs + step.runs,
         writes: sum.writes + (step.step === "place" ? step.count : 0),
+        work: sum.work + step.work,
       }),
-      { changes: 0, runs: 0, writes: 0 },
+      { changes: 0, runs: 0, writes: 0, work: 0 },
     );
   }
 

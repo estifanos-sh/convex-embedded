@@ -115,7 +115,13 @@ then each item's members; a tree's nodes by parent in pre-order and then their m
 members; a map's plain members and then its declared ones. Each edit names the ids it stands on, so a
 write reads nothing of the field and costs what it places. The edits are packed in order into writes,
 each holding what its log row (runtime/limits/fields.yaml, Logged), `recordCommands` and `arrayItems` (runtime/limits/fields.yaml, Items) hold as it is
-spelled, a text's insert or a placement split where a write's room ends, so no write is refused; the
+spelled, a text's insert or a placement split where a write's room ends, so no write is refused; each
+write counts beside its edits what its leaves add to its field's pages (each leaf as its page packs it
+and its share of the item naming that page; an item placed as an empty one of its kind writes, beside
+its plain members) and what it adds to a composite's rendered copy (each item as an empty one of its
+kind holding its plain members renders, with its `_id`), and the levels of the keys its leaves take
+(a text's leaf at its insert's first scalar and each 256th clock, a mark's two leaves, each item and
+each named member); the
 plan is held (`plans`) until its last write is placed. A value is planned once: a slice that cannot
 hold its plan's writes hands them to the next slice, which holds them first.
 
@@ -153,17 +159,19 @@ root, empty pages and ids, each at most a page (`BUDGET`) beside the names its h
 secret and driver rows as read before it, each written when none is yet; a plan's writes, once made, the rows that hold them; a write every row its field's version reaches, which its head counts
 (`stored`), each read, every bucket of its ids probed at each level, and written again, the rendered
 copy it writes read back (its changes once), three times
-its changes (its log row, pages and rendered copy each carry them), a page every `BUDGET` bytes
-of that and a row more in each tree and each level of its ids, its admission, floor and ancestry,
-its head and version each at most its head and what the write adds, its log row, rendered start, its plan's
-row and its retirement entries, and for a searched text a nested call's load (`Meter.CALL`) with the
+its changes (its log row, pages and plan's row each carry them), what its leaves add to its pages
+past them and what it adds to a composite's rendered copy, as its plan counts them (Planned), a page
+every `BUDGET` bytes of that and a row more in each tree and each level of its ids, in each tree a
+row for each level the keys its leaves take reach (`Digest.level`) and a row for each level past the
+first a key takes, the nodes each of
+its splices adds to the rendered copy and reads on its path, its admission, floor and ancestry,
+its head and version each at most its head and what its leaves add, its log row, rendered start, its plan's
+row, read again as it goes, and its retirement entries, and for a searched text a nested call's load (`Meter.CALL`) with the
 version it replaces and the one it writes, each at most the kept value; a searched text's versions,
 each with its mark a whole document read and deleted twice over, as many a call as the slice holds
 beside the call's range and load. Each step holds back too what is read before the next step's
 count is: its loop's next row and the one Convex's stream reads past it, and two rows a count is
-read from, each a whole document. A slice's writes place at most a document's bytes of changes
-between them, whatever re-runs of a placement its loads signal, so a slice's placing costs what one
-write of one document may (fields/cost.yaml, Linear). A slice's first keep runs whatever it costs,
+read from, each a whole document. A slice's first keep runs whatever it costs,
 the deletion of its searched text's versions before it moving the slice only when one was left,
 so a merged value past the line (runtime/limits/fields.yaml, Fits) is kept, as is the value of a
 head written before its rows were counted; any other step that a slice which has moved nothing
@@ -171,6 +179,16 @@ cannot hold back ends that slice failed, and the reset reads `stalled` (Identity
 moved nothing schedules the next. Every write fits a fresh slice: the largest field a restore writes
 and one write stay under the line, which the reset check measures. Each kind of step reports, once
 a slice, what its steps were admitted on beside what they spent, which the reset check holds, and no step runs again smaller.
+
+## Work
+
+A slice's steps take on work counted before each starts, never timed: a keep the bytes of the value
+its head counts, a plan the bytes of the kept value, and a write its changes, what its plan
+counts its leaves and rendered copy to add, each at a rate of Convex's own execution the reset check
+fitted over the check's slices, beside a value's or a write's own. A slice that has moved starts no
+step past half of Convex's 1 s execution limit, as the check's slices ran up to half again their
+fitted work at the 90th percentile on a loaded backend; a slice none has run in runs its first step
+whatever it takes, a write of one document as Convex runs one.
 
 ## Searched
 

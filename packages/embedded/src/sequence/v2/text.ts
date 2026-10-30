@@ -52,7 +52,7 @@ import type { Expiry, Positions } from "../../../../../docs/spec/fields/conflict
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /** A scalar run a leaf holds at most, and the clocks leaves are cut at. */
-const LEAF = 256;
+export const LEAF = 256;
 
 /**
  * A canonical op and where it applied: the visible scalars before it and the scalars it inserted or

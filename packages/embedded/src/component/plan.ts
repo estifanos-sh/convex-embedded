@@ -1,4 +1,4 @@
-import type { Value } from "convex/values";
+import { convexToJson, type Value } from "convex/values";
 
 import {
   EmbeddedInadmissibleError,
@@ -9,13 +9,18 @@ import { LIMITS } from "../lib/limits";
 import { Writer as Bytes } from "../lib/writer";
 import { plain } from "../sequence/diff";
 import { Fits } from "../sequence/fits";
-import { Id, type Writer } from "../sequence/id";
+import { ID, Id, type Writer } from "../sequence/id";
 import { Key } from "../sequence/key";
 import { Logged } from "../sequence/logged";
 import { type Path, resolvedBytes } from "../sequence/op";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import { Writers } from "../sequence/v2/codec";
+import { Field } from "../sequence/v2/field";
+import { Key as Version, type Nodes, type Page } from "../sequence/v2/store";
+import { Digest, Grammar } from "../sequence/digest";
+import { LEAF } from "../sequence/v2/text";
+import { DIGEST, Hashes, ViewPage } from "../sequence/v2/view";
 import { Edit, type EditForm, type ListEdit, MarkEdit, scalars } from "../sequence/v2/ops";
 import { Texts } from "./sequenced/texts";
 import type { Items } from "../../../../docs/spec/runtime/limits/fields.yaml";
@@ -25,11 +30,48 @@ import type {
   Unplaced,
 } from "../../../../docs/spec/sync/reset.md";
 
-/** One write placing a kept value: its record's changes, the clock they mint from, and how many. */
+/** {@link PlannedLaw} */
 export interface Planned {
   readonly changes: Uint8Array;
   readonly clock: number;
   readonly minted: number;
+  readonly entries: number;
+  readonly rendered: number;
+  readonly edits: number;
+  readonly levels: number;
+  readonly height: number;
+}
+
+interface Empty {
+  readonly bytes: number;
+  readonly containers: number;
+  readonly value: Value;
+}
+
+/** `,"_id":"…"`, `Id.text` of `ID` bytes. */
+const ITEM = `,"_id":""`.length + Math.ceil((4 * ID) / 3);
+/** `,"children":[]`: a node with none. */
+const CHILDREN = `,"children":[]`.length;
+
+class Written implements Nodes {
+  bytes = 0;
+
+  read(key: Version): Page {
+    throw new EmbeddedInvariantError(`reset: an empty item read ${key.key}`);
+  }
+
+  held(): Page | undefined {
+    return undefined;
+  }
+
+  write(page: Page): Version {
+    this.bytes += page.encode().length;
+    return new Version(page.position, 0);
+  }
+
+  retire(): void {}
+
+  drop(): void {}
 }
 
 /** An edit of the plan and the clock of the first id it mints, or would mint. */
@@ -40,24 +82,17 @@ interface Step {
 
 const encoder = new TextEncoder();
 
-/**
- * The writes that place a kept value again on its field, as its hosted writer authors them
- * ({@link PlannedLaw}): its edits on the field's empty value, each id minted on from `clock` in the
- * order Convex's own write of the value on an empty field mints them (a text's scalars; a list's
- * items in one placement, then each item's members; a tree's nodes by parent in pre-order, then
- * their members), packed in order into records each of which its log row and `recordCommands`
- * take, and at most `arrayItems` list or tree items ({@link Items}), a text's insert or a placement
- * split where the next record's room ends. Every edit names
- * the ids it stands on, so a write reads nothing of its field and costs what it places. A value
- * its declared kind does not hold, or past a bound no split brings it under, is refused before any
- * write ({@link Unplaced}, {@link Undeclared}).
- */
+/** {@link PlannedLaw}, {@link Items}, {@link Unplaced}, {@link Undeclared} */
 export class Plan {
   readonly #steps: Step[] = [];
   #clock: number;
 
+  readonly #empties = new Map<Kind, Empty>();
+  readonly #hashes = new Hashes();
+
   private constructor(
     private readonly writer: Writer,
+    private readonly kind: Kind,
     clock: number,
   ) {
     this.#clock = clock;
@@ -65,7 +100,7 @@ export class Plan {
 
   static of(this: void, value: Value, kind: Kind, writer: Writer, clock: number): Planned[] {
     Fits.check(kind, value);
-    const plan = new Plan(writer, clock);
+    const plan = new Plan(writer, kind, clock);
     plan.#container([], kind, value, false);
     return plan.#pack(Texts.of(kind) !== undefined);
   }
@@ -219,6 +254,153 @@ export class Plan {
       this.#container([...path, { item: id(at) }], item, node.value, true);
   }
 
+  /** {@link PlannedLaw}: leaves as `ViewPage.entry` counts them. */
+  #entries(edit: Edit, size: number): number {
+    const form = edit.form;
+    switch (form.kind) {
+      case "text":
+        return 2 * ViewPage.entry(ID, 0, 0);
+      case "mark":
+        return 2 * ViewPage.entry(size, size, size);
+      case "keyed":
+        return ViewPage.entry(size, size + DIGEST, size);
+      case "list": {
+        if (form.edit.kind !== "place") return 0;
+        const list = Schema.at(this.kind, edit.path);
+        const item = list === undefined ? undefined : Schema.item(list);
+        if (item === undefined) return Plan.#invariant("a placement in no list");
+        const tree = list?.kind === "tree";
+        const path = Plan.#spelled(edit.path) + 1 + ID;
+        const roots = this.#empty({ kind: "text" }).bytes;
+        let out = 2 * ViewPage.entry(path, path, roots);
+        for (const value of form.edit.values) {
+          const data = Values.encode(value).length;
+          out += ViewPage.entry(
+            ID,
+            3 + ID + (tree ? 2 : 1) * DIGEST,
+            item.kind === "value" ? data : 0,
+          );
+          if (item.kind === "value") continue;
+          const empty = this.#empty(item);
+          out += empty.bytes + 2 * empty.containers * path;
+          for (const [key, held] of Values.entries(Values.object(value) ?? {})) {
+            const name = 4 + Values.utf8(key).length;
+            out += ViewPage.entry(name, 2 + name + DIGEST, Values.encode(held).length);
+          }
+        }
+        return out;
+      }
+    }
+  }
+
+  /** {@link PlannedLaw}: the levels of the keys `edit`'s leaves take, minting from `first`. */
+  #levels(edit: Edit, first: number): number[] {
+    const id = (clock: number): Uint8Array => new Id(this.writer, clock).bytes;
+    const named = (key: string): Uint8Array => new Grammar().lp(encoder.encode(key)).bytes;
+    const keys: Uint8Array[] = [];
+    const form = edit.form;
+    switch (form.kind) {
+      case "text": {
+        if (form.edit.kind !== "insert") break;
+        const start = form.edit.first.clock;
+        const end = start + edit.minted;
+        keys.push(id(start));
+        for (let clock = Math.ceil(start / LEAF) * LEAF; clock < end; clock += LEAF)
+          if (clock !== start) keys.push(id(clock));
+        break;
+      }
+      case "mark": {
+        const name = encoder.encode(form.edit.key);
+        const scalar = form.edit.range.first;
+        keys.push(new Grammar().id(scalar).lp(name).bytes, new Grammar().lp(name).id(scalar).bytes);
+        break;
+      }
+      case "keyed":
+        if (form.edit.kind === "assign" || form.edit.kind === "unset")
+          keys.push(named(form.edit.key));
+        break;
+      case "list":
+        if (form.edit.kind !== "place") break;
+        for (const [at, value] of form.edit.values.entries()) {
+          keys.push(id(first + at));
+          for (const key of Object.keys(Values.object(value) ?? {})) keys.push(named(key));
+        }
+        break;
+    }
+    return keys.map((key) => Digest.level(key, this.#hashes.hasher));
+  }
+
+  /** {@link PlannedLaw}: as `Field.json` spells it, a mark at the largest offsets. */
+  #rendered(edit: Edit): number {
+    const json = (value: Value): number => Values.utf8(JSON.stringify(convexToJson(value))).length;
+    const form = edit.form;
+    switch (form.kind) {
+      case "text":
+        return form.edit.kind === "insert" ? json(form.edit.text) : 0;
+      case "mark": {
+        const { key, value } = form.edit;
+        const far = Number.MAX_SAFE_INTEGER;
+        return json({ from: far, to: far, key, value: value ?? null }) + 1;
+      }
+      case "keyed": {
+        const keyed = form.edit;
+        const key = keyed.kind === "assign" ? json(keyed.key) + 1 : 0;
+        return "value" in keyed ? key + json(keyed.value) + 1 : 0;
+      }
+      case "list": {
+        if (form.edit.kind !== "place") return 0;
+        const list = Schema.at(this.kind, edit.path);
+        const item = list === undefined ? undefined : Schema.item(list);
+        if (item === undefined) return Plan.#invariant("a placement in no list");
+        let out = 0;
+        for (const value of form.edit.values) {
+          if (item.kind === "value") {
+            out += json(value) + 1;
+            continue;
+          }
+          const empty = Values.object(this.#empty(item).value) ?? {};
+          const held = { ...empty, ...Values.object(value) };
+          out += json(held) + ITEM + (list?.kind === "tree" ? CHILDREN : 0) + 1;
+        }
+        return out;
+      }
+    }
+  }
+
+  #empty(kind: Kind): Empty {
+    const held = this.#empties.get(kind);
+    if (held !== undefined) return held;
+    const field = new Field(kind);
+    const written = new Written();
+    field.persist(written, new Hashes());
+    const empty = {
+      bytes: written.bytes,
+      containers: Plan.#containers(kind),
+      value: field.value(),
+    };
+    this.#empties.set(kind, empty);
+    return empty;
+  }
+
+  static #containers(this: void, kind: Kind): number {
+    if (kind.kind === "value") return 0;
+    if (kind.kind !== "map") return 1;
+    return 1 + kind.fields.reduce((sum, [, nested]) => sum + Plan.#containers(nested), 0);
+  }
+
+  /** The most `path` takes spelled as a directory key: a count, and each step tagged. */
+  static #spelled(this: void, path: Path): number {
+    let out = 1;
+    for (const step of path) {
+      if ("item" in step) out += 1 + ID;
+      else {
+        const len = Values.utf8(step.key).length;
+        out += 1 + Logged.prefix(len) + len;
+      }
+    }
+    return out;
+  }
+
   static #invariant(this: void, message: string): never {
     throw new EmbeddedInvariantError(`reset: ${message}`);
   }
@@ -232,12 +414,7 @@ export class Plan {
     return new Edit(edit.path, { kind: "mark", edit: mark });
   }
 
-  /**
-   * The steps packed into records: each takes edits in order while its log row (`Logged`),
-   * `recordCommands` and `arrayItems` ({@link Items}) hold them, measured as they are spelled in it, and the edit that ends it is
-   * split where the room ends when it is a text's insert or a placement. An edit no record holds
-   * alone is refused `limitExceeded`.
-   */
+  /** {@link PlannedLaw}: an edit no record holds alone is refused `limitExceeded`. */
   #pack(text: boolean): Planned[] {
     const out: Planned[] = [];
     const steps = this.#steps;
@@ -253,6 +430,10 @@ export class Plan {
       let grown = 0;
       let minted = 0;
       let items = 0;
+      let entries = 0;
+      let rendered = 0;
+      let levels = 0;
+      let height = 0;
       const fits = (
         bytes: number,
         kept: number,
@@ -265,13 +446,19 @@ export class Plan {
           Logged.row(all, all - kept, more) <= LIMITS.documentBytes && placed <= LIMITS.arrayItems
         );
       };
-      const take = (edit: Edit, size: number): void => {
+      const take = (edit: Edit, size: number, first: number): void => {
         edits.push(edit);
         written += size;
         spared += Logged.spared(text, edit);
         grown += Logged.grown(edit);
         items += Logged.placed(edit);
         minted += edit.minted;
+        entries += this.#entries(edit, size);
+        if (!text) rendered += this.#rendered(edit);
+        for (const level of this.#levels(edit, first)) {
+          levels += level;
+          height = Math.max(height, level);
+        }
       };
       for (;;) {
         const step = carried ?? steps[next];
@@ -288,7 +475,7 @@ export class Plan {
             items + Logged.placed(edit),
           )
         ) {
-          take(edit, size);
+          take(edit, size, step.first);
           if (carried === undefined) next += 1;
           carried = undefined;
           continue;
@@ -297,7 +484,7 @@ export class Plan {
           fits(written + bytes, spared + kept, count, grown + more, items + placed),
         );
         if (split !== undefined) {
-          take(split.head, split.size);
+          take(split.head, split.size, step.first);
           if (carried === undefined) next += 1;
           carried = split.tail;
         } else if (edits.length === 0)
@@ -310,7 +497,16 @@ export class Plan {
       const all = Logged.prefix(edits.length) + written;
       if (changes.length !== all || Logged.row(all, all - spared, grown) > LIMITS.documentBytes)
         Plan.#invariant("a planned write measured apart from its bytes");
-      out.push({ changes, clock: start.first, minted });
+      out.push({
+        changes,
+        clock: start.first,
+        minted,
+        entries,
+        rendered,
+        edits: edits.length,
+        levels,
+        height,
+      });
     }
   }
 

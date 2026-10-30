@@ -629,6 +629,11 @@ export default defineSchema({
     changes: v.bytes(),
     clock: v.number(),
     minted: v.number(),
+    entries: v.number(),
+    rendered: v.number(),
+    edits: v.number(),
+    levels: v.number(),
+    height: v.number(),
   }).index("by_ref_and_write", ["ref", "write"]),
 
   /**

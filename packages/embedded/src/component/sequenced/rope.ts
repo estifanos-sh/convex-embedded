@@ -195,6 +195,28 @@ export class Rope {
     this.#next = next;
   }
 
+  /** The most `splices` add to the nodes and read: an interior node holds at least `FAN / 4`. */
+  static grown(
+    this: void,
+    place: Place,
+    ref: string,
+    bytes: number,
+    splices: number,
+    held: number,
+  ): Count & { readonly queries: number } {
+    if (splices === 0) return { rows: 0, bytes: 0, queries: 0 };
+    const leaves = Math.ceil(bytes / LEAF) + splices;
+    let levels = 1;
+    for (let reach = FAN / 4; reach < held + leaves; reach *= FAN / 4) levels += 1;
+    const inners = Math.ceil(leaves / (FAN / 2)) + splices * levels;
+    const rows = leaves + inners;
+    const row = Store.size({ ...place, part: 0, ref, seq: 0, next: 0, json: true, text: "" });
+    const entry =
+      Store.size({ parts: [0], counts: [0], shapes: Array<number>(SHAPE).fill(0) }) -
+      Store.size({ parts: [], counts: [], shapes: [] });
+    return { rows, bytes: bytes + rows * (row + entry), queries: 1 + 2 * splices * levels };
+  }
+
   /** The field `ref` names, its root read. */
   static async open(this: void, db: MutationCtx["db"], ref: string): Promise<Rope> {
     const root = await Rope.#read(db, ref, 0);

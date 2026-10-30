@@ -37,13 +37,21 @@ import type {
  */
 export type Declared = Infer<typeof declaredValidator>;
 
-/**
- * A value's plan a slice made and could not write, which it hands the next to write first
- * ({@link PlannedLaw}): no plan is made twice.
- */
+/** {@link PlannedLaw} */
 export const handedValidator = v.object({
   ref: v.string(),
-  writes: v.array(v.object({ changes: v.bytes(), clock: v.number(), minted: v.number() })),
+  writes: v.array(
+    v.object({
+      changes: v.bytes(),
+      clock: v.number(),
+      minted: v.number(),
+      entries: v.number(),
+      rendered: v.number(),
+      edits: v.number(),
+      levels: v.number(),
+      height: v.number(),
+    }),
+  ),
 });
 export type Handed = Infer<typeof handedValidator>;
 
@@ -126,7 +134,7 @@ export class Reset {
 
   /**
    * Schedules the next slice, naming it on the stamp beside `declared`, the fields a release's
-   * `reset` call handed, when one did; `handed`, a plan the slice before could not write.
+   * `reset` call handed, when one did.
    */
   static async start(
     this: void,
@@ -177,10 +185,7 @@ export class Reset {
   /**
    * One slice; the last stamps the state current. Each table is walked by one query, deleting as
    * it reads: a query begun again after deletes in the same transaction would scan again every row
-   * they removed. Every step starts only while the slice holds back what a count read before it
-   * says it spends ({@link Cost}); one that a slice which has moved nothing cannot hold back
-   * refuses its value or ends the slice failed, never scheduling the next. `handed` is the plan a
-   * slice before made and could not write, which this one writes first.
+   * they removed. {@link Cost}
    */
   async step(handed?: Handed): Promise<void> {
     const ctx = this.ctx;
@@ -224,9 +229,9 @@ export class Reset {
         if (!(await Reset.#searched(slice, search, head))) return await this.#defer(slice);
         await slice.begin();
         const need = Kept.keeping(head, header);
-        // A slice's first keep runs whatever it costs: a merged value past the line renders.
-        if (slice.moved && (need === undefined || !(await slice.admits(need))))
-          return await this.#next();
+        const admitted =
+          need !== undefined && (await slice.admits(need, Kept.work({ step: "keep", head })));
+        if (slice.moved && !admitted) return await this.#next();
         await slice.run("keep", need ?? {}, async () => {
           const keeping = await this.#keepable(kept, head, header);
           if (keeping !== undefined) await kept.keep(head, Kept.json(keeping.value), keeping.held);
@@ -298,7 +303,8 @@ export class Reset {
         await slice.begin();
         const changes = write.changes.byteLength;
         const need = Kept.placing(header, head, write, search !== undefined);
-        if (need === undefined || !slice.places(changes) || !(await slice.admits(need))) {
+        const work = Kept.work({ step: "place", write });
+        if (need === undefined || !(await slice.admits(need, work))) {
           if (slice.moved) return await this.#next();
           throw new EmbeddedInvariantError("reset: a fresh slice holds back no write of a value");
         }
@@ -321,12 +327,7 @@ export class Reset {
     });
   }
 
-  /**
-   * Plan the value `header` keeps once ({@link Planned}), or take the plan `handed` holds for it,
-   * and hold its writes: `planned` once they are held, or once a value its kind's empty one holds
-   * is started; `refused` when none places it ({@link Unplaced}); the plan when this slice cannot
-   * hold it, for the next to hold first; or nothing when it cannot plan.
-   */
+  /** {@link PlannedLaw}, {@link Unplaced} */
   async #plan(
     slice: Slice,
     kept: Kept,
@@ -342,11 +343,7 @@ export class Reset {
         : undefined;
     let planned: Planned[] | "refused" | undefined =
       handed?.ref === header.ref
-        ? handed.writes.map(({ changes, clock, minted }) => ({
-            changes: Bytes.of(changes),
-            clock,
-            minted,
-          }))
+        ? handed.writes.map((write) => ({ ...write, changes: Bytes.of(write.changes) }))
         : undefined;
     if (planned === undefined) {
       await slice.begin();
@@ -354,7 +351,7 @@ export class Reset {
         Kept.reading(header),
         Meter.plus(Slice.WHOLE, Slice.again(Store.size(header))),
       );
-      if (!(await slice.admits(need))) return undefined;
+      if (!(await slice.admits(need, Kept.work({ step: "plan", header })))) return undefined;
       planned = await slice.run("plan", need, async () => {
         try {
           const writer = new Hosted(header.ref, target.kind).writer;
@@ -394,21 +391,14 @@ export class Reset {
         throw new EmbeddedInvariantError("reset: a fresh slice holds back no plan of a value");
       return {
         ref: header.ref,
-        writes: writes.map(({ changes, clock, minted }) => ({
-          changes: Bytes.buffer(changes),
-          clock,
-          minted,
-        })),
+        writes: writes.map((write) => ({ ...write, changes: Bytes.buffer(write.changes) })),
       };
     }
     await slice.run("hold", held, async () => await kept.plan(header.ref, writes));
     return "planned";
   }
 
-  /**
-   * Refuse the value `header` keeps, `code`, for `attempt` ({@link Unplaced}), as a step: whether
-   * the slice held it back.
-   */
+  /** {@link Unplaced} */
   async #refuse(
     slice: Slice,
     kept: Kept,
@@ -429,10 +419,7 @@ export class Reset {
     return true;
   }
 
-  /**
-   * The next slice, scheduled while this one has moved the reset on: one that has moved nothing
-   * ends failed, so the reset reads `stalled`.
-   */
+  /** {@link Cost} */
   async #defer(slice: Slice): Promise<void> {
     if (slice.moved) return await this.#next();
     throw new EmbeddedInvariantError("reset: a fresh slice holds back no step it has to take");
@@ -442,7 +429,6 @@ export class Reset {
     await Reset.start(this.ctx, this.handles, undefined, handed);
   }
 
-  /** What deleting `doc`, as it was read, writes: none for none. */
   static #gone(this: void, doc: object | null): Partial<Usage> {
     if (doc === null) return {};
     const bytes = Store.size({ ...doc });
