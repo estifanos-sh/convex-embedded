@@ -102,6 +102,7 @@ final class Body {
   @ObservationIgnored var renamed: ((String, String) -> Void)?
   /// Puts the editor in a state a drill shows: `slash`, `format`, `select` or `type`.
   var tour: ((String) -> Void)?
+  @ObservationIgnored var appeared: (() -> Void)?
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
   @ObservationIgnored private(set) var lines: [Line] = []
   @ObservationIgnored private(set) var collapsed: Set<String> = []

@@ -11,6 +11,11 @@ final class BlockTextView: UITextView {
 
   override var keyCommands: [UIKeyCommand]? { editor?.commands }
 
+  override var inputAccessoryView: UIView? {
+    get { editor?.accessory }
+    set {}
+  }
+
   override func insertText(_ text: String) {
     editor?.pressed()
     super.insertText(text)
@@ -150,7 +155,6 @@ final class TextCell: UICollectionViewCell {
     input.id = row.id
     input.editor = editor
     input.delegate = editor
-    input.inputAccessoryView = editor.accessory
     input.isUserInteractionEnabled = !editor.selecting
     let type = row.type
     let font = Typeset.font(type, row.props)

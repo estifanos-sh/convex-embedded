@@ -148,6 +148,11 @@ enum Drill {
       await sample(app, id, "offline", "offline")
       still { app.path = [] }
     }
+    for id in ids {
+      await shown(app, id)
+      still { app.path = [] }
+      await committed()
+    }
     footprint(ids.count)
     log.notice("held done")
   }
@@ -171,6 +176,29 @@ enum Drill {
       "opens sample \(link, privacy: .public) \(kind, privacy: .public) \(id, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public) ms load=\(load[0], format: .fixed(precision: 2), privacy: .public) \(note.unavailable ?? "loaded", privacy: .public)"
     )
     return note
+  }
+
+  private static func shown(_ app: AppModel, _ id: String) async {
+    let started = ContinuousClock.now
+    let note = still { app.open(id) }
+    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+      note.body.appeared = {
+        note.body.appeared = nil
+        resume.resume()
+      }
+    }
+    let elapsed = started.duration(to: .now)
+    let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+    log.notice("held shown \(id, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public) ms")
+  }
+
+  private static func committed() async {
+    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+      let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, Int.max) {
+        _, _ in resume.resume()
+      }
+      CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
   }
 
   /// Logs the process's physical footprint, the figure iOS kills an app on, and the bytes every
