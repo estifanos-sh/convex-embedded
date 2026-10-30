@@ -412,9 +412,7 @@ impl Uploads {
         self.release(session, walk.failed)
     }
 
-    /// Reports a failure an answer's turn outlives: one the deployment answered, or a lost
-    /// transfer, which the next walk moves again and so never holds the session in error
-    /// (docs/spec/files/upload.yaml, One).
+    /// docs/spec/files/upload.yaml, One
     fn survive(tick: &mut RemoteTick, error: RemoteError) -> RemoteResult<()> {
         if matches!(error, RemoteError::Protocol(_)) {
             tick.diagnostic(error.cause());

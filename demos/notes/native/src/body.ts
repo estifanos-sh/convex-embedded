@@ -21,11 +21,6 @@ export type BlockId = Id<"blocks">;
 type Input = ComponentRef<typeof TextInput>;
 type Caret = { start: number; end: number };
 
-/**
- * A block where the list shows it: how deep, under which parent, and its number in a list; or an
- * image this device is storing, where its block will stand. `key` is the id the block was first
- * shown under, kept while its row is refiled under its hosted id.
- */
 export type Entry =
   | {
       kind: "block";
@@ -37,36 +32,21 @@ export type Entry =
     }
   | { kind: "upload"; id: string; key: string; depth: number; upload: Upload };
 
-/**
- * What a block's row renders: its row as last read, the rich text its input shows, and a count
- * that moves when the input must be told its text again although the text did not change.
- */
 export type View = { readonly row: Row; readonly rich: Rich; readonly epoch: number };
 
-/** The slash menu (a `/` typed at `start` of a block) or the menu that turns blocks into a kind. */
 export type Menu =
   | { mode: "slash"; id: BlockId; start: number; query: string }
   | { mode: "turn"; ids: readonly BlockId[] };
 
-/**
- * A block held by its handle: whether it has moved, and the entry it would land after (null:
- * first; undefined: where it is).
- */
 export type Drag = { id: BlockId; moved: boolean; after: BlockId | null | undefined };
 
-/**
- * Blocks a page reads at once. A keystroke re-answers its row's whole page, so a smaller page costs
- * less a key and a first open more round trips; 64 is the other demos' page.
- */
 const PAGE = 64;
 const FILES = "/__convex_embedded/file/";
 
-/** The token a block's file address names, or undefined for an address of its own. */
 export function fileToken(url: string): string | undefined {
   return url.startsWith(FILES) ? decodeURIComponent(url.slice(FILES.length)) : undefined;
 }
 
-/** Where the cursor stands after an input went from `base` to `next`: the end of what changed. */
 function cursorAfter(base: string, next: string): number {
   let prefix = 0;
   while (prefix < base.length && prefix < next.length && base[prefix] === next[prefix]) prefix++;
@@ -105,7 +85,6 @@ function sameRich(left: Rich, right: Rich): boolean {
   });
 }
 
-/** Whether two reads of a row stand in the list alike: its type, its number's start, its children. */
 function sameStanding(left: Row, right: Row): boolean {
   const was = left.children.blocks ?? [];
   const now = right.children.blocks ?? [];
@@ -117,7 +96,6 @@ function sameStanding(left: Row, right: Row): boolean {
   );
 }
 
-/** What a refusal says to the person: its block function's code, or the error's message. */
 function message(error: unknown): string {
   if (error instanceof ConvexError) {
     const data: unknown = error.data;
@@ -131,20 +109,12 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * One block: its row as last read, the rich text its input shows, and its keystroke writer. A
- * keystroke is one `blocks:type`, the latest text winning while one is in flight ({@link Title}).
- */
 export class Block {
-  /** The id the block was first read under: its key while its row is refiled. */
   readonly key: string;
   row: Row;
-  /** The id the row was read under before its last read: its minted id once it is refiled. */
   minted: BlockId;
   input: Input | null = null;
-  /** The input's selection in UTF-16 units, as it last reported it. */
   selection: Caret = { start: 0, end: 0 };
-  /** A selection to place once the input has rendered the text it maps into. */
   placing: Caret | undefined;
   failed = false;
   readonly writer: Title;
@@ -178,7 +148,6 @@ export class Block {
     return this.view.get().rich;
   }
 
-  /** The input now shows `next`: its marks follow the text at once, and the edit is written. */
   type(next: string): Promise<void> {
     const view = this.view.get();
     this.view.write({ ...view, rich: typed(view.rich, view.rich.text, next) });
@@ -194,12 +163,6 @@ export class Block {
     );
   }
 
-  /**
-   * The row as read: its text shown unless a keystroke is still to be written (the row may answer
-   * a state before that write; once the last write resolves the latest row answers at or after it,
-   * `docs/spec/mutations/settlement.yaml, Answered`), the cursor kept on its character through what
-   * another writer changed.
-   */
   read(row: Row, again = false): void {
     if (row === this.row && !again) return;
     if (row._id !== this.row._id) this.minted = this.row._id;
@@ -226,13 +189,11 @@ export class Block {
     });
   }
 
-  /** The input shows text it was not given (a paste taken as blocks): it is told its text again. */
   reset(): void {
     const view = this.view.get();
     this.view.write({ ...view, epoch: view.epoch + 1 });
   }
 
-  /** Puts the cursor at `start` to `end` of the input's text. */
   place(start: number, end = start): void {
     this.selection = { start, end };
     this.placing = undefined;
@@ -240,10 +201,6 @@ export class Block {
   }
 }
 
-/**
- * An image being stored on the device: shown at once from the picked file where it will stand,
- * its failure kept on it, never dropped, until a retry stores it.
- */
 export class Upload {
   readonly state = new Signal<{ phase: "storing" } | { phase: "failed"; error: string }>({
     phase: "storing",
@@ -256,11 +213,6 @@ export class Upload {
     public parent: BlockId | null,
   ) {}
 
-  /**
-   * Stores the bytes with `ctx.storage` and places the image block in one local action
-   * (`local/attachments:image`), offline included: the device uploads the file before the
-   * block's replay reaches the deployment.
-   */
   async store(): Promise<void> {
     this.state.write({ phase: "storing" });
     const { picked } = this;
@@ -285,56 +237,38 @@ export class Upload {
     this.body.stored(this, id);
   }
 
-  /** What the upload names under `minted` now names `hosted`. */
   moved(minted: BlockId, hosted: BlockId): void {
     if (this.after === minted) this.after = hosted;
     if (this.parent === minted) this.parent = hosted;
   }
 }
 
-/**
- * A document's body as its rows of blocks, each shown by its own text input and written by the
- * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:type` of its block,
- * and Enter, Backspace at a block's start, indenting, moving and formatting are each one intent
- * that function carries out on the rows. The editor renders what the rows hold and keeps the
- * cursor; it never computes placement itself.
- */
 export class Body {
   readonly entries = new Signal<readonly Entry[]>([]);
   readonly loaded = new Signal(false);
-  /** Whether every page of the blocks answered, so the entries are the whole body, not a prefix of it. */
   readonly whole = new Signal(false);
   readonly focused = new Signal<BlockId | null>(null);
-  /** The focused block's selection while it spans characters, which the formatting bar shows for. */
   readonly range = new Signal<string | null>(null);
   readonly menu = new Signal<Menu | null>(null);
   readonly selected = new Signal<ReadonlySet<BlockId>>(new Set());
   readonly drag = new Signal<Drag | null>(null);
-  /** The toggles whose children are hidden. */
   readonly folded = new Signal<ReadonlySet<BlockId>>(new Set());
   readonly viewing = new Signal<{ uri: string; aspect: number } | null>(null);
   readonly saving = new Signal<DocumentSaveState>("saved");
   readonly failure = new Signal<string | null>(null);
   readonly refused = new Signal<unknown>(undefined);
-  /** The picked images this device stored, by token, shown before storage answers. */
   readonly previews = new Map<string, string>();
-  /** Each shown entry's height, as its row last laid out, which a drag measures against. */
   readonly heights = new Map<string, number>();
-  /** Scrolls the list to an entry the cursor moves into. */
   reveal: ((index: number) => void) | undefined;
 
   readonly #blocks = new Map<BlockId, Block>();
-  /** The id a mutation answered, waiting for a page to disclose its row. */
   readonly #disclosed = new Map<BlockId, () => void>();
-  /** The blocks this device made, each watched for the id it is filed under once its insert settles. */
   readonly #made = new Map<
     BlockId,
     { stop: () => void; answer: () => BlockId | null | undefined; block?: Block }
   >();
   #order: readonly BlockId[] | undefined;
-  /** The pages the rows were last read from, each the same array while none of its rows moved. */
   #read: readonly (readonly Row[])[] | undefined;
-  /** The page each row is read from: the first that holds it, as a row can stand in two a moment. */
   readonly #home = new Map<BlockId, number>();
   #index = new Map<string, number>();
   #uploads: Upload[] = [];
@@ -353,12 +287,6 @@ export class Body {
     );
   }
 
-  /**
-   * Holds the document's order, its meta row and its blocks' pages, and shows the blocks once the
-   * order and the first page answered, each later page growing them as it lands: every blocks
-   * mutation finds the document by its meta row, which a device run sees only while a query
-   * discloses it.
-   */
   static open(documentId: Id<"documents">): Body {
     const body = new Body(documentId);
     const outline = client.watchQuery(api.documents.outline, { id: documentId });
@@ -394,11 +322,6 @@ export class Body {
     return this.#blocks.get(id);
   }
 
-  /**
-   * The pages as they answered: a keystroke edits one row of one page, which keeps every other
-   * page the same array, so only the pages that moved are read, and the list is walked again only
-   * when a row's place in it changed. A row that joined, left or moved between pages reads them all.
-   */
   #paged(): void {
     const { pages, status, error } = this.#pages.snapshot;
     if (error !== undefined) return this.refused.write(error);
@@ -431,10 +354,6 @@ export class Body {
     if (placed) this.#walk();
   }
 
-  /**
-   * Every row of the pages, each once, read whole once both reads answered: each from the pages'
-   * latest answer, never a copy kept from an earlier one, which the writes since would have outdated.
-   */
   #whole(): void {
     const pages = this.#read;
     if (this.#order === undefined || pages === undefined) return;
@@ -470,12 +389,6 @@ export class Body {
     this.loaded.write(true);
   }
 
-  /**
-   * The blocks whose rows this device inserted and the deployment has settled: the store refiles
-   * such a row under its hosted id in one transaction (`docs/spec/storage/ids.md, Settled`), and
-   * `documents:block` answers the id a minted one is filed under now, so the block keeps its input,
-   * its text and its place.
-   */
   #refiled(held: ReadonlySet<BlockId>): Map<BlockId, Block> {
     const refiled = new Map<BlockId, Block>();
     for (const [minted, made] of this.#made) {
@@ -490,7 +403,6 @@ export class Body {
     return refiled;
   }
 
-  /** Follows the block `id`, which this device made, until the id it is filed under changes. */
   #follow(id: BlockId): BlockId {
     if (!id.includes("|") || this.#made.has(id)) return id;
     const query = client.watchQuery(api.documents.block, { id });
@@ -499,7 +411,6 @@ export class Body {
     return id;
   }
 
-  /** What the body held under `minted` now names `hosted`. */
   #moved(minted: BlockId, hosted: BlockId): void {
     if (this.#focusing?.id === minted) this.#focusing = { ...this.#focusing, id: hosted };
     if (this.focused.get() === minted) this.focused.write(hosted);
@@ -514,26 +425,11 @@ export class Body {
     for (const upload of this.#uploads) upload.moved(minted, hosted);
   }
 
-  /**
-   * Settles once the document's pages hold the row `id`: a mutation argument may name a row the
-   * device holds, and the id a mutation returns is held only once a page discloses it.
-   */
   #held(id: BlockId): Promise<void> {
     if (this.#blocks.has(id)) return Promise.resolve();
     return new Promise((resolve) => this.#disclosed.set(id, resolve));
   }
 
-  /**
-   * The entries the order and the rows spell, each kept as it was while nothing about it changed.
-   * A block whose row is held but which no order reaches stays where it stood: the outline and the
-   * pages answer apart, so a row moved or refiled reads for a moment as under no order, and dropping
-   * it would take its input, and the cursor, out of the list.
-   *
-   * While pages are still loading the entries are the order's prefix up to the first block no page
-   * has answered yet, as a paginated list is the prefix of its loaded pages: a block missing inside
-   * what the list already shows (one just inserted, whose row lands in the last page) is skipped
-   * until its row lands, and the first missing past the last shown entry ends the walk.
-   */
   #walk(): void {
     const order = this.#order;
     if (order === undefined) return;
@@ -658,7 +554,6 @@ export class Body {
     return entry?.kind === "block" ? entry : undefined;
   }
 
-  /** The block before `id` in the list that holds text. */
   #previous(id: BlockId): Block | undefined {
     const entries = this.entries.get();
     for (let at = (this.#index.get(id) ?? 0) - 1; at >= 0; at--) {
@@ -670,7 +565,6 @@ export class Body {
     return undefined;
   }
 
-  /** The row registered its input: a cursor waiting for it lands now. */
   attach(block: Block, input: Input | null): void {
     block.input = input;
     const focusing = this.#focusing;
@@ -680,7 +574,6 @@ export class Body {
     block.place(focusing.caret.start, focusing.caret.end);
   }
 
-  /** Moves the cursor into `id` at `start` to `end`, once its row shows it. */
   focus(id: BlockId, start: number, end = start): void {
     const block = this.#blocks.get(id);
     if (block?.input) {
@@ -717,7 +610,6 @@ export class Body {
     }
   }
 
-  /** Runs one write, settling the save state and recording a refusal. */
   #track<T>(write: Promise<T>): Promise<T | undefined> {
     this.#running++;
     if (this.saving.get() !== "error") this.saving.write("queued");
@@ -735,7 +627,6 @@ export class Body {
     );
   }
 
-  /** Runs `run` after every keystroke and intent before it, its refusal shown if it fails. */
   #intent<T>(run: () => Promise<T>): Promise<T | undefined> {
     const typing = [...this.#blocks.values()]
       .filter((block) => block.writer.pending)
@@ -752,7 +643,6 @@ export class Body {
       if (block.failed) void this.#track(block.type(block.text));
   }
 
-  /** A keystroke: the input of `block` now shows `next`. */
   typed(block: Block, next: string): void {
     const base = block.text;
     if (next === base) return;
@@ -763,7 +653,6 @@ export class Body {
     }
     const cursor = cursorAfter(base, next);
     if (!code && next.length === base.length + 1 && next[cursor - 1] === "\t") {
-      // A hardware keyboard's Tab reaches a multiline input as a typed tab: it indents instead.
       block.reset();
       this.indent(block.id);
       return;
@@ -772,10 +661,6 @@ export class Body {
     if (!this.#shortcut(block, next, cursor)) this.#slashed(block, next, cursor);
   }
 
-  /**
-   * Text with line breaks pasted into a block: what was copied here as blocks comes back as those
-   * blocks; other lines each become a paragraph after it.
-   */
   #paste(block: Block, base: string, next: string): void {
     const copied = this.#copied.map((row) => row.content.text).join("\n");
     const at = cursorAfter(base, next);
@@ -821,10 +706,6 @@ export class Body {
     });
   }
 
-  /**
-   * A markdown shortcut typed at a paragraph's start: the block becomes its kind, the function
-   * taking the prefix off its text.
-   */
   #shortcut(block: Block, next: string, cursor: number): boolean {
     if (block.row.type !== "paragraph") return false;
     const prefix = next.slice(0, cursor);
@@ -835,7 +716,6 @@ export class Body {
     return true;
   }
 
-  /** A slash typed at a block's start or after a space opens the menu; anything else closes it. */
   #slashed(block: Block, next: string, cursor: number): void {
     const before = next.slice(0, cursor);
     const start = before.lastIndexOf("/");
@@ -859,7 +739,6 @@ export class Body {
     this.menu.write({ mode: "slash", id: block.id, start, query });
   }
 
-  /** The type menu for the focused block, or for the selected blocks. */
   turn(): void {
     const selected = this.#chosen();
     const focused = this.focused.get();
@@ -867,7 +746,6 @@ export class Body {
     if (ids.length > 0) this.menu.write({ mode: "turn", ids });
   }
 
-  /** The menu's choice: the slash and what follows it leave the block's text, or the blocks turn. */
   choose(kind: Kind): void {
     const menu = this.menu.get();
     this.menu.write(null);
@@ -941,7 +819,6 @@ export class Body {
     );
   }
 
-  /** What Enter makes after `row`: a list continues its list, anything else is followed by a paragraph. */
   #next(row: Row): { type: string; props: Props } {
     if (!lists.has(row.type)) return { type: "paragraph", props: paragraph };
     return {
@@ -950,7 +827,6 @@ export class Body {
     };
   }
 
-  /** Enter: an empty list item leaves its list, anything else splits at the cursor. */
   enter(block: Block): void {
     const { row, text } = block;
     this.menu.write(null);
@@ -981,7 +857,6 @@ export class Body {
     });
   }
 
-  /** Backspace at a block's start: a block other than a paragraph becomes one, a paragraph joins the one before. */
   backspace(block: Block): void {
     const { row } = block;
     if (row.type !== "paragraph") {
@@ -1005,7 +880,6 @@ export class Body {
     void this.#intent(() => client.mutation(api.blocks.outdent, { id }));
   }
 
-  /** Whether `key` covers every character of the selection in the block's shown text. */
   marked(block: Block, key: string): boolean {
     const { start, end } = block.selection;
     if (start >= end) return false;
@@ -1020,7 +894,6 @@ export class Body {
     return covered.every((value) => value === 1);
   }
 
-  /** Sets `key` to `value` over the selection, or clears it there when it is set throughout. */
   mark(key: string, value: Value, block = this.focusedBlock()): void {
     if (block === undefined) return;
     const { start, end } = block.selection;
@@ -1039,7 +912,6 @@ export class Body {
     );
   }
 
-  /** A tap below the last block: its empty paragraph takes the cursor, else a new one does. */
   append(): void {
     const last = this.#order?.at(-1);
     const tail = last === undefined ? undefined : this.#blocks.get(last);
@@ -1062,15 +934,10 @@ export class Body {
     });
   }
 
-  /** A finger came down on the handle of `id`: the list holds still while it does. */
   lift(id: BlockId): void {
     this.drag.write({ id, moved: false, after: undefined });
   }
 
-  /**
-   * The dragged block's handle is `dy` from where the drag began: the entry it would land after
-   * is the one whose middle it passed, counted through the rows' laid-out heights.
-   */
   over(dy: number): void {
     const drag = this.drag.get();
     if (drag === null) return;
@@ -1109,12 +976,6 @@ export class Body {
     if (after !== drag.after || !drag.moved) this.drag.write({ ...drag, moved: true, after });
   }
 
-  /**
-   * The drag ended: the block, with every block under it, lands in the gap after the entry it
-   * passed: the first child of that entry when its children follow it, else after it beside it, or
-   * first with nothing above; as the Swift, Kotlin and web editors place a drop. A drop inside its
-   * own children moves nothing.
-   */
   drop(): void {
     const drag = this.drag.get();
     this.drag.write(null);
@@ -1135,7 +996,6 @@ export class Body {
     void this.#intent(() => client.mutation(api.blocks.move, { id: drag.id, parent, after }));
   }
 
-  /** Whether `id` is `ancestor` or under it. */
   #within(id: BlockId, ancestor: BlockId): boolean {
     for (let at: BlockId | null = id; at !== null; at = this.#entry(at)?.parent ?? null)
       if (at === ancestor) return true;
@@ -1152,7 +1012,6 @@ export class Body {
     this.selected.write(new Set());
   }
 
-  /** The selected blocks in the list's order, each without those under a selected block. */
   #chosen(): BlockId[] {
     const selected = this.selected.get();
     const ids: BlockId[] = [];
@@ -1180,7 +1039,6 @@ export class Body {
     if (ids.length > 0) void this.#intent(() => client.mutation(api.blocks.remove, { ids }));
   }
 
-  /** Picks an image and stores it after the block with the cursor (the end of the body when none has it). */
   async pick(): Promise<void> {
     const picked = await device.pick();
     if (picked === null) return;
@@ -1195,7 +1053,6 @@ export class Body {
     void upload.store();
   }
 
-  /** The upload's block was placed: its row shows it from here. */
   stored(upload: Upload, id: string): void {
     for (const block of this.#blocks.values()) if (block.id === id) this.#follow(block.id);
     this.#uploads = this.#uploads.filter((candidate) => candidate !== upload);

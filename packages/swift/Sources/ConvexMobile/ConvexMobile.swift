@@ -502,8 +502,6 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   private typealias LoginStrategy = (@Sendable @escaping (String?) -> Void) async throws -> T
 }
 
-/// A query's results for each subscriber of ``ConvexClient/subscribe(to:with:yielding:)``: the core's
-/// subscription opens as the subscriber subscribes and ends with it.
 private struct Subscribing<T: Decodable>: Publisher {
   typealias Output = T
   typealias Failure = ClientError
@@ -530,8 +528,6 @@ private struct Subscribing<T: Decodable>: Publisher {
   }
 }
 
-/// One subscriber's subscription and the core's subscriber for it, in one object. Values arrive on
-/// the main thread; one the subscriber has not asked for is dropped, as a subject drops it.
 private final class Subscribed<S: Subscriber>: Subscription, TypedSubscriber, @unchecked Sendable
 where S.Input: Decodable, S.Failure == ClientError {
   private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
@@ -564,7 +560,6 @@ where S.Input: Decodable, S.Failure == ClientError {
     held?.cancel()
   }
 
-  /// The core's subscription opened: kept until the subscriber leaves, or cancelled now if it has.
   func hold(_ opened: SubscriptionHandle) {
     os_unfair_lock_lock(lock)
     let late = ended

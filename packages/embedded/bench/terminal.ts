@@ -16,30 +16,12 @@ const rows = makeFunctionReference<"query">("refused:rows");
 
 const REPLICATION = "EMBEDDED_REPLICATION";
 
-/**
- * The connections the device may make, armed, before the check stops waiting for replication to
- * end: a driver that reconnects for an answer reaches it, one that ends never connects.
- */
 const LOOP = 8;
 
 type Json = Record<string, unknown>;
 type Row = { n: number; body: string };
 
-/**
- * The `terminal` product check: {@link Terminal}, Principles 3, 5 and 8 on one device. No
- * deployment answers a push with more answers than its batch carried, so the bench's tamper
- * (`linear/tamper.ts`, `answers`) doubles each push answer's first, which the driver refuses as a
- * protocol error: an answer the next connection would meet again.
- *
- * 1. `seed`: the device writes a row online and goes idle, on one connection.
- * 2. `armed`: the device writes a second row, whose push the deployment applies and whose answer
- *    the device refuses: replication reads `error` `EMBEDDED_REPLICATION` once, the watch of the
- *    row's query answers that error, and the device connects no more.
- * 3. `local`: a third write commits on the device, counted in flight with the second, and still no
- *    connection goes out.
- * 4. `fixed`: disarmed, the network drops and returns, the event that meets the deployment anew:
- *    one connection, every write lands once and the watch answers the rows.
- */
+/** {@link Terminal} */
 export class TerminalCheck {
   constructor(private readonly setting: Setting) {}
 

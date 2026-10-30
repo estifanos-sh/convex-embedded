@@ -19,10 +19,6 @@
 //! partition under the session, as the core moves it on a sign-in it already knows: the session's
 //! next store job finds it moved and ends, closed, with no failure for the watches to read as the
 //! deployment out of reach (`docs/spec/sync/auth/switch.yaml`, `Ends`).
-//!
-//! `resident`: the bytes the driver keeps for each held subscription once its page is open and
-//! watched, at n and 10n entries; the host's `Arc` of each subscription is shared, not counted.
-//! Each count prints one `gate` line.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -416,8 +412,6 @@ fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
     Ok((played.ended, manifest))
 }
 
-/// The bytes the driver keeps for each of `n` held subscriptions shaped as a note's, once each
-/// has its page open and watched: the host keeps its own `Arc` of each, as the core does.
 fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
     let (mut played, _store) = Played::open(dir, &format!("resident-{n}"), 0, false, &[])?;
     let held = (0..n)
@@ -455,7 +449,6 @@ fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
     Ok((live / per, parts))
 }
 
-/// The resident gate at 50 and 500 held entries; prints its line.
 fn residents(dir: &Path) -> Result<bool, String> {
     let n = 50;
     let ((small, few), (large, many)) = (resident(dir, n)?, resident(dir, 10 * n)?);

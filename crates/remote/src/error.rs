@@ -122,16 +122,11 @@ pub struct RemoteExit {
     pub ending: Ending,
 }
 
-/// What a driver's end leaves the next one to (docs/spec/sync/replication.yaml, Terminal): a
-/// failure of the transport, or of a store the core reopens, starts another on the reconnect
-/// backoff, as Convex's client reconnects only for its socket; an answer of the deployment's the
-/// device cannot take, or a fault of its own, would meet the same end again, so replication ends
-/// with it; a reset of the deployment's state empties the store and starts afresh.
+/// docs/spec/sync/replication.yaml, Terminal
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     Transient,
     Terminal,
-    /// The deployment's state was reset under the store ([`RemoteError::Epoch`]).
     Reset,
 }
 
@@ -145,8 +140,6 @@ impl Ending {
             | RemoteError::Auth(_)
             | RemoteError::Closed
             | RemoteError::Offline(_) => Self::Transient,
-            // A commit the engine withdrew may pass on a later write, and one whose sync failed
-            // ended the engine, which the core reopens.
             RemoteError::Storage(error)
                 if error.is_transient()
                     || matches!(

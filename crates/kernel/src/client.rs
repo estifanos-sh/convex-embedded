@@ -78,9 +78,7 @@ pub(crate) struct Negotiation {
     pub(crate) answer: Read,
 }
 
-/// What an identity read answered: the identity the deployment accepts, the failure of its query
-/// the driver holds the read through until it answers again (docs/spec/sync/replication.yaml,
-/// Failing), or how the read ended.
+/// docs/spec/sync/replication.yaml, Failing
 pub(crate) enum Read {
     Accepted(AcceptedIdentity),
     Failing(Failure),
@@ -88,7 +86,6 @@ pub(crate) enum Read {
 }
 
 impl Read {
-    /// The read an answer of the identity call is, or none for an answer no read gives.
     fn decode(answer: Result<Answered, RemoteError>) -> Option<Self> {
         match answer {
             Ok(Answered::Identity(accepted)) => Some(Self::Accepted(accepted)),

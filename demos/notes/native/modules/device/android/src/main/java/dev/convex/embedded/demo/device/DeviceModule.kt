@@ -20,7 +20,6 @@ import java.util.UUID
 
 private const val PICK = 0x6e6f
 
-/** The system photo picker and clipboard, which React Native does not reach on its own. */
 class DeviceModule : Module() {
   private var pending: Promise? = null
 
@@ -58,7 +57,6 @@ class DeviceModule : Module() {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(read, 0, read.size, bounds)
         val given = context.contentResolver.getType(uri) ?: bounds.outMimeType ?: "image/jpeg"
-        // A format the web and iOS may not show (HEIC) is stored as JPEG.
         val kept = given in setOf("image/jpeg", "image/png", "image/gif", "image/webp")
         val type = if (kept) given else "image/jpeg"
         val bytes = if (kept) read else jpeg(read)

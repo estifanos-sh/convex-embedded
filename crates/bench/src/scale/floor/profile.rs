@@ -289,8 +289,6 @@ const CRATES: [(&str, &str); 13] = [
     ("3std", "rust: core/std"),
 ];
 
-/// The system's leaves by what they do: the allocator and its copies, a page mapping the
-/// allocator asked for, or one thread waking another, each told by a part of its name.
 const SYSTEM: [(&str, &str); 11] = [
     ("semaphore", "system: thread handoff"),
     ("psynch", "system: thread handoff"),
@@ -305,8 +303,7 @@ const SYSTEM: [(&str, &str); 11] = [
     ("_platform_mem", "system: malloc and copies"),
 ];
 
-/// The file system calls, by their whole name, each its own part: a part of a name would count
-/// `pthread_mutex_lock` (which spells `read`) as file IO.
+/// Whole names: a part of a name would count `pthread_mutex_lock` (which spells `read`) as file IO.
 const FILES: [(&str, &str); 20] = [
     ("getattrlist", "system: file IO: getattrlist"),
     ("open", "system: file IO: open"),
@@ -330,8 +327,6 @@ const FILES: [(&str, &str); 20] = [
     ("getcwd", "system: file IO: getcwd"),
 ];
 
-/// The file system call `symbol` names, without Darwin's underscores, its `$` variant or its
-/// `_nocancel` twin.
 fn file(symbol: &str) -> Option<&'static str> {
     let name = symbol.trim_start_matches('_');
     let name = name.split('$').next().unwrap_or(name);

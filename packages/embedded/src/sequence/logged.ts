@@ -3,10 +3,8 @@
  * batch's log page, which is one Convex document, measured as Convex measures it
  * (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none larger than the
  * edits they place but a placement's, whose items each carry their key) and the record's edits, a
- * text's insert texts left to the entry. A write whose
- * row could pass `documentBytes` on a page of its own, or that places more items than one Convex
- * array holds ({@link Items}), is refused when it is authored, on the device and in the
- * deployment's compile alike. `crates/sequence/src/logged.rs` is the same.
+ * text's insert texts left to the entry. A write past its bounds is refused when it is authored
+ * ({@link Items}). `crates/sequence/src/logged.rs` is the same.
  */
 import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
@@ -106,7 +104,6 @@ export class Logged {
     return Logged.items(Logged.placed(edit));
   }
 
-  /** The list or tree items `edit` places. */
   static placed(this: void, edit: Edit): number {
     return edit.form.kind === "list" && edit.form.edit.kind === "place"
       ? edit.form.edit.values.length
@@ -126,9 +123,8 @@ export class Logged {
   }
 
   /**
-   * Refuses `edits`, a record's write of one field of a text (`text`) or another kind, whose log
-   * row could pass `documentBytes`, or which places more than `arrayItems` items: `limitExceeded`,
-   * naming the bound. `changes` is their `resolvedBytes`, which the caller keeps.
+   * Refuses `edits`, a record's write of one field of a text (`text`) or another kind, with
+   * `limitExceeded` ({@link Items}). `changes` is their `resolvedBytes`, which the caller keeps.
    */
   static check(this: void, text: boolean, edits: readonly Edit[], changes: Uint8Array): void {
     const written = changes.length;

@@ -95,7 +95,6 @@ export class Hasher {
     return this;
   }
 
-  /** The digest, written into `into` (32 bytes) when one is handed. */
   finish(into?: Uint8Array): Uint8Array {
     const bitLength = this.#length * 8;
     const pending = this.#pending;

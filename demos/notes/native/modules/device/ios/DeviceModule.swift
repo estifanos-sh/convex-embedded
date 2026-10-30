@@ -3,7 +3,6 @@ import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// The system photo picker and pasteboard, which React Native does not reach on its own.
 public final class DeviceModule: Module {
   private var picking: Picking?
 
@@ -35,7 +34,6 @@ public final class DeviceModule: Module {
   }
 }
 
-/// One picker on screen: settles its promise once with the picked image, or null when cancelled.
 private final class Picking: NSObject, PHPickerViewControllerDelegate {
   private let promise: Promise
   private let done: () -> Void
@@ -61,7 +59,6 @@ private final class Picking: NSObject, PHPickerViewControllerDelegate {
         self.promise.reject("E_PICKER", error?.localizedDescription ?? "The picked image could not be read.")
         return
       }
-      // A format the web and Android do not show (HEIC) is stored as JPEG.
       let type = kept ?? .jpeg
       guard let bytes = kept == nil ? image.jpegData(compressionQuality: 0.9) : data else {
         self.promise.reject("E_PICKER", "The picked image could not be encoded.")

@@ -172,7 +172,6 @@ export class Tamper {
     return [text, ...withheld.splice(0)];
   }
 
-  /** `text`, or the push answer it carries with its first record's answer twice (`answers`). */
   private doubled(text: string): string {
     const frame = record(JSON.parse(text));
     const result = record(frame?.result);

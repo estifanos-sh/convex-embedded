@@ -101,7 +101,6 @@ const start = (domain: Domain, hasher: Hasher | undefined): Hasher =>
   hasher === undefined ? new Hasher(domain) : hasher.reset(domain);
 
 export class Digest {
-  /** `H(leaf, leaf bytes)`, in `hasher` and written `into` when they are handed. */
   static leaf(bytes: Uint8Array, hasher?: Hasher, into?: Uint8Array): Uint8Array {
     return start(Domain.VISIBLE_LEAF, hasher).fixed(bytes).finish(into);
   }
@@ -140,10 +139,6 @@ export class Digest {
     return Math.min(Math.floor(zeros / 5), LEVEL_CAP);
   }
 
-  /**
-   * `H(page, u8(level) ‖ u32be(count) ‖ child digests)`, in `hasher` and written `into` when they
-   * are handed.
-   */
   static page(
     level: number,
     digests: readonly Uint8Array[],

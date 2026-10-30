@@ -51,7 +51,6 @@ export class Application {
     return application;
   }
 
-  /** The pack beside the generated module at `url` and the package's ICU data. */
   private static async installed(url: string): Promise<{ root: string; icu: string }> {
     const root = fileURLToPath(new URL(url.replace(/\.[^./]+$/, ".pack/manifest")));
     try {

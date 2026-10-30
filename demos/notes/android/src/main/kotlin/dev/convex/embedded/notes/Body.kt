@@ -235,8 +235,7 @@ class Body(
             val first = shown == null
             shown = rich
             lay(rich)
-            // The text a block opens with is not an edit: undone, it would empty the block, and
-            // held as one it is a second copy of the text.
+            // The text a block opens with is not an edit: undone, it would empty the block.
             if (first) field.undoState.clearHistory()
         }
 

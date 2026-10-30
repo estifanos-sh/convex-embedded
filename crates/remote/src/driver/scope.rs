@@ -69,8 +69,6 @@ impl Scope {
     }
 }
 
-/// A retained result's key, read from a subscription that files under it rather than copied: a
-/// map of keys looks one up by its text alone.
 pub(crate) struct ResultKey(pub Arc<RemoteSubscription>);
 
 impl Borrow<str> for ResultKey {

@@ -96,7 +96,6 @@ interface Kinds {
   tree: unknown[];
 }
 
-/** The counts a reset step is admitted on and spends, as its log line reports them. */
 type Counts = Record<(typeof COUNTED)[number], number>;
 
 const COUNTED = [
@@ -107,11 +106,6 @@ const COUNTED = [
   "bytesWritten",
 ] as const;
 
-/**
- * One kind of step over a slice, as its log line reports it: how many ran, the sums and largest of
- * what each was admitted on and spent, the least admitted over spent, and the steps that spent past
- * their own; a write's, what they placed.
- */
 interface Step {
   step: string;
   count: number;
@@ -133,7 +127,6 @@ interface Slice {
   documentsWritten: number;
   bytesWritten: number;
   ms: number;
-  /** Convex's own count of the slice's CPU, which its limit is on. */
   userMs: number;
   /** Past Convex's time limit: the device's next identity read revives the reset once for it. */
   failed: boolean;
@@ -922,7 +915,6 @@ export class ResetCheck {
       });
   }
 
-  /** The kinds of step a slice's log lines report (`reset <step> {count, admitted, spent, ...}`). */
   static steps(this: void, lines: unknown): Step[] {
     const messages = (Array.isArray(lines) ? lines : []).flatMap((line) => {
       const held = record(line)?.messages;
@@ -970,18 +962,12 @@ export class ResetCheck {
     };
   }
 
-  /** Every kind of step of `slices` some step of which spent past what it was admitted on. */
   static overspent(this: void, slices: readonly Slice[]): { slice: number; step: Step }[] {
     return slices.flatMap((slice, at) =>
       slice.steps.filter((step) => step.over > 0).map((step) => ({ slice: at, step })),
     );
   }
 
-  /**
-   * Every slice Convex counts as spending past its steps' admitted counts, the rows each step holds
-   * back for the reads before the next one's count (`Slice.AHEAD`), and what the slice holds back
-   * for its last writes and schedule (`Meter.STEP`), with what it spent.
-   */
   static unheld(
     this: void,
     slices: readonly Slice[],
@@ -1002,10 +988,6 @@ export class ResetCheck {
     });
   }
 
-  /**
-   * Every write admitted on more than a fresh slice holds past what it holds back: the largest
-   * restored footprint and one write must fit one, or a fresh slice stalls on it.
-   */
   static unfit(this: void, slices: readonly Slice[]): Step[] {
     const fresh = ResetCheck.counts(
       (metric) => Limit.OF[metric] - (Sliced.HELD[metric] ?? 0) - (Sliced.AHEAD[metric] ?? 0),
@@ -1018,7 +1000,6 @@ export class ResetCheck {
     );
   }
 
-  /** What a slice's writes placed: their changes' bytes, and the placements a signal ran again. */
   static placed(this: void, slice: Slice): { changes: number; runs: number; writes: number } {
     return slice.steps.reduce(
       (sum, step) => ({
@@ -1030,10 +1011,6 @@ export class ResetCheck {
     );
   }
 
-  /**
-   * Per step kind over a phase: how many ran and how many spent past their own, the sums of what
-   * they were admitted on and spent, the largest of each, and the least admitted over spent.
-   */
   static kinds(this: void, slices: readonly Slice[]): Record<string, unknown> {
     const kinds = new Map<
       string,

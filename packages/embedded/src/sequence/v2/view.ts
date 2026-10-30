@@ -45,7 +45,6 @@ export interface Leaf {
 /** A value digest's bytes. */
 const DIGEST = 32;
 
-/** A slab of digests `Hashes` keeps: a page of memory, 128 digests. */
 const SLAB = 4096;
 
 /**
@@ -442,11 +441,6 @@ export type Changed =
     }
   | { readonly kind: "leaf"; readonly at: number; readonly before: Leaf; readonly leaf: Leaf };
 
-/**
- * Leaves and pages hashed, the hash a pass takes every digest in, and the slab it keeps them in: a
- * digest a slot keeps is a view of the slab, not an array of its own, which would weigh seven
- * times its 32 bytes.
- */
 export class Hashes {
   leaves = 0;
   pages = 0;
@@ -454,7 +448,6 @@ export class Hashes {
   #slab = new Uint8Array(0);
   #at = 0;
 
-  /** Room for the next digest the pass keeps. */
   digest(): Uint8Array {
     if (this.#at === this.#slab.length) {
       this.#slab = new Uint8Array(SLAB);
@@ -1015,7 +1008,6 @@ export class View {
     const top = this.#top?.held;
     const old = top instanceof Block ? top.level : undefined;
     const total = this.leaves;
-    // A view keeps no hash of its own: a field holds a view a container, thousands of them small.
     const hasher = new Hasher(Domain.VISIBLE_LEAF);
     let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf, this.#level(leaf, hasher), this.tree));
     let low = from;

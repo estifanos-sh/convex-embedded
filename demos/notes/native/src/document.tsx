@@ -66,7 +66,6 @@ function readOf(rows: () => readonly unknown[] | undefined): Read {
   }
 }
 
-/** The pill over a document, which alone reads the connection and the title's and body's save states. */
 function DocumentPill({
   body,
   saving,
@@ -89,7 +88,6 @@ function DocumentPill({
   return <StatusPill onRetry={onRetry} status={documentStatus(state ?? saved, connection)} />;
 }
 
-/** A body write another writer refused: what it said, and a retry. */
 function BodyFailure({ body }: { body: Body }) {
   const failure = useSyncExternalStore(body.failure.subscribe, body.failure.get);
   if (failure === null) return null;

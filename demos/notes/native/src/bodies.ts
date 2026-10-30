@@ -2,10 +2,6 @@ import type { Id } from "$convex/_generated/dataModel";
 
 import { Body } from "./body";
 
-/**
- * The bodies of the notes opened this session, each held until the list's screen goes: a note
- * opened again answers at once from the reads it already holds, as the other demos keep theirs.
- */
 export class Bodies {
   readonly #held = new Map<Id<"documents">, Body>();
 

@@ -699,8 +699,7 @@ impl RecordAnswer {
         )?;
         let outcome = wire.string("outcome")?;
         let ready_through = wire.integer("readyThrough")?;
-        // A replica's counters start at 0, so -1 admits none: a deployment answering below it is
-        // one whose answer no record's settlement can follow (docs/spec/sync/reset.md, Forgotten).
+        // docs/spec/sync/reset.md, Forgotten
         if ready_through < -1 {
             return Err(RemoteError::protocol(
                 "embedded:push admits counters through one below -1",

@@ -579,8 +579,6 @@ fn members(answer: &Value) -> RemoteResult<Value> {
 /// current.
 pub struct Watch;
 
-/// The arguments every watch of one replica at one era shares, around its page id: the
-/// `pageId` the arguments name sits between `head` and `tail`.
 pub(crate) struct WatchFrame {
     replica_id: String,
     era: i64,
@@ -593,8 +591,6 @@ impl WatchFrame {
         self.era == era && self.replica_id == replica_id
     }
 
-    /// The watch subscription's arguments for `page_id`, as [`Watch::args`] writes them: the page
-    /// id shared as it is when JSON writes it unescaped.
     pub(crate) fn args(&self, page_id: &Arc<str>) -> SerializedArgs {
         let plain = page_id
             .bytes()
@@ -637,8 +633,6 @@ impl Watch {
         .args(runtime, replica_id, era)
     }
 
-    /// The text every watch's arguments share under `replica_id` at `era`, split where the page
-    /// id goes.
     pub(crate) fn frame(
         runtime: &RuntimeWireIdentity,
         replica_id: &str,

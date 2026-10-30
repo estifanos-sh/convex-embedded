@@ -2,10 +2,9 @@
 //! Logged): one row of its batch's log page, which is one Convex document, measured as Convex
 //! measures it (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none
 //! larger than the edits they place but a placement's, whose items each carry their key) and the
-//! record's edits, a text's insert texts left to the entry. A write whose row could pass
-//! `documentBytes` on a page of its own, or that places more items than one Convex array holds
-//! (docs/spec/runtime/limits/fields.yaml, Items), is refused when it is authored, on the device and
-//! in the deployment's compile alike. `src/sequence/logged.ts` is the same.
+//! record's edits, a text's insert texts left to the entry. A write past its bounds is refused when
+//! it is authored (docs/spec/runtime/limits/fields.yaml, Items). `src/sequence/logged.ts` is the
+//! same.
 
 use value::Limits;
 
@@ -95,9 +94,8 @@ fn prefix(len: u64) -> u64 {
 pub struct Logged;
 
 impl Logged {
-    /// Refuses `edits`, a record's write of one field of a text (`text`) or another kind, whose
-    /// log row could pass `documentBytes`, or which places more than `arrayItems` items:
-    /// `limitExceeded`, naming the bound.
+    /// Refuses `edits`, a record's write of one field of a text (`text`) or another kind, with
+    /// `limitExceeded` (docs/spec/runtime/limits/fields.yaml, Items).
     pub fn check(text: bool, edits: &[Edit]) -> Result<(), Error> {
         let written = u64::try_from(crate::op::Edits::resolved_size(edits)).unwrap_or(u64::MAX);
         let mut kept = written;

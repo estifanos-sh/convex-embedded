@@ -9,10 +9,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-/**
- * The query [name]'s results as [ConvexClient.subscribe] hands them to each collector: the
- * subscription opens as collecting starts and is cancelled as it ends.
- */
 @PublishedApi
 internal fun <T> subscription(
     client: MobileConvexClientInterface,
@@ -29,11 +25,6 @@ internal fun <T> subscription(
     }
 }
 
-/**
- * One collector's results: it takes the newest answer the core gave since it last took one, as
- * Convex's client hands a subscriber the latest result. A value that cannot be decoded ends the collection with a
- * [CancellationException] whose cause it is, as Convex's client cancels its flow.
- */
 private class Results<T>(private val decode: (String) -> T) : QuerySubscriber, TypedSubscriber {
     private var latest: Result<T>? = null
     private var ended: Throwable? = null
@@ -90,9 +81,6 @@ private class Results<T>(private val decode: (String) -> T) : QuerySubscriber, T
             return { send(Result.success(data)) }
         } catch (e: Throwable) {
             // Don't catch when https://github.com/mozilla/uniffi-rs/issues/2194 is fixed.
-            // Ideally any unchecked exception that happens here goes uncaught and triggers
-            // a crash, as it's likely a developer error related to mishandling the JSON
-            // data.
             val message = "error handling data from FFI"
             Log.e("QuerySubscriber.onUpdate", message, e)
             return { end(CancellationException(message, e)) }
@@ -105,10 +93,8 @@ private class Results<T>(private val decode: (String) -> T) : QuerySubscriber, T
 
     override fun onError(message: String, value: String?) {
         if (value == null) {
-            // This is a server error of some sort.
             send(Result.failure(ServerError(message)))
         } else {
-            // An application specific error thrown in a Convex backend function.
             send(Result.failure(ConvexError(message, value)))
         }
     }

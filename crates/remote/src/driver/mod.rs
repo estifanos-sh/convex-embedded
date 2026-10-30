@@ -110,8 +110,7 @@ pub struct RemoteCursor {
 
 /// A change to the hosted query subscriptions a host publishes: the subscriptions it took on and
 /// those it let go since its last write. A new driver holds none, so its first write holds every
-/// subscription; a subscription held again replaces the one held under its key. The driver keeps
-/// the host's `Arc` of each subscription it holds, never a copy.
+/// subscription.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteScope {
     pub hold: Vec<Arc<RemoteSubscription>>,
@@ -134,7 +133,6 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
     value::Hex::encode(&hash.finish())
 }
 
-/// A part of the driver's state, as [`RemoteDriver::shed`] drops it.
 #[cfg(feature = "bench")]
 #[derive(Debug, Clone, Copy)]
 pub enum Part {
@@ -206,8 +204,7 @@ pub enum Command {
 pub enum Answered {
     Tick(RemoteTick),
     Identity(AcceptedIdentity),
-    /// The identity read's query failed: the read holds until the query answers again
-    /// (docs/spec/sync/replication.yaml, Failing), and answers once more then.
+    /// docs/spec/sync/replication.yaml, Failing
     Failing(RemoteMutationCause),
     Action(ActionEnd),
     Mutation(ActionEnd),
@@ -482,8 +479,6 @@ impl RemoteDriver {
         (unpushed, base.actions(), base.oldest())
     }
 
-    /// Drops one part of what the driver keeps, so a measure of live bytes before and after
-    /// counts that part alone.
     #[cfg(feature = "bench")]
     pub fn shed(&mut self, part: Part) {
         match part {
@@ -1186,8 +1181,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// The deployment answered the reset this session sent: one it refused is reported once and
-    /// sent again (docs/spec/sync/reset.md, Begin).
+    /// docs/spec/sync/reset.md, Begin
     fn reset_answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
         self.reset_refused = !matches!(result, FunctionResult::Value(_));
         if self.reset_refused {

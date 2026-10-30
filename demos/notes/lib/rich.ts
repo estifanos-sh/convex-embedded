@@ -23,7 +23,6 @@ export function scalarAt(text: string, at: number): number {
   return index;
 }
 
-/** The UTF-16 offset of the scalar `scalar` in `text`, clamped to its end. */
 export function utf16(text: string, scalar: number): number {
   let units = 0;
   let index = 0;

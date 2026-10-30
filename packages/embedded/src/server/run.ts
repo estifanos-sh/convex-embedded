@@ -278,13 +278,6 @@ export class Run {
     this.#hold(counters);
   }
 
-  /**
-   * `values` in runs whose call, carrying `first` beside the first and its counters beside the
-   * rest, measures within Convex's bound on a function's arguments ({@link DocumentSize}, convex-js
-   * `getConvexSize`, of the one-element argument array convex-backend `udf/src/helpers.rs` sizes);
-   * one run when there are none. A call no run can bring within it is refused `limitExceeded` in
-   * Convex's words.
-   */
   static *#parts<Value extends { value: unknown }>(
     this: void,
     path: string,

@@ -53,7 +53,6 @@ import type { Signal } from "../../lib/signal";
 
 const ios = process.env.EXPO_OS === "ios";
 
-/** A symbol by its SF Symbols name on iOS and its Material Symbols name on Android. */
 type Glyph = Extract<SymbolViewProps["name"], { ios?: unknown }>;
 const INDENT = 22;
 const mono = ios ? "Menlo" : "monospace";
@@ -65,7 +64,6 @@ function useSignal<T>(signal: Signal<T>): T {
   return useSyncExternalStore(signal.subscribe, signal.get);
 }
 
-/** The colors BlockNote names for text and highlights, as they read on the dark page. */
 const TEXT_COLORS: Record<string, string> = {
   gray: "#9b9b9b",
   brown: "#ba856f",
@@ -118,10 +116,6 @@ function markStyle(marks: ReadonlyMap<string, unknown>): TextStyle {
   };
 }
 
-/**
- * A rich text as the input's children: a span per run of equal marks. Keyed by `epoch`, so an
- * input told its text again gets new spans even where the text is the same.
- */
 function spans(rich: Rich, epoch: number): ReactElement[] | string {
   const { text, marks } = rich;
   if (marks.length === 0 && epoch === 0) return text;
@@ -150,7 +144,6 @@ function spans(rich: Rich, epoch: number): ReactElement[] | string {
   return out;
 }
 
-/** The text style a block of `row`'s kind shows its text in. */
 function kindStyle(row: Row): TextStyle | undefined {
   if (row.type === "heading") {
     const level = Number(row.props.level ?? 1);
@@ -183,7 +176,6 @@ function Symbol({
   return <SymbolView name={name} size={size} tintColor={color} />;
 }
 
-/** The handle beside a block: tap selects it, drag moves it with every block under it. */
 function Handle({ body, id }: { body: Body; id: BlockId }) {
   const start = useRef<number | null>(null);
   const grant = useCallback(
@@ -242,7 +234,6 @@ function Handle({ body, id }: { body: Body; id: BlockId }) {
   );
 }
 
-/** Where a drag stands for one row: lifted, a drop line under it, or above it, or none. */
 function dragOf(drag: Drag | null, id: BlockId, first: boolean): string {
   if (drag === null || !drag.moved) return "";
   if (drag.id === id) return "lifted";
@@ -317,7 +308,6 @@ function Shown({
   );
 }
 
-/** A block's marker before its text: a bullet, a number, a checkbox or a toggle's chevron. */
 function Marker({ body, row, entry }: { body: Body; row: Row; entry: BlockEntry }) {
   const folded = useSyncExternalStore(body.folded.subscribe, () => body.folded.get().has(entry.id));
   if (row.type === "bulletListItem")
@@ -373,7 +363,6 @@ function Marker({ body, row, entry }: { body: Body; row: Row; entry: BlockEntry 
   return null;
 }
 
-/** A block of text: its marker and its own native input, showing its marks. */
 function Typed({
   body,
   block,
@@ -446,14 +435,12 @@ function Typed({
   );
 }
 
-/** The address a page loads a file from: on Android's emulator the host's loopback is 10.0.2.2. */
 function reachable(uri: string): string {
   return ios
     ? uri
     : uri.replace(/^(https?):\/\/(127\.0\.0\.1|localhost)(?=[:/]|$)/, "$1://10.0.2.2");
 }
 
-/** Where a block's file loads from: the picked file this device holds, else what storage answers. */
 function useFile(body: Body, row: Row): string | undefined {
   const url = typeof row.props.url === "string" ? row.props.url : "";
   const token = fileToken(url);
@@ -480,7 +467,6 @@ function aspectOf(width: unknown, height: unknown): number {
   return w > 0 && h > 0 ? w / h : 4 / 3;
 }
 
-/** An image at its recorded aspect ratio, so the list never moves as it loads; tap to view it whole. */
 function Picture({ body, row }: { body: Body; row: Row }) {
   const uri = useFile(body, row);
   const aspect = aspectOf(row.props.width ?? row.props.previewWidth, row.props.height);
@@ -529,7 +515,6 @@ function FileCard({ body, row }: { body: Body; row: Row }) {
   );
 }
 
-/** A table, read-only, as BlockNote stores it. */
 function Table({ row }: { row: Row }) {
   const rows = decodeTable(row.table);
   return (
@@ -549,7 +534,6 @@ function Table({ row }: { row: Row }) {
   );
 }
 
-/** An image being stored on the device: the picked file where its block will stand. */
 const UploadRow = memo(function UploadRow({ entry }: { entry: UploadEntry }) {
   const { upload } = entry;
   const state = useSignal(upload.state);
@@ -582,7 +566,6 @@ const UploadRow = memo(function UploadRow({ entry }: { entry: UploadEntry }) {
   );
 });
 
-/** Each slash menu entry's symbol: SF Symbols on iOS, Material Symbols on Android. */
 const SYMBOLS: Record<string, Glyph> = {
   text: { ios: "textformat", android: "text_fields" },
   h1: { ios: "textformat.size.larger", android: "format_h1" },
@@ -599,7 +582,6 @@ const SYMBOLS: Record<string, Glyph> = {
   image: { ios: "photo", android: "image" },
 };
 
-/** The menu of kinds a slash or a "turn into" opens, filtered by what follows the slash. */
 function KindMenu({ body }: { body: Body }) {
   const menu = useSignal(body.menu);
   if (menu === null) return null;
@@ -686,7 +668,6 @@ const MARKS: readonly { key: string; label: string; symbol: Glyph }[] = [
   },
 ];
 
-/** The formatting tools, each lit where its mark covers the whole selection. */
 function MarkTools({ body, block, onLink }: { body: Body; block: Block; onLink: () => void }) {
   useSyncExternalStore(block.view.subscribe, block.view.get);
   return (
@@ -710,7 +691,6 @@ function MarkTools({ body, block, onLink }: { body: Body; block: Block; onLink: 
   );
 }
 
-/** The bar over the keyboard: block tools, and the formatting tools while a selection spans text. */
 function Tools({ body, onLink }: { body: Body; onLink: () => void }) {
   const ranged = useSignal(body.range) !== null;
   const focused = useSignal(body.focused);
@@ -766,7 +746,6 @@ function Tools({ body, onLink }: { body: Body; onLink: () => void }) {
   );
 }
 
-/** Asks for the address a link mark carries, over the selection it was opened for. */
 function LinkPrompt({
   body,
   target,
@@ -812,7 +791,6 @@ function LinkPrompt({
   );
 }
 
-/** The keyboard's bar: iOS's input accessory, and on Android a bar the keyboard lifts. */
 function Toolbar({ body }: { body: Body }) {
   const focused = useSignal(body.focused);
   const [linking, setLinking] = useState<Block | undefined>(undefined);
@@ -834,9 +812,7 @@ function Toolbar({ body }: { body: Body }) {
   }, []);
   const link = useCallback(() => setLinking(body.focusedBlock()), [body]);
   const prompt = <LinkPrompt body={body} onClose={() => setLinking(undefined)} target={linking} />;
-  // The keyboard overlays the window instead of resizing it: the bar and the space under it keep
-  // the list's end above the keyboard. Android's keyboard height leaves out the navigation bar
-  // under it.
+  // Android's keyboard height leaves out the navigation bar under it.
   return (
     <>
       {focused !== null && keyboard > 0 ? <Tools body={body} onLink={link} /> : null}
@@ -846,7 +822,6 @@ function Toolbar({ body }: { body: Body }) {
   );
 }
 
-/** The bar over selected blocks: turn them into a kind, copy, cut or delete them. */
 function SelectionBar({ body }: { body: Body }) {
   const selected = useSignal(body.selected);
   const insets = useSafeAreaInsets();
@@ -895,7 +870,6 @@ function SelectionBar({ body }: { body: Body }) {
   );
 }
 
-/** An image full screen: pinch to zoom on iOS, share it, close it. */
 function Viewer({ body }: { body: Body }) {
   const viewing = useSignal(body.viewing);
   const insets = useSafeAreaInsets();
@@ -940,10 +914,6 @@ function Viewer({ body }: { body: Body }) {
   );
 }
 
-/**
- * A tap below the last block writes there; shown once every page answered, as until then the last
- * block shown is not the body's last.
- */
 function Footer({ body }: { body: Body }) {
   return (
     <Pressable
@@ -954,10 +924,6 @@ function Footer({ body }: { body: Body }) {
   );
 }
 
-/**
- * The document's blocks: one virtualized list, a row per block, each row reading only its own
- * block, so a keystroke renders the row it was typed in and nothing else.
- */
 export function BlockList({ body, header }: { body: Body; header: ReactElement }) {
   const entries = useSignal(body.entries);
   const whole = useSignal(body.whole);

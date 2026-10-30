@@ -1,7 +1,5 @@
 //! The notes demo's operations as its apps run them (`demos/notes/swift/Notes`): the list of
-//! documents a page of 32 at a time and the pins beside it, a note opened as its five watches,
-//! its title written by `documents:editTitle` and its body by `blocks:type` a keystroke at a
-//! time, a search, the list's next page, and another device's edit arriving.
+//! documents a page of 32 at a time and the pins beside it, a note opened as its five watches.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

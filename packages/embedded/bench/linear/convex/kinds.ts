@@ -98,10 +98,6 @@ export const grow = replicated.mutation({
   },
 });
 
-/**
- * A row of `run` whose nested list holds `list` items and whose tree holds `tree` nodes, inserted in
- * one hosted write: the `hosted-list` check's largest write.
- */
 export const fill = replicated.mutation({
   args: { run: v.string(), list: v.number(), tree: v.number() },
   handler: async (ctx, { run, list, tree }) => {

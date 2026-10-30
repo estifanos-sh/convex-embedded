@@ -40,8 +40,7 @@ pub(crate) struct Replication {
     /// Why the last attempt failed, until a session attaches; `failures` counts them in a row.
     fault: Option<Failure>,
     failures: u32,
-    /// Why the identity read's query failed, while the driver holds the read until it answers
-    /// again (docs/spec/sync/replication.yaml, Failing).
+    /// docs/spec/sync/replication.yaml, Failing
     failing: Option<Failure>,
     terminal: Option<Failure>,
     connections: u32,
@@ -78,8 +77,6 @@ impl Replication {
         self.pending = None;
     }
 
-    /// What holds the session in error while it runs: the latest turn's diagnostic, or the
-    /// failure of the identity read's query.
     fn held(&self) -> Option<&Failure> {
         self.diagnostic.as_ref().or(self.failing.as_ref())
     }
@@ -111,8 +108,7 @@ impl Core {
         self.outbox.settle(call, CoreAnswer::Done);
     }
 
-    /// The network's change. A terminal failure is decided once a connection: the network coming
-    /// back up after it went down is the event that connects again and meets the deployment anew.
+    /// docs/spec/sync/replication.yaml, Terminal
     pub(crate) fn network(&mut self, online: bool) {
         if online && !self.operations().online() && self.replication.terminal.is_some() {
             self.replication.terminal = None;
@@ -194,9 +190,7 @@ impl Core {
         }
     }
 
-    /// Whether replication is wanted now: started, not ended for good, installed
-    /// (docs/spec/sync/driver.yaml, Installed), and not held for a store that holds an identity
-    /// while no provider holds the session to negotiate it with.
+    /// docs/spec/sync/driver.yaml, Installed
     fn wanted(&self) -> bool {
         self.replication.options.is_some()
             && self.is_open()
@@ -319,9 +313,6 @@ impl Core {
         replication.failing = None;
     }
 
-    /// What the client's run reported: its turns go to the host's trace and decide the pull
-    /// owed next and the diagnostic held, its identity read attaches the session, and its end
-    /// is a failure to start again after, one no restart outlives, or a reset under the store.
     pub(crate) fn reported(&mut self, report: Report) {
         let Report {
             tick,
@@ -403,11 +394,7 @@ impl Core {
         }
     }
 
-    /// One answer of the session's identity read, in the order the run reported them: each was
-    /// written to the store before it came, so each is negotiated, under the provider it was read
-    /// for. A failure of the read's query holds the session as Convex holds a failed query, and a
-    /// failure that ends the read ends replication, or, where the next session may pass it, starts
-    /// one on the reconnect backoff.
+    /// docs/spec/sync/replication.yaml, Failing
     fn identified(&mut self, negotiation: Negotiation) {
         let Negotiation {
             provider,
@@ -452,14 +439,10 @@ impl Core {
             self.replication.fail(failure);
             self.restart();
         } else if authenticated {
-            // A session paused for an identity it could not read starts again, under the
-            // provider it was asked for; the new session's read counts what fails.
             self.restart();
         }
     }
 
-    /// The identity read the answer was for, an in-place authentication's or not, is not
-    /// outstanding any more.
     fn read_ended(&mut self, authenticated: bool) {
         let read = if authenticated {
             Reading::Authenticate

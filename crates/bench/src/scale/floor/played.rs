@@ -412,7 +412,6 @@ impl Played {
         self.docs.iter().find(|doc| doc.id == id)
     }
 
-    /// The one empty paragraph `documents:blocks` discloses of document `id`.
     pub(super) fn block(&self, id: &str) -> Option<&str> {
         self.doc(id).map(|doc| doc.block.as_str())
     }

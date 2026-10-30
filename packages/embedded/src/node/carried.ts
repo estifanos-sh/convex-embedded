@@ -4,12 +4,6 @@ import path from "node:path";
 
 import { record, text } from "../lib/record";
 
-/**
- * The device pack and ICU data a single executable carries, which the generated module exports as
- * `embeddedExecutable` where `Executable` appended it. The native core maps a pack by file path
- * and the executable's own files lie in its virtual filesystem, so a run places them on disk
- * first, once per pack digest.
- */
 export class Carried {
   constructor(
     readonly digest: string,
@@ -37,11 +31,6 @@ export class Carried {
     return manifest === undefined ? undefined : new Carried(digest, root, icu, files, manifest);
   }
 
-  /**
-   * Places the pack's sections and ICU data in a directory named by the pack's digest, the
-   * manifest last, and answers the manifest's path and the ICU data's. A file already placed at
-   * its size stays, for every name but the manifest's is its content's digest.
-   */
   async place(): Promise<{ root: string; icu: string }> {
     const dir = path.join(tmpdir(), "convex-embedded", this.digest);
     await mkdir(dir, { recursive: true });
@@ -54,17 +43,11 @@ export class Carried {
     return { root, icu };
   }
 
-  /**
-   * `from` at `to`, whole or not at all: a reader never maps a file another process is writing.
-   * Read whole, since only `readFile` and `stat` reach the executable's files, not a copy or a stream.
-   */
   private static async copy(from: string, to: string): Promise<void> {
     const size = (await stat(from)).size;
     try {
       if ((await stat(to)).size === size) return;
-    } catch {
-      // not placed yet
-    }
+    } catch {}
     const staged = `${to}.${process.pid}.${crypto.randomUUID()}`;
     await writeFile(staged, await readFile(from));
     await rename(staged, to);

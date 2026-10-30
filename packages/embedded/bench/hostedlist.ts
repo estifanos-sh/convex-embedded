@@ -20,9 +20,7 @@ const fill = makeFunctionReference<"mutation">("kinds:fill");
 const SIZES = [1_000, 2_000, 4_000, 8_182];
 /** Items each timed append adds. */
 const APPEND = 10;
-/** The items one Convex array holds: the most one write places ({@link Items}). */
 const ARRAY = 8_192;
-/** The largest writes, each one hosted write of a new row: its list's items and its tree's nodes. */
 const FILLS = [
   { list: ARRAY, tree: 0 },
   { list: 0, tree: ARRAY },

@@ -1,4 +1,3 @@
-/** A value its readers subscribe to (React through `useSyncExternalStore`): the same object until it is written. */
 export class Signal<T> {
   readonly #listeners = new Set<() => void>();
 

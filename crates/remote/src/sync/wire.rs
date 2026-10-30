@@ -81,9 +81,7 @@ impl SessionId {
 }
 
 /// A function's argument array, encoded once as the JSON the wire carries and shared by every
-/// message that resends it. Arguments that differ from many others in one plain string (a page's
-/// watch, by its page id) are that string spliced between a head and a tail the others share, so
-/// each keeps its own string alone; the text is the same either way, and it alone orders them.
+/// message that resends it.
 #[derive(Clone)]
 pub struct SerializedArgs {
     head: Arc<str>,
@@ -98,7 +96,6 @@ impl SerializedArgs {
         }
     }
 
-    /// `head`, then `middle`, then `tail`.
     pub(crate) fn spliced(head: &Arc<str>, middle: &Arc<str>, tail: &Arc<str>) -> Self {
         Self {
             head: Arc::clone(head),

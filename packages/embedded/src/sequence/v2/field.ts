@@ -200,7 +200,6 @@ class Node {
     readonly kind: Kind,
     public body: Container,
     readonly parent: readonly [number, Link] | undefined,
-    /** A map's nested keys' containers, none until it holds one. */
     public keys: Map<string, number> | undefined,
     /** The field that may change it in place. */
     public owner: object,
@@ -272,7 +271,6 @@ interface Restored {
   readonly next: number;
 }
 
-/** A map's nested keys when it has none: one for every such map, which none changes. */
 const UNNESTED: ReadonlyMap<string, number> = new Map();
 
 /** No overrides and no marks. */
@@ -518,7 +516,6 @@ export class Field implements Base {
     return this.#nodes.get(handle);
   }
 
-  /** Map `handle`'s nested keys' containers, its own to change. */
   #nests(handle: number): Map<string, number> {
     const node = this.#node(handle);
     node.keys ??= new Map();
@@ -862,7 +859,6 @@ export class Field implements Base {
     return root;
   }
 
-  /** `root` in the pass's slab, which a node keeps (`Hashes.digest`). */
   static #kept(this: void, root: Uint8Array, hashes: Hashes): Uint8Array {
     const kept = hashes.digest();
     kept.set(root);

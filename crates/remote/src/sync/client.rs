@@ -46,11 +46,7 @@ struct Action {
 /// every `Authenticate` the identity version the previous one produced. Both start again at zero
 /// on each connection. A `Transition` must start at the state version the previous one ended at.
 pub struct SyncClient {
-    /// Each query by its id, in the order the queries were added: the order a restart adds them
-    /// in again, as Convex's client does.
     queries: BTreeMap<QueryId, LocalQuery>,
-    /// Each query's id by canonical path and encoded arguments, so two spellings of one call
-    /// share a query.
     keys: BTreeMap<(String, SerializedArgs), QueryId>,
     next_query_id: QueryId,
     query_set_version: QuerySetVersion,
@@ -140,7 +136,6 @@ impl SyncClient {
         SerializedArgs::new(Self::json(args))
     }
 
-    /// A function's arguments as the text of the one-element argument array the wire carries.
     pub(crate) fn json(args: ::value::Object) -> String {
         let args = Value::Object(args);
         let mut json = String::with_capacity(storage::json::size(&args) + 2);
@@ -156,7 +151,6 @@ impl SyncClient {
         self.subscribe_serialized(path, Self::serialize(args))
     }
 
-    /// [`Self::subscribe`] with arguments already written.
     pub(crate) fn subscribe_serialized(
         &mut self,
         path: UdfPath,

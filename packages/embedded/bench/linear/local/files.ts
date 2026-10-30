@@ -44,11 +44,6 @@ const attach = makeFunctionReference<
   null
 >("attachments:attach");
 
-/**
- * Stores `bytes` on the device and names the file in row `n` of `run` by the replicated
- * `attachments:attach` from this action, online or offline, as the notes demo places an image
- * (`demos/notes/local/attachments.ts`).
- */
 export const fileAttached = local.action({
   args: { run: v.string(), n: v.number(), bytes: v.bytes() },
   handler: async (ctx, { run, n, bytes }): Promise<GenericId<"_storage">> => {

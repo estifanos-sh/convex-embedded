@@ -789,10 +789,7 @@ impl Session {
         Ok(())
     }
 
-    /// Why an identity read's query failed when its function threw, which the read holds until
-    /// the query answers again, as Convex's client holds a failed query
-    /// (docs/spec/sync/replication.yaml, Failing): nothing for a value, or for a refusal naming a
-    /// build one release apart.
+    /// docs/spec/sync/replication.yaml, Failing
     pub(crate) fn failing(result: Option<&FunctionResult>) -> Option<RemoteMutationCause> {
         let result = result?;
         if matches!(result, FunctionResult::Value(_)) {

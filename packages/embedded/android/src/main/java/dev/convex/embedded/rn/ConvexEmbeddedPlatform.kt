@@ -282,9 +282,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       }
     }
 
-    // Registering reports nothing while no network exists, so the first report is read here, under
-    // the callback's lock, ahead of any report the callback makes.
     fun watch() = synchronized(reachability) {
+      // Registering reports nothing while no network exists: the first report is read under the callback's lock.
       connectivity.registerDefaultNetworkCallback(reachability)
       if (connectivity.activeNetwork == null) Library.network(handle, false)
     }

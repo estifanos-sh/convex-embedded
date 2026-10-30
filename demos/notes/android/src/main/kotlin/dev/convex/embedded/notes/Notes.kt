@@ -235,10 +235,7 @@ private fun DocumentsScreen(app: AppModel, selected: String?, open: (String) -> 
                 DocumentList(app, pages, selected, open, list)
                 Crossfade(shown, label = "documents") { state ->
                     when (state) {
-                        // Words alone, no indicator: a held store answers a frame or two after
-                        // launch, so this is drawn in the first frame, whose draw the list's answer
-                        // waits behind. The indicator's morphing shape adds three GPU programs to
-                        // compile to that frame where no shader cache persists (the emulator).
+                        // No indicator: its morphing shape compiles three GPU programs into the first frame.
                         Shown.Loading ->
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(
