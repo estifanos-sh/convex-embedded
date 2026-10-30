@@ -28,6 +28,8 @@ import { Stored } from "./stored";
 import { Transport } from "./transport";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Join as JoinLaw } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** Every counter a join holds, which a run hands it again once any moved. */
 const COUNTERS = [
@@ -118,8 +120,12 @@ export class Run {
       replay !== undefined
         ? new Bases(installation, fetch, replay.ahead)
         : joining?.replay !== undefined
-          ? new Bases(installation, fetch)
-          : new Bases(installation, (rows) => ctx.runQuery(component.sequencer.hosted, { rows }));
+          ? new Bases(installation, fetch, joining.ahead)
+          : new Bases(
+              installation,
+              (rows) => ctx.runQuery(component.sequencer.hosted, { rows }),
+              joining?.ahead,
+            );
     this.capture = new Capture(
       ctx,
       installation,
@@ -413,22 +419,22 @@ export class Run {
   /**
    * A nested call of an application mutation, which the manifest places as replicated: Convex runs
    * it as a subtransaction, joined to this run, on a generator this run's next draw seeds, as the
-   * device runs it.
+   * device runs it, from the `B` this run read while its arguments hold them ({@link JoinLaw},
+   * {@link Whole}).
    */
   async #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     const entropy = applicationName(reference) === undefined ? undefined : this.#stream?.word();
     assertReplicated(this.installation.manifest, reference, "mutation");
     this.#join ??= await this.#open();
     await this.#flush();
+    const join = { id: this.#join, ...(entropy === undefined ? {} : { entropy }) };
+    const carried = { ...args, [Transport.FIELD]: { join: { ...join, ahead: this.source.ahead } } };
     try {
       const { embeddedJoined, value, refused }: Joined = await this.ctx.runMutation(
         Transport.reference<"mutation">(getFunctionName(reference)),
-        {
-          ...args,
-          [Transport.FIELD]: {
-            join: { id: this.#join, ...(entropy === undefined ? {} : { entropy }) },
-          },
-        },
+        DocumentSize.value([carried]) <= LIMITS.functionArgumentBytes
+          ? carried
+          : { ...args, [Transport.FIELD]: { join } },
       );
       this.#hold(embeddedJoined);
       if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);

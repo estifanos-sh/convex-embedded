@@ -82,7 +82,8 @@ Whole:
     result (`getConvexSize`) against the whole of each limit: an answer stops before the item that
     would carry it past Convex's, its caller asking again from there, and a record's read-ahead
     travels only while the read-ahead's answer and the record's run's arguments hold it, a record
-    whose read-ahead does not reading its `B` in its own run. A join's value alone always fits,
+    whose read-ahead does not reading its `B` in its own run, and a run's `B` travels to a nested
+    call only while the call's arguments hold it, a call they do not reading its own. A join's value alone always fits,
     since it crossed a flush of the same limit.
   from: [Convex, principles.OnePath]
   source:

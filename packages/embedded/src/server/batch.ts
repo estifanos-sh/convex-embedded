@@ -160,10 +160,14 @@ export type Replay = Infer<typeof replayValidator>;
 
 /**
  * What a replicated mutation's nested call of another carries to the callee's transport: the
- * join its caller's transaction holds (`component/joins.ts`), and the state the nested call's
- * generator starts from, the caller's next draw.
+ * join its caller's transaction holds (`component/joins.ts`), the state the nested call's
+ * generator starts from, the caller's next draw, and the `B` its caller read, while it holds.
  */
-export const joinValidator = v.object({ id: v.string(), entropy: v.optional(v.number()) });
+export const joinValidator = v.object({
+  id: v.string(),
+  entropy: v.optional(v.number()),
+  ahead: v.optional(readValidator),
+});
 export type Join = Infer<typeof joinValidator>;
 
 /**

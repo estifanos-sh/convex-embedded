@@ -103,6 +103,7 @@ const CHECKS = [
   "search",
   "search-hosted",
   "handles",
+  "batched",
   "ties",
   "files",
   "pins",
@@ -959,6 +960,7 @@ const backendRace = async (
   for (const table of stats.health()) if (table.rows.length > 0) console.log(table.text);
   const verdicts = new Verdicts(written, stats, red);
   if (verdicts.rows.length > 0 || verdicts.silent.length > 0) console.log(verdicts.table().text);
+  for (const gate of verdicts.gates) console.log(gate);
   quiet(before);
   if (red.length > 0) fail(`the product checks are red: ${red.join(", ")}`, verdicts.failures);
 };

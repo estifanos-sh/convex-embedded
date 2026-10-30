@@ -12,6 +12,8 @@ export interface Base {
 
 /** A row's lineage and the `B` of each of its fields read so far. */
 interface Held {
+  readonly table: string;
+  readonly rowId: string;
   readonly lineage: string;
   readonly fields: Map<string, Base>;
 }
@@ -42,9 +44,24 @@ export class Bases implements Source {
 
   #take(row: Read[number]): void {
     const key = Bases.#key(row.table, row.rowId);
-    const held = this.#held.get(key) ?? { lineage: row.lineage, fields: new Map() };
+    const held = this.#held.get(key) ?? {
+      table: row.table,
+      rowId: row.rowId,
+      lineage: row.lineage,
+      fields: new Map(),
+    };
     this.#held.set(key, held);
     for (const { field, ref, base } of row.fields) held.fields.set(field, { ref, base });
+  }
+
+  /** Every `B` read so far, as a read-ahead hands it on: what a nested call of the run starts from. */
+  get ahead(): Read {
+    return [...this.#held.values()].map(({ table, rowId, lineage, fields }) => ({
+      table,
+      rowId,
+      lineage,
+      fields: [...fields].map(([field, { ref, base }]) => ({ field, ref, base })),
+    }));
   }
 
   /** Read the fields `wanted` names of each row of `table` that no read has held yet. */

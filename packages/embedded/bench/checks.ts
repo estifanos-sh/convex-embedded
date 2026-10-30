@@ -45,6 +45,7 @@ import { ReclaimCheck } from "./reclaim";
 import { UntypedCheck } from "./untyped";
 import { SearchCheck } from "./search";
 import { SearchHostedCheck } from "./searchhosted";
+import { BatchedCheck } from "./batched";
 import { HandlesCheck } from "./handles";
 import { UnlandedCheck } from "./unlanded";
 import { UnreadCheck } from "./unread";
@@ -130,6 +131,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `handles`: a record whose search version no document holds fails its field alone, and a term
  *   stopped by handles naming no function is restarted by a device call that queues nothing
  *   (`handles.ts`).
+ * - `batched`: one device's offline edits of a `kinds` row go in a push call of one record and of
+ *   twelve, whose documents read per document written must not grow (`batched.ts`).
  * - `ties`: three devices take a plain searched table's rows in three orders, and each answers the
  *   probe's tie and close-score searches from its store alone in the deployment's order
  *   (`ties.ts`).
@@ -379,6 +382,7 @@ const SPECS: Record<string, Spec> = {
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
   handles: { devices: 0, notes: 0, into: one },
+  batched: { devices: 0, notes: 0, into: one },
   ties: { devices: 0, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
   pins: { devices: 1, notes: 0, into: one },
@@ -720,6 +724,8 @@ if (workload === "search") {
   await new WithheldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "mismatch") {
   await new MismatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "batched") {
+  await new BatchedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "handles") {
   await new HandlesCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reset") {

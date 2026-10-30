@@ -4,6 +4,7 @@ import { type Json, load, record, records, text } from "./json.ts";
 import { Table } from "./table.ts";
 import type { Line as SequencerLine } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Batched } from "../../../../docs/spec/fields/base.yaml";
 
 /** A workload's timed part, in epoch seconds. */
 export interface Window {
@@ -35,6 +36,18 @@ interface Conflict {
   count: number;
   failed: number;
   attempts: number;
+}
+
+interface Gate {
+  readonly item: string;
+  readonly gate: string;
+  readonly unit: string;
+  readonly n: number;
+  readonly m: number;
+  readonly at: number;
+  readonly atM: number;
+  readonly bound: string;
+  readonly pass: boolean;
 }
 
 interface Limit {
@@ -347,7 +360,50 @@ export class Verdicts {
       record(report.check) &&
       report.check.pass === true &&
       !this.red.has(name) &&
-      this.lined(name, report).length === 0
+      this.lined(name, report).length === 0 &&
+      this.grown(report).every((gate) => gate.pass)
+    );
+  }
+
+  /** {@link Batched}: the most-written push of each call's window, read per written, must not grow. */
+  grown(report: Json): Gate[] {
+    const stats = record(report.stats) ? report.stats : {};
+    const calls = records(stats.phases).map((phase) => {
+      const pushes = this.functions
+        .within({ name: "", first: Number(phase.from), last: Number(phase.to) })
+        .filter((event) => event.identifier === "embedded:push" && !event.error)
+        .map((event) => (record(event.usageStats) ? event.usageStats : {}))
+        .map((usage) => ({
+          read: Number(usage.databaseReadDocuments ?? 0),
+          written: Number(usage.databaseWriteDocuments ?? 0),
+        }));
+      return pushes.reduce((most, push) => (push.written > most.written ? push : most), {
+        read: 0,
+        written: 0,
+      });
+    });
+    const [small, large] = calls;
+    if (small === undefined || large === undefined) return [];
+    const per = ({ read, written }: { read: number; written: number }) =>
+      written === 0 ? 0 : Math.round((100 * read) / written) / 100;
+    return [
+      {
+        item: "batched",
+        gate: "push call",
+        unit: "documents read per document written",
+        n: small.written,
+        m: large.written,
+        at: per(small),
+        atM: per(large),
+        bound: "at M <= at N",
+        pass: large.written > 0 && per(large) <= per(small),
+      },
+    ];
+  }
+
+  get gates(): string[] {
+    return this.rows.flatMap(([, report]) =>
+      this.grown(report).map((gate) => `gate ${JSON.stringify(gate)}`),
     );
   }
 
@@ -373,6 +429,12 @@ export class Verdicts {
           const failures = [
             ...(Array.isArray(check.failures) ? check.failures.map(text) : []),
             ...this.lined(name, report),
+            ...this.grown(report)
+              .filter((gate) => !gate.pass)
+              .map(
+                (gate) =>
+                  `${gate.unit} grew from ${gate.at} at ${gate.n} to ${gate.atM} at ${gate.m}`,
+              ),
           ].slice(0, 3);
           return `${name}: ${failures.join(", ") || "its process failed"}`;
         }),

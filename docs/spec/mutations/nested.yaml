@@ -14,9 +14,10 @@ Join:
     the run's transaction holds, ended before it commits so no outside call joins it: the run flushes
     what it wrote before each nested call, the call reads only what it reads and flushes its writes as
     it returns, so a nested call costs what it reads and writes, and the run settles every write as
-    the caller's.
+    the caller's. A nested call starts from the `B` its caller read, which it carries, so a record's
+    `B` is read once however many nested calls read it.
   from: [Staged, principles.Cost]
-  checked: [nested]
+  checked: [nested, batched]
 
 Rollback:
   rule: >-
