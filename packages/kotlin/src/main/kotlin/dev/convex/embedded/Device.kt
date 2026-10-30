@@ -73,9 +73,8 @@ internal class Deployment(val url: String, val clientId: String)
  */
 internal interface Watching {
   /**
-   * Reads [answer], or the [edits] from the value the subscriber was handed last, on the host's
-   * thread and returns what hands it to the subscriber, run on the main thread with the rest of
-   * its turn's answers; `null` hands nothing.
+   * Reads [answer] or [edits] on the host's thread and returns what hands it to the subscriber,
+   * run on the main thread with the rest of its turn's answers; `null` hands nothing.
    */
   fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?): (() -> Unit)?
 }

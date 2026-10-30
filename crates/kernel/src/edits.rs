@@ -1,12 +1,6 @@
 //! The edits that turn the answer a watch last published into its next
-//! (docs/spec/queries/watches.yaml, Publish). Strings are compared in UTF-16 units, a host's string
-//! positions, and an array's items pairwise when both sides have as many. A file URL is set whole,
-//! since a host swaps it for a local URL of its own. What the edits put travels beside them as
-//! one encoded array, so a host holding the last answer decodes once, and only what changed.
-//!
-//! Both answers are read where they lie, as their encodings: an answer has one encoding, so two
-//! values are the same exactly when their bytes are, and a part both answers hold alike is passed
-//! over at the cost of comparing its bytes, never of building it.
+//! (docs/spec/queries/watches.yaml, Publish; Shared). A file URL is set whole: a host swaps it for
+//! a local URL of its own.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -17,10 +11,8 @@ use value::{Minted, Reader, Refusal, Tag, Value, Writer};
 /// The path a file URL the core hands a handler names (`handlers/session.rs`).
 const FILE: &str = "/__convex_embedded/file/";
 
-/// The edits from the answer `previous` to `next`, both encoded values, and the encoding of the
-/// array of the values its sets put and the items its splices put, in order: `None` when either
-/// is not one value's encoding, holds a run of a read's records (`Tag::RECORDS`), which no answer
-/// is written with, or `next` replaces `previous` at its root.
+/// The edits from `previous` to `next` and the encoded array of what they put, in order; `None`
+/// when either is not one value's encoding, holds `Tag::RECORDS`, or `next` replaces its root.
 pub(crate) fn between(previous: &[u8], next: &[u8]) -> Option<(Vec<WatchEdit>, Vec<u8>)> {
     let (previous, next) = (whole(previous).ok()?, whole(next).ok()?);
     let mut out = Edits::default();
@@ -81,8 +73,7 @@ fn diff<'a>(
     }
 }
 
-/// The splice of the window by which the string `before` differs from `after`, at code point
-/// boundaries and counted in UTF-16 units, so what it puts is whole text.
+/// Cut at code points and counted in UTF-16 units, a host's string positions.
 fn splice(before: &str, after: &str, path: &[String], edits: &mut Vec<WatchEdit>) {
     let (left, right): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
     let (at, cut) = window(left.len(), right.len(), &|l, r| left[l] == right[r]);
@@ -237,7 +228,6 @@ fn rows<'a>(
     Ok(())
 }
 
-/// The encoding of the array of the values `items` encode.
 fn array(items: &[&[u8]]) -> Vec<u8> {
     let mut out = Writer::default();
     out.byte(Tag::ARRAY);

@@ -9,8 +9,7 @@ struct Deployment {
 }
 
 /// One subscriber of a watch the core shares among every subscription of its query: each answer
-/// the core releases to it, whole or as the edits from the value it was handed last, as Convex's
-/// SDK hands it on; neither while it loads.
+/// the core releases to it, whole or as edits, as Convex's SDK hands it on; neither while it loads.
 protocol Watching: AnyObject {
   /// Reads `answer` or `edits` on the host's queue and answers what hands it to the subscriber,
   /// which runs on the main thread with the rest of its turn's answers; nil hands nothing.

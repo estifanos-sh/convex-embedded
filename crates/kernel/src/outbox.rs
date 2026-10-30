@@ -100,9 +100,8 @@ impl Outbox {
     }
 
     /// Publishes the answer of a watch that owes none for any commit: the deployment's result of
-    /// its query. A watch of the core's own settles its call with its first answer instead. The
-    /// answer is encoded once for every subscriber of the watch: as the edits from the answer
-    /// they hold, when there are some, else whole.
+    /// its query. A watch of the core's own settles its call with its first answer instead
+    /// (docs/spec/queries/watches.yaml, Shared).
     pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
         if let Some(call) = self.firsts.get(&watch).copied() {
             if let Some(answer) = answer {

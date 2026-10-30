@@ -265,8 +265,7 @@ protocol TypedSubscriber: QuerySubscriber {
   func decoded(node: Node, memo: Memo) -> () -> Void
 }
 
-/// A subscription's handler: each answer the core releases reaches a typed subscriber as the tree
-/// it decodes, and any other as Convex JSON.
+/// A subscription's handler: a typed subscriber decodes the tree, any other reads Convex JSON.
 private final class Watcher: Watching {
   private let subscriber: QuerySubscriber
   private var held: Node?

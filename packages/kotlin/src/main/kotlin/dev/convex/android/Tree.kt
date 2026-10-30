@@ -5,7 +5,6 @@ import dev.convex.embedded.wire.WatchEdit
 import java.util.IdentityHashMap
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.descriptors.StructureKind
 import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.json.JsonArray
@@ -13,7 +12,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.jsonPrimitive
 
 internal fun tree(bytes: ByteArray): JsonElement = jsonApi.parseToJsonElement(Native.jsonWrite(bytes))
@@ -82,10 +80,6 @@ private fun JsonElement.edited(
 internal fun unlanded(): ClientException = ClientException.EmbeddedException(
     "the core's watch edits do not land over the value the subscription holds", "EMBEDDED_INVARIANT", null)
 
-/**
- * What a subscription's typed decodes made of each container of its tree, kept for the
- * containers the last decode read, so a container no edit reached is not decoded again.
- */
 internal class Memo {
     private var last = IdentityHashMap<JsonElement, IdentityHashMap<DeserializationStrategy<*>, Any?>>()
     private var next = IdentityHashMap<JsonElement, IdentityHashMap<DeserializationStrategy<*>, Any?>>()
@@ -115,11 +109,7 @@ internal class Memo {
     }
 }
 
-/**
- * [inner] read with each of its elements taken from [memo]: only a class the plugin generated, a
- * list or a map is read through a [Decoder] of the memo's, since another serializer may read the
- * JSON decoder itself; any other reads its node whole, still kept by the memo.
- */
+/** Only a plugin-generated class or a collection reads through [Structure]: any other may cast its decoder to `JsonDecoder`. */
 private class Reading<T>(private val inner: DeserializationStrategy<T>, private val memo: Memo) : DeserializationStrategy<T> {
     override val descriptor: SerialDescriptor get() = inner.descriptor
 
@@ -129,10 +119,8 @@ private class Reading<T>(private val inner: DeserializationStrategy<T>, private 
     companion object {
         @OptIn(kotlinx.serialization.InternalSerializationApi::class)
         fun structured(deserializer: DeserializationStrategy<*>): Boolean =
-            deserializer !is JsonTransformingSerializer<*> &&
-                (deserializer is kotlinx.serialization.internal.GeneratedSerializer<*> ||
-                    deserializer.descriptor.kind == StructureKind.LIST ||
-                    deserializer.descriptor.kind == StructureKind.MAP)
+            deserializer is kotlinx.serialization.internal.GeneratedSerializer<*> ||
+                deserializer is kotlinx.serialization.internal.AbstractCollectionSerializer<*, *, *>
     }
 }
 
@@ -156,6 +144,6 @@ private class Elements(private val composite: CompositeDecoder, private val memo
         previousValue: T?,
     ): T? {
         val node = composite.decodeSerializableElement(descriptor, index, JsonElement.serializer())
-        return if (node is JsonNull) null else memo.value(deserializer, node)
+        return if (node is JsonNull && !deserializer.descriptor.isNullable) null else memo.value(deserializer, node)
     }
 }

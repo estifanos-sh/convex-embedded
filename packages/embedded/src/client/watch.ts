@@ -46,7 +46,6 @@ class Publication {
     private readonly lease: Lease | undefined,
     recipients: number,
     readonly files: ReadonlyMap<string, number> = new Map(),
-    /** The value the core holds its subscribers were handed, which its next edits land over. */
     readonly held?: { value: unknown },
   ) {
     this.holders = recipients;
@@ -236,7 +235,7 @@ export class Watch {
         for (const local of files.keys()) lease.take(local);
         return new Publication(
           { kind: "value", value: next },
-          patch,
+          base?.shown.kind === "error" ? undefined : patch,
           transition,
           lease,
           recipients,

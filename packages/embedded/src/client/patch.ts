@@ -1,5 +1,6 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { Value } from "./value";
+import type { Shared } from "../../../../docs/spec/queries/watches.yaml";
 
 /**
  * One edit of a watch answer at `path` (object keys and array indexes from the root): a value set
@@ -16,12 +17,7 @@ export interface WatchPatch {
   edits: WatchEdit[];
 }
 
-/**
- * A watch answer as the edits that turn the value a subscriber last received into it, so what
- * crosses to a tab is what changed, not the whole answer. The core decides the edits and carries
- * what each puts (`crates/kernel/src/edits.rs`). Applying a patch copies only the containers on
- * an edited path, so every unchanged row keeps its identity.
- */
+/** A watch answer as the edits from the value a subscriber last received ({@link Shared}). */
 export class Patch {
   /** `value` with `patch` applied, sharing every container no edit reaches. */
   static apply(value: unknown, patch: WatchPatch, removed?: (old: unknown) => void): unknown {

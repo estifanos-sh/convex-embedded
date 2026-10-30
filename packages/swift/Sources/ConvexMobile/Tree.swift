@@ -1,8 +1,6 @@
 import Foundation
 
-/// The value a subscription was handed last, as a tree its next edits land over: an edit copies
-/// only the containers on its path, so every part it does not reach keeps its identity
-/// (docs/spec/queries/watches.yaml, Shared).
+/// docs/spec/queries/watches.yaml, Shared
 final class Node {
   enum Kind {
     case null
@@ -128,8 +126,6 @@ final class Node {
   }
 }
 
-/// What a subscription's typed decodes made of each container of the tree, kept for the
-/// containers the last decode read, so a container no edit reached is not decoded again.
 final class Memo {
   private struct Entry {
     let node: Node
@@ -158,8 +154,7 @@ final class Memo {
   }
 }
 
-/// A `Decoder` over a tree that reads as `JSONDecoder` reads its Convex JSON with the default
-/// strategies, its containers' values taken from the memo where the tree kept them.
+/// Reads as `JSONDecoder` with its default strategies.
 private struct TreeDecoder: Decoder {
   let node: Node
   let memo: Memo
