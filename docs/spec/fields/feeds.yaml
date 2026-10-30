@@ -58,11 +58,12 @@ Quiet:
   rule: >-
     A feed answers its fields in order, as many as one run holds and at least the first: `null`
     for a field with no entry past its seq, no newer capability and no floor above its capability,
-    read from its log past that seq and its floor's range above that capability alone, else its
-    answer page (with `kept`) or its refusal; so only a move of one of its fields, or a floor
-    passing a seq the device holds where no pin of it held the floor (Collected), runs a feed
-    again, and that run sends that field's answer alone.
-  from: [Feed, Many, Collected, principles.Cost]
+    read from its log past that seq, its floor's range above that capability and its head's row
+    alone, else its answer page (with `kept`) or its refusal, a field whose head is gone refused as
+    collected (mutations/delete.yaml, Gone); so only a move of one of its fields, or a floor passing
+    a seq the device holds where no pin of it held the floor (Collected), or its collection, runs a
+    feed again, and that run sends that field's answer alone.
+  from: [Feed, Many, Collected, mutations/delete.Gone, principles.Cost]
 
 Split:
   rule: >-

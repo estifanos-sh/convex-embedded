@@ -144,6 +144,7 @@ const CHECKS = [
   "priority",
   "open",
   "collect",
+  "gone",
   "reread",
   "refile",
   "swapped",

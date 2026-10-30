@@ -12,3 +12,15 @@ Collected:
     cascade, as Convex deletes nothing a reference names.
   from: [Detach, principles.Convex, principles.Cost]
   checked: [collect]
+
+Gone:
+  rule: >-
+    A collected field is gone: its feed and its snapshot's open are refused `capabilityStale`, and
+    since an open shows a capability at any seq, a device whose open is refused so settles the field
+    at once rather than waiting for a disclosure no page makes again. Each record its push answered
+    stops waiting in it (a Head'ed one stays archived `rejected` as its answer archived it, a merged
+    one applied, as Convex applies a write before the delete that follows it), and the field leaves
+    the device once no record is pending there; one the push has not answered is answered as any
+    write to a deleted row (Detach).
+  from: [Collected, Detach, fields/merge.Head, principles.NoLoss, principles.Events]
+  checked: [gone]

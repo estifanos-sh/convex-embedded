@@ -1328,6 +1328,38 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/mutations/delete.yaml, Gone
+    pub(crate) fn fields_gone(&self, field: &Field<'_>) -> Result<(), StorageError> {
+        let identity = self.identity();
+        let place = Self::place(field);
+        self.fields_run(&mut |txn, keys, touched| {
+            let prefix = Self::prefix(keys, &identity, place)?;
+            let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
+                return Ok(());
+            };
+            let writer = keys.field_replica_read(&identity)?.writer;
+            let mut staged = Writes::default();
+            for counter in held.counters((keys, &prefix))? {
+                if !keys
+                    .field_record_read(&identity, counter)?
+                    .is_some_and(|unsent| unsent.answered)
+                {
+                    continue;
+                }
+                let heads = &mut held.meta_mut().heads;
+                if let Some(at) = heads.iter().position(|head| *head == counter) {
+                    heads.remove(at);
+                } else {
+                    held.refuse((keys, &prefix, &mut staged), writer, counter)?;
+                }
+                Self::resolve(keys, &identity, counter)?;
+            }
+            held.finish((keys, &prefix), &mut staged)?;
+            staged.apply(keys);
+            Ok(())
+        })
+    }
+
     /// One feed answer page for `field` (docs/spec/fields/feeds.yaml, Delivered). A page that does
     /// not hold writes nothing and drops the resident field. A Head the deployment wrote for a
     /// record its push answered merged (one whose placement would cross a Convex limit) settles the

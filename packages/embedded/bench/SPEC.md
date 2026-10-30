@@ -283,7 +283,11 @@ refused for its capability holds nothing, one taken holds the field's floor unti
 device that clears its store releases its retired replica's pins, `bench/pins.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
-`bench/collect.ts`), `nested` (a mutation whose nested calls each write a row, at 4 and 40 calls:
+`bench/collect.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the
+deployment collects, never pushed, pushed before, and Head'ed by its original while a restored copy
+of the store held it unanswered: each device reaches `online` and `idle`, the write ends archived
+`rejected` as it showed it, the note leaves the device and every field of it is collected,
+docs/spec/mutations/delete.yaml, Gone, `bench/gone.ts`), `nested` (a mutation whose nested calls each write a row, at 4 and 40 calls:
 what the deployment's run spends, as Convex counts it, grows at most 20x; and a run that reads and
 writes texts past 16 MiB together before a nested call lands, `bench/nested.ts`), `ceiling` (the
 largest replicated write a device runs, by dry runs, of growing rows and of more rows: the write a

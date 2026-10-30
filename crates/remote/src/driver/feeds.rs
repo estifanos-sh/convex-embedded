@@ -608,6 +608,37 @@ impl Feeds {
             }
             return Ok(());
         }
+        self.left(tick, reference);
+        Ok(())
+    }
+
+    /// docs/spec/mutations/delete.yaml, Gone
+    fn gone(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+        reference: &str,
+    ) -> RemoteResult<()> {
+        let Some(feed) = self.held.get(reference) else {
+            return Ok(());
+        };
+        let place = feed.place.clone();
+        let released = session.store.write(move |store| {
+            let fields = store.fields();
+            fields.gone(&place.field())?;
+            Ok(fields.release(&place.field())?)
+        })?;
+        if released {
+            self.left(tick, reference);
+        } else {
+            self.cleared(reference);
+            self.reopening.remove(reference);
+            self.draining.insert(reference.to_owned());
+        }
+        Ok(())
+    }
+
+    fn left(&mut self, tick: &mut RemoteTick, reference: &str) {
         self.unsubscribe(reference);
         self.cleared(reference);
         self.draining.remove(reference);
@@ -618,7 +649,6 @@ impl Feeds {
             self.pinning.insert(reference.to_owned());
             tick.row(feed.place.changed());
         }
-        Ok(())
     }
 
     /// Each field a merged or Head'ed record of this replica writes, under the capability its push
@@ -1542,8 +1572,14 @@ impl Feeds {
             FunctionResult::ConvexError(_) if install.disclosing != Disclosing::Held => {
                 return Ok(tick);
             }
-            // The log moved past the capability the open showed before it landed: as a refused
-            // feed read does, it waits for the page that discloses the field again.
+            // docs/spec/mutations/delete.yaml, Gone
+            refused @ FunctionResult::ConvexError(_)
+                if capability_refused(&refused)
+                    .is_some_and(|(refusal, _)| refusal == "capabilityStale") =>
+            {
+                self.gone(session, &mut tick, &install.reference)?;
+                return Ok(tick);
+            }
             refused @ FunctionResult::ConvexError(_) => {
                 Self::report(&mut tick, WIRE_ENDPOINT_PUSH, &refused);
                 self.refuse(session, &install.reference, install.capability)?;

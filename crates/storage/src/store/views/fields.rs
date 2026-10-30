@@ -269,6 +269,11 @@ impl Fields<'_> {
         self.store.lock().fields_release(field)
     }
 
+    /// docs/spec/mutations/delete.yaml, Gone
+    pub fn gone(&self, field: &Field<'_>) -> Result<(), StorageError> {
+        self.store.lock().fields_gone(field)
+    }
+
     /// A push's answer for one record: a merge waits for the feed; a Head stays shown as written
     /// until the feed brings the deployment's write for it (`Entry::head_of`), and leaves then,
     /// its after-image archived; `none` and a refusal archive its after-image and take it out of

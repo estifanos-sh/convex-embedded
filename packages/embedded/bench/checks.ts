@@ -13,6 +13,7 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { CollectCheck } from "./collect";
+import { GoneCheck } from "./gone";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { OpenCheck } from "./open";
@@ -226,6 +227,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
+ * - `gone`: a device's offline write to a note a hosted mutation deletes, whose fields the
+ *   deployment collects, ends archived `rejected` and nothing waits for the field (`gone.ts`).
  * - `reread`: {@link Settled}: a row the device inserted, which the deployment's copy of
  *   a query answered without before the row reached it, is read by every later call of the query,
  *   online, offline and in a store reopened (`reread.ts`).
@@ -370,7 +373,7 @@ const SPECS: Record<string, Spec> = {
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
   // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`,
   // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `spread.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
-  // `held.ts`, `paged.ts`, `open.ts`, `collect.ts`, `reread.ts`, `refile.ts`, `stale.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
+  // `held.ts`, `paged.ts`, `open.ts`, `collect.ts`, `gone.ts`, `reread.ts`, `refile.ts`, `stale.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
   // reads them.
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
@@ -419,6 +422,7 @@ const SPECS: Record<string, Spec> = {
   priority: { devices: 1, notes: 0, into: one },
   open: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
+  gone: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
   refile: { devices: 1, notes: 0, into: one },
   swapped: { devices: 1, notes: 0, into: one },
@@ -759,6 +763,8 @@ if (workload === "search") {
   await new SpanCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "collect") {
   await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "gone") {
+  await new GoneCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();
 else await device(Number(role));
 
