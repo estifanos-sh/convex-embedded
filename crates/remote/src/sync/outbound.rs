@@ -104,7 +104,7 @@ impl ClientMessage {
                             out.push_str(r#","udfPath":"#);
                             Self::string(&mut out, query.udf_path.get());
                             out.push_str(r#","args":"#);
-                            out.push_str(query.args.get());
+                            query.args.write(&mut out);
                             out.push('}');
                         }
                         QuerySetModification::Remove { query_id } => {
@@ -158,13 +158,13 @@ impl ClientMessage {
                     .iter()
                     .map(|modification| match modification {
                         QuerySetModification::Add(query) => {
-                            FIXED + query.udf_path.get().len() + query.args.get().len()
+                            FIXED + query.udf_path.get().len() + query.args.len()
                         }
                         QuerySetModification::Remove { .. } => FIXED,
                     })
                     .sum(),
                 Self::Mutation { udf_path, args, .. } | Self::Action { udf_path, args, .. } => {
-                    udf_path.get().len() + args.get().len()
+                    udf_path.get().len() + args.len()
                 }
                 Self::Authenticate { token, .. } => match token {
                     AuthenticationToken::User(value) => value.len(),
@@ -188,7 +188,7 @@ impl ClientMessage {
         out.push_str(r#","udfPath":"#);
         Self::string(out, udf_path.get());
         out.push_str(r#","args":"#);
-        out.push_str(args.get());
+        args.write(out);
     }
 
     /// A JSON string literal.

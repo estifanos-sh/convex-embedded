@@ -1,12 +1,13 @@
 //! The pages a turn is to re-run, in the order it takes them up.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// Each page waiting on a re-run once, in order: whether one waits is a lookup, never a scan.
 #[derive(Default)]
 pub(super) struct Backlog {
-    order: VecDeque<String>,
-    held: BTreeSet<String>,
+    order: VecDeque<Arc<str>>,
+    held: BTreeSet<Arc<str>>,
 }
 
 impl Backlog {
@@ -21,13 +22,13 @@ impl Backlog {
     }
 
     /// Queues `page_id` last, unless it already waits.
-    pub(super) fn push_back(&mut self, page_id: String) {
-        if self.held.insert(page_id.clone()) {
+    pub(super) fn push_back(&mut self, page_id: Arc<str>) {
+        if self.held.insert(Arc::clone(&page_id)) {
             self.order.push_back(page_id);
         }
     }
 
-    pub(super) fn pop_front(&mut self) -> Option<String> {
+    pub(super) fn pop_front(&mut self) -> Option<Arc<str>> {
         let page_id = self.order.pop_front()?;
         self.held.remove(&page_id);
         Some(page_id)

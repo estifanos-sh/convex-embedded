@@ -3,6 +3,7 @@
 //! close them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// What a staged page's id begins with until its hold names it: no id the deployment issues does.
 const STAGED: &str = "~";
@@ -12,7 +13,7 @@ use crate::{
     fields::Fields,
     pull::{PullMember, PullMembers, PullMerge, PullPage, PullPart},
     push::RuntimeWireIdentity,
-    sync::Value,
+    sync::{SerializedArgs, SyncClient, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
 
@@ -578,6 +579,41 @@ fn members(answer: &Value) -> RemoteResult<Value> {
 /// current.
 pub struct Watch;
 
+/// The arguments every watch of one replica at one era shares, around its page id: the
+/// `pageId` the arguments name sits between `head` and `tail`.
+pub(crate) struct WatchFrame {
+    replica_id: String,
+    era: i64,
+    head: Arc<str>,
+    tail: Arc<str>,
+}
+
+impl WatchFrame {
+    pub(crate) fn holds(&self, replica_id: &str, era: i64) -> bool {
+        self.era == era && self.replica_id == replica_id
+    }
+
+    /// The watch subscription's arguments for `page_id`, as [`Watch::args`] writes them: the page
+    /// id shared as it is when JSON writes it unescaped.
+    pub(crate) fn args(&self, page_id: &Arc<str>) -> SerializedArgs {
+        let plain = page_id
+            .bytes()
+            .all(|byte| byte >= 0x20 && byte != b'"' && byte != b'\\');
+        let middle = if plain {
+            Arc::clone(page_id)
+        } else {
+            let mut json = String::new();
+            storage::json::write(&Value::String(page_id.to_string()), &mut json);
+            Arc::from(
+                json.strip_prefix('"')
+                    .and_then(|json| json.strip_suffix('"'))
+                    .unwrap_or_default(),
+            )
+        };
+        SerializedArgs::spliced(&self.head, &middle, &self.tail)
+    }
+}
+
 /// What a watch answered: the page as it reads now, that it no longer fits one page and is to be
 /// re-run, or the era the deployment holds pages at.
 #[derive(Debug, Clone, PartialEq)]
@@ -599,6 +635,28 @@ impl Watch {
             page_id: page_id.to_owned(),
         }
         .args(runtime, replica_id, era)
+    }
+
+    /// The text every watch's arguments share under `replica_id` at `era`, split where the page
+    /// id goes.
+    pub(crate) fn frame(
+        runtime: &RuntimeWireIdentity,
+        replica_id: &str,
+        era: i64,
+    ) -> RemoteResult<WatchFrame> {
+        const PAGE: &str = r#""pageId":""#;
+        let json = SyncClient::json(Self::args(runtime, replica_id, era, "")?);
+        let at = json
+            .find(PAGE)
+            .map(|at| at + PAGE.len())
+            .ok_or_else(|| RemoteError::protocol("a watch's arguments name its page"))?;
+        let (head, tail) = json.split_at(at);
+        Ok(WatchFrame {
+            replica_id: replica_id.to_owned(),
+            era,
+            head: head.into(),
+            tail: tail.into(),
+        })
     }
 
     /// The watch's answer, read from the result the subscription held.

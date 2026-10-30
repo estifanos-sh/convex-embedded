@@ -134,6 +134,16 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
     value::Hex::encode(&hash.finish())
 }
 
+/// A part of the driver's state, as [`RemoteDriver::shed`] drops it.
+#[cfg(feature = "bench")]
+#[derive(Debug, Clone, Copy)]
+pub enum Part {
+    Rows,
+    Feeds,
+    Client,
+    Scope,
+}
+
 /// A host's call to the driver, answered by `Effect::Answer` under the call's id.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -470,6 +480,18 @@ impl RemoteDriver {
         let base = &self.session.base;
         let unpushed = base.inflight().saturating_sub(self.session.ops.pushes());
         (unpushed, base.actions(), base.oldest())
+    }
+
+    /// Drops one part of what the driver keeps, so a measure of live bytes before and after
+    /// counts that part alone.
+    #[cfg(feature = "bench")]
+    pub fn shed(&mut self, part: Part) {
+        match part {
+            Part::Rows => self.rows = RowsLane::default(),
+            Part::Feeds => self.pulls.feeds = feeds::Feeds::default(),
+            Part::Client => self.session.base = crate::sync::SyncClient::new(),
+            Part::Scope => self.pulls.scope = scope::Scope::default(),
+        }
     }
 
     /// The core's stale-completion count, carried across drivers as operation ids are.
@@ -1509,7 +1531,7 @@ impl RemoteDriver {
     pub(crate) fn scope_write(&mut self, scope: RemoteScope) {
         let mut released = BTreeSet::new();
         for subscription in &scope.release {
-            let key = remote_subscription_key(subscription);
+            let key = Arc::<str>::from(remote_subscription_key(subscription));
             self.pulls.scope.remove(&key);
             released.insert(key);
         }
@@ -1518,9 +1540,9 @@ impl RemoteDriver {
             if subscription.pull_fn.is_empty() {
                 continue;
             }
-            let key = remote_subscription_key(&subscription);
+            let key = Arc::<str>::from(remote_subscription_key(&subscription));
             released.remove(&key);
-            self.pulls.scope.insert(key.clone(), subscription);
+            self.pulls.scope.insert(Arc::clone(&key), subscription);
             held.insert(key);
         }
         self.scope_written = true;

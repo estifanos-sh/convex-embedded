@@ -27,6 +27,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use remote::driver::Part;
 use remote::{ChangedRow, RemoteDriver};
 use remote::{Command, Effect, Input, Operations, RemoteScope, RemoteSubscription};
 use storage::{EmbeddedStore, Epoch, Field, FieldAt, StorageError, Value};
@@ -417,7 +418,7 @@ fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
 
 /// The bytes the driver keeps for each of `n` held subscriptions shaped as a note's, once each
 /// has its page open and watched: the host keeps its own `Arc` of each, as the core does.
-fn resident(dir: &Path, n: usize) -> Result<i64, String> {
+fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
     let (mut played, _store) = Played::open(dir, &format!("resident-{n}"), 0, false, &[])?;
     let held = (0..n)
         .map(|at| {
@@ -445,13 +446,24 @@ fn resident(dir: &Path, n: usize) -> Result<i64, String> {
     played.call(4, pull());
     played.drain()?;
     let live = crate::HEAP.thread().live - before;
-    Ok(live / i64::try_from(n).unwrap_or(i64::MAX))
+    let per = i64::try_from(n).unwrap_or(i64::MAX);
+    let parts = [Part::Rows, Part::Feeds, Part::Client, Part::Scope].map(|part| {
+        let kept = crate::HEAP.thread().live;
+        played.driver.shed(part);
+        (kept - crate::HEAP.thread().live) / per
+    });
+    Ok((live / per, parts))
 }
 
 /// The resident gate at 50 and 500 held entries; prints its line.
 fn residents(dir: &Path) -> Result<bool, String> {
     let n = 50;
-    let (small, large) = (resident(dir, n)?, resident(dir, 10 * n)?);
+    let ((small, few), (large, many)) = (resident(dir, n)?, resident(dir, 10 * n)?);
+    for (held, [rows, feeds, client, scope]) in [(n, few), (10 * n, many)] {
+        println!(
+            "H4 at {held}: rows lane {rows} B, feeds {feeds} B, sync client {client} B, scope {scope} B an entry"
+        );
+    }
     let held = large <= 2 * small.max(1);
     println!(
         "{}",

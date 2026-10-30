@@ -13,7 +13,6 @@ use super::{
 
 /// One query on the wire, shared by every subscriber to its function and arguments.
 struct LocalQuery {
-    id: QueryId,
     path: UdfPath,
     args: SerializedArgs,
     subscribers: usize,
@@ -47,9 +46,12 @@ struct Action {
 /// every `Authenticate` the identity version the previous one produced. Both start again at zero
 /// on each connection. A `Transition` must start at the state version the previous one ended at.
 pub struct SyncClient {
-    /// Keyed by canonical path and encoded arguments, so two spellings of one call share a query.
-    queries: BTreeMap<(String, SerializedArgs), LocalQuery>,
-    keys: BTreeMap<QueryId, (String, SerializedArgs)>,
+    /// Each query by its id, in the order the queries were added: the order a restart adds them
+    /// in again, as Convex's client does.
+    queries: BTreeMap<QueryId, LocalQuery>,
+    /// Each query's id by canonical path and encoded arguments, so two spellings of one call
+    /// share a query.
+    keys: BTreeMap<(String, SerializedArgs), QueryId>,
     next_query_id: QueryId,
     query_set_version: QuerySetVersion,
     identity_version: IdentityVersion,
@@ -135,23 +137,40 @@ impl SyncClient {
     /// A function's arguments as the one-element argument array the wire carries, written once
     /// at exactly its length.
     pub(crate) fn serialize(args: ::value::Object) -> SerializedArgs {
+        SerializedArgs::new(Self::json(args))
+    }
+
+    /// A function's arguments as the text of the one-element argument array the wire carries.
+    pub(crate) fn json(args: ::value::Object) -> String {
         let args = Value::Object(args);
         let mut json = String::with_capacity(storage::json::size(&args) + 2);
         json.push('[');
         storage::json::write(&args, &mut json);
         json.push(']');
-        SerializedArgs::new(json)
+        json
     }
 
     /// Subscribe to `path` with `args`, adding the query to the set unless an identical one is
     /// already there.
     pub fn subscribe(&mut self, path: UdfPath, args: ::value::Object) -> SubscriberId {
-        let args = Self::serialize(args);
+        self.subscribe_serialized(path, Self::serialize(args))
+    }
+
+    /// [`Self::subscribe`] with arguments already written.
+    pub(crate) fn subscribe_serialized(
+        &mut self,
+        path: UdfPath,
+        args: SerializedArgs,
+    ) -> SubscriberId {
         let key = (path.canonical(), args.clone());
-        if let Some(query) = self.queries.get_mut(&key) {
+        if let Some((id, query)) = self
+            .keys
+            .get(&key)
+            .and_then(|id| Some((*id, self.queries.get_mut(id)?)))
+        {
             query.subscribers += 1;
             query.issued += 1;
-            let subscriber = SubscriberId(query.id, query.issued);
+            let subscriber = SubscriberId(id, query.issued);
             self.results.subscribers.insert(subscriber);
             return subscriber;
         }
@@ -163,11 +182,10 @@ impl SyncClient {
             args: args.clone(),
         });
         self.modify(add);
-        self.keys.insert(id, key.clone());
+        self.keys.insert(key, id);
         self.queries.insert(
-            key,
+            id,
             LocalQuery {
-                id,
                 path,
                 args,
                 subscribers: 1,
@@ -190,9 +208,8 @@ impl SyncClient {
     /// subscriber shares stays whole for it.
     pub fn settle(&mut self, subscriber: SubscriberId) {
         let alone = self
-            .keys
+            .queries
             .get(&subscriber.0)
-            .and_then(|key| self.queries.get(key))
             .is_some_and(|query| query.subscribers == 1);
         if alone && self.results.subscribers.contains(&subscriber) {
             self.results.settle(subscriber.0);
@@ -203,9 +220,8 @@ impl SyncClient {
     /// the subscriber is the query's only one, copied while another still reads it.
     pub fn lift(&mut self, subscriber: SubscriberId) -> Option<FunctionResult> {
         let alone = self
-            .keys
+            .queries
             .get(&subscriber.0)
-            .and_then(|key| self.queries.get(key))
             .is_some_and(|query| query.subscribers == 1);
         if !self.results.subscribers.contains(&subscriber) {
             return None;
@@ -222,7 +238,7 @@ impl SyncClient {
     /// subscriber holds none.
     pub fn take(&mut self, subscriber: SubscriberId) -> Option<FunctionResult> {
         let result = self.results.get(&subscriber)?;
-        let query = self.queries.get(self.keys.get(&subscriber.0)?)?;
+        let query = self.queries.get(&subscriber.0)?;
         let copy = (query.subscribers > 1).then(|| result.clone());
         let removed = self.release(subscriber);
         copy.or(removed)
@@ -234,13 +250,13 @@ impl SyncClient {
             return None;
         }
         let id = subscriber.0;
-        let query = self.queries.get_mut(self.keys.get(&id)?)?;
+        let query = self.queries.get_mut(&id)?;
         if query.subscribers > 1 {
             query.subscribers -= 1;
             return None;
         }
-        if let Some(key) = self.keys.remove(&id) {
-            self.queries.remove(&key);
+        if let Some(query) = self.queries.remove(&id) {
+            self.keys.remove(&(query.path.canonical(), query.args));
         }
         self.older_queries.remove(&id);
         let removed = self.results.remove(id);
@@ -467,7 +483,7 @@ impl SyncClient {
             self.older_auth = true;
             self.paused = None;
         }
-        self.older_queries = self.keys.keys().copied().collect();
+        self.older_queries = self.queries.keys().copied().collect();
         for (request, passed) in &mut self.withheld {
             *passed = self.mutations.contains_key(request);
         }
@@ -487,10 +503,10 @@ impl SyncClient {
             .collect();
         let modifications = self
             .queries
-            .values()
-            .map(|query| {
+            .iter()
+            .map(|(id, query)| {
                 QuerySetModification::Add(Query {
-                    query_id: query.id,
+                    query_id: *id,
                     udf_path: query.path.clone(),
                     args: query.args.clone(),
                 })
@@ -745,7 +761,7 @@ impl SyncClient {
             self.resetting = true;
             return;
         }
-        if self.keys.contains_key(&query_id) {
+        if self.queries.contains_key(&query_id) {
             self.results.write(query_id, result);
         }
     }

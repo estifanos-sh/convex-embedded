@@ -3,33 +3,34 @@
 //! the entries that arrive while one is on the wire go in the next.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct Front {
     /// The entries waiting, in arrival order, each with its arrival number. An entry taken out
     /// leaves its place stale.
-    queue: VecDeque<(String, u64)>,
+    queue: VecDeque<(Arc<str>, u64)>,
     /// Each entry waiting, by key, with its arrival number.
-    waiting: BTreeMap<String, u64>,
+    waiting: BTreeMap<Arc<str>, u64>,
     arrivals: u64,
 }
 
 impl Front {
     /// `key`'s first page waits to open; an entry already waiting keeps its place.
-    pub(crate) fn push(&mut self, key: &str) {
+    pub(crate) fn push(&mut self, key: &Arc<str>) {
         if self.waiting.contains_key(key) {
             return;
         }
         self.arrivals += 1;
-        self.waiting.insert(key.to_owned(), self.arrivals);
-        self.queue.push_back((key.to_owned(), self.arrivals));
+        self.waiting.insert(Arc::clone(key), self.arrivals);
+        self.queue.push_back((Arc::clone(key), self.arrivals));
     }
 
     /// `key`, taken out but not opened, waits at the front again.
-    pub(crate) fn again(&mut self, key: &str) {
+    pub(crate) fn again(&mut self, key: &Arc<str>) {
         self.arrivals += 1;
-        self.waiting.insert(key.to_owned(), self.arrivals);
-        self.queue.push_front((key.to_owned(), self.arrivals));
+        self.waiting.insert(Arc::clone(key), self.arrivals);
+        self.queue.push_front((Arc::clone(key), self.arrivals));
     }
 
     pub(crate) fn remove(&mut self, key: &str) {
@@ -49,7 +50,7 @@ impl Front {
     }
 
     /// The next entry to open: the first waiting.
-    pub(crate) fn next(&mut self) -> Option<String> {
+    pub(crate) fn next(&mut self) -> Option<Arc<str>> {
         while let Some((key, arrival)) = self.queue.pop_front() {
             if self.waiting.get(&key) == Some(&arrival) {
                 self.waiting.remove(&key);
