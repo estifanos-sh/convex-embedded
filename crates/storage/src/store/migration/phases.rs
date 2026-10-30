@@ -43,8 +43,9 @@ pub(crate) struct ActiveStore {
 impl Txn<'_> {
     /// Lay out an empty store for `schema`.
     pub(crate) fn store_create(&self, schema: &StoreSchema) -> Result<(), StorageError> {
+        let tables = TableRuntime::all(schema)?;
         self.replace_store(schema, &schema.hash, &schema.encode())?;
-        self.activate_schema(schema)
+        self.activate_tables(tables)
     }
 
     /// Bind the driver to the bootstrapped active generation and read what it holds.

@@ -652,9 +652,15 @@ impl Txn<'_> {
     }
 
     pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        self.store().reset_commit_seq_cache(self.commit_seq_high()?);
+        self.activate_tables(TableRuntime::all(schema)?)
+    }
 
-        *self.store().tables.lock() = TableRuntime::all(schema)?;
+    pub(super) fn activate_tables(
+        &self,
+        tables: FxHashMap<String, Arc<TableRuntime>>,
+    ) -> Result<(), StorageError> {
+        self.store().reset_commit_seq_cache(self.commit_seq_high()?);
+        *self.store().tables.lock() = tables;
         let high = self.creation_time_high()?;
         Self::seed(&mut self.store().clock.lock(), high);
         Ok(())
