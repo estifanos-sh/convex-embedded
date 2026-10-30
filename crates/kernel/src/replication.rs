@@ -194,9 +194,9 @@ impl Core {
         }
     }
 
-    /// Whether replication is wanted now: started, not ended for good, installed (a store whose
-    /// install is underway or failed holds no handlers and never dials), and not held for a store that holds an identity while no provider holds the
-    /// session to negotiate it with.
+    /// Whether replication is wanted now: started, not ended for good, installed
+    /// (docs/spec/sync/driver.yaml, Installed), and not held for a store that holds an identity
+    /// while no provider holds the session to negotiate it with.
     fn wanted(&self) -> bool {
         self.replication.options.is_some()
             && self.is_open()

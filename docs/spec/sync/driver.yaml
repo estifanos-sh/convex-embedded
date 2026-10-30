@@ -70,9 +70,10 @@ Network:
 
 Installed:
   rule: >-
-    A start the host gives beside its install and arrival dials once the install has answered and,
-    for a store holding an identity, once a provider holds the session; the core holds the dial for
-    both events, so a host never awaits them before it starts.
+    A start the host gives beside its install and arrival dials once the install has installed the
+    application's functions and, for a store holding an identity, once a provider holds the session;
+    the core holds the dial for both events, so a host never awaits them before it starts. A store
+    whose install failed never dials: the install's typed failure is what its host hears.
   from: [principles.Events]
 
 Modified:

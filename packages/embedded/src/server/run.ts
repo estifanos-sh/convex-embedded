@@ -281,8 +281,9 @@ export class Run {
   /**
    * `values` in runs whose call, carrying `first` beside the first and its counters beside the
    * rest, measures within Convex's bound on a function's arguments ({@link DocumentSize}, convex-js
-   * `getConvexSize`); one run when there are none. A call no run can bring within it is refused
-   * `limitExceeded` in Convex's words.
+   * `getConvexSize`, of the one-element argument array convex-backend `udf/src/helpers.rs` sizes);
+   * one run when there are none. A call no run can bring within it is refused `limitExceeded` in
+   * Convex's words.
    */
   static *#parts<Value extends { value: unknown }>(
     this: void,
@@ -292,10 +293,9 @@ export class Run {
     values: readonly Value[],
   ): Generator<Value[]> {
     const frame = (rows: unknown[], effects: unknown[]) =>
-      DocumentSize.value({
-        id,
-        flush: { rows, values: [], stamp: first.stamp, effects, counters: first.counters },
-      });
+      DocumentSize.value([
+        { id, flush: { rows, values: [], stamp: first.stamp, effects, counters: first.counters } },
+      ]);
     const rest = frame([], []);
     let used = frame(first.rows, first.effects);
     if (used > LIMITS.functionArgumentBytes)
