@@ -574,7 +574,8 @@ impl Session<'_, '_> {
         let limit = stream.limit.unwrap_or(usize::MAX);
         let take = stream.hint.min(limit - stream.emitted).max(1);
         let plan = self.plan_of(stream, take)?;
-        let answer = self.env.store.doc().plan().read(&plan).map_err(typed)?;
+        let read = self.env.store.doc().plan().read(&plan);
+        let answer = read.map_err(|error| self.unread(&stream.def, error))?;
         self.state
             .meter
             .rows(&stream.def.name, answer.read, answer.bytes)
@@ -962,7 +963,8 @@ impl Session<'_, '_> {
         let read = if stream.limit == Some(0) {
             None
         } else {
-            Some(self.env.store.doc().plan().read(&plan).map_err(typed)?)
+            let read = self.env.store.doc().plan().read(&plan);
+            Some(read.map_err(|error| self.unread(&stream.def, error))?)
         };
         let (rows, last_key, last, middle, cut, exhausted, scanned) = match read {
             None => (Buffer::default(), None, None, None, false, true, (0, 0)),
@@ -1054,7 +1056,7 @@ impl Session<'_, '_> {
     /// Where `cursor` stands: at its row's key now, while the row keeps the values the cursor read
     /// there, else at the key the cursor holds.
     fn standing(
-        &self,
+        &mut self,
         stream: &Stream,
         cursor: &Cursor,
         fields: &[String],

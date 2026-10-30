@@ -324,14 +324,25 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The stored row `id` of `def`, with no collaborative field built.
-    pub(crate) fn stored(&self, def: &TableDef, id: &str) -> Result<Option<Object>, Fault> {
+    pub(crate) fn stored(&mut self, def: &TableDef, id: &str) -> Result<Option<Object>, Fault> {
         let page = self
             .env
             .store
             .doc()
             .read(&def.name, &[id.to_owned()], Some(&[]), false)
-            .map_err(typed)?;
+            .map_err(|error| self.unread(def, error))?;
         Ok(self.documents(&page)?.into_iter().next())
+    }
+
+    /// docs/spec/queries/watches.yaml, Fields
+    pub(crate) fn unread(&mut self, def: &TableDef, error: StorageError) -> Fault {
+        if matches!(error, StorageError::FieldPending(_)) {
+            self.state.tracker.table(&def.name);
+            for field in &def.merge_fields {
+                self.state.tracker.read(&def.name, &field.field);
+            }
+        }
+        typed(error)
     }
 
     /// Whether the row `id` belongs to `table`: an id minted for it, or a hosted id, which only

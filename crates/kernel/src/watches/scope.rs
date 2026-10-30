@@ -211,13 +211,13 @@ impl Scope {
         scope
     }
 
-    /// The client lets go of what it held under `key`: that key has landed for none it holds.
+    /// docs/spec/queries/watches.yaml, Replaced
     fn unsend(sending: &mut BTreeMap<Arc<str>, usize>, landed: &mut BTreeSet<Arc<str>>, key: &str) {
-        landed.remove(key);
         if let Some(count) = sending.get_mut(key) {
             *count -= 1;
             if *count == 0 {
                 sending.remove(key);
+                landed.remove(key);
             }
         }
     }

@@ -32,6 +32,20 @@ Call:
   from: [Online, Pending, principles.OnePath]
   checked: [signin, stale]
 
+Replaced:
+  rule: >-
+    A subscription the device holds in place of another for the same page keeps the landing of the
+    result they share, since the pages that landed it still stand and no later event lands them
+    again; a result stops being the deployment's copy only once no subscription held files under it.
+  from: [Call, principles.Events, principles.Deterministic]
+
+Fields:
+  rule: >-
+    A run that meets a collaborative field the store holds only as a manifest has read its table and
+    that table's collaborative fields, so online it loads until the landing of the field or of any
+    row of the table runs it again; the read that failed recorded nothing else that would.
+  from: [Online, principles.Events, fields/disclosure.Landing]
+
 Throws:
   rule: >-
     A run that throws waits as one that returns: online, it answers the deployment's copy once that
