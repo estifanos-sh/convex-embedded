@@ -13,12 +13,20 @@ Passed:
     so only a job scheduled before a deploy holds a moved one.
   from: [Kept]
 
+Typed:
+  rule: >-
+    Every component argument or row holding the handles types each as `v.function` of a mutation
+    with `version`'s or `retire`'s arguments and return, so a value no handle spells is refused by
+    Convex's validator before the component runs (errors/codes.yaml, Handle); only a well-formed
+    handle reaches `Moved`.
+  from: [Kept, errors/codes.Handle]
+
 Moved:
   rule: >-
     Only `FunctionHandleNotFound`, Convex's catchable refusal of a moved handle, is
     `EMBEDDED_DEFINITION`; any other failure of `version` or `retire` (a document past Convex's
     size) fails its call as it is, a batch's being its field's alone (fields/sequencer.yaml, Halve).
-  from: [Passed, principles.Typed, fields/sequencer.Halve]
+  from: [Passed, Typed, principles.Typed, fields/sequencer.Halve]
   checked: [handles]
 
 Refused:

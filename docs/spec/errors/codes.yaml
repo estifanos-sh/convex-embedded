@@ -22,6 +22,17 @@ Argument:
     lacks), in Convex's text where Convex documents one.
   from: [Typed, principles.Convex]
 
+Handle:
+  rule: >-
+    A `v.function` validator holds a string convex-backend parses as a function handle
+    (`function://`, a document id, an advisory `#name`) and refuses any other value as `Argument`
+    does; its `fnType`, `args` and `returns` type the handle and are never checked, as in Convex.
+  from: [Argument, principles.Convex]
+  source:
+    - name: convex-backend
+      what: "`Validator::Function` and `FunctionHandle::from_str`"
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/common/src/schemas/validator.rs
+
 Rejected:
   rule: >-
     `EMBEDDED_REJECTED` is also the deployment's answer to a bind whose sha256 or size differs from

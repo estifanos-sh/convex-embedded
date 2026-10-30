@@ -14,7 +14,7 @@ worker thread, in React Native, and in the Swift and Kotlin clients for iOS and 
 npm install @estifanos-sh/convex-embedded convex
 ```
 
-`convex` 1.47 or newer and Node 20.19 or newer are required. The package has no root import: a
+`convex` 1.49 or newer and Node 22.12 or newer are required. The package has no root import: a
 client comes from its platform entrypoint (`/browser`, `/node`, `/bun`, `/native`), the build
 adapter from `/vite`, `/metro` or `/unplugin`.
 

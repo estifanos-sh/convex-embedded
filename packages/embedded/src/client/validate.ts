@@ -3,6 +3,8 @@ import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
 import { commitTsPlaceholder } from "../lib/commit";
 import { Value } from "./value";
 import { Minted } from "../lib/minted";
+import { TableNumber } from "../lib/table";
+import type { Handle } from "../../../../docs/spec/errors/codes.yaml";
 
 /** convex-backend `MAX_COMMIT_TS` (`crates/value/src/pending.rs`). */
 const MAX_COMMIT_TS = 2n ** 63n - 1n;
@@ -96,6 +98,10 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
         : `${path.at} must be bytes${received(value)}`;
     case "null":
       return value === null ? undefined : `${path.at} must be null${received(value)}`;
+    case "function":
+      return typeof value === "string" && handle(value)
+        ? undefined
+        : `${path.at} must be a function handle${received(value)}`;
     case "id": {
       if (typeof value !== "string") return `${path.at} must be an id${received(value)}`;
       const minted = Minted.owner(value);
@@ -159,6 +165,13 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
       }
       return `${path.at} does not match any union member${received(value)}`;
   }
+}
+
+/** Whether `text` is a function handle as convex-backend parses one: {@link Handle}. */
+function handle(text: string): boolean {
+  if (!text.startsWith("function://")) return false;
+  const [id = ""] = text.slice("function://".length).split("#", 1);
+  return TableNumber.decode(id) !== undefined;
 }
 
 function recordKey(key: string, path: Trail): string | undefined {

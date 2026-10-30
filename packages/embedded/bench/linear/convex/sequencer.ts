@@ -104,7 +104,12 @@ export const handles = queryGeneric({
  * `handles`: the `handles` check's stale ones, or this deployment's.
  */
 export const begin = mutationGeneric({
-  args: { handles: v.object({ version: v.string(), retire: v.string() }) },
+  args: {
+    handles: v.object({
+      version: v.function({ fnType: "mutation" }),
+      retire: v.function({ fnType: "mutation" }),
+    }),
+  },
   handler: async (ctx, { handles }) => {
     const writer = new Uint8Array(17).fill(0x5a);
     writer[0] = 0x01;

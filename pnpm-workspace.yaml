@@ -23,7 +23,7 @@ catalog:
   loro-crdt: ^1.16.4
   "@automerge/automerge": ^3.5.0
   diamond-types-web: ^1.0.2
-  convex: ^1.48.0
+  convex: ^1.49.0
   # Convex's bundle report for the deployment-side modules: `vp exec bundle-analyzer summary`.
   "@convex-dev/bundle-analyzer": ^0.1.0
   unplugin: ^3.4.0

@@ -10,17 +10,9 @@ import { v } from "convex/values";
 
 import type { Installation } from "./installation";
 import { SearchCopy } from "./search";
+import { retireArgs, versionArgs } from "../component/sequenced/search";
 import type { Exported } from "../../../../docs/spec/search/versions.yaml";
 
-const versionArgs = {
-  table: v.string(),
-  id: v.string(),
-  field: v.string(),
-  text: v.string(),
-  drop: v.optional(v.string()),
-  replace: v.optional(v.string()),
-};
-const retireArgs = { table: v.string(), versions: v.array(v.string()) };
 const hitsArgs = {
   table: v.string(),
   index: v.string(),

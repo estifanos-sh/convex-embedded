@@ -48,7 +48,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             searched: boolean;
             table: string;
           }>;
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
         },
         null,
         Name
@@ -594,7 +612,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
           identity?: string;
           replicaId: string;
         },
@@ -737,7 +773,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
           identity?: string;
           pins: Array<{
             capability?: { cap: string; seq: number };
@@ -771,7 +825,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
           holds: Array<{ cap?: string; hold: string }>;
           identity?: string;
         },
@@ -782,7 +854,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
           rows: Array<{
             fields: Array<string>;
             rowId: string;
@@ -811,7 +901,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           };
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
           identity?: string;
           inserted: Array<{
             id: string;
@@ -1054,7 +1162,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             pending: Array<{ high: number; low: number }>;
             seq: number;
           }>;
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
           identity?: string;
           ids: Array<{ field: string; table: string }>;
           writer: ArrayBuffer;
@@ -1375,7 +1501,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       unpin: FunctionReference<
         "mutation",
         "internal",
-        { handles?: { retire: string; version: string }; replicaId: string },
+        {
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
+          replicaId: string;
+        },
         null,
         Name
       >;
@@ -1383,7 +1530,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
           rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
         },
         null,
@@ -1393,7 +1558,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          handles?: { retire: string; version: string };
+          handles?: {
+            retire: import("convex/server").FunctionHandle_future<
+              "mutation",
+              { table: string; versions: Array<string> },
+              null
+            >;
+            version: import("convex/server").FunctionHandle_future<
+              "mutation",
+              {
+                drop?: string;
+                field: string;
+                id: string;
+                replace?: string;
+                table: string;
+                text: string;
+              },
+              string | null
+            >;
+          };
           writes: Array<{
             base?: {
               base: number;

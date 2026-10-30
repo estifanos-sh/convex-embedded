@@ -1,4 +1,4 @@
-import type { FunctionHandle } from "convex/server";
+import type { FunctionHandle_future } from "convex/server";
 import { type CommitTsPlaceholder, ConvexError, type Infer, v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -9,7 +9,7 @@ import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Fresh, Head } from "./fields";
-import type { Kept } from "../../../../../docs/spec/search/handles.yaml";
+import type { Kept, Typed } from "../../../../../docs/spec/search/handles.yaml";
 import type { Collect, Table, Versions } from "../../../../../docs/spec/search/versions.yaml";
 import type { Written } from "../../../../../docs/spec/mutations/commit/timestamps.yaml";
 
@@ -24,14 +24,31 @@ export const searchValidator = v.object({
 });
 export type Searched = Infer<typeof searchValidator>;
 
+export const versionArgs = {
+  table: v.string(),
+  id: v.string(),
+  field: v.string(),
+  text: v.string(),
+  drop: v.optional(v.string()),
+  replace: v.optional(v.string()),
+};
+export const retireArgs = { table: v.string(), versions: v.array(v.string()) };
+
 /**
  * The handles of the app's internal mutations that write and delete versions (`embedded:version`
  * and `embedded:retire`, `server/versions.ts`), as the app call that reaches the component makes
  * them: a handle names a function of the deployment that made it, so none is kept past the call,
- * or past the jobs it schedules ({@link Kept}). Absent where the app's schema
- * searches no collaborative text.
+ * or past the jobs it schedules ({@link Kept}), each typed as its mutation ({@link Typed}). Absent
+ * where the app's schema searches no collaborative text.
  */
-export const handlesValidator = v.object({ version: v.string(), retire: v.string() });
+export const handlesValidator = v.object({
+  version: v.function({
+    fnType: "mutation",
+    args: versionArgs,
+    returns: v.union(v.string(), v.null()),
+  }),
+  retire: v.function({ fnType: "mutation", args: retireArgs, returns: v.null() }),
+});
 export type Handles = Infer<typeof handlesValidator>;
 
 type Mark = Doc<"searchMarks">;
@@ -413,9 +430,10 @@ export class Search {
    * shrinks it to one record, whose refusal fails the same way and leaves it queued for the next
    * term (`Driver`), so it costs each queued record two failed calls a term, never a loop.
    */
-  async #call(handle: string, args: Record<string, unknown>): Promise<unknown> {
-    if (!Search.#mutation(handle))
-      throw new EmbeddedInvariantError(`sequencer: ${handle} names no function`);
+  async #call(
+    handle: FunctionHandle_future<"mutation">,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
     try {
       return await this.ctx.runMutation(handle, args);
     } catch (error) {
@@ -431,9 +449,5 @@ export class Search {
   /** Whether `error` refused a handle a deploy moved (`#call`): the call ran nothing. */
   static moved(this: void, error: unknown): boolean {
     return error instanceof ConvexError && record(error.data)?.code === "EMBEDDED_DEFINITION";
-  }
-
-  static #mutation(this: void, handle: string): handle is FunctionHandle<"mutation"> {
-    return handle.startsWith("function://");
   }
 }

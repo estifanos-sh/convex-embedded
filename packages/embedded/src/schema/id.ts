@@ -7,6 +7,7 @@ const TERMINAL = new Set([
   "boolean",
   "bytes",
   "commitTs",
+  "function",
   "literal",
   "null",
   "number",

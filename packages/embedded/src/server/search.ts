@@ -8,6 +8,7 @@ import type { Value as ConvexValue } from "convex/values";
 
 import type { StoreTables } from "../schema/define";
 import { root } from "../schema/disclosure";
+import type { Handles } from "../component/sequenced/search";
 import type { Installation } from "./installation";
 import type { Written } from "./writes";
 import type { Kept } from "../../../../docs/spec/search/handles.yaml";
@@ -39,7 +40,7 @@ export class SearchCopy {
     { snap: bigint } & PaginationResult<GenericDocument>
   >("embedded:hits");
 
-  #handles: Promise<{ version: string; retire: string }> | undefined;
+  #handles: Promise<Handles> | undefined;
 
   constructor(private readonly installation: Installation) {}
 
@@ -118,7 +119,7 @@ export class SearchCopy {
    * `version` or `retire` the bundler requires. Made once a module context, in this deployment; a
    * making that failed is made again by the next call.
    */
-  async handed(): Promise<{ handles?: { version: string; retire: string } }> {
+  async handed(): Promise<{ handles?: Handles }> {
     if (![...this.installation.searched.values()].some((fields) => fields.size > 0)) return {};
     const made = (this.#handles ??= Promise.all([
       createFunctionHandle(SearchCopy.#VERSION),

@@ -153,7 +153,7 @@ pages are not bounded by them, as in Convex.
 ## Where the device differs
 
 A function on the device runs in [QuickJS](/architecture/crates/runtime), from the pack the bundler compiles, with Convex's
-globals and Convex's errors for what Convex refuses. Three differences are deliberate:
+globals and Convex's errors for what Convex refuses. Four differences are deliberate:
 
 - **No WebAssembly.** `WebAssembly` is absent on the device, and the build refuses
   `EMBEDDED_DEFINITION` an application whose device functions import a `.wasm` file or read the `WebAssembly` global.
@@ -161,6 +161,11 @@ globals and Convex's errors for what Convex refuses. Three differences are delib
 - **No signing key.** `ctx.auth.signJwt` signs with the deployment's key, which never ships to
   a device: any device run that calls it is refused `EMBEDDED_UNSUPPORTED`, and
   the deployment's run signs as Convex's does. Sign tokens in a plain Convex mutation.
+- **No function handles.** A handle names a function the deployment holds:
+  `createFunctionHandle` (and `log.audit`, whose log is the deployment's) in a device run is
+  refused `EMBEDDED_UNSUPPORTED`, and the deployment's run answers as Convex's does. A
+  `v.function()` argument or field holds a handle the deployment minted, checked as Convex checks
+  it: its shape, never its `fnType`, `args` or `returns`.
 - **No environment variables.** A deployment's secrets never ship to a device: `process.env`
   reads every valid name as `undefined` there, and refuses an invalid one with Convex's error. A replicated function's run on the deployment reads
   Convex's own.

@@ -30,3 +30,10 @@ Jwt:
     A device's `ctx.auth.signJwt` is refused, no device holding the deployment's key; the
     deployment's run signs as Convex does.
   from: [principles.Authorization]
+
+Handles:
+  rule: >-
+    A device refuses every syscall convex-js makes outside `ctx` (`createFunctionHandle`,
+    `log.audit`): a handle names a row of the deployment's, and the audit log is the deployment's;
+    the deployment's run answers as Convex does.
+  from: [principles.Convex, principles.Typed]

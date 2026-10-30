@@ -18,6 +18,7 @@ enum Node {
     Boolean,
     Bytes,
     Null,
+    Function,
     Id(Box<str>),
     Literal(Literal),
     Array(Box<Node>),
@@ -78,6 +79,7 @@ impl Validator {
             "boolean" => Node::Boolean,
             "bytes" => Node::Bytes,
             "null" => Node::Null,
+            "function" => Node::Function,
             "id" => Node::Id(text("tableName").into()),
             "literal" => Node::Literal(validator.get("value").map_or(Literal::Never, Literal::of)),
             "array" => Node::Array(Box::new(
@@ -293,6 +295,8 @@ impl<'a> Check<'a> {
                     None => self.said(|at| foreign(at, table, text)),
                 }
             }),
+            (Node::Function, Value::String(text)) if handle(text) => None,
+            (Node::Function, _) => Some(self.refused("must be a function handle", value)),
             (Node::Id(_), _) => Some(self.refused("must be an id", value)),
             (Node::Literal(literal), _) => {
                 (!literal.holds(value)).then(|| self.refused("must be the literal value", value))
@@ -402,6 +406,12 @@ impl<'a> Check<'a> {
             Node::Boolean => "must be a boolean; received a string",
             Node::Bytes => "must be bytes; received a string",
             Node::Null => "must be null; received a string",
+            Node::Function => {
+                if handle(text) {
+                    return None;
+                }
+                "must be a function handle; received a string"
+            }
             Node::Array(_) => "must be an array; received a string",
             Node::Object(_) | Node::Record(_) => "must be an object; received a string",
         })
@@ -437,6 +447,15 @@ impl<'a> Check<'a> {
         };
         Some(self.said(|at| format!("{at}: record key \"{key}\" {what}")))
     }
+}
+
+/// Whether `text` is a function handle as convex-backend parses one (`FunctionHandle::from_str`):
+/// docs/spec/errors/codes.yaml, Handle.
+fn handle(text: &str) -> bool {
+    text.strip_prefix("function://")
+        .and_then(|suffix| suffix.split('#').next())
+        .and_then(Hosted::decode)
+        .is_some()
 }
 
 /// What a refusal says it received, as `received` in `client/validate.ts` words it.

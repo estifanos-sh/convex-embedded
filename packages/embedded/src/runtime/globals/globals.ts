@@ -12,6 +12,7 @@ import { Locales } from "./intl";
 import { Performances } from "./performance";
 import { Process } from "./process";
 import { Streams } from "./streams";
+import { Syscalls } from "./syscalls";
 import { Temporals } from "./temporal";
 import { Encoding } from "./text";
 import { Timers } from "./timers";
@@ -60,5 +61,6 @@ export class Globals {
     new Errors(this).install();
     new Locales(this).install();
     new Temporals(this).install();
+    new Syscalls(this).install();
   }
 }

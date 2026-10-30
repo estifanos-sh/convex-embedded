@@ -88,6 +88,13 @@ export function validatorJson(validator: GenericValidator): ValidatorJSON {
       };
     case "union":
       return { type: "union", value: validator.members.map(validatorJson) };
+    case "function":
+      return {
+        type: "function",
+        ...(validator.fnType === undefined ? {} : { fnType: validator.fnType }),
+        ...(validator.args === undefined ? {} : { args: validatorJson(validator.args) }),
+        ...(validator.returns === undefined ? {} : { returns: validatorJson(validator.returns) }),
+      };
     default:
       return { type: validator.kind };
   }

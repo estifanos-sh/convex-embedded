@@ -79,8 +79,8 @@ catalogs:
       specifier: ^6.0.2
       version: 6.0.2
     convex:
-      specifier: ^1.48.0
-      version: 1.48.0
+      specifier: ^1.49.0
+      version: 1.49.0
     diamond-types-web:
       specifier: ^1.0.2
       version: 1.0.2
@@ -184,7 +184,7 @@ importers:
     dependencies:
       '@convex-dev/static-hosting':
         specifier: 'catalog:'
-        version: 0.2.1(convex@1.48.0(react@19.3.0))(react@19.3.0)
+        version: 0.2.1(convex@1.49.0(react@19.3.0))(react@19.3.0)
       '@estifanos-sh/convex-embedded':
         specifier: workspace:*
         version: link:packages/embedded
@@ -193,7 +193,7 @@ importers:
         version: 26.6.5
       convex:
         specifier: 'catalog:'
-        version: 1.48.0(react@19.3.0)
+        version: 1.49.0(react@19.3.0)
     devDependencies:
       '@ast-grep/cli':
         specifier: 'catalog:'
@@ -230,7 +230,7 @@ importers:
         version: link:../../../packages/embedded
       convex:
         specifier: 'catalog:'
-        version: 1.48.0(react@19.3.0)
+        version: 1.49.0(react@19.3.0)
       expo:
         specifier: 'catalog:'
         version: 58.0.14(@babel/core@7.29.7)(@expo/dom-webview@58.0.2)(@expo/metro-runtime@58.0.14)(expo-router@58.0.23)(react-dom@19.3.0(react@19.3.0))(react-native-web@0.21.4(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react-native-webview@13.15.0(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)(typescript@7.0.2)
@@ -288,7 +288,7 @@ importers:
         version: 5.3.0
       convex:
         specifier: 'catalog:'
-        version: 1.48.0(react@19.3.0)
+        version: 1.49.0(react@19.3.0)
       lucide-react:
         specifier: 'catalog:'
         version: 1.58.0(@types/react@19.3.0)(react@19.3.0)
@@ -350,7 +350,7 @@ importers:
         version: 3.5.0
       '@convex-dev/react-query':
         specifier: 'catalog:'
-        version: 0.1.0(@tanstack/react-query@5.104.4(@types/react@19.3.0)(react@19.3.0))(convex@1.48.0(react@19.3.0))
+        version: 0.1.0(@tanstack/react-query@5.104.4(@types/react@19.3.0)(react@19.3.0))(convex@1.49.0(react@19.3.0))
       '@rspack/core':
         specifier: 'catalog:'
         version: 2.2.9
@@ -383,7 +383,7 @@ importers:
         version: 132.0.0
       convex:
         specifier: 'catalog:'
-        version: 1.48.0(react@19.3.0)
+        version: 1.49.0(react@19.3.0)
       diamond-types-web:
         specifier: 'catalog:'
         version: 1.0.2
@@ -3540,9 +3540,9 @@ packages:
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
-  convex@1.48.0:
-    resolution: {integrity: sha512-M9jEgTvCN8ziP/VgQQUH+j0ijM7g+NmQd8tFlvETK8/HMC/aaqHZwcu4hBO30X5DV2VIyYK4mOoLQGIb1766ew==}
-    engines: {node: '>=20.0.0', npm: '>=7.0.0'}
+  convex@1.49.0:
+    resolution: {integrity: sha512-mkr9oXF8/arkCI1kvYyGytWd62oVXNABh4uwLeI4UQVN6Zuudm4DlmSzNUJKF63djk6f/uUXC+6ffuVSkPLvzA==}
+    engines: {node: '>=22.0.0', npm: '>=7.0.0'}
     hasBin: true
     peerDependencies:
       '@auth0/auth0-react': ^2.0.1
@@ -6048,14 +6048,14 @@ snapshots:
     dependencies:
       esbuild: 0.27.0
 
-  '@convex-dev/react-query@0.1.0(@tanstack/react-query@5.104.4(@types/react@19.3.0)(react@19.3.0))(convex@1.48.0(react@19.3.0))':
+  '@convex-dev/react-query@0.1.0(@tanstack/react-query@5.104.4(@types/react@19.3.0)(react@19.3.0))(convex@1.49.0(react@19.3.0))':
     dependencies:
       '@tanstack/react-query': 5.104.4(@types/react@19.3.0)(react@19.3.0)
-      convex: 1.48.0(react@19.3.0)
+      convex: 1.49.0(react@19.3.0)
 
-  '@convex-dev/static-hosting@0.2.1(convex@1.48.0(react@19.3.0))(react@19.3.0)':
+  '@convex-dev/static-hosting@0.2.1(convex@1.49.0(react@19.3.0))(react@19.3.0)':
     dependencies:
-      convex: 1.48.0(react@19.3.0)
+      convex: 1.49.0(react@19.3.0)
       react: 19.3.0
 
   '@emnapi/core@1.11.2':
@@ -8419,7 +8419,7 @@ snapshots:
 
   convert-source-map@2.0.0: {}
 
-  convex@1.48.0(react@19.3.0):
+  convex@1.49.0(react@19.3.0):
     dependencies:
       esbuild: 0.27.0
       prettier: 3.9.10
