@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import { record, text } from "../lib/record";
+import type { Packed } from "./packer";
 import type { Plugin } from "./plugin";
 
 /** What the embedding reads of `Bun.build`'s plugin builder and adds to it. */
@@ -21,7 +22,7 @@ export interface BunBuild {
 
 const SOURCE_EXTENSION = /\.[cm]?[jt]sx?$/;
 /** `new URL("./relative", import.meta.url)`: how a module names a file beside it. */
-const REFERENCE = /new URL\(\s*(["'])(\.\.?\/[^"'\n]+)\1\s*,\s*import\.meta\.url\s*\)/g;
+const REFERENCE = /new URL\(\s*(["'])(\.\.?\/[^"'\n]+)\1\s*,\s*import\.meta\.url\s*,?\s*\)/g;
 
 /**
  * What a single-file executable carries beside the application's entry: the store's worker
@@ -64,16 +65,44 @@ export class Executable {
       const place = relative.split(path.sep).join("/").replace(SOURCE_EXTENSION, ".js");
       places.set(file.replace(SOURCE_EXTENSION, ""), new URL(place, base).href);
     }
+    const generated = realpathSync(bundle.project.generatedPath);
+    const carried = bundle.pack === undefined ? "" : Executable.carried(bundle.pack);
     build.onLoad({ filter: SOURCE_EXTENSION }, async ({ path: file, loader }) => {
       const source = await readFile(file, "utf8");
-      if (!source.includes("import.meta.url")) return undefined;
-      const contents = source.replace(REFERENCE, (reference, _quote, specifier: string) => {
-        const target = path.resolve(path.dirname(file), specifier).replace(SOURCE_EXTENSION, "");
-        const place = places.get(target);
-        return place === undefined ? reference : `new URL(${JSON.stringify(place)})`;
-      });
+      const appended = file === generated ? carried : "";
+      if (!source.includes("import.meta.url") && appended === "") return undefined;
+      const contents =
+        source.replace(REFERENCE, (reference, _quote, specifier: string) => {
+          const target = path.resolve(path.dirname(file), specifier).replace(SOURCE_EXTENSION, "");
+          const place = places.get(target);
+          return place === undefined ? reference : `new URL(${JSON.stringify(place)})`;
+        }) + appended;
       return contents === source ? undefined : { contents, loader };
     });
+  }
+
+  /**
+   * The export the generated module gains in an executable: the pack's sections and manifest and
+   * the package's ICU data as embedded files, by the names a host places them under
+   * (`node/carried.ts`).
+   */
+  private static carried(pack: Packed): string {
+    const files = Object.entries(pack.files);
+    const imports = files.map(
+      ([, { file }], at) =>
+        `import carried${at} from ${JSON.stringify(file)} with { type: "file" };`,
+    );
+    const names = files.map(([name], at) => `${JSON.stringify(name)}: carried${at}`);
+    return `
+${imports.join("\n")}
+import carriedIcu from ${JSON.stringify(pack.icu.file)} with { type: "file" };
+export const embeddedExecutable = {
+  digest: ${JSON.stringify(pack.digest)},
+  root: ${JSON.stringify(pack.root)},
+  icu: carriedIcu,
+  files: { ${names.join(", ")} },
+};
+`;
   }
 
   /**

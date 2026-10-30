@@ -67,8 +67,9 @@ type RichValidator = VObject<
  * A collaborative text: a string whose concurrent writes merge as character inserts and
  * removals. A mutation writes the whole string; the engine diffs it against the field as the
  * mutation found it. With `{ marks: true }` it is a rich text, read and written as
- * `{ text, marks }`, each mark a `key` and `value` over the characters `from` up to `to`; its
- * first write must carry `marks`. See `/features/collaborative-fields`.
+ * `{ text, marks }`, each mark a `key` and `value` over the characters `from` up to `to`; an
+ * insert seeds the characters alone, so its `marks` are `[]` (any mark is
+ * `EMBEDDED_INVALID_ARGUMENT`; mark it in a later mutation). See `/features/collaborative-fields`.
  */
 function text(): EmbeddedValue<VString>;
 function text(options: { marks: true }): EmbeddedValue<RichValidator>;

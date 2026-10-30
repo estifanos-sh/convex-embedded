@@ -14,23 +14,37 @@ import { EmbeddedError } from "@estifanos-sh/convex-embedded/bun";
 /** The loaded Bun addon, an opaque module the Bun worker hands to the store binding. */
 export const native: unknown = requirePlatformAddon();
 
+function traced(addon: unknown, source: string): unknown {
+  if (process.env.CONVEX_EMBEDDED_NATIVE_TRACE === "1")
+    console.error(`Loaded native artifact: ${source}`);
+  return addon;
+}
+
 function requirePlatformAddon(): unknown {
   const explicit = process.env.CONVEX_EMBEDDED_NATIVE;
-  if (explicit !== undefined) return require(explicit);
+  if (explicit !== undefined) {
+    if (!/^(\/|[A-Za-z]:[\\/])/.test(explicit) || !explicit.endsWith(".node")) {
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        "CONVEX_EMBEDDED_NATIVE must be an absolute path to a .node artifact",
+      );
+    }
+    return traced(require(explicit), explicit);
+  }
   if (process.platform === "darwin" && process.arch === "arm64") {
-    return require("../native/darwin-arm64/convex-embedded.node");
+    return traced(require("../native/darwin-arm64/convex-embedded.node"), "darwin-arm64");
   }
   if (process.platform === "win32" && process.arch === "x64") {
-    return require("../native/win32-x64/convex-embedded.node");
+    return traced(require("../native/win32-x64/convex-embedded.node"), "win32-x64");
   }
   if (process.platform === "linux" && process.arch === "arm64") {
-    return require("../native/linux-arm64-gnu/convex-embedded.node");
+    return traced(require("../native/linux-arm64-gnu/convex-embedded.node"), "linux-arm64-gnu");
   }
   if (process.platform === "linux" && process.arch === "x64") {
-    return require("../native/linux-x64-gnu/convex-embedded.node");
+    return traced(require("../native/linux-x64-gnu/convex-embedded.node"), "linux-x64-gnu");
   }
   throw new EmbeddedError(
-    "EMBEDDED_DEFINITION",
+    "EMBEDDED_RUNTIME",
     `@estifanos-sh/convex-embedded carries no Bun addon for ${process.platform}-${process.arch}.`,
   );
 }

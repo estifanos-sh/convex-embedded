@@ -2,6 +2,7 @@ import { EmbeddedDefinitionError } from "../lib/error";
 import { packaged } from "../lib/packaged";
 import { record, text } from "../lib/record";
 import { stampLocal } from "../local/internal";
+import { Carried } from "./carried";
 import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -38,30 +39,35 @@ export class Application {
       throw new EmbeddedDefinitionError(`ConvexEmbeddedClient could not load ${url}.`, { cause });
     }
     const application = Application.decode(exports, url);
-    if (application !== undefined) {
-      const root = fileURLToPath(new URL(url.replace(/\.[^./]+$/, ".pack/manifest")));
-      try {
-        await access(root);
-      } catch (cause) {
-        throw new EmbeddedDefinitionError(
-          `ConvexEmbeddedClient could not read the device pack ${root}; build the application with the bundler adapter.`,
-          { cause },
-        );
-      }
-      const icu = packaged("icu", "icu.dat");
-      if (icu === undefined)
-        throw new EmbeddedDefinitionError(
-          "The ICU data (dist/icu/icu.dat) is not part of this installation of the package.",
-        );
-      application.bundle.root = root;
-      application.bundle.icu = icu;
-    }
     if (application === undefined) {
       throw new EmbeddedDefinitionError(
         `ConvexEmbeddedClient's application ${url} is not the bundler's embedded.generated module; regenerate it.`,
       );
     }
+    const carried = Carried.decode(record(exports)?.embeddedExecutable);
+    const placed = carried === undefined ? await Application.installed(url) : await carried.place();
+    application.bundle.root = placed.root;
+    application.bundle.icu = placed.icu;
     return application;
+  }
+
+  /** The pack beside the generated module at `url` and the package's ICU data. */
+  private static async installed(url: string): Promise<{ root: string; icu: string }> {
+    const root = fileURLToPath(new URL(url.replace(/\.[^./]+$/, ".pack/manifest")));
+    try {
+      await access(root);
+    } catch (cause) {
+      throw new EmbeddedDefinitionError(
+        `ConvexEmbeddedClient could not read the device pack ${root}; build the application with the bundler adapter.`,
+        { cause },
+      );
+    }
+    const icu = packaged("icu", "icu.dat");
+    if (icu === undefined)
+      throw new EmbeddedDefinitionError(
+        "The ICU data (dist/icu/icu.dat) is not part of this installation of the package.",
+      );
+    return { root, icu };
   }
 
   /** The application a generated module's exports are, or `undefined` for any other module. */

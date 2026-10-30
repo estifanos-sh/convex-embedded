@@ -85,7 +85,8 @@ export class Writes {
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be an array of members`);
       for (const [at, member] of value.entries())
         this.#check(member, definition.member, `${path}[${at}]`);
-    } else if (definition?.kind === "count" && typeof value !== "number")
+    } else if (definition?.kind === "doc") this.#check(value, definition.projection, path);
+    else if (definition?.kind === "count" && typeof value !== "number")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
     return await this.capture.lineages.lineage(table, field, value as Value);
   }

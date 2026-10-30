@@ -101,7 +101,12 @@ export class Context {
       actionMutation: effect("mutation"),
       actionAction: effect("action"),
       vectorSearch: async () => {
-        throw new Error("vectorSearch is not available on a device.");
+        throw Object.assign(
+          new Error(
+            "vectorSearch is not available on a device: a vector index is the deployment's.",
+          ),
+          { name: "ConvexEmbeddedError", code: "EMBEDDED_UNSUPPORTED" },
+        );
       },
     };
   }

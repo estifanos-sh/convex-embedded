@@ -41,12 +41,39 @@ Use `@estifanos-sh/convex-embedded/bun` for Bun; it takes the same options. `clo
 store and ends its worker. A worker that fails fails the client with `EMBEDDED_RUNTIME`, and
 every call it held settles at once.
 
+## A single executable
+
+`bun build --compile` puts the program in one binary, so the worker, the application module the
+client names and the application's device pack must be inside it too. Compile with `Bun.build` and
+the Bun plugin, which embeds them:
+
+```ts
+import { convexEmbeddedUnplugin } from "@estifanos-sh/convex-embedded/unplugin";
+
+await Bun.build({
+  entrypoints: ["./app.ts"],
+  compile: { outfile: "./app" },
+  plugins: [convexEmbeddedUnplugin.bun()],
+});
+```
+
+The plugin writes `convex/embedded.generated.ts` as every adapter does, and adds the store's
+worker, that module and each device-only module it names as entrypoints of the binary. It then
+points the program's `new URL("./convex/embedded.generated.js", import.meta.url)` and the client's
+worker at their places inside the binary, so the client's options do not change; pass
+`application` in that `new URL(…, import.meta.url)` form, since a path string resolves from the
+working directory, outside the binary. The addon for the build's target is embedded with the
+worker, and so are the pack's files and the ICU data. The core maps a pack from a file on disk,
+which the binary's own files are not, so the first run places them under the system's temporary
+directory (`convex-embedded/<pack digest>/`), each file whole or not at all, and a later run of the
+same build finds them there. A build without `compile` embeds nothing.
+
 The package carries its native addons inside itself, under `dist/native/<target>`, and the worker
 loads the one for the current operating system and architecture. macOS on Apple silicon is the only
 shipped addon, so the Node and Bun clients run there alone; Linux x64 carries the pack compiler, so
 a Linux machine (CI) can build an application but not run its client. There are no per-platform
 packages. Set `CONVEX_EMBEDDED_NATIVE` to an absolute `.node` path to use a source-built addon;
-under Node, `CONVEX_EMBEDDED_NATIVE_TRACE=1` prints how the addon was resolved.
+`CONVEX_EMBEDDED_NATIVE_TRACE=1` prints how the addon was resolved.
 
 The bundler compiles an application's handlers into a bytecode pack with the pack compiler the
 package carries beside the addon (`dist/native/<target>/pack`) and the device shim it ships under
