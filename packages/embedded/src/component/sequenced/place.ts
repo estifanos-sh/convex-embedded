@@ -149,13 +149,13 @@ export class Place {
     const walked = walks && (await head.walk((text) => Drops.purge(text, floor, purge), lined));
     whole = (!walks || walked) && whole;
     let taken = walked;
-    for (const [first, len] of purge.runs) {
+    for (const [at, [first, len]] of purge.runs.entries()) {
       const took = await head.fit(
         (text) => {
           Collect.purge(text.order, first, len);
           return true;
         },
-        lined,
+        at === 0 ? meter : lined,
         Boolean,
       );
       if (took === undefined) {

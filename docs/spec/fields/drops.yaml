@@ -35,9 +35,9 @@ Walk:
 
 Cut:
   rule: >-
-    A walk for drops or purges that its batch's meter cuts takes what it found before the cut, and
-    the next batch walks what is left, so each batch of a field with runs due drops or purges some
-    and its sweep ends.
+    A walk for drops or purges that its batch's meter cuts takes what it found before the cut, the
+    first run even past the line when it alone needs a load, and the next batch walks what is left,
+    so each batch of a field with runs due drops or purges some and its sweep ends.
   from: [Walk, fields/sequencer.Line, principles.Events]
 
 Reparent:
