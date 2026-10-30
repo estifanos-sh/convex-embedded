@@ -3,10 +3,10 @@ import { ConvexError } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { internal } from "../_generated/api";
-import type { DataModel, Doc, Id, MutationCtx, QueryCtx } from "../server";
+import type { DataModel, Id, MutationCtx, QueryCtx } from "../server";
 import { type Handles, Search } from "./search";
 import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Reject } from "../../../../../docs/spec/fields/sequencer.yaml";
+import type { Reject, Row } from "../../../../../docs/spec/fields/sequencer.yaml";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
 
@@ -77,24 +77,26 @@ export class Driver {
   }
 
   /**
-   * The driver's row when a wake with `handles` starts a term: no driver runs with them, or its
-   * job ended. A wake that finds one running with them writes nothing.
+   * The term a wake with `handles` starts after, and the driver's row it replaces, absent before
+   * the first wake ({@link Row}): no driver runs with them, or its job ended. `null` when one runs
+   * with them, and the wake writes nothing.
    */
   static async #starting(
     this: void,
     db: QueryCtx["db"],
     handles: Handles | undefined,
-  ): Promise<Doc<"sequencers"> | null> {
+  ): Promise<{ readonly term: number; readonly row: Id<"sequencers"> | undefined } | null> {
     const driver = await db.query("sequencers").first();
-    if (driver === null) return null;
+    if (driver === null) return { term: 0, row: undefined };
     const same =
       driver.handles?.version === handles?.version && driver.handles?.retire === handles?.retire;
-    if (!driver.running || !same) return driver;
+    const starting = { term: driver.term, row: driver._id };
+    if (!driver.running || !same) return starting;
     // A driver whose job is gone (it failed, or was canceled) runs nothing: start another.
     const job = driver.job === undefined ? null : await db.system.get(driver.job);
     return job === null || job.state.kind === "pending" || job.state.kind === "inProgress"
       ? null
-      : driver;
+      : starting;
   }
 
   /**
@@ -104,19 +106,16 @@ export class Driver {
    * queue empty lists, stops and ends.
    */
   static async wake(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
-    const driver = await Driver.#starting(ctx.db, handles);
-    if (driver === null) return;
-    const term = driver.term + 1;
+    const starting = await Driver.#starting(ctx.db, handles);
+    if (starting === null) return;
+    const term = starting.term + 1;
     const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, {
       term,
       ...(handles === undefined ? {} : { handles }),
     });
-    await ctx.db.replace(driver._id, {
-      running: true,
-      job,
-      term,
-      ...(handles === undefined ? {} : { handles }),
-    });
+    const driver = { running: true, job, term, ...(handles === undefined ? {} : { handles }) };
+    if (starting.row === undefined) await ctx.db.insert("sequencers", driver);
+    else await ctx.db.replace(starting.row, driver);
   }
 
   #limit(field: string): number {

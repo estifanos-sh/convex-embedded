@@ -8,6 +8,13 @@ Driver:
     record waits on a wake that never comes.
   from: [principles.Events, principles.NoLoss]
 
+Row:
+  rule: >-
+    Only the driver's own mutations read its row, the first wake inserting it: no push, seed or batch
+    reads it, so a wake, stop, resume or relay never meets a push, which would lose its retries to
+    the driver's churn and refuse a valid record as its own untyped failure (sync/push.yaml, Untyped).
+  from: [Driver, principles.NoLoss]
+
 Batch:
   rule: >-
     A batch is one transaction: its records placed at the head, each merged on its writer's branch,

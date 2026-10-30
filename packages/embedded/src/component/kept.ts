@@ -59,7 +59,6 @@ export type Header = Doc<"kept">;
 
 export interface Shared {
   readonly secret: Doc<"keys"> | null;
-  readonly driver: Doc<"sequencers"> | null;
 }
 
 /** A write of a kept value's plan, as its row holds it. */
@@ -289,21 +288,18 @@ export class Kept {
 
   async shared(): Promise<Shared> {
     const db = this.ctx.db;
-    return { secret: await db.query("keys").first(), driver: await db.query("sequencers").first() };
+    return { secret: await db.query("keys").first() };
   }
 
   static starting(this: void, header: Header, shared: Shared): Partial<Usage> {
-    const { secret, driver } = shared;
-    const read =
-      (secret === null ? 0 : Store.size(secret)) + (driver === null ? 0 : Store.size(driver));
-    const written =
-      (secret === null ? Store.size({ secret: new ArrayBuffer(Secret.BYTES) }) : 0) +
-      (driver === null ? Store.size({ running: false, term: 0 }) : 0);
+    const { secret } = shared;
+    const read = secret === null ? 0 : Store.size(secret);
+    const written = secret === null ? Store.size({ secret: new ArrayBuffer(Secret.BYTES) }) : 0;
     const own = 3 * (Store.size(header) + BUDGET);
     const pages = Kept.#TREES + Segments.LEVELS;
     return {
-      databaseQueries: 3,
-      documentsRead: 2,
+      databaseQueries: 2,
+      documentsRead: 1,
       bytesRead: read,
       documentsWritten: 5 + pages,
       bytesWritten: written + own + pages * BUDGET,

@@ -25,14 +25,14 @@ export class Writes extends Fields {
     super(db);
   }
 
-  /** Whether this call has made sure of the driver row and secret every field shares. */
+  /** Whether this call has made sure of the secret every field shares. */
   #shared = false;
 
   static readonly #none = { rows: 0, bytes: 0 };
 
   /**
    * Start a field of `kind` (a text when absent) at `place`, once: its head at seq 0, empty, and
-   * the driver row and secret every field shares. A text a search index names keeps where its
+   * the secret every field shares. A text a search index names keeps where its
    * copy goes.
    */
   async create(
@@ -122,8 +122,6 @@ export class Writes extends Fields {
     if (this.#shared) return;
     this.#shared = true;
     await Secret.open(this.db);
-    if ((await this.db.query("sequencers").first()) === null)
-      await this.db.insert("sequencers", { running: false, term: 0 });
   }
 
   /**

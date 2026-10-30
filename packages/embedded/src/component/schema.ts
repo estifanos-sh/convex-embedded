@@ -19,6 +19,7 @@ import {
   revisionStatusValidator,
 } from "../contract/revision";
 import type { Refused } from "../../../../docs/spec/search/handles.yaml";
+import type { Row } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Mark } from "../../../../docs/spec/search/versions.yaml";
 import type { Branches, Expiry } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
@@ -45,8 +46,8 @@ export const declaredValidator = v.array(
  * {@link Expiry}), each writer's admission ({@link Counter}, {@link Clock}) and receipts ({@link Resend}), the
  * rows replicas inserted offline ({@link Carried}), a text's fold cursors ({@link Cursor}) and
  * reclaim ancestry ({@link Pairs}); `searchMarks` holds {@link Mark}, `owed` what {@link Refused}
- * records, `kept` a reset's values ({@link KeptLaw}), in the layout a release hands the next
- * ({@link Frozen}).
+ * records, `kept` a reset's values ({@link KeptLaw}), `sequencers` the driver's {@link Row}, in the
+ * layout a release hands the next ({@link Frozen}).
  */
 export default defineSchema({
   /**
@@ -263,7 +264,7 @@ export default defineSchema({
     .index("by_field_and_hex_and_counter", ["field", "hex", "counter"]),
   /**
    * Whether the sequencer driver is running: one action for every field's chain, one run at a
-   * time. Only a wake reads it, never a push, and a wake that finds it running writes nothing.
+   * time. A wake that finds it running writes nothing.
    */
   sequencers: defineTable({
     running: v.boolean(),
