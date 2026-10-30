@@ -1104,7 +1104,6 @@ async function carried(
   shown: Shown,
 ): Promise<Infer<typeof placedValidator> | undefined> {
   const { hex, ids, capabilities } = opener;
-  if (!(await Snapshots.unheld(ctx.db, hex, ref))) return undefined;
   const doc = head ?? (await new Fields(ctx.db).row(ref));
   if (doc === null) return undefined;
   const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array(), store);

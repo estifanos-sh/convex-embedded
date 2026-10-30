@@ -59,25 +59,6 @@ export class Snapshots {
     return hold;
   }
 
-  static async unheld(
-    this: void,
-    db: QueryCtx["db"],
-    writer: string,
-    field: string,
-  ): Promise<boolean> {
-    const [pinned, holding] = await Promise.all([
-      db
-        .query("pins")
-        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
-        .first(),
-      db
-        .query("snapshots")
-        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
-        .first(),
-    ]);
-    return pinned === null && holding === null;
-  }
-
   /** The version of `doc`'s head a snapshot of it for `writer` reads, held or not. */
   static version(this: void, doc: Head, writer: string): Version {
     return {

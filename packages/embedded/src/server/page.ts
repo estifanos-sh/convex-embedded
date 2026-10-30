@@ -704,7 +704,7 @@ export class Page {
         groups.push({ closed: request.pageId });
         pages.push({ pageId: request.pageId, closed: true });
       } else {
-        const { pieces, prior, removed } = await this.reread(ctx, page, request.base, carry);
+        const { pieces, prior, removed } = await this.reread(ctx, page, request.base);
         const answered = await this.answers(ctx, request.runtime, pieces, [], prior, removed);
         take(pieces);
         groups.push({ replaces: page._id, pages: Page.registered(pieces, answered) });
@@ -1271,9 +1271,9 @@ export class Page {
    * hold, the members a replica holding `page` at `base` holds (none at another base, so every
    * body goes), and the rows the pieces no longer return.
    */
-  private async reread(ctx: Reader, page: HeldPage, base: number | null, carry?: ArrayBuffer) {
+  private async reread(ctx: Reader, page: HeldPage, base: number | null) {
     const span = Page.covered(page);
-    const pieces = (await this.tile(ctx, span, page.rows, page.pin, carry)).map((piece, index) =>
+    const pieces = (await this.tile(ctx, span, page.rows, page.pin)).map((piece, index) =>
       index === 0 ? { ...piece, input: { ...piece.input, base: page.base + 2 } } : piece,
     );
     const members = page.members.map(
