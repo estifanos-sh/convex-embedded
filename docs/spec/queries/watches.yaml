@@ -166,7 +166,8 @@ Shared:
     all of them, and carry what they put in place of the answer, so what crosses to the host follows
     what changed; every host lands them over that answer: every part no edit reaches keeps its
     identity, and a typed decode on iOS and Android reuses what it made of such a part, so what a
-    reader of the answer redoes follows what changed, not the answer's size.
+    reader of the answer redoes follows what changed, not the answer's size. An answer is read-only
+    to the app: one it mutates in place is the base the next edits land over (owner, 2026-10-30).
   from: [Publish, principles.Cost]
 
 Unheld:

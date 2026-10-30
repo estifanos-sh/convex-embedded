@@ -41,6 +41,10 @@ it. A collaborative field no held query has read is held as a manifest: it loads
 refused `EMBEDDED_FIELD_PENDING` offline, never read as empty. The store and the calls it serves
 end on an event, never because time passed: a store slow by any amount is waited for.
 
+An answer is read-only, as React already asks of state and props. The next update lands on the
+same value, changing only what changed, so an app that mutates an answer in place (`data.sort()`)
+sees wrong values until the query answers whole again; copy it first (`[...data].sort()`).
+
 A `mutation`'s `optimisticUpdate` is laid over the client's queries for a mutation the deployment
 runs (a plain Convex mutation) until it returns, as Convex's client lays it. A replicated or local
 mutation commits on the device and its watches answer the commit itself, so its optimistic update
