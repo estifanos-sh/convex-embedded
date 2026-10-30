@@ -1,6 +1,6 @@
 ---
 title: node
-description: The core as the Node and Bun addon and as the browser's WASM module, called synchronously from JavaScript.
+description: The core as the Node and Bun addon and as the browser's WebAssembly module, called synchronously from JavaScript.
 ---
 
 `crates/node` builds the core for the JavaScript hosts in two shapes: an N-API addon that Node
@@ -31,14 +31,14 @@ module starts, and the module's file calls are imports over those handles
 
 ## Entry points
 
-| Addon (`addon.rs`)                       | Module (`web.rs`)                                     | Role                               |
-| ---------------------------------------- | ----------------------------------------------------- | ---------------------------------- |
-| `Store.open`                             | `core_open`                                           | open a store                       |
-| `Store.call(mono, wall, request, tail?)` | `core_call`                                           | a call answered at once            |
-| `Store.exchange(mono, wall, inputs)`     | `core_exchange`                                       | one turn                           |
-| `Store.close`, `delete`                  | `core_close`                                          | close; delete a store              |
-| `bindingContractId`, `contractId`        | `binding_contract_id`, `contract_id`                  | the identities the package checks  |
-|                                          | `sync_url`, `pack_verifier_*`, `binding_alloc`/`free` | the dial URL; pack hashing; memory |
+| Addon (`addon.rs`)                       | Module (`web.rs`)                                     | Role                                      |
+| ---------------------------------------- | ----------------------------------------------------- | ----------------------------------------- |
+| `Store.open`                             | `core_open`                                           | open a store                              |
+| `Store.call(mono, wall, request, tail?)` | `core_call`                                           | a call answered at once                   |
+| `Store.exchange(mono, wall, inputs)`     | `core_exchange`                                       | one turn                                  |
+| `Store.close`, `delete`                  | `core_close`                                          | close (both); delete a store (addon only) |
+| `bindingContractId`, `contractId`        | `binding_contract_id`, `contract_id`                  | the identities the package checks         |
+|                                          | `sync_url`, `pack_verifier_*`, `binding_alloc`/`free` | the dial URL; pack hashing; memory        |
 
 Time arrives as monotonic and wall milliseconds on every call; entropy as 32 bytes at open. The
 module's reply is a table of runs over the buffers it was built in, so page text and rows are read
@@ -48,11 +48,11 @@ the OPFS handles the worker opened (`crates/storage/src/opfs.rs`), and ICU is a 
 ## Invariants
 
 - **A store job's panic ends the instance**: the addon answers `EMBEDDED_INVARIANT` from the job
-  boundary; in the browser the module traps and the worker abandons the store (Settlement and
-  durability).
+  boundary; in the browser the module traps and the worker abandons the store (`docs/spec/storage/end.md`,
+  Panic, Trap).
 - **A pack is verified once, in chunks**, as the worker places it (`docs/spec/runtime/pack/manifest.yaml`, Verified).
 - **The package checks both identities** before using an artifact, and refuses a mismatch with
-  `EMBEDDED_RUNTIME` (Contracts).
+  `EMBEDDED_RUNTIME` (`docs/spec/sync/contracts.yaml`, Identities).
 
 ## Where the cost lives
 

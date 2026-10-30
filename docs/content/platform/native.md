@@ -35,7 +35,7 @@ serves the pack to the app, and reopens the bundle when Metro's watcher reports 
 schema or a device function's sources, so the app reloads without a restart; `react-native
 bundle` and `expo export:embed` put the pack where the app carries its resources
 (`--assets-dest` on iOS, the bundle's directory on Android), and refuse a command that names no
-such place. Rebuild the native app after changing the package version.
+`--bundle-output`, no `--platform` or, on iOS, no `--assets-dest`. Rebuild the native app after changing the package version.
 
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
@@ -44,4 +44,19 @@ const client = new ConvexEmbeddedClient(process.env.EXPO_PUBLIC_CONVEX_URL, { pa
 await client.open();
 ```
 
+The client takes `path` (default `embedded.store`), the store's file, resolved under
+`ConvexEmbedded/` in Application Support on iOS and under `convex-embedded/` in the app's files
+directory on Android, with the pack placed beside it as `<path>.pack`; open one client per path. An
+empty path is refused `EMBEDDED_INVALID_ARGUMENT`. `otel` is your `@opentelemetry/api` module, as
+on every client ([Client](/guide/client#options)). The module needs iOS 15.1 and, by default,
+Android API 24.
+
 A native app ships its code in the binary and starts offline with no service worker.
+
+## Further reading
+
+- [React Native's pure C++ modules](https://reactnative.dev/docs/the-new-architecture/pure-cxx-modules)
+  and [Metro](https://metrobundler.dev/), the module and bundler this page configures.
+- [Shipping updates](/guide/updates), signing the pack (`pack.signingKey`) and deploying a new
+  version.
+- [The host crate](/architecture/crates/host), the core's thread under the TurboModule.

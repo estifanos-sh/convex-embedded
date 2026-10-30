@@ -9,7 +9,7 @@ Node, Bun and React Native, and the deployment side (the endpoints, the builders
 component). The device's behaviour lives in the crates; the TypeScript on a device delivers calls
 to the core and performs its effects. The entrypoints are `src/*.ts` (`browser.ts`, `node.ts`,
 `bun.ts`, `native.ts`, `server.ts`, `schema.ts`, `values.ts`, `local.ts`, `bundler.ts`, `vite.ts`,
-`unplugin.ts`, `metro.ts`, `devtools.ts`), each exported under its subpath.
+`unplugin.ts`, `metro.ts`, `devtools.ts`, `table.ts`, `test.ts`), each exported under its subpath.
 
 ## What runs where
 
@@ -18,7 +18,7 @@ to the core and performs its effects. The entrypoints are `src/*.ts` (`browser.t
 | `client`      | the application's thread (`EmbeddedClient`); the core's thread (`CoreRunner`)                          | `kernel`, through the binding                                              |
 | `storage`     | wherever the store is: the browser worker, the Node or Bun worker thread, the React Native JS thread   | `node` (addon or module) or `host` (React Native), `binding` via `call.ts` |
 | `worker`      | the browser's dedicated worker and the Node or Bun worker thread                                       | `storage`                                                                  |
-| `browser`     | the page (`BrowserClient`, the worker's proxy, the offline shell) and the worker (`Coordinator`, OPFS) | the WASM module, the ICU module                                            |
+| `browser`     | the page (`BrowserClient`, the worker's proxy, the offline shell) and the worker (`Coordinator`, OPFS) | the WebAssembly module, the ICU module                                     |
 | `node`, `bun` | the main thread (`ThreadClient`) and the worker thread (`Thread`)                                      | the N-API addon                                                            |
 | `native`      | the React Native JS thread                                                                             | the TurboModule over `host`'s C ABI                                        |
 | `runtime`     | inside QuickJS on the device: Convex's globals and `ctx`                                               | `runtime`, compiled into the pack's `shim` section                         |
@@ -54,7 +54,7 @@ calls (the core numbers providers, judges each carried request and keeps the rec
 `crates/kernel/src/scope.rs`); `WorkerRemote`, the socket and transfers; and `PortRunner`, the page's side of the port.
 
 **`browser/`.** The page spawns a dedicated worker per tab (`proxy.ts`) and the page holding the
-store's Web Lock compiles the WASM program. `coordinator/` elects one leader per origin over
+store's Web Lock compiles the WebAssembly program. `coordinator/` elects one leader per origin over
 `BroadcastChannel`s, fenced by terms: the leader's worker opens the store (`runtime.ts` boots the
 module over OPFS's sync access handles, places the pack, and opens the core); every other tab's
 worker is a follower whose requests it forwards, so one core watch per query serves every tab.

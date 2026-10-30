@@ -45,19 +45,37 @@ Every helper takes `ctx` first and the row's `Id<table>`:
   returns one of them or `null`.
 - `restore(ctx, id, revId)` patches a revision's values back over the row with `ctx.db.patch`,
   keeping the row as it stood as a `displaced` revision, so a collaborative field merges with
-  whatever other writers changed since and the restore is itself undoable. It replicates as the
-  mutation that called it.
+  whatever other writers changed since and the restore is itself undoable. A revision that records
+  the row deleted (`deleted: true`) deletes it. It replicates as the mutation that called it.
 - `remove(ctx, id, revId)` deletes a retained revision; the active one stays. Nothing else
   deletes one.
 
-`list` and `get` include every write the deployment refused, kept on its device alone with origin
-`rejected`, the refused write's `mutationId`, its `code` (`EMBEDDED_REJECTED`,
-`EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`) and the `ConvexError` `data` the handler
-threw. A write whose collaborative part the deployment ran differently is kept the same way, with
-no code. They read offline and reactively, and a page of a query that lists them discloses them.
+## Rejected writes
+
+`list` and `get` include every write the deployment did not apply as the device made it. A device
+keeps one revision per row such a write touched: the row's whole after-image as the device showed
+it, with origin `rejected` and the write's `mutationId`.
+
+- A write the deployment refused also carries its `code` (`EMBEDDED_REJECTED`,
+  `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`) and the `ConvexError` `data` the handler
+  threw (`{ refusal: "limitExceeded" }` for an inadmissible write). It is kept on its device alone,
+  never stored on the deployment, which would then hold what it denied.
+- A write whose collaborative part the deployment's run wrote differently (a Head, or a `none`) is
+  kept the same way, with no code ([the CAS model](/architecture/cas)).
+
+They read offline and reactively, and a page of a query that lists them discloses them. A
+revision stays until the application `remove`s it.
+
+## Errors
 
 Every helper throws a `ConvexError` whose `data.code` is `EMBEDDED_INVALID_ARGUMENT` for an id of
 another table. Beyond that: `create` and `restore` throw it for a missing row, `restore` also for a
 missing revision, and `get` returns `null` for a missing row or revision, `list` an empty page for
 a missing row, and `remove` returns `null` for an unknown revision (it throws for the active one).
 All of them work offline.
+
+## Further reading
+
+- [The CAS model](/architecture/cas), why a write is applied, merged or kept as a revision.
+- [Guarantees](/features/guarantees#plain-writes-and-revisions), the settlement each revision
+  records.

@@ -55,7 +55,8 @@ Each module imports `replicated` and `revisions` from its generated builders,
 (`api.notes.list`, `internal.notes.archive`, `makeFunctionReference("notes:list")`; a computed
 reference such as `api.notes[name]` names every function of `notes`). `convex/embedded.ts`
 exports the `page`, `push` and `pull` endpoints, over the whole manifest, and the internal
-`version`, `retire` and `hits` that keep a searched text's versions. The generated
+`version` and `retire` mutations and `hits` query that keep and read a searched collaborative
+text's versions ([Search](/features/search)). The generated
 `convex/embedded.generated.ts` exports `local`.
 
 | Builder                                          | Runs                                                                        |
@@ -74,6 +75,12 @@ is in the store's file when the call resolves, so it survives a reload, a closed
 process; it survives a power cut once a later `client.flush()` or `close()` returns
 ([Guarantees](/features/guarantees)).
 
+Online, a run that throws on the device commits nothing: the deployment runs the call, after the
+device's earlier writes, and its answer is the call's, as for a plain Convex mutation. A call whose
+arguments name a hosted row the device does not hold yet runs nothing on the device: online the
+deployment decides it the same way, and offline it is refused `EMBEDDED_UNSUPPORTED`
+(`docs/spec/mutations/online.yaml`, Deployment, Unheld).
+
 The device pushes its writes in order, and the deployment admits each once, by its replica and
 counter, so a resend is answered as the first send was. The deployment runs the same handler on
 what it holds, and that run is the truth: the device's rows take what it wrote, so for plain
@@ -85,8 +92,9 @@ A run the handler throws on settles `EMBEDDED_REJECTED`, one that crosses a Conv
 record's bound `EMBEDDED_INADMISSIBLE`, and a write a copy of the store already pushed
 `EMBEDDED_REPLAY_RECLAIMED`. None writes anything on the deployment, and the device keeps its
 version of each row as a `rejected` revision, which the application reads through
-[revisions](/features/revisions). A refusal is logged through the client's `logger`, as Convex's
-client logs a failed mutation. Collaborative fields merge and never conflict.
+[revisions](/features/revisions#rejected-writes). A refusal is logged through the client's `logger`, as Convex's
+client logs a failed mutation. Collaborative fields merge, and a collaborative write the
+deployment's run decides differently is kept the same way ([the CAS model](/architecture/cas)).
 
 A device runs a replicated mutation within Convex's limits plus what the deployment's run of it
 will add, so a write that would cross one there is refused `EMBEDDED_INADMISSIBLE` on the device at
@@ -129,8 +137,11 @@ A replicated mutation's `ctx.scheduler` schedules any function, a plain Convex `
 `action` included, as Convex's does: on the device the call answers a job id at once and the job
 reads `pending` until the deployment's run of the mutation schedules it, inside that run's
 transaction, so a refused write schedules nothing; the device then reads it `success`, and the
-deployment's id names the same job. A name no function has is `EMBEDDED_INVALID_ARGUMENT` on the
-device, and so is a local function.
+deployment's id names the same job, or `failed` with the refusal's code when the write is refused.
+A name no function has is `EMBEDDED_INVALID_ARGUMENT` on the device, and so is a query or a local
+function. A client with no `url` runs every job itself, and a job naming a hosted function fails as
+an unregistered function. A finished job is kept for Convex's one-week retention
+(`docs/spec/mutations/scheduler.yaml`, Named, Mapped, Unreplicated, Retention).
 
 ## Pagination
 
@@ -141,20 +152,43 @@ pages are not bounded by them, as in Convex.
 
 ## Where the device differs
 
-A function on the device runs in QuickJS, from the pack the bundler compiles, with Convex's
+A function on the device runs in [QuickJS](/architecture/crates/runtime), from the pack the bundler compiles, with Convex's
 globals and Convex's errors for what Convex refuses. Three differences are deliberate:
 
 - **No WebAssembly.** `WebAssembly` is absent on the device, and the build refuses
-  `EMBEDDED_DEFINITION` an application whose device functions import a `.wasm` file or read it.
+  `EMBEDDED_DEFINITION` an application whose device functions import a `.wasm` file or read the `WebAssembly` global.
   Put such work in a plain Convex function.
 - **No signing key.** `ctx.auth.signJwt` signs with the deployment's key, which never ships to
-  a device: the device's run of a mutation that calls it is refused `EMBEDDED_UNSUPPORTED`, and
+  a device: any device run that calls it is refused `EMBEDDED_UNSUPPORTED`, and
   the deployment's run signs as Convex's does. Sign tokens in a plain Convex mutation.
 - **No environment variables.** A deployment's secrets never ship to a device: `process.env`
-  reads every name as `undefined` there. A replicated function's run on the deployment reads
+  reads every valid name as `undefined` there, and refuses an invalid one with Convex's error. A replicated function's run on the deployment reads
   Convex's own.
 
 `ctx.meta.getDeploymentMetadata()` answers what the deployment said when the device last
 connected, so a device that has never connected refuses it `EMBEDDED_OFFLINE`.
 `getRequestMetadata()` has no `ip` or `userAgent` on the device, and a local function's
 `getTransactionMetrics()` reads `Infinity` for each limit.
+
+## Testing
+
+`@estifanos-sh/convex-embedded/test` registers the component with a
+[`convex-test`](https://docs.convex.dev/testing/convex-test) instance (0.0.62 or later), as
+`app.use(embedded)` does in `convex.config.ts`, and returns the component's API. The component's
+modules are the ones Convex deploys, so a test runs the deployment's side of each function.
+
+```ts
+import { convexTest } from "convex-test";
+import { register } from "@estifanos-sh/convex-embedded/test";
+
+const t = convexTest(schema, modules);
+register(t);
+```
+
+## Further reading
+
+- [Client](/guide/client), how a call reaches these functions.
+- [Collaborative fields](/features/collaborative-fields) and [revisions](/features/revisions).
+- [Shipping updates](/guide/updates), deploying a change while older builds still write.
+- Convex's [functions](https://docs.convex.dev/functions), [scheduling](https://docs.convex.dev/scheduling)
+  and [pagination](https://docs.convex.dev/database/pagination), which these builders keep.

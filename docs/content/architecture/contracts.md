@@ -4,7 +4,7 @@ description: What tools/generate.ts derives from the declarations, the contract 
 ---
 
 Several pieces of the system are built separately and must agree byte for byte: the device and
-the deployment, the package's JavaScript and the native or WASM artifact it loads, the React
+the deployment, the package's JavaScript and the native or WebAssembly artifact it loads, the React
 Native module and the host library, two browser tabs, and a pack and the engine that runs it.
 Each agreement is a **contract identity**, a digest derived from what the two sides declare and
 compile, and every side compares it before it trusts the other. The code both sides need is
@@ -44,13 +44,13 @@ or named above is never edited by hand.
 
 ## The identities
 
-| Identity    | Holds together                                        | Derived from                                                                                                                                      |
-| ----------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **wire**    | the device artifact and the deployment                | the endpoints' surface and validators, limits, digests, the `sequence` and `remote` wire types, frame bytes                                       |
-| **storage** | the package's JavaScript and the addon or WASM module | the binding and push declarations, limits, digests, `binding`, `kernel`, `node`, `storage`, `value`, and `storage/{call,native,loop,artifact}.ts` |
-| **host**    | the React Native module and the host library          | the binding and push declarations, `host` with its ABIs, the TurboModule's spec and `native/`'s runtime and handle                                |
-| **browser** | tabs and workers coordinating one store               | the coordinator's and the worker's protocols and runtime identity                                                                                 |
-| **runtime** | a pack's bytecode and the QuickJS engine              | `runtime` and `pack`, the shim's engine and port modules, and the bytecode itself                                                                 |
+| Identity    | Holds together                                               | Derived from                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **wire**    | the device artifact and the deployment                       | the endpoints' surface and validators, limits, digests, the `sequence` and `remote` wire types, frame bytes                                                               |
+| **storage** | the package's JavaScript and the addon or WebAssembly module | the binding and push declarations, limits, digests, `binding`, `kernel`, `node`, `storage`, `value`, and `storage/{call,native,loop,artifact}.ts`                         |
+| **host**    | the React Native module and the host library                 | the binding and push declarations, limits, digests, `host` with its ABIs, the TurboModule's spec and `native/`'s runtime and handle                                       |
+| **browser** | tabs and workers coordinating one store                      | the coordinator's and the worker's protocols and runtime identity                                                                                                         |
+| **runtime** | a pack's bytecode and the QuickJS engine                     | `runtime` and `pack`, the shim's engine and port modules, the bytecode QuickJS-ng writes for a fixed program, a fixed signed manifest's bytes, and the QuickJS-ng patches |
 
 Each identity is `sha256:` of a canonical JSON object holding what was declared and what was
 compiled: rustdoc's JSON of the listed crates' public items, and the TypeScript declarations the
@@ -88,8 +88,8 @@ Two identities are not derived by the generator:
 
 - **The store's layout.** `StoreContract` hashes the store's manifests, including the digest of
   `records.txt`. A store whose layout another build wrote is emptied and reopened at open.
-- **The outbox.** The file of unsent writes (`crates/storage/src/outbox.rs`) has a format frozen
-  for good, so a build that cannot read a store can still replay what it held before emptying it.
+- **The outbox.** The file of unsent writes (`crates/storage/src/outbox.rs`) never changes format
+  ([storage](/architecture/crates/storage#the-idea); `docs/spec/storage/outbox.md`, Frozen).
 
 ## The check
 

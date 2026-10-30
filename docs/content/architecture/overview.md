@@ -35,7 +35,7 @@ Architecture describe each part in more depth. For how an application uses the p
 <text x="40" y="58" font-weight="600">Application code</text>
 <text x="40" y="75">convex/react hooks over the embedded client · Swift and Kotlin SDKs</text>
 <text x="40" y="140" font-weight="600">Host: thin IO around the core</text>
-<text x="40" y="157">browser worker + WASM + OPFS · Node/Bun addon · React Native</text>
+<text x="40" y="157">browser worker (WebAssembly, OPFS) · Node/Bun addon · React Native</text>
 <text x="40" y="171">TurboModule · Swift/Kotlin over crates/host and its ABIs</text>
 <text x="40" y="234" font-weight="600">Core: crates/kernel, one thread</text>
 <text x="54" y="262" font-weight="600">Handlers</text>
@@ -83,67 +83,53 @@ Architecture describe each part in more depth. For how an application uses the p
 </g>
 </svg>
 
-**The application's functions.** An application writes Convex functions as it always does. The
-ones it builds with `replicated.query` and `replicated.mutation` (`packages/embedded/src/server`)
-run in two places: on the deployment as ordinary Convex functions, and on the device. Functions
-built with `local.*` run only on the device. The bundler (`packages/embedded/src/bundler`)
-compiles every function the device runs to [QuickJS](https://bellard.org/quickjs/) bytecode and writes the device pack: the
-application's modules, the runtime's shim, and Convex's [ICU](https://icu.unicode.org/) data, each a section named by its
-digest beside a manifest (`crates/pack`).
+**The application's functions.** Functions built with `replicated.query` and
+`replicated.mutation` (`packages/embedded/src/server`) run in two places: on the deployment as
+ordinary Convex functions, and on the device; `local.*` functions run only on the device. The
+bundler (`packages/embedded/src/bundler`) compiles every function the device runs into the device
+pack ([pack](/architecture/crates/pack)).
 
-**The core.** `crates/kernel` is the device runtime. Its `Core` owns the store, the replication
-driver, the application's handlers and every watch, and runs on the one thread its host gives it.
-The host advances it two ways: `Core::call` answers one call of the generated table at once (a
-read, an id lookup, a file chunk), and `Core::exchange` takes a turn: the inputs the host queued
-(calls, watches, socket frames, completions, the network's state), at most one bounded unit of
-store maintenance, and back out the effects the turn released (open a socket, send a frame,
-publish an answer, settle a call) and whether the core owes more work. An idle core names the
-one instant its host's single timer should wake it at. The core never reads a clock, opens a
-socket or waits: time arrives with every call as a `value::Time`, entropy once at open (an action's
-crypto draws the operating system's), and every wait ends on an input.
+**The core.** `crates/kernel`'s `Core` owns the store, the replication driver, the application's
+handlers and every watch, on the one thread its host gives it. The host gives it calls and the
+inputs of a turn and performs the effects the turn releases; the core never reads a clock, opens a
+socket or waits ([kernel](/architecture/crates/kernel)).
 
-**Handlers.** `crates/runtime` is [QuickJS-ng](https://github.com/quickjs-ng/quickjs), kept warm over the installed pack. A handler's
-`ctx.db` reads and writes reach the core synchronously through a two-phase port
-(`runtime::Port`): reads and writes answer within the run, and an action's effects (`fetch`, for
-one) park a promise the core completes later. A replicated run is metered to Convex's
-transaction limits; a local one is not.
+**Handlers.** `crates/runtime` is [QuickJS-ng](https://github.com/quickjs-ng/quickjs), kept warm over
+the installed pack. A handler's `ctx.db` reaches the core synchronously through a port, and a
+replicated run is metered to Convex's transaction limits ([runtime](/architecture/crates/runtime)).
 
-**The store.** `crates/storage` keeps documents, indexes, search postings, collaborative fields,
-the ledger of mutations, the replication state, scheduled jobs and file metadata as typed
-keyspaces of one log-structured engine, `crates/lsm`. A transaction commits as one frame of the
-engine's log. File bytes live in two append-only arenas beside it, and the replicated writes not
-yet sent are also kept in a small two-file outbox whose format is frozen for good, so a later
-version that cannot read the store can still replay them.
+**The store.** `crates/storage` keeps every kind of durable state as typed keyspaces of one
+log-structured engine, `crates/lsm`, beside file arenas and the outbox of unsent writes
+([storage](/architecture/crates/storage), [lsm](/architecture/crates/lsm)).
 
-**The replication driver.** `crates/remote` speaks [Convex's sync protocol](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts) over the store. It is a
-state machine: the core hands it inputs (a command, a frame, a completion) and takes effects
-back; it owns no socket and keeps no timer. It pushes queued mutations through `embedded:push`,
-opens and re-runs the deployment's copies of replicated queries through `embedded:pull` and holds
-them through `embedded:page`, follows each collaborative field's feed, transfers files, and
-carries the application's own deployment functions (actions and non-replicated calls) on the same
-socket. `crates/sequence` is the merge engine for collaborative fields; its TypeScript port in
-`packages/embedded/src/sequence` runs on the deployment, held to the same output by the merge
-race.
+**The replication driver.** `crates/remote` speaks
+[Convex's sync protocol](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts)
+over the store as a state machine that owns no socket and keeps no timer. It pushes queued
+mutations through `embedded:push`, opens and holds the deployment's copies of replicated queries
+through `embedded:pull` and `embedded:page`, follows each collaborative field's feed, transfers
+files, and carries the application's own deployment functions on the same socket
+([remote](/architecture/crates/remote)). `crates/sequence` is the merge engine for collaborative
+fields, with a TypeScript port in `packages/embedded/src/sequence` for the deployment
+([sequence](/architecture/crates/sequence)).
 
-**The deployment.** The application exports three functions from the embedded builder (`page`,
-`push` and `pull`), built in `packages/embedded/src/server`. They replay a device's mutations by
-calling the application's own mutation through `ctx.runMutation`, run its queries for the device,
-and keep the device's watched pages current. The Convex component in
-`packages/embedded/src/component` holds the protocol's state on the deployment: the sequencer
-(records, heads, merge, retention) and the pages each
-device holds and their members.
+**The deployment.** The application exports `page`, `push` and `pull` from the embedded builder
+(`packages/embedded/src/server`). They replay a device's mutations through `ctx.runMutation` on the
+application's own mutation, run its queries for the device, and keep the device's held pages
+current. The Convex component in `packages/embedded/src/component` holds the protocol's state: the
+sequencer (records, heads, merge, retention) and the pages each device holds
+([the TypeScript package](/architecture/packages)).
 
 **The hosts.** A host is the thin layer that performs the core's effects and turns platform
 events into inputs. All behaviour is in the core; a host opens sockets, performs HTTP transfers,
 reads files, asks the application for an auth token, and delivers answers to the application's
 code.
 
-| Host             | Where the core runs                                                                                                  | Built from                                              |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Browser          | a dedicated worker, the WASM module over OPFS; one leading worker per origin, whose core judges every tab's requests | `crates/node` (wasm32), `src/browser`, `src/worker`     |
-| Node and Bun     | a worker thread, the N-API addon over files                                                                          | `crates/node`, `src/node`, `src/bun`, `src/worker`      |
-| React Native     | the host library's thread, under a C++ TurboModule                                                                   | `crates/host`, `src/native`, `cpp/`, `ios/`, `android/` |
-| Swift and Kotlin | the host library's thread, under the Convex SDK's API                                                                | `crates/host`, `packages/swift`, `packages/kotlin`      |
+| Host             | Where the core runs                                                                                                         | Built from                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| Browser          | a dedicated worker, the WebAssembly module over OPFS; one leading worker per origin, whose core judges every tab's requests | `crates/node` (wasm32), `src/browser`, `src/worker`     |
+| Node and Bun     | a worker thread, the N-API addon over files                                                                                 | `crates/node`, `src/node`, `src/bun`, `src/worker`      |
+| React Native     | the host library's thread, under a C++ TurboModule                                                                          | `crates/host`, `src/native`, `cpp/`, `ios/`, `android/` |
+| Swift and Kotlin | the host library's thread, under the Convex SDK's API                                                                       | `crates/host`, `packages/swift`, `packages/kotlin`      |
 
 In the browser and in Node, the JavaScript loop (`packages/embedded/src/storage/loop.ts`) calls
 the core synchronously on the thread that opened it, and its performer answers the effects. On

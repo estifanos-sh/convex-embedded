@@ -80,3 +80,9 @@ and a delete on the deployment takes it off every device.
 The sha256 is encoded as the deployment encodes it: base64 in a `_storage` document, hex from
 `ctx.storage.getMetadata`, and base64 in `ctx.storage.store(blob, { sha256 })`, which refuses a
 blob whose digest differs.
+
+## Further reading
+
+- Convex's [file storage](https://docs.convex.dev/file-storage), the API this page keeps.
+- [Guarantees](/features/guarantees#rows-outbox-identity-and-journal), how a stored file survives a
+  crash and how an upload is verified.

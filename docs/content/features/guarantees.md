@@ -3,7 +3,8 @@ title: Guarantees
 description: What an acknowledged write means for commit, sync, remote settlement, and recovery, per fault class and field kind.
 ---
 
-This page summarises the normative specification in `docs/spec`. Each unsupported outcome is named explicitly. A converged replica is not
+This page summarises the normative specification in `docs/spec`. Each unsupported outcome is named
+explicitly. A converged replica is not
 evidence of zero loss: a write is accounted for only when it merged, or its version is archived.
 
 ## Lifecycle of an acknowledged write
@@ -34,7 +35,8 @@ receipt, and its answer is the call's alone. A rejecting settlement records its 
 the data of the `ConvexError` an `EMBEDDED_REJECTED` handler threw (any other error is redacted, as
 Convex redacts it, and carries none), in the same transaction that archives the write and takes
 its record out of each field's pending set; a replay then fails with an `EmbeddedError`
-(`MutationRejectedError`) whose `code` is that code and whose `data` is that data, as a Convex
+(`name` `ConvexEmbeddedMutationRejectedError`) whose `code` is that code and whose `data` is that
+data, as a Convex
 client reads `ConvexError.data`. If an envelope disagrees with its record, the read fails
 `EMBEDDED_STORAGE` instead of guessing.
 
@@ -50,7 +52,8 @@ truth:
 | crosses a Convex limit, or a record crosses a bound | `EMBEDDED_INADMISSIBLE` `limitExceeded` | keeps its write as a `rejected` revision on its device alone; the deployment stores nothing it denied             |
 | returns, over whatever the deployment holds         | applied (`merge`, `head` or `none`)     | writes every row its run wrote, and every row the deployment's run wrote that it holds, as the deployment left it |
 
-A device holds its run of a replicated mutation to [Convex's limits](https://docs.convex.dev/production/state/limits) with what the deployment's run
+A device holds its run of a replicated mutation to [Convex's
+limits](https://docs.convex.dev/production/state/limits) with what the deployment's run
 of it will add (its record, the rows it files for inserts, the rows it reads again), so a write
 that would cross a limit there throws `EMBEDDED_INADMISSIBLE` `limitExceeded` at once on the device
 and writes nothing; the deployment refuses only what the device could not see, such as rows it did
@@ -141,7 +144,8 @@ Records pipelined behind a record of their own writer that Heads stood on its pr
 positional kind they Head too: a Head cascades within the batch it came in.
 
 A device pushes its records in batches over one session, one call at a time, oldest first, each
-as its mutation authored it at commit, on the view the mutation ran on. The deployment admits a replica's records only in its counter's
+as its mutation authored it at commit, on the view the mutation ran on. The deployment admits a
+replica's records only in its counter's
 order: one past the next is answered `out-of-order` and sent again; one minting below the replica's
 clock is answered `clock` and authored again past it. A resend of a settled counter with the same
 claim is answered its receipt, never applied twice. A mutation no device ran (internal, scheduled,
@@ -161,7 +165,8 @@ seq 0, one no write has started included, holds its kind's empty value, which di
 schema does not, so every page
 holding its row discloses it at seq 0, read or not, with no capability while the deployment holds
 no secret. Once the field starts, a page whose run does not read it discloses it lazily again,
-and the device drops the empty value it held, so it is never read as that value. A field no held page discloses is held only as its manifest, never as its empty value:
+and the device drops the empty value it held, so it is never read as that value. A field no held
+page discloses is held only as its manifest, never as its empty value:
 a read of it loads while connected and is refused `EMBEDDED_FIELD_PENDING` offline, and a mutation
 reading or writing it commits nothing on the device: while connected the deployment runs it, and
 offline it is refused `EMBEDDED_FIELD_PENDING`.
@@ -190,7 +195,7 @@ on the snapshot and settles as any record does.
 | mutation resolves               | rows, receipt, record and envelope in one transaction                                                     | queued; there is no sync fence on resolve                                                     | not yet settled            | `Queued` with the same record, or `Committed`                                                                                                                                                             |
 | mutation rejects locally        | nothing                                                                                                   | nothing                                                                                       | nothing                    | `Failed`, or `Absent` if the kill came before the failure was recorded                                                                                                                                    |
 | `client.flush()`                | fences local durability only                                                                              | syncs every commit acknowledged before it; nothing when none was appended since the last sync | none                       | every write acknowledged before `flush` was called survives a power cut; a failed sync rejects `EMBEDDED_COMMIT_INDETERMINATE` and ends the store instance, and a closed client rejects `EMBEDDED_CLOSED` |
-| `close`                         | idempotent and terminal; fences every deferred commit and runs the shutdown checkpoint before it resolves | fenced                                                                                        | none                       | every acknowledged write survives; a failed sync or checkpoint rejects `close` with its error (`EMBEDDED_STORAGE`)                                                                                        |
+| `close`                         | idempotent and terminal; fences every deferred commit and runs the shutdown checkpoint before it resolves | fenced                                                                                        | none                       | every acknowledged write survives; a failed sync rejects `close` with `EMBEDDED_COMMIT_INDETERMINATE` and ends the instance; any other failed checkpoint step rejects it with `EMBEDDED_STORAGE`          |
 | settled `merge`                 | envelope deleted with the settlement's rows; the record stays pending until its entries arrive            | done                                                                                          | authoritative              | `Committed`                                                                                                                                                                                               |
 | settled `head` or `none`        | envelope deleted with the settlement's rows; the write archived (a Head once its entry lands)             | done                                                                                          | the run's write stands     | `Committed`, plus the archived revision                                                                                                                                                                   |
 | settled `EMBEDDED_INADMISSIBLE` | refusal with its `refusal`; envelope deleted; the write archived                                          | done                                                                                          | a bound refused the record | `Rejected`, plus the archived revision; the counter is spent and the replica's writer unchanged                                                                                                           |
@@ -218,7 +223,9 @@ Legend: **Y** = guaranteed. **U** = unsupported; the claim is not made. **—** 
 | replica writer, counter and clock across restart         | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
 
 A record commits in the same store transaction as its rows and envelope, so every crash law of the
-store ("Acknowledged writes are durable", below) holds for it as for a row, natively and on [OPFS](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system). A
+store ("Acknowledged writes are durable", below) holds for it as for a row, natively and on
+[OPFS](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system).
+A
 process kill at any lifecycle edge keeps every row with its acknowledged disposition and every
 record with its counter, clock and pending state; a kill or power cut after any file operation
 reopens to a whole prefix of committed transactions. A record whose push the device lost the
@@ -253,28 +260,74 @@ snapshot of a field whose page does not check.
 
 - A kill after accept and before commit leaves `Absent`. The same id then commits once.
 - A kill after commit leaves `Queued`, with the row present and its record unchanged.
-- A kill after an applied settlement leaves nothing to push; a kept receipt answers a replay with the result.
-- A kill after a rejecting settlement leaves `Rejected` while its receipt is kept. A replay answers the rejection and never commits.
+- A kill after an applied settlement leaves nothing to push; a kept receipt answers a replay with
+  the result.
+- A kill after a rejecting settlement leaves `Rejected` while its receipt is kept. A replay answers
+  the rejection and never commits.
 - A kill after failure leaves `Failed` while its receipt is kept, and the id never commits.
 - The replica identity persists before any write is acknowledged.
 - A commit sequence is never reissued across reopen.
-- A settled record is recognized by its replica's counter and its claim: a resend with the same claim is answered its receipt, never applied again.
-- A resend of a settled counter with another claim, or one at or below the counter its device acknowledged, is answered `EMBEDDED_REPLAY_RECLAIMED`: it names a copy of the store that pushed under the same replica.
-- A restored replica answered `EMBEDDED_REPLAY_RECLAIMED` settles each record the deployment settled through as rejected and archives it, takes a fresh `replicaId` and writer, moves every unresolved record to it, and pushes the rest. It never retries into the refusal.
-- A later page opens after the held page its cursor continues, or, when none is held, alone: from its hosted cursor, or past its local cursor's boundary row, which the deployment resolves by reading its query up to that row. A boundary row the deployment no longer holds at the values the cursor read stands before every row holding them, so its page may repeat a row and never skips one.
-- A page watch reads as Convex's server reads a paginated query it holds. Its first complete answer pins the page's end: a page not done at its `continueCursor`, a done page at the end of the range, where it grows with every row written past its start. Every later run reads from the page's start to that end, so pages chained by `continueCursor` hold every row once. An answer is complete unless it is a done answer given before the deployment's copy of the page reached the device, which pins nothing.
-- Every cursor an application sees is the device's. A page answered from the deployment's copy ends at the device cursor of its end, and is served only when that end is where the watch pinned its read; otherwise the device's own run answers. The device sends its pin with the page, and the deployment's page ends there too: past the pinned row, or at the end of the range. A pin that moves reopens the page's pages in place, and no row leaves the store while they reopen.
-- No run of a page's query asks for more rows than the device asked for: a page is pinned, counted and tiled in runs of at most its own `numItems`.
-- A page reads as Convex's `paginate` does on the device and the deployment alike: `maximumRowsRead` and `maximumBytesRead` count the rows read before any filter and stop the page after at least one, which then answers `pageStatus` `"SplitRequired"` (`"SplitRecommended"` past three quarters of a limit) and a `splitCursor`. A page pinned at an end cursor, and a search, read whole.
-- A file stored on a device answers its id at once, online or offline. Its bytes are appended a chunk at a time, each a checksummed record, to a file arena beside the store's engine, and one commit publishes its metadata, its pending upload and the content its bytes hashed to, ordered after its records, so a crash keeps the file whole or not at all; the records of a stage no commit published are dead bytes the arena's cleaning reclaims.
-- An upload sends the bytes the file's digest names, verified when the store published them and by the deployment before it binds them: a binding whose recorded sha256 or size differs is refused and the device uploads again on a later turn. `store(blob, { sha256 })` refuses a blob whose digest differs.
-- A file a held page's rows name is downloaded a piece at a time into a stage, checked by size and sha256 when it is published, and installed whole under the id the row names; online a read of it loads until it lands. It leaves the device, bytes and all, once no held page names it, and a delete on the deployment removes it from every device. A failed download discards its stage and is retried on a later turn, never dropped.
-- A row the device holds for a page stays in its store while the page is held, and a dropped query's page stays held until the deployment has released it: no row leaves the device while it is offline.
-- A row the device's own pending write stands on stays in its store whatever page stops listing it, until the write settles; then, applied, until every held page has answered after the deployment committed it, or, refused and archived as a `rejected` revision, until the next release, and from then only while a held query lists it. A query the app swaps for another in one scope write (a list for its detail) keeps the rows the new one discloses in the store throughout.
-- A replicated query the deployment refuses, one whose page size no query can ask, and a later page whose cursor names nothing it could start from are refused on that query's own watchers, as `EMBEDDED_REPLICATION`, until it answers again. Replication stays `online`: only a transport or protocol failure moves it to `error`.
+- A settled record is recognized by its replica's counter and its claim: a resend with the same
+  claim is answered its receipt, never applied again.
+- A resend of a settled counter with another claim, or one at or below the counter its device
+  acknowledged, is answered `EMBEDDED_REPLAY_RECLAIMED`: it names a copy of the store that pushed
+  under the same replica.
+- A restored replica answered `EMBEDDED_REPLAY_RECLAIMED` settles each record the deployment settled
+  through as rejected and archives it, takes a fresh `replicaId` and writer, moves every unresolved
+  record to it, and pushes the rest. It never retries into the refusal.
+- A later page opens after the held page its cursor continues, or, when none is held, alone: from
+  its hosted cursor, or past its local cursor's boundary row, which the deployment resolves by
+  reading its query up to that row. A boundary row the deployment no longer holds at the values the
+  cursor read stands before every row holding them, so its page may repeat a row and never skips
+  one.
+- A page watch reads as Convex's server reads a paginated query it holds. Its first complete answer
+  pins the page's end: a page not done at its `continueCursor`, a done page at the end of the range,
+  where it grows with every row written past its start. Every later run reads from the page's start
+  to that end, so pages chained by `continueCursor` hold every row once. An answer is complete
+  unless it is a done answer given before the deployment's copy of the page reached the device,
+  which pins nothing.
+- Every cursor an application sees is the device's. A page answered from the deployment's copy ends
+  at the device cursor of its end, and is served only when that end is where the watch pinned its
+  read; otherwise the device's own run answers. The device sends its pin with the page, and the
+  deployment's page ends there too: past the pinned row, or at the end of the range. A pin that
+  moves reopens the page's pages in place, and no row leaves the store while they reopen.
+- No run of a page's query asks for more rows than the device asked for: a page is pinned, counted
+  and tiled in runs of at most its own `numItems`.
+- A page reads as Convex's `paginate` does on the device and the deployment alike: `maximumRowsRead`
+  and `maximumBytesRead` count the rows read before any filter and stop the page after at least one,
+  which then answers `pageStatus` `"SplitRequired"` (`"SplitRecommended"` past three quarters of a
+  limit) and a `splitCursor`. A page pinned at an end cursor, and a search, read whole.
+- A file stored on a device answers its id at once, online or offline. Its bytes are appended a
+  chunk at a time, each a checksummed record, to a file arena beside the store's engine, and one
+  commit publishes its metadata, its pending upload and the content its bytes hashed to, ordered
+  after its records, so a crash keeps the file whole or not at all; the records of a stage no commit
+  published are dead bytes the arena's cleaning reclaims.
+- An upload sends the bytes the file's digest names, verified when the store published them and by
+  the deployment before it binds them: a binding whose recorded sha256 or size differs is refused
+  and the device uploads again on a later turn. `store(blob, { sha256 })` refuses a blob whose
+  digest differs.
+- A file a held page's rows name is downloaded a piece at a time into a stage, checked by size and
+  sha256 when it is published, and installed whole under the id the row names; online a read of it
+  loads until it lands. It leaves the device, bytes and all, once no held page names it, and a
+  delete on the deployment removes it from every device. A failed download discards its stage and is
+  retried on a later turn, never dropped.
+- A row the device holds for a page stays in its store while the page is held, and a dropped query's
+  page stays held until the deployment has released it: no row leaves the device while it is
+  offline.
+- A row the device's own pending write stands on stays in its store whatever page stops listing it,
+  until the write settles; then, applied, until every held page has answered after the deployment
+  committed it, or, refused and archived as a `rejected` revision, until the next release, and from
+  then only while a held query lists it. A query the app swaps for another in one scope write (a
+  list for its detail) keeps the rows the new one discloses in the store throughout.
+- A replicated query the deployment refuses, one whose page size no query can ask, and a later page
+  whose cursor names nothing it could start from are refused on that query's own watchers, as
+  `EMBEDDED_REPLICATION`, until it answers again. Replication stays `online`: only a transport or
+  protocol failure moves it to `error`.
 - Store close fences deferred commits and reports a failed sync or shutdown checkpoint.
 - Fenced row writes survive OPFS worker termination and every OPFS crash image.
-- A page that freezes or hides ends its store worker without a close and keeps every acknowledged write: each commit's frame is in its OPFS file before the write resolves, and only a power cut before the next `flush` or `close` can drop it.
+- A page that freezes or hides ends its store worker without a close and keeps every acknowledged
+  write: each commit's frame is in its OPFS file before the write resolves, and only a power cut
+  before the next `flush` or `close` can drop it.
 
 ## Acknowledged writes are durable
 
@@ -291,8 +344,9 @@ survives a power cut only once a later `flush` or `close` has returned:
 - Natively (the Node addon and the iOS and Android libraries), a commit returns once its frame is
   written to the log file with `pwrite`, into the operating system's cache. An acknowledged write
   survives a killed or crashed process. `flush` and `close` call `fdatasync` ([`F_FULLFSYNC` on
-  Apple platforms](https://developer.apple.com/documentation/xcode/reducing-disk-writes), as Rust's `File::sync_data` does there), and a new file's directory is synced
-  when the file is created.
+  Apple platforms](https://developer.apple.com/documentation/xcode/reducing-disk-writes), as Rust's
+  `File::sync_data` does there), and a new file's directory entry is
+  ordered before the file's first write (a barrier, `F_BARRIERFSYNC` on Apple platforms).
 
 A power cut before that fence may drop any acknowledged write since the previous one. Reopening
 the store, after any of these, finds a whole prefix of committed transactions, never part of one.

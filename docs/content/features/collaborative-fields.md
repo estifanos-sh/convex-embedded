@@ -49,7 +49,9 @@ rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks wi
 paginated query. `e.list`, `e.tree` and `e.cell` are declared inside an `e.doc` projection only;
 `e.text`, `e.count` and `e.set` are fields of their own too. Offline, a mutation runs on the device
 and its change merges when it reaches the deployment; a scheduled or internal mutation writes the
-same way on the deployment.
+same way on the deployment. When the deployment's run of the mutation writes the field differently
+from the device's run, the deployment's write stands and the device keeps what it showed as a
+`rejected` revision ([the CAS model](/architecture/cas)).
 
 **The stale-view hazard.** The diff is taken against the field as the mutation finds it, not
 against what the caller last saw, so a change the device has not received yet is never
@@ -62,18 +64,24 @@ mutation (`demos/notes/convex/documents.ts`) does the rebase.
 ## Limits
 
 Embedded states its limits and refuses a write past one with a typed error; it never splits,
-truncates or retries the write. The error is the same on the device and on the deployment: an
+truncates or retries the write. The code is the same on the device and on the deployment: an
 `EmbeddedError` with `code` (and `refusal`) on the device, a `ConvexError` with `data.code` (and
 `data.refusal`) on the deployment. A refused mutation writes nothing, authors no change, and spends
 nothing of the field's history, so the application decides what to do instead: split a long paste
 into several mutations, or keep a large body in rows of its own.
 
-| Limit                                                                                                                     | Past it                                          |
-| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| A mutation's write compiles to at most 256 changes across every field it writes, its nested `runMutation` calls' included | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
-| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                             | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
-| One write of one field is at most 1 MiB as the deployment logs it (about 1,048,000 ASCII characters of text)              | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
-| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
-| A set member matches the member validator `e.set(member)` declares                                                        | `EMBEDDED_INVALID_ARGUMENT`                      |
-| A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document      | `EMBEDDED_INVALID_ARGUMENT`                      |
-| A list or tree `_id` the field holds, and a rich text whose first write carries no marks                                  | `EMBEDDED_INVALID_ARGUMENT`                      |
+| Limit                                                                                                                                                                     | Past it                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| A mutation's write compiles to at most 256 changes across every field it writes, its nested `runMutation` calls' included                                                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                                                                             | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| One write of one field is at most 1 MiB as the deployment logs it (about 1,048,000 ASCII characters of text)                                                              | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)                                                                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A set member matches the member validator `e.set(member)` declares                                                                                                        | `EMBEDDED_INVALID_ARGUMENT`                      |
+| A value of the kind's shape: a string for text, `{ text, marks }` for rich text, a number changed by an integer for a count, an array for a set, an object for a document | `EMBEDDED_INVALID_ARGUMENT`                      |
+| A list or tree `_id` the field holds, and a rich text whose insert carries no marks (`marks: []`; mark it in a later mutation)                                            | `EMBEDDED_INVALID_ARGUMENT`                      |
+
+## Further reading
+
+- [The CAS model](/architecture/cas), how the deployment decides a collaborative write.
+- [Guarantees](/features/guarantees#collaborative-writes-model-a), each outcome per field kind.
+- [The sequence crate](/architecture/crates/sequence), the merge engine behind every kind.

@@ -7,13 +7,25 @@ The Android library in `packages/kotlin` (package `dev.convex.android`, minimum 
 Android client with its calls over the device's store, plus `flush()` and `close()`,
 `ServerError.code` and `ServerError.refusal` for a failure that carries an error code,
 `ClientException.EmbeddedException`, and `EmbeddedStore`, which `MobileConvexClient` takes as its
-`store` parameter. Replicated queries and
-mutations run on the device, online or offline, and every other function on the deployment.
+`store` parameter. Replicated queries and mutations and device-only functions run on the device,
+online or offline, and every other function on the deployment. An empty deployment URL makes a
+device-only client, whose deployment calls fail `EMBEDDED_OFFLINE`.
 
 Neither the library nor the Gradle plugin is in the npm package: work from a checkout of the
 repository. Build the core once with `node tools/build.ts mobile android`, which writes the JNI
 libraries under `packages/embedded/native/android`, then include `packages/kotlin` in the app's
-`settings.gradle.kts` as a composite build or project and depend on it from the app module.
+`settings.gradle.kts` as a composite build and depend on it from the app module, as the notes
+demo does. The library declares no group or version, so the build substitutes it by name:
+
+```kotlin
+// settings.gradle.kts
+includeBuild("<path to packages/kotlin>") {
+    dependencySubstitution { substitute(module("dev.convex:android")).using(project(":")) }
+}
+
+// app/build.gradle.kts
+dependencies { implementation("dev.convex:android:0.0.0") }
+```
 
 ```kotlin
 val client = ConvexClient("https://<deployment>.convex.cloud")
@@ -47,9 +59,9 @@ adapters do: `convex.json`'s `functions` (default `convex/`), its `schema.ts`, a
 it when it exists. `convexEmbedded { root.set(...); convex.set(...); local.set(...) }` overrides
 any of them, `name` sets the pack's name (default `convex-embedded`), and `signingKeyFile` is the developer's Ed25519
 private key, a PKCS #8 PEM file (`signingKeyFile.set(file("signing.pem"))`; write CI's secret to one): Gradle
-reruns the pack when it changes, and the pack's manifest is signed with it and its public half is bundled as `convex-embedded.key`, the key the
-device verifies every pack it installs under; a build without one installs unverified. The tasks run `node` 24
-or later with the package's `dist/internal/platform.mjs`: each build bundles the device functions
+reruns the pack when it changes, and the pack's manifest is signed with it and its public half is bundled as `<name>.key`, the key the
+device verifies every pack it installs under; a build without one installs unverified. The tasks run the first `node`
+they find, which must be 24 or later (its version is not checked), with the package's `dist/internal/platform.mjs`: each build bundles the device functions
 and compiles them with the packer the package carries, into the app's assets, one
 `packConvexEmbedded<Variant>` task for each variant. A task reruns when any file the functions
 import, the application's `package.json`, its lockfile or the installed package changes. Android
@@ -70,7 +82,8 @@ goes through its client factory:
 `ConvexClient(url) { url, id, sub -> MobileConvexClient(url, id, sub, EmbeddedStore.open(context, "other.store")) }`.
 
 Beside Convex's API the client has `flush()`, which returns once every write the client made is
-durable on the device, `close()`, which closes the store and stops its subscriptions, and
+durable on the device, `close()`, which closes the store once every write is durable and ends replication, after which
+subscriptions emit nothing more, and
 `connectionStateFlow`, a `StateFlow` of Convex's `ConnectionState` (convex-js's
 `connectionState()` and `subscribeToConnectionState()`): every write the device committed and the
 deployment has not settled counts in `inflightMutations`, offline too, so the client is synced
@@ -83,3 +96,10 @@ The core runs on its own thread; the socket and file transfers are OkHttp's.
 The notes demo's Android app, `demos/notes/android`, is a Jetpack Compose app built this way:
 `gradle assembleDebug -PdeploymentUrl=<url>` (else the repository's `.env.local`'s
 `VITE_CONVEX_URL`), and `-PsigningKeyFile=<pem>` to sign its pack.
+
+## Further reading
+
+- [Client](/guide/client#authentication), how a device keeps each user's rows and writes apart.
+- [Shipping updates](/guide/updates), signing the pack and deploying a new version.
+- [Convex's Android client](https://github.com/get-convex/convex-mobile), the API this library keeps.
+- [The host crate](/architecture/crates/host), the core's thread and its JNI entry points.

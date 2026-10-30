@@ -9,9 +9,6 @@ call gate and identity admission, the watches and the fan of their subscribers, 
 deployment-hosted calls on the session, the scheduler, upload URLs, schema setup, and the journal
 that replays a host's requests into a reopened store.
 
-One thread owns a `Core`: it is not `Sync`, and its clippy configuration bans mutexes, channels,
-threads and sleeping. The host advances it and nothing else does.
-
 ## The idea
 
 A Convex deployment is a reactive database: every query function records what it read (its read
@@ -24,7 +21,7 @@ store, so no handler sees another's partial writes.
 
 The second idea is ownership by one thread. Rather than locks around shared state, the core is
 not `Sync`, and its clippy configuration bans mutexes, channels, threads and sleeping: the host
-hands it a turn's inputs and takes the effects back, the [sans-I/O](https://sans-io.readthedocs.io/) shape `crates/remote` also has.
+hands it a turn's inputs and takes the effects back, the [sans-I/O shape](/architecture/crates/remote#the-idea) `crates/remote` also has.
 That makes every host drive the same code the same way, and it makes a turn's outcome a function
 of its inputs, its time and its entropy alone (`docs/engineering/shape.yaml`, Waits).
 
@@ -105,20 +102,17 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.yaml`, Judge).
 ## Invariants
 
 - **Order of answers**: one FIFO, and a commit's settlement leaves after the publications it
-  caused (Watches, Publish; enforced by `.ast-grep/rules/outbox-only.yml`).
-- **One watch per provider and request**, closed with its last subscriber (Watches, Fan).
+  caused (`docs/spec/queries/watches.yaml`, Publish; enforced by `.ast-grep/rules/outbox-only.yml`).
+- **One watch per provider and request**, closed with its last subscriber (`docs/spec/queries/watches.yaml`, Fan).
 - **A query or mutation runs to its end within the turn; a mutation holds the gate; an action
   holds none between effects** (`docs/spec/runtime/handlers.yaml`).
-- **Replicated runs are metered to Convex's limits; local runs are not** (Transactions,
-  `docs/spec/runtime/limits/transactions.yaml`; Local, `docs/spec/runtime/limits/local.yaml`; Meta,
-  `docs/spec/runtime/meta.yaml`).
-- **A call runs only against an admitted identity** (Partitions,
-  `docs/spec/sync/auth/partitions.yaml`, Answered, Exclusive).
+- **Replicated runs are metered to Convex's limits; local runs are not** (`docs/spec/runtime/limits/transactions.yaml`; `docs/spec/runtime/limits/local.yaml`; `docs/spec/runtime/meta.yaml`).
+- **A call runs only against an admitted identity** (`docs/spec/sync/auth/partitions.yaml`, Answered, Exclusive).
 - **A store instance that ends is reopened on its path**, and the journal asks it again
-  (End, `docs/spec/storage/end.md`, Reopen).
+  (`docs/spec/storage/end.md`, Reopen).
 - **A close waits for every upload POST's receipt** (`docs/spec/files/upload.yaml`, Answer, Receipt).
 - **One term leads a scope**, its fence above every term its workers heard, and a carried
-  request's fate is decided once, by the leader's core (Tabs).
+  request's fate is decided once, by the leader's core (`docs/spec/runtime/tabs.yaml`, Judge).
 - **Time comes from the host**: the core's only clocks are the three the Principles name; it
   computes the store's next deadline and the host wakes it there.
 
@@ -140,6 +134,6 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.yaml`, Judge).
 
 - [How Convex Works](https://stack.convex.dev/how-convex-works), Convex: read sets, subscriptions and serial transactions on the deployment, which the core reproduces on the device.
 - [Randomized Search Trees](https://doi.org/10.1007/BF01940876), Seidel and Aragon, Algorithmica 1996: the treap under the index-range interval tree.
-- [Network protocols, sans I/O](https://sans-io.readthedocs.io/), Sans-I/O documentation: the input-and-effect shape of `Core::exchange`.
+- [remote](/architecture/crates/remote#the-idea): the sans-I/O shape `Core::exchange` shares with the driver.
 - [execution_size.rs](https://github.com/convex/convex-backend/blob/main/crates/database/src/execution_size.rs), convex-backend: `TransactionLimits`, the meter on replicated runs.
 - [Design history](/architecture/decisions) and [influences](/architecture/influences).

@@ -6,7 +6,7 @@ description: The binary codec, the Convex value, the one hash, and the generated
 `crates/value` is the foundation every other crate stands on. It holds the binary codec every
 generated call is written with, the Convex `Value` every document, argument and result crosses a
 boundary as, the system's one hash, the host's reading of time, and the device's entropy. Its only
-dependency is `sha2`.
+dependencies are `sha2` and `serde_json`.
 
 ## The idea
 
@@ -71,7 +71,7 @@ TypeScript both reproduce. Everything else is hand-written. See
 - **Time and entropy enter through the host.** Every core call takes one `Time`; the core reads no
   clock and draws no randomness of its own beyond an action's crypto (`docs/engineering/shape.yaml`, Time, Entropy).
 - **`commitTs`.** A `CommitTs` placeholder is resolved in place to the commit's timestamp
-  (Timestamps, `docs/spec/mutations/commit/timestamps.yaml`, Written).
+  (`docs/spec/mutations/commit/timestamps.yaml`, Written).
 
 ## Where the cost lives
 

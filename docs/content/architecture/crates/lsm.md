@@ -25,10 +25,14 @@ What `crates/lsm` keeps from that lineage, and where it says so:
 
 - **The [memtable contract](https://github.com/google/leveldb/blob/main/db/skiplist.h) and [version pinning](https://github.com/google/leveldb/blob/main/doc/impl.md) of LevelDB.** One writer, readers on any thread
   holding a lock only to clone one `Arc`; a read pins an immutable version (memtables plus segment list) by cloning one
-  `Arc`, as LevelDB pins its version (`memtable.rs`; Segments, `docs/spec/storage/segments.md`, Pin). The memtable is
+  `Arc`, as LevelDB pins its version (`memtable.rs`; `docs/spec/storage/segments.md`, Pin). The memtable is
   a [skip list](https://doi.org/10.1145/78973.78977), Pugh's structure, in an arena of chunks that never move, written without `unsafe`.
-- **[LevelDB's](https://github.com/google/leveldb/blob/main/doc/impl.md) and [RocksDB's](https://rocksdb.org/) compaction discipline**: maintenance holds its own lock and takes the
-  commit lock only to publish, so a commit waits on a publish at most and a read on neither lock.
+- **Compaction outside the commit lock.** As [LevelDB's `DoCompactionWork`](https://github.com/google/leveldb/blob/main/db/db_impl.cc)
+  and [RocksDB's `BackgroundCompaction`](https://github.com/facebook/rocksdb/blob/main/db/db_impl/db_impl_compaction_flush.cc)
+  release the database mutex while they compact and retake it only to install the result, a
+  maintenance step writes holding only its own work lock and takes the commit lock to read its
+  inputs and to publish. A commit waits on a publish at most, unless it is paying back-pressure
+  past its backlog, and a read waits on neither lock.
 - **[TigerBeetle's](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig) compaction pacing.** Each commit accrues the share of owed work that its bytes
   take of the room left before the log reaches its backlog, recalculated at every commit as
   TigerBeetle's `src/lsm/compaction.zig` paces compaction (values remaining over beats remaining).
@@ -62,23 +66,23 @@ Why the device store is this engine at all, and not the SQLite-based store it re
 
 ## Where it sits
 
-- **Depends on:** `value`, only for its varint helpers (`Lax`, `Writer::varint`); `libc` on Apple
-  platforms for the ordering barrier.
+- **Depends on:** `value`, only for its varint helpers (`Lax`, `Writer::varint`); `lz4_flex` for
+  block compression; `libc` on Apple platforms for the ordering barrier.
 - **Used by:** `storage` (its driver, arenas, outbox and OPFS files) and `bench`. The core reaches
   it only through the store.
 
 ## Main types
 
-| Type                         | Role                                                                                                 |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `Engine`                     | `open` (recovery), `transaction`, `snapshot`, `commit`, `flush`, `close`, `maintenance`, `counters`  |
-| `Transaction`                | `read`, `read_many`, `scan`, `visit`, `write`, `delete`, `delete_range`, `commit`, over an overlay   |
-| `Options`                    | `backlog` (log bytes before a fold), `cache`, `files`, `reserved`                                    |
-| `Maintenance`                | the counted state machine: `wake` answers whether a step is owed and its budget; `step` does it      |
-| `Io`, `File`                 | the file interface: `read`, `write`, `sync`, `order` (a barrier that defaults to `sync`), `truncate` |
-| `FsIo`, `PoolIo`, `MemoryIo` | native files; named files over a fixed set of slots; memory                                          |
-| `STEP`                       | the most one maintenance step writes: 256 KiB                                                        |
-| `Error`                      | `Io`, `Corrupt`, `Indeterminate`, `Withdrawn`, `Ended`, `Closing`                                    |
+| Type                         | Role                                                                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `Engine`                     | `open` (recovery), `transaction`, `snapshot`, `commit`, `flush`, `close`, `maintenance`, `counters`                     |
+| `Transaction`                | `read`, `read_many`, `scan`, `visit`, `write`, `delete`, `delete_range`, `commit`, over an overlay                      |
+| `Options`                    | `backlog` (log bytes before a fold), `cache`, `files`, `reserved`, `filtered` (the keys a segment's Bloom filter holds) |
+| `Maintenance`                | the counted state machine: `wake` answers whether a step is owed and its budget; `step` does it                         |
+| `Io`, `File`                 | the file interface: `read`, `write`, `sync`, `order` (a barrier that defaults to `sync`), `truncate`                    |
+| `FsIo`, `PoolIo`, `MemoryIo` | native files; named files over a fixed set of slots; memory                                                             |
+| `STEP`                       | the most one maintenance step writes: 256 KiB                                                                           |
+| `Error`                      | `Io`, `Corrupt`, `Indeterminate`, `Withdrawn`, `Ended`, `Closing`                                                       |
 
 ## How it works
 
@@ -127,7 +131,8 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
 
 ## Invariants
 
-Maintenance, Segments and Durability (`docs/spec/storage/maintenance.md`, `docs/spec/storage/segments.md`, `docs/spec/storage/durability.md`) govern this crate:
+`docs/spec/storage/maintenance.md`, `docs/spec/storage/segments.md` and
+`docs/spec/storage/durability.md` govern this crate:
 
 - Maintenance is counted, never timed; at most one step is outstanding.
 - Only `flush`, `close` or a durable commit syncs the log; maintenance only orders.
@@ -152,7 +157,8 @@ Maintenance, Segments and Durability (`docs/spec/storage/maintenance.md`, `docs/
 
 - [The Log-Structured Merge-Tree](https://doi.org/10.1007/s002360050048), O'Neil et al., Acta Informatica 1996: the design as a whole.
 - [The Design and Implementation of a Log-Structured File System](https://doi.org/10.1145/146941.146943), Rosenblum and Ousterhout, ACM TOCS 1992.
-- [impl.md](https://github.com/google/leveldb/blob/main/doc/impl.md), LevelDB: the log, memtable, levels and version files; [skiplist.h](https://github.com/google/leveldb/blob/main/db/skiplist.h), LevelDB: the memtable's thread safety.
+- [impl.md](https://github.com/google/leveldb/blob/main/doc/impl.md), LevelDB: the log, memtable, levels and version files; [skiplist.h](https://github.com/google/leveldb/blob/main/db/skiplist.h), LevelDB: the memtable's thread safety; [db_impl.cc](https://github.com/google/leveldb/blob/main/db/db_impl.cc), LevelDB: compaction outside the mutex.
+- [db_impl_compaction_flush.cc](https://github.com/facebook/rocksdb/blob/main/db/db_impl/db_impl_compaction_flush.cc), RocksDB: the same, for RocksDB's background compactions.
 - [Universal Compaction](https://github.com/facebook/rocksdb/wiki/Universal-Compaction), RocksDB: the tiered strategy the tier rule resembles.
 - [compaction.zig](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig), TigerBeetle: compaction paced across beats.
 - [WiscKey](https://www.usenix.org/conference/fast16/technical-sessions/presentation/lu), Lu et al., FAST 2016: tried here and reversed.

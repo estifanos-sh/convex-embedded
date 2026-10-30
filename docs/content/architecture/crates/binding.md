@@ -33,17 +33,17 @@ refuse each other rather than misread each other.
 
 - **`types`**: records and unions over the scalars `bool`, `u32`, `i64`, `f64`, `str`, `bytes`,
   `json`, `value` and the rest, with list, map and optional modifiers.
-- **`core`**: the exchange: `CoreInput` (what a host gives the core: calls, watches, frames, socket
+- **`core`**: the exchange: `CoreInput` (what a host gives the core, among them calls, watches, frames, socket
   and transfer completions, auth tokens, the network's state, the pack to install, and the
-  workers of a storage scope: attach, ack, gone, heard), `CoreEffect` (what the core releases:
+  workers of a storage scope: attach, ack, gone, heard), `CoreEffect` (what the core releases, among them
   connect, send, close, auth, upload, download, fetch, publish, settle; attend and deposed for
   the scope's workers)
-  and `CoreAnswer` (how a call settles: committed, returned, threw, rejected, failed).
+  and `CoreAnswer` (how a call settles, among them committed, returned, threw, rejected, failed).
 - **`performer`**: the effects a native platform performs itself and the completions it posts
   back, generated into `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`; the host splits each
   turn's reply by it.
 - **`operations`**: the calls answered at once rather than through a turn: identity, receipts,
-  `read`, id lookups, and file transfer chunks. Operation numbers follow declaration order.
+  id lookups, and file transfer chunks and appends. Operation numbers follow declaration order.
 
 ## Main types
 
@@ -57,7 +57,7 @@ refuse each other rather than misread each other.
 | `run(store, request)`                   | answers one store call inside one store job                                            |
 | `Reply`                                 | the reply framing: a status byte, then the answer or a `Failure`                       |
 | `Failure`                               | a typed failure: lexicon code, refusal, message, name, data                            |
-| `room`, `FRAME`                         | room a WASM host reserves ahead of a reply for its queue header                        |
+| `room`, `FRAME`                         | room a WebAssembly host reserves ahead of a reply for its queue header                 |
 
 ## Invariants
 
@@ -65,7 +65,7 @@ refuse each other rather than misread each other.
   storage and host contract identities digest the declaration and the compiled surfaces, so a
   change rotates them (`docs/spec/sync/contracts.yaml`).
 - **A panic crosses as nothing.** A store call runs as a store job: a panic ends the instance and
-  answers `EMBEDDED_INVARIANT` (End, `docs/spec/storage/end.md`, Panic).
+  answers `EMBEDDED_INVARIANT` (`docs/spec/storage/end.md`, Panic).
 - **Every failure is typed.** A `Failure` carries the lexicon code and refusal of the `StorageError`
   or `RemoteError` it came from (`docs/spec/errors/names.yaml`, Failure).
 
@@ -73,7 +73,7 @@ refuse each other rather than misread each other.
 
 - A decode is one strict `Reader` pass; each operation's answer function stays out of line.
 - Replies are sized before they are written (`Writer::measure`), and page text and rows are handed
-  over as pieces instead of joined, so a WASM host reads them where they were built.
+  over as pieces instead of joined, so a WebAssembly host reads them where they were built.
 - The read operation reuses one answers vector across calls.
 - Conversions to the store's and driver's types allocate owned strings and vectors per field;
   `Tick::from` builds a set of table names per tick.

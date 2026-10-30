@@ -6,7 +6,7 @@ description: QuickJS-ng, the one JavaScript engine that runs an application's ha
 `crates/runtime` is the engine that runs an application's functions on the device. It embeds
 [QuickJS-ng](https://github.com/quickjs-ng/quickjs) (fetched and patched by `node tools/build.ts sources`, never in the tree), loads the
 pack's bytecode once into a warm `Engine`, and is the engine's half of the handler port. The same
-engine runs inside the core on every host: the browser's WASM module, the Node and Bun addon, and
+engine runs inside the core on every host: the browser's WebAssembly module, the Node and Bun addon, and
 the host library. No host runs a handler in its own JavaScript realm.
 
 ## The idea
@@ -76,12 +76,13 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
 
 ## Invariants
 
-- **The handler port, the budget, lazy modules, the pack check, `Intl` and `Temporal`**: Engine
-  (`docs/spec/runtime/`: handlers, modules, `pack/`, intl, globals). A pack compiled for
+- **The handler port, the budget, lazy modules, the pack check, `Intl` and `Temporal`**:
+  `docs/spec/runtime/handlers.yaml`, `docs/spec/runtime/modules.yaml`,
+  `docs/spec/runtime/pack/manifest.yaml`, `docs/spec/runtime/intl.yaml` and
+  `docs/spec/runtime/globals.yaml`. A pack compiled for
   another engine is refused before anything runs.
 - **No WebAssembly** on the device (`docs/spec/runtime/globals.yaml`, Wasm).
-- **The 1 s execution limit holds only replicated runs** (Transactions,
-  `docs/spec/runtime/limits/transactions.yaml`, Execution; `docs/spec/runtime/limits/local.yaml`, Unbound). The
+- **The 1 s execution limit holds only replicated runs** (`docs/spec/runtime/limits/transactions.yaml`, Execution; `docs/spec/runtime/limits/local.yaml`, Unbound). The
   budget is counted in interrupt polls, not wall time, so a run's limit does not depend on how
   loaded the device is.
 

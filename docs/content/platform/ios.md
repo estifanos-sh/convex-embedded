@@ -6,8 +6,11 @@ description: The Convex Swift client's API over the device's own store, for nati
 `ConvexMobile`, the Swift package (iOS 15 or later), is Convex's Swift client
 (`convex-swift`) with its calls over the device's store, plus `flush()` and `close()`, the `store`
 parameter of the initializer, `EmbeddedStore`, and `ClientError.EmbeddedError` for a failure that
-carries an error code: code written against `convex-swift` compiles against it unchanged. Replicated queries and mutations run on the device,
-online or offline, and every other function on the deployment. The package links the core as
+carries an error code: code written against `convex-swift` compiles against it unchanged, except
+an exhaustive `switch` over `ClientError`, which needs the `EmbeddedError` case. Replicated queries
+and mutations and device-only functions run on the device, online or offline, and every other
+function on the deployment. An empty `deploymentUrl` makes a device-only client, whose deployment
+calls fail `EMBEDDED_OFFLINE`. The package links the core as
 `ConvexEmbedded.xcframework`.
 
 Add it in Xcode with File, Add Package Dependencies, the URL
@@ -34,7 +37,8 @@ directory, from the Xcode project's upward, whose `node_modules` holds
 `@estifanos-sh/convex-embedded` (`npm install` there first), and from there the package finds the
 rest as the Vite and Metro adapters do: `convex.json`'s `functions` (default `convex/`), its
 `schema.ts`, and `local/` beside it when it exists. Both run the package's
-`dist/internal/platform.mjs` with `node` 24 or later: the file `CONVEX_EMBEDDED_NODE` names, else
+`dist/internal/platform.mjs` with the first `node` they find, which must be 24 or later (its
+version is not checked): the file `CONVEX_EMBEDDED_NODE` names, else
 the first on the build's `PATH`, in `/opt/homebrew/bin`, `/usr/local/bin`, Volta's, fnm's default
 or the newest nvm version's directory. Xcode asks once to trust each. A build reruns the pack when
 any file the functions import, the application's `package.json`, its lockfile or the installed
@@ -56,7 +60,7 @@ It writes `convex-embedded.pack/` into the bundle. Given the path of the develop
 PEM file, in the environment variable `CONVEX_EMBEDDED_SIGNING_KEY_FILE` (a path, as SwiftPM may write the
 environment to disk, a relative one read from the package's or Xcode project's directory; the Vite and Metro adapters' `pack.signingKey` is the PEM; write CI's secret to a file),
 `PackConvexEmbedded` signs the pack's manifest and bundles the
-public half as `convex-embedded.key`, the key the device verifies every pack it installs under; a
+public half as `<name>.key` (`convex-embedded.key`), the key the device verifies every pack it installs under; a
 build without one installs its pack unverified. `EmbeddedStore.open(path:name:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory
 unless absolute) and the pack (default `convex-embedded`), which the client maps where it lies in
@@ -75,3 +79,10 @@ Beside `convex-swift`'s API the client has:
   `timeOfOldestInflightRequest` is a `Date?`, the wall time the oldest of them was requested at.
 
 The core runs on its own thread; the socket and file transfers are URLSession's.
+
+## Further reading
+
+- [Client](/guide/client#authentication), how a device keeps each user's rows and writes apart.
+- [Shipping updates](/guide/updates), signing the pack and deploying a new version.
+- [convex-swift](https://github.com/get-convex/convex-swift), the API this package keeps.
+- [The host crate](/architecture/crates/host), the core's thread and its C ABI.

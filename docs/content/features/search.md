@@ -33,3 +33,9 @@ again rather than answer from two states. Scores use the statistics of the rows 
 so a device holding part of a table matches the same rows as the deployment but can rank them
 differently. A search page is not bounded by `maximumRowsRead` or `maximumBytesRead`, as in
 Convex.
+
+## Further reading
+
+- Convex's [full text search](https://docs.convex.dev/search/text-search), the ranking the device
+  reproduces.
+- [Pagination](/guide/functions#pagination) on the device.

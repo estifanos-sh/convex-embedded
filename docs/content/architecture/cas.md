@@ -13,7 +13,7 @@ archived. This page calls that rule the CAS model, after
 compare-and-swap: compare what the write expected with what is there now; swap if they agree;
 otherwise the authority's answer stands, and nothing is lost.
 
-None of the pieces is new. [Compare-and-swap](https://doi.org/10.1145/114005.102808), [optimistic concurrency control](https://doi.org/10.1145/319566.319567),
+None of the pieces is new. [Compare-and-swap](https://doi.org/10.1145/114005.102808), [optimistic concurrency control](https://doi.org/10.1145/319566.319567) (OCC),
 [HTTP's conditional requests](https://www.rfc-editor.org/rfc/rfc9110.html#section-13) and [Convex's own transactions](https://docs.convex.dev/database/advanced/occ) all compare an expectation with the present before they
 write, and two research systems of the 1990s, [Bayou](https://doi.org/10.1145/224056.224070) and [Coda](https://doi.org/10.1145/146941.146942), already ran tentative writes on
 disconnected machines and checked them again at a server. The last section says what each shares
@@ -32,7 +32,8 @@ ways to go wrong:
 
 Convex Embedded's principles rule out all three: Convex is the specification, so the deployment's
 own handler decides every write; authorization is the application's code, so a mutation checks
-access again where it lands; and no write is lost (Principles 1, 5 and 6 in `AGENTS.md`).
+access again where it lands; and no write is lost (`docs/spec/principles.yaml`, Convex,
+Authorization, NoLoss).
 
 ## The idea
 
@@ -52,7 +53,7 @@ the same shape to a whole mutation:
 The comparison is not of version numbers or stored bytes but of decisions: the deployment's run
 of the application's own handler is the judge. That is why the rule needs no new API. An
 application writes ordinary Convex mutations, and whatever its handler checks (an owner, a lock, a
-limit) is checked again where the write lands (Replay, `docs/spec/mutations/replay.yaml`, Truth).
+limit) is checked again where the write lands (`docs/spec/mutations/replay.yaml`, Truth).
 
 How the comparison reads depends on the kind of field.
 
@@ -60,31 +61,31 @@ How the comparison reads depends on the kind of field.
 the same handler on what the deployment holds; that run is the truth. The deployment's run writes
 what it writes and the device takes the result over its optimistic row. For plain fields the later
 sync wins unless the handler reads and decides; a handler that throws settles `EMBEDDED_REJECTED`
-and writes nothing (Admission, `docs/spec/mutations/admission.yaml`, Verdict). So for a plain field the
+and writes nothing (`docs/spec/mutations/admission.yaml`, Verdict). So for a plain field the
 compare is the application's to state, in its handler, exactly as it would be for a client of
 Convex that had been offline.
 
 **Collaborative fields.** A collaborative field's write is not its value but the change from the
-value the mutation found, its base, which the engine computes by diffing (Kinds,
-`docs/spec/fields/kinds.yaml`, Diff). The device's record carries those edits and the seq `S` they
+value the mutation found, its base, which the engine computes by diffing
+(`docs/spec/fields/kinds.yaml`, Diff). The device's record carries those edits and the seq `S` they
 stand on. On the deployment, the replay's reads of that field answer the base as the device read it,
 while its plain reads answer the deployment's current state; the field's change is then compiled
-against that same base (Merge, `docs/spec/fields/merge.yaml`, Reads). Then:
+against that same base (`docs/spec/fields/merge.yaml`, Reads). Then:
 
 - **Merge.** If the run's compile of every field the record writes is the record's edits byte for
   byte, and the run writes no field the record does not carry, the record's edits become canonical
-  as authored, merged with every other writer's entries since `S` (Merge, `docs/spec/fields/merge.yaml`, Merged).
+  as authored, merged with every other writer's entries since `S` (`docs/spec/fields/merge.yaml`, Merged).
 - **Head.** Otherwise the run's writes stand: they are placed as an entry of the deployment's
   making, and the device archives the version it showed as a `rejected` revision once that entry
   lands (`docs/spec/fields/merge.yaml`, Head).
 - **None.** A run that writes nothing the field does not already hold settles `none`: its plain
-  writes apply, and the device archives the same way (`docs/spec/fields/merge.yaml`, Head; Admission,
+  writes apply, and the device archives the same way (`docs/spec/fields/merge.yaml`, None;
   `docs/spec/mutations/admission.yaml`, Empty).
 
 So the expectation being compared is the device's decision about the field, made from a base that is
 held fixed. Changes other writers made to the field since `S` do not fail the comparison; they merge,
 because an edit names the identities it touches and those identities mean the same thing on any
-state (`docs/spec/fields/merge.yaml`, Merged; Conflicts, `docs/spec/fields/conflicts.yaml`). What fails it is the handler
+state (`docs/spec/fields/merge.yaml`, Merged; `docs/spec/fields/conflicts.yaml`). What fails it is the handler
 deciding differently because something it read outside the field (a plain field, another row, the caller's
 identity) is different now.
 
@@ -101,7 +102,8 @@ order the deployment received them; A's phone receives `"Shopping"` through its 
 two Convex clients calling `rename` would get. An application that wants the first rename to win
 says so in its handler, for example by passing the title it started from and throwing a
 `ConvexError` when the row no longer holds it. B's replay then throws, settles `EMBEDDED_REJECTED`,
-writes nothing on the deployment, and B keeps its `"Shopping"` as a `rejected` revision (Replay, `docs/spec/mutations/replay.yaml`, Truth; `docs/spec/mutations/revisions.yaml`, Archive). That handler is a compare-and-swap
+writes nothing on the deployment, and B keeps its `"Shopping"` as a `rejected` revision
+(`docs/spec/mutations/replay.yaml`, Truth; `docs/spec/mutations/revisions.yaml`, Archive). That handler is a compare-and-swap
 written by the application, as an `If-Match` header is.
 
 **Both edit the body (a collaborative field).** A appends `"milk"`, B prepends `"eggs"`. Each phone
@@ -119,20 +121,18 @@ with no code (`docs/spec/fields/merge.yaml`, Head; `docs/spec/mutations/revision
 
 **The handler refuses.** If A had meanwhile set `locked: true` and `appendItem` throws on a locked
 note, B's replay throws: `EMBEDDED_REJECTED`, nothing written on the deployment, B's version kept as a
-`rejected` revision carrying the `ConvexError` data (`docs/spec/mutations/revisions.yaml`, Archive, Origin,
-"Denial").
+`rejected` revision carrying the `ConvexError` data (`docs/spec/mutations/revisions.yaml`, Archive,
+Origin, Denial).
 
 ## What is kept
 
 A write is applied, or refused with a typed code and kept on its device; never vanished, silently
-partial, or retried forever (Principle 5). The device keeps one revision per row the losing write
-touched: the row's whole after-image as the device showed it, with origin `rejected` and the write's
-`mutationId`. A refused write's revision also names its `code` (`EMBEDDED_REJECTED`,
-`EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`) and `data`; a Head or `none` names neither
-(`docs/spec/mutations/revisions.yaml`, Archive, Origin). A refused write is never stored on the
-deployment, which would then hold what it denied: its revision lives on its device alone, named
-`archive:` and 32 hex digits by the write and the row (`docs/spec/mutations/revisions.yaml`, Denial;
-`crates/storage/src/types/rev.rs`). A revision is kept until the application removes it (`docs/spec/mutations/revisions.yaml`, Kept).
+partial, or retried forever (`docs/spec/principles.yaml`, NoLoss). The device keeps one `rejected`
+revision per row the losing write touched, as it showed the row, and a refused write's revision
+also carries its code and the `ConvexError` data; a refused write is never stored on the
+deployment, which would then hold what it denied. [Revisions](/features/revisions#rejected-writes)
+describes the record and how an application reads it (`docs/spec/mutations/revisions.yaml`,
+Archive, Origin, Denial, Kept).
 
 ## What a developer sees
 
@@ -185,7 +185,7 @@ name identities rather than positions.
 ordinary Convex transaction: its reads are recorded, it commits if none of them changed, and a
 conflict re-runs it, which is safe because mutations are deterministic. A device's replay supplies
 the same time and seed the device ran with, so the deployment's run is the same function of what it
-reads (Nested, `docs/spec/mutations/nested.yaml`, Random; [functions](/guide/functions)).
+reads (`docs/spec/mutations/nested.yaml`, Random; [functions](/guide/functions)).
 
 **Bayou and Coda.** These are the closest ancestors. Bayou let mobile clients see tentative writes at
 once and attached to each write an application-supplied dependency check (a query and its expected
@@ -201,11 +201,9 @@ user to repair a log.
 
 ## Further reading
 
-- [Wait-free synchronization](https://doi.org/10.1145/114005.102808), Herlihy, ACM TOPLAS 1991.
-- [On optimistic methods for concurrency control](https://doi.org/10.1145/319566.319567), Kung and Robinson, ACM TODS 1981.
-- [RFC 9110, section 13](https://www.rfc-editor.org/rfc/rfc9110.html#section-13), Fielding, Nottingham and Reschke, IETF 2022.
-- [Condition expressions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html), Amazon DynamoDB.
-- [git push](https://git-scm.com/docs/git-push), Git (`--force-with-lease`, push rules).
-- [OCC and atomicity](https://docs.convex.dev/database/advanced/occ), Convex documentation.
-- [Managing update conflicts in Bayou](https://doi.org/10.1145/224056.224070), Terry et al., SOSP 1995.
-- [Disconnected operation in the Coda File System](https://doi.org/10.1145/146941.146942), Kistler and Satyanarayanan, ACM TOCS 1992.
+- Every source above is linked in the table; [influences](/architecture/influences) places them
+  beside the rest of the system's.
+- [Revisions](/features/revisions), the record a losing write leaves, and how an application
+  restores it.
+- [Guarantees](/features/guarantees#collaborative-writes-model-a), each outcome's settlement on
+  the device and the deployment.

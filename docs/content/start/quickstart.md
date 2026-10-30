@@ -107,8 +107,8 @@ export const { page, push, pull, version, retire, hits } = embedded;
 
 Devices replicate through `embedded:page`, `embedded:push` and `embedded:pull`, so the module is
 `convex/embedded.ts` and exports `page`, `push` and `pull` under these names. `version`, `retire`
-and `hits` are the internal functions that keep a searched collaborative text's versions, which
-the component calls as `embedded:version`, `embedded:retire` and `embedded:hits`. Its manifest
+and `hits` are the internal functions that keep and read a searched collaborative text's versions
+([Search](/features/search)). Its manifest
 names every function a device may run, which a device's write or page names.
 `convex/embedded.generated.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
 never edit it by hand.
@@ -203,9 +203,9 @@ export const toggle = local.mutation({
 });
 ```
 
-**7. Configure Vite** in `vite.config.ts` with `plugins: [convexEmbedded()]`. The adapter finds
+**7. Configure [Vite](https://vite.dev/)** in `vite.config.ts` with `plugins: [convexEmbedded()]`. The adapter finds
 your functions and schema as Convex's CLI does (`convex.json`'s `functions`, default `convex/`) and
-`local/` beside them, writes the generated files and bundles the worker, the WASM core and the
+`local/` beside them, writes the generated files and bundles the worker, the WebAssembly core and the
 device pack. The demo's web app lives beside its functions rather than above them, so it names
 their directories:
 
@@ -314,3 +314,9 @@ so the first `vite build` comes before the first full `convex dev`. From then on
 `vite` keeps the generated files current and `convex dev` pushes each change. Stop the deployment
 and the page keeps working: replicated mutations commit on the device and reach the deployment
 when it returns.
+
+## Next
+
+- [Functions](/guide/functions) and [Client](/guide/client), the two halves this page wired.
+- [Browser and Vite](/platform/browser), what the build writes and how to serve it.
+- [Shipping updates](/guide/updates), before the first release.

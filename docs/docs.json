@@ -23,7 +23,7 @@
       {
         "slug": "/platform/browser",
         "title": "Browser",
-        "body": "One worker-owned WASM core over OPFS."
+        "body": "One worker-owned WebAssembly core over OPFS."
       },
       {
         "slug": "/platform/native",
@@ -62,6 +62,10 @@
         {
           "title": "Client",
           "slug": "/guide/client"
+        },
+        {
+          "title": "Shipping updates",
+          "slug": "/guide/updates"
         }
       ]
     },

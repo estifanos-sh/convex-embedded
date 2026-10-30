@@ -22,7 +22,7 @@ insert records the item it was typed after, its **left origin**. Placing an inse
 its origin and stepping past the items that belong between them, and two inserts into the same
 gap are ordered by the sequence the deployment's log gave their records, so every replica that
 applies the same records reaches the same order. Deletes leave the item in place, marked, so a
-later insert can still find its origin (Conflicts, `docs/spec/fields/conflicts.yaml`, Tombstone).
+later insert can still find its origin (`docs/spec/fields/conflicts.yaml`, Tombstone).
 
 Placement follows [FugueMax, from Weidner and Kleppmann's "The Art of the Fugue"](https://arxiv.org/abs/2305.00583): the scan from the
 item after the left origin passes every item the record could not have known that stands in the
@@ -48,12 +48,8 @@ pages whose boundaries are decided by the content (a key's hash decides where a 
 the same value always has the same pages and the same digest, and an edit rewrites only the pages
 it touched.
 
-What decides a conflict is not this machinery but Convex. A collaborative field is written as a
-plain value with `ctx.db.patch`; the engine computes the edits between the value the handler read
-and the value it wrote, and the deployment replays the same mutation. If the deployment's run
-produces the same edits, the record merges; if not, the deployment's run stands, as plain Convex
-would have it, and the device keeps what it showed as a `rejected` revision (Merge,
-`docs/spec/fields/merge.yaml`, Merged, Head).
+What decides a conflict is not this machinery but the deployment's run of the same mutation:
+[the CAS model](/architecture/cas) (`docs/spec/fields/merge.yaml`, Merged, Head).
 
 ## Where it sits
 
@@ -83,13 +79,10 @@ would have it, and the device keeps what it showed as a `rejected` revision (Mer
 
 A collaborative field is written as a plain value. The device's store computes, with `Diff`, the
 edits between the base `B` the handler read and the value it wrote, and records them. On the
-deployment the sequencer compiles the same write against `B` with the TypeScript port: if the
-deployment's edits equal the record's byte for byte, the record merges (model A) and its edits
-become canonical as authored. Otherwise the record Heads: the deployment run's writes stand, as
-plain Convex would have them, placed as a Head entry on the writer's branch, and the device
-archives the version it showed as a `rejected` revision. Placement
-then integrates each insert from its left origin, ordering two writes into one gap by the log's
-sequence, so every replica converges on one order.
+deployment the sequencer compiles the same write against `B` with the TypeScript port and merges,
+Heads or settles the record `none` as [the CAS model](/architecture/cas) says. Placement then
+integrates each insert from its left origin, ordering two writes into one gap by the log's sequence,
+so every replica converges on one order.
 
 ## Adapting pages
 
@@ -116,7 +109,7 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
 
 ## Where the cost lives
 
-- **Order tree:** a counted B+ tree, 32 children a node and 64 runs a leaf. A position is one
+- **Order tree:** a counted B+ tree, 32 children a node and 32 runs a leaf. A position is one
   descent; a range delete is a lazy tag on O(log n) nodes.
 - **View tree:** content-defined pages; an edit re-chunks only the pages it touched, and digests
   are computed when a root is read.

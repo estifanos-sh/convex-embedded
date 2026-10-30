@@ -23,7 +23,7 @@ Convex's members, and a few of its own:
 | `prewarmQuery({ query, args })`                       | holds a query until its first answer                                                                 |
 | `connectionState()`, `subscribeToConnectionState(fn)` | Convex's `ConnectionState` (below)                                                                   |
 | `setAuth(fetchToken, onChange?)`, `clearAuth()`       | authentication, as Convex's (below)                                                                  |
-| `url`, `logger`                                       | the deployment's URL and the client's logger, as Convex's                                            |
+| `url`, `logger`                                       | the deployment's URL (`EMBEDDED_OFFLINE` with none) and the client's logger, as Convex's             |
 | `trace.subscribe(listener)`                           | every diagnostic span the client and its runtime produce                                             |
 | `flush()`                                             | resolves once every write committed before it survives a power cut                                   |
 | `reset()`                                             | deletes the whole local store and opens it again empty (below)                                       |
@@ -97,8 +97,8 @@ takes its own:
 | `/node`, `/bun` | `application` (the generated `convex/embedded.generated.ts`, which the worker thread loads), `path?` (default `"embedded.store"`), `otel?` |
 | `/native`       | `path?` (default `"embedded.store"`), `otel?`; the Metro adapter supplies the functions                                                    |
 
-Omit the URL (`undefined`) for a device-only client: hosted calls then fail `EMBEDDED_OFFLINE`. `otel` is your
-`@opentelemetry/api` module; every span is mirrored into its tracer.
+Omit the URL (`undefined`) for a device-only client: hosted calls and `client.url` then fail
+`EMBEDDED_OFFLINE`. `otel` is your `@opentelemetry/api` module; every span is mirrored into its tracer.
 
 Of Convex's options, `logger`, `verbose`, `unsavedChangesWarning` and
 `skipConvexDeploymentUrlCheck` work as in Convex. `webSocketConstructor`,
@@ -107,3 +107,11 @@ Of Convex's options, `logger`, `verbose`, `unsavedChangesWarning` and
 socket is opened where the store runs, and the core fetches a token when the deployment asks for
 one. `prewarmQuery`'s `extendSubscriptionFor` and `usePaginatedQuery_experimental` are refused the
 same way.
+
+## Further reading
+
+- [Functions](/guide/functions), what each call runs and where.
+- [Guarantees](/features/guarantees), what a resolved write means after a crash or power cut.
+- [Errors](/reference/errors), every code a call can reject with.
+- Convex's [`ConvexReactClient`](https://docs.convex.dev/api/classes/react.ConvexReactClient) and
+  [authentication](https://docs.convex.dev/auth), whose surface this client keeps.

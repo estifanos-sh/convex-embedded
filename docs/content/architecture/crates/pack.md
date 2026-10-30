@@ -26,23 +26,23 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 
 ## Where it sits
 
-- **Depends on:** `sha2`; `libc` on Unix for memory mapping.
+- **Depends on:** `sha2`; `ed25519-dalek` for manifest signatures; `libc` on Unix for memory mapping.
 - **Used by:** `runtime`, `icu`, `kernel`, `storage` (in the browser, its OPFS files serve the
   pack), `host`, `node`, `bench`.
 
 ## Main types
 
-| Type                | Role                                                                                                 |
-| ------------------- | ---------------------------------------------------------------------------------------------------- |
-| `Manifest`          | the engine's digest, the module graph's and schema's digests, then each section's name, digest, size |
-| `Name`              | an entry name, `<section>/<item>`                                                                    |
-| `Pack`, `Installed` | read access to an installed pack; a section opens at the first read of any of its entries            |
-| `Place`, `Folder`   | the host's file access: `Folder` maps a directory's files, or an Android package's stored entries    |
-| `Dat`               | the one container format (ICU's common-data offset table), written by `encode`                       |
-| `Mapped`, `Memory`  | a section memory-mapped (Unix) or in memory                                                          |
-| `Lease`             | bytes held in place for as long as a reader uses them                                                |
-| `Install`, `Origin` | placing a pack (Unix): each file streamed, verified and renamed into place, the manifest last        |
-| `Error`             | `Missing`, `Engine`, `Absent`, `Malformed`, `Unwritten`                                              |
+| Type                | Role                                                                                                                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Manifest`          | the engine's digest, the module graph's and schema's digests, each section's name, digest and size, and, when the build had a key, that key and its Ed25519 signature |
+| `Name`              | an entry name, `<section>/<item>`                                                                                                                                     |
+| `Pack`, `Installed` | read access to an installed pack; a section opens at the first read of any of its entries                                                                             |
+| `Place`, `Folder`   | the host's file access: `Folder` maps a directory's files, or an Android package's stored entries                                                                     |
+| `Dat`               | the one container format (ICU's common-data offset table), written by `encode`                                                                                        |
+| `Mapped`, `Memory`  | a section memory-mapped (Unix) or in memory                                                                                                                           |
+| `Lease`             | bytes held in place for as long as a reader uses them                                                                                                                 |
+| `Install`, `Origin` | placing a pack (Unix): each file streamed, verified and renamed into place, the manifest last                                                                         |
+| `Error`             | `Missing`, `Engine`, `Absent`, `Malformed`, `Unwritten`, `Unsigned`                                                                                                   |
 
 ## Sections
 
@@ -60,7 +60,7 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
   section is the name's, which is a packaging bug (`docs/spec/runtime/pack/manifest.yaml`, Verified).
 - **A pack names its engine.** A manifest naming another engine's digest is refused before
   anything else is read. The engine's digest is the runtime contract, so a change to QuickJS or
-  its bytecode format rotates it (Contracts).
+  its bytecode format rotates it (`docs/spec/sync/contracts.yaml`, Identities).
 - **Reads never hash.** Verification happens once, at placement.
 
 ## Where the cost lives

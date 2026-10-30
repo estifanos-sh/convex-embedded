@@ -102,8 +102,8 @@ migrations, protocol evolution, resets and authorization
 ([`c8f37c4a25`](https://github.com/trestleinc/replicate/commit/c8f37c4a25)), then rebuilt
 "following the pattern established by @convex-dev/r2"
 ([`480da8fef3`](https://github.com/trestleinc/replicate/commit/480da8fef3)), and published as
-`@trestleinc/replicate` on 2025-11-06, a month before Convex opened component authoring to third
-parties on 2025-12-02 ([Components authoring](https://news.convex.dev/components-authoring/)). It
+`@trestleinc/replicate` on 2025-11-06, one of the first third-party Convex components, a month
+before Convex opened component authoring to third parties on 2025-12-02 ([Components authoring](https://news.convex.dev/components-authoring/)). It
 also handed on typed field kinds, wa-sqlite, and the conviction that the device must run Convex
 itself.
 
@@ -150,7 +150,7 @@ brought the durable store with its revisions (`cdc6e3f336`) and the Embedded com
 
 **What it found.** Loro replaced Yjs for fields at the restart. On 2026-08-23 Loro, compiled to
 WebAssembly, ran inside the hosted component (`0da8c977cc`); a CRDT of our own was specified on
-2026-08-31 (`1837c9eba0`). On 2026-09-07 the component moved to a TypeScript kernel "instead of
+2026-08-31 (`1837c9eba0`). On 2026-09-07 the component moved to TypeScript "instead of
 WebAssembly", since "a Loro update is opaque" to it (`d04752f7fe`), and Loro left with 2,792,334
 bytes of WebAssembly (`72113ee8e5`); on 2026-09-12 the CRDT engine gave way to merge
 (`38e0df6276`). Rust in WebAssembly inside Convex was rejected for good, since it reloads the
@@ -195,45 +195,42 @@ had to create so much more work, and each task felt daunting without a clear way
 an incredible design."
 
 QuickJS-ng and the log-structured engine are where the design came together, because each removed
-a whole category of work. One engine replaced four: V8, JavaScriptCore and Hermes each answered
-differently from Convex's V8 wherever their built-ins did, and put the handler's `ctx`, entropy and
-clock in each host's code, where QuickJS-ng builds as C for every target the core does and led the
-spike on cold start (0.637 ms against 1.53 to 6.17 ms) and memory
-([QuickJS-ng](#why-handlers-run-in-quickjs-ng)). And the store took the shape of the system: it
-needs ordered keys, point reads, range scans, range deletes and atomic batches, not a query
-planner, and the engine built for exactly that was 105 KB where Turso's artifact was 6.69 MB
+a whole category of work. One JavaScript engine replaced four, and moved the handler's `ctx`,
+entropy and clock out of each host's code into the core
+([QuickJS-ng](#why-handlers-run-in-quickjs-ng)). And the store took the shape of the system: ordered
+keys, point reads, range scans, range deletes and atomic batches, with no query planner
 ([the store](#why-the-store-is-its-own-log-structured-engine)).
 
 ### Timeline
 
-| Date       | Stage       | Event                                                                     | Commit                                                                                                                                                       |
-| ---------- | ----------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 2024-09-20 | Convex      | Components in beta (convex 1.16.1)                                        | —                                                                                                                                                            |
-| 2025-09-14 | Replicate   | Starts on TanStack DB, RxDB and Convex; the sync debounce removed         | [`66e1ba9a84`](https://github.com/trestleinc/replicate/commit/66e1ba9a84), [`a295b24dbc`](https://github.com/trestleinc/replicate/commit/a295b24dbc)         |
-| 2025-10-24 | Replicate   | Its own component, from sharded-counter; Automerge replaces RxDB          | [`c8f37c4a25`](https://github.com/trestleinc/replicate/commit/c8f37c4a25), [`3f0bef7166`](https://github.com/trestleinc/replicate/commit/3f0bef7166)         |
-| 2025-11-04 | Replicate   | Yjs replaces Automerge; the component follows r2's pattern                | [`2e012e7b6d`](https://github.com/trestleinc/replicate/commit/2e012e7b6d), [`480da8fef3`](https://github.com/trestleinc/replicate/commit/480da8fef3)         |
-| 2025-11-06 | Replicate   | `@trestleinc/replicate` on npm; Jamie Turner's questions answered         | [`6880edfc9f`](https://github.com/trestleinc/replicate/commit/6880edfc9f)                                                                                    |
-| 2025-12-02 | Convex      | Component authoring opened to third parties                               | —                                                                                                                                                            |
-| 2025-12-05 | Replicate   | Ian Macartney: the `_creationTime` cursor can miss commits                | [#2](https://github.com/trestleinc/replicate/issues/2)                                                                                                       |
-| 2025-12-23 | Replicate   | The timestamp cursor becomes a monotonic sequence                         | [`f62500d9e3`](https://github.com/trestleinc/replicate/commit/f62500d9e3)                                                                                    |
-| 2026-02-03 | Replicate   | Last design commit: counter, register and set fields                      | [`f21c275126`](https://github.com/trestleinc/replicate/commit/f21c275126)                                                                                    |
-| 2026-03-06 | TypeScript  | `convex-resolve`, inspired by Concave                                     | [`49f53a8594`](https://github.com/robelest/convex-embedded/commit/49f53a8594)                                                                                |
-| 2026-03-09 | TypeScript  | Its own TypeScript runtime, ported from convex-test, over wa-sqlite       | [`61f5cbe4c8`](https://github.com/robelest/convex-embedded/commit/61f5cbe4c8), [`8b00d6058c`](https://github.com/robelest/convex-embedded/commit/8b00d6058c) |
-| 2026-05-25 | TypeScript  | Convex pagination on the device                                           | [`ccf93fa2e1`](https://github.com/robelest/convex-embedded/commit/ccf93fa2e1)                                                                                |
-| 2026-06-08 | Turso, wasm | This repository: TypeScript over Turso, then a Rust storage crate         | `b192608eab`, `acfd457a7a`                                                                                                                                   |
-| 2026-06-23 | Turso, wasm | Convex's Rust client on `wasm32`; the durable store with revisions        | `d3fe0bd645`, `cdc6e3f336`                                                                                                                                   |
-| 2026-08-23 | Turso, wasm | Loro as WebAssembly inside the hosted component                           | `0da8c977cc`                                                                                                                                                 |
-| 2026-08-28 | Turso, wasm | One scheduler seam; raw timers ratcheted shut                             | `2b76380151`                                                                                                                                                 |
-| 2026-09-07 | Turso, wasm | The component on a TypeScript kernel; Loro deleted                        | `d04752f7fe`, `72113ee8e5`                                                                                                                                   |
-| 2026-09-25 | Databases   | The log-structured engine; the store runs only on it                      | `109fe01b44`, `f59505af9e`                                                                                                                                   |
-| 2026-09-26 | Databases   | The SQL layer and Turso deleted; our own sans-I/O sync client             | `f143ffe314`, `e80fb471e1`, `3501859303`                                                                                                                     |
-| 2026-10-03 | Databases   | Plain fields are plain Convex                                             | `926c4c8145`                                                                                                                                                 |
-| 2026-10-06 | Databases   | The Principles, the third "Events, never elapsed time"                    | `9a24ab7399`                                                                                                                                                 |
-| 2026-10-12 | Databases   | The sequencer component and `crates/sequence`                             | `8ee26ec600`, `d951a51cd4`                                                                                                                                   |
-| 2026-10-17 | Databases   | QuickJS-ng; the device's clocks cut to Convex's three                     | `04c0e75b53`                                                                                                                                                 |
-| 2026-10-19 | Databases   | The core runs every handler; Swift, Kotlin, React Native on one host loop | `61ba8162fe`, `3b73eaf987`                                                                                                                                   |
-| 2026-10-22 | Databases   | The CAS model written down                                                | `532cf1a7ab`                                                                                                                                                 |
-| 2026-10-28 | Databases   | The specification as typed YAML rules                                     | `cd8225c65c`                                                                                                                                                 |
+| Date       | Stage      | Event                                                                     | Commit                                                                                                                                                       |
+| ---------- | ---------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2024-09-20 | Convex     | Components in beta (convex 1.16.1)                                        | —                                                                                                                                                            |
+| 2025-09-14 | Replicate  | Starts on TanStack DB, RxDB and Convex; the sync debounce removed         | [`66e1ba9a84`](https://github.com/trestleinc/replicate/commit/66e1ba9a84), [`a295b24dbc`](https://github.com/trestleinc/replicate/commit/a295b24dbc)         |
+| 2025-10-24 | Replicate  | Its own component, from sharded-counter; Automerge replaces RxDB          | [`c8f37c4a25`](https://github.com/trestleinc/replicate/commit/c8f37c4a25), [`3f0bef7166`](https://github.com/trestleinc/replicate/commit/3f0bef7166)         |
+| 2025-11-04 | Replicate  | Yjs replaces Automerge; the component follows r2's pattern                | [`2e012e7b6d`](https://github.com/trestleinc/replicate/commit/2e012e7b6d), [`480da8fef3`](https://github.com/trestleinc/replicate/commit/480da8fef3)         |
+| 2025-11-06 | Replicate  | `@trestleinc/replicate` on npm; Jamie Turner's questions answered         | [`6880edfc9f`](https://github.com/trestleinc/replicate/commit/6880edfc9f)                                                                                    |
+| 2025-12-02 | Convex     | Component authoring opened to third parties                               | —                                                                                                                                                            |
+| 2025-12-05 | Replicate  | Ian Macartney: the `_creationTime` cursor can miss commits                | [#2](https://github.com/trestleinc/replicate/issues/2)                                                                                                       |
+| 2025-12-23 | Replicate  | The timestamp cursor becomes a monotonic sequence                         | [`f62500d9e3`](https://github.com/trestleinc/replicate/commit/f62500d9e3)                                                                                    |
+| 2026-02-03 | Replicate  | Last design commit: counter, register and set fields                      | [`f21c275126`](https://github.com/trestleinc/replicate/commit/f21c275126)                                                                                    |
+| 2026-03-06 | TypeScript | `convex-resolve`, inspired by Concave                                     | [`49f53a8594`](https://github.com/robelest/convex-embedded/commit/49f53a8594)                                                                                |
+| 2026-03-09 | TypeScript | Its own TypeScript runtime, ported from convex-test, over wa-sqlite       | [`61f5cbe4c8`](https://github.com/robelest/convex-embedded/commit/61f5cbe4c8), [`8b00d6058c`](https://github.com/robelest/convex-embedded/commit/8b00d6058c) |
+| 2026-05-25 | TypeScript | Convex pagination on the device                                           | [`ccf93fa2e1`](https://github.com/robelest/convex-embedded/commit/ccf93fa2e1)                                                                                |
+| 2026-06-08 | Turso      | This repository: TypeScript over Turso, then a Rust storage crate         | `b192608eab`, `acfd457a7a`                                                                                                                                   |
+| 2026-06-23 | Turso      | Convex's Rust client on `wasm32`; the durable store with revisions        | `d3fe0bd645`, `cdc6e3f336`                                                                                                                                   |
+| 2026-08-23 | Turso      | Loro as WebAssembly inside the hosted component                           | `0da8c977cc`                                                                                                                                                 |
+| 2026-08-28 | Turso      | One scheduler seam; raw timers ratcheted shut                             | `2b76380151`                                                                                                                                                 |
+| 2026-09-07 | Turso      | The component in TypeScript; Loro deleted                                 | `d04752f7fe`, `72113ee8e5`                                                                                                                                   |
+| 2026-09-25 | Databases  | The log-structured engine; the store runs only on it                      | `109fe01b44`, `f59505af9e`                                                                                                                                   |
+| 2026-09-26 | Databases  | The SQL layer and Turso deleted; our own sans-I/O sync client             | `f143ffe314`, `e80fb471e1`, `3501859303`                                                                                                                     |
+| 2026-10-03 | Databases  | Plain fields are plain Convex                                             | `926c4c8145`                                                                                                                                                 |
+| 2026-10-06 | Databases  | The Principles, the third "Events, never elapsed time"                    | `9a24ab7399`                                                                                                                                                 |
+| 2026-10-12 | Databases  | The sequencer component and `crates/sequence`                             | `8ee26ec600`, `d951a51cd4`                                                                                                                                   |
+| 2026-10-17 | Databases  | QuickJS-ng; the device's clocks cut to Convex's three                     | `04c0e75b53`                                                                                                                                                 |
+| 2026-10-19 | Databases  | The core runs every handler; Swift, Kotlin, React Native on one host loop | `61ba8162fe`, `3b73eaf987`                                                                                                                                   |
+| 2026-10-22 | Databases  | The CAS model written down                                                | `532cf1a7ab`                                                                                                                                                 |
+| 2026-10-28 | Databases  | The specification as typed YAML rules                                     | `cd8225c65c`                                                                                                                                                 |
 
 ### Convex primitives
 
@@ -255,7 +252,7 @@ release.
 | `docValidator`                                               | 1.44.0, 2026-08-13                                          | 2026-09-21 (`dddc99f427`)                                         | —                                                                                                 |
 | `FunctionReference_future`                                   | 1.46.0, 2026-09-16                                          | 2026-10-13 (`d38187aeb3`)                                         | typed push batch callbacks                                                                        |
 | `ctx.meta.getSnapshotTs()`                                   | 1.47.0, 2026-10-15                                          | 2026-10-16 (`15c3868cfb`)                                         | a run's snapshot on Convex's commit clock, on the device and in the sequencer                     |
-| `ctx.storage.store()` and `ctx.storage.get()` in mutations   | 1.48.0, 2026-10-22                                          | not adopted                                                       | —                                                                                                 |
+| `ctx.storage.store()` and `ctx.storage.get()` in mutations   | 1.48.0, 2026-10-22                                          | 2026-10-23 (`303713ac85`)                                         | a replicated mutation stores a file on the device, offline included                               |
 
 Adoption followed release closely: `transactionLimits` two weeks after it shipped, `commitTs` five
 days after, `getSnapshotTs` the next day.
@@ -316,26 +313,21 @@ Emptied).
 - The shipped browser module is 1,046,901 bytes brotli without Turso's crates (about 1.77 MB of
   them); the engine adds 45,883 bytes.
 - The issue-tracker workload at 10k stores 7.4 MiB, against IndexedDB's 13.7 MiB.
-- A blocked [Bloom filter](https://doi.org/10.1007/978-3-540-72845-0_9) per segment cut a present key's point read from 1.93 blocks to 0.94, and
-  an absent key's from 1.26 to 0.05.
-- A [CLOCK](https://multicians.org/paging-experiment.pdf) block cache with readahead: 200 point reads after a 48 MB scan read no file (133
-  before).
-- Pacing maintenance by the work owed over the room left ([TigerBeetle's](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig) way) cut a step's p99 from
-  3.4 ms to 63 µs.
-- Barrier syncs for maintenance on [Apple](https://developer.apple.com/documentation/xcode/reducing-disk-writes) (`F_BARRIERFSYNC`, 0.7–1.2 ms against `F_FULLFSYNC`'s
-  4.0–5.3 ms) and values kept in the memtable took a keystroke from 754 to 599 µs, and a hot
-  memtable read from 0.46 to 0.26 µs.
+- Barrier syncs for maintenance on Apple platforms and values kept in the memtable took a
+  keystroke from 754 to 599 µs, and a hot memtable read from 0.46 to 0.26 µs.
 - Folding at the backlog and syncing only at fences took a 50 MiB file's write from 2.2–2.6 s to
   0.52–0.67 s.
+
+The engine's own measurements (its Bloom filters, block cache, compaction pacing and barriers) are
+on the [lsm page](/architecture/crates/lsm), with the designs they come from.
 
 **What it cost.** The engine is ours to keep: `crates/lsm` is about 6,800 lines and the typed
 keyspaces about 8,900. Open is 6–7 ms where IndexedDB opens in under 2. Block compression bought
 space (19.9 to 7.4 MiB) but cost load time (1,028 to 1,358 ms), and was removed again in favour of
 raw blocks and fewer syncs. [LZ4](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) blocks came back once device storage was the larger cost: a
 narrow row keeps 44% of its bytes and a wide one 77%, for 0 to 15% more ingest time
-(`docs/engineering/size.yaml`, Blocks). Some designs were tried and reversed on measurement: keeping large
-values only as their place in the log ([WiscKey's](https://www.usenix.org/conference/fast16/technical-sessions/presentation/lu) separation) made every read of a recent value read
-a file on OPFS, and the values went back into the memtable.
+(`docs/engineering/size.yaml`, Blocks). Some designs were tried and reversed on measurement, such
+as WiscKey's key-value separation ([lsm](/architecture/crates/lsm)).
 
 **What was not chosen.** [redb](https://github.com/cberner/redb) pays a copy-on-write path per commit: a six-key commit took
 135–231 µs against the engine's 14–24 µs. [LMDB](http://www.lmdb.tech/doc/) needs `mmap`, which WebAssembly does not have. [sled](https://github.com/spacejam/sled)
@@ -422,11 +414,10 @@ patched only to read its data an item at a time from the pack ([icu](/architectu
 
 ## Why the device runs a pack
 
-**What a pack is.** A device pack is everything the engine reads, compiled at build time: the
-application's module bytecode with its entry, schema and function registry (`app`), the runtime's
-JavaScript as bytecode (`shim`), and Convex's ICU data (`icu`, 10,822,192 bytes). Each section is
-one file named by its [SHA-256](https://csrc.nist.gov/pubs/fips/180-4/upd1/final), in [ICU's `.dat` container](https://unicode-org.github.io/icu/userguide/icu_data/), and a manifest names the engine's digest
-and each section's name, digest and size ([pack](/architecture/crates/pack)).
+**What a pack is.** The device pack is everything the engine reads, compiled at build time: the
+application's module bytecode, the runtime's JavaScript as bytecode, and Convex's ICU data
+(10,822,192 bytes), each a section named by its digest beside a manifest. Its format is on the
+[pack page](/architecture/crates/pack).
 
 **Why bytecode ahead of time.** [QuickJS](https://bellard.org/quickjs/) can load serialized bytecode without parsing, so the
 shipped engine is built without its parser (`QJS_DISABLE_PARSER`), 158 KB less object code, and a
@@ -440,9 +431,7 @@ runs, with its parser. Because a project's CI may be Linux, `node tools/build.ts
 linux-x64-gnu compiler in Docker (`tools/linux.Dockerfile`, Debian bookworm, glibc 2.36); it writes
 packs byte-identical to the macOS compiler's. The bundler refuses a stale compiler.
 
-**Verification and installation.** A manifest naming another engine is refused before anything is
-read, since QuickJS reads bytecode without checking it. A host places a pack by streaming each file
-into place, hashing it as it is copied, renaming it once it matches its name, and writing the
-manifest last, so a device counts as ready only once every section it names is present and
-verified. Reads never hash again (`docs/spec/runtime/pack/manifest.yaml`, Verified). Whether an application update carries a new
-pack is an open question in that law.
+**Verification and installation.** QuickJS reads bytecode without checking it, so a manifest
+naming another engine is refused before anything is read, and a host verifies each file once, as
+it places it ([pack](/architecture/crates/pack); `docs/spec/runtime/pack/manifest.yaml`,
+Verified).

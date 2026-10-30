@@ -6,9 +6,8 @@ description: The device store, typed keyspaces over the log-structured engine, r
 `crates/storage` is the device's whole durable state. Documents and their indexes, search
 postings, collaborative fields, the ledger of mutations and their receipts, id mappings and
 revisions, the replication state (watermarks, held pages, retained results), scheduled jobs, file
-metadata, and the records that drive schema migration are all keyspaces of one `lsm` engine. Two
-things sit beside the engine: file bytes, in two append-only arenas, and the replicated writes not
-yet sent, in a two-file outbox whose format is frozen for good. The crate does no networking:
+metadata, and the records that drive schema migration are all keyspaces of one `lsm` engine, with
+file bytes and the outbox of unsent writes beside it (below). The crate does no networking:
 `crates/remote` drives replication through it, and `crates/kernel` runs handlers against it.
 
 ## The idea
@@ -18,8 +17,8 @@ databases layer a data model over a key-value core. Every kind of state is a **k
 prefix with a typed key and a fixed-order record codec, so a table's rows, each index, search
 postings, field pages and queues are all ranges of one sorted key space. Keys use an
 order-preserving tuple encoding, as [FoundationDB's tuple layer](https://apple.github.io/foundationdb/data-modeling.html) does, so the engine's byte order is
-the index's order and an index scan is one range read. There is no SQL: the store had one, and
-the queries Convex functions run need ranges, not a planner (see [design history](/architecture/decisions)).
+the index's order and an index scan is one range read. There is no SQL: the queries Convex functions run need ranges,
+not a planner ([design history](/architecture/decisions#why-the-store-is-its-own-log-structured-engine)).
 
 Two things deliberately sit beside the engine rather than in it. File bytes go to append-only
 arenas, written before the commit that names them and cleaned by copying the live records out of
@@ -101,19 +100,19 @@ is a refusal, never a deletion.
 ## Invariants
 
 - **One transaction, one engine frame**; a mutation's reply and its record settle in one store
-  transaction (Push, `docs/spec/sync/push.yaml`, Settles; `docs/engineering/shape.yaml`, Run).
+  transaction (`docs/spec/sync/push.yaml`, Settles; `docs/engineering/shape.yaml`, Run).
 - **The outbox.** A call's frame is written ahead of its commit into zeros held past the last
   frame, every fence orders the outbox before the log's one sync, an open zeroes any tail past the
   frames it read, compaction rewrites the live frames when dead bytes reach live bytes and a
   reserve's worth, and the format never changes (`docs/spec/storage/outbox.md`, Frozen).
 - **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
-  the store (End, `docs/spec/storage/end.md`, Panic).
+  the store (`docs/spec/storage/end.md`, Panic).
 - **A field is decoded per operation**: no decoded field is cached, so a read costs what it
   returns, not the field's pending records (`docs/spec/storage/fields/cost.md`, Resident).
 - **Files**: the arenas hold at most about twice the live bytes, and a chunk is written before
   the commit that names it (`docs/spec/files/storage.yaml`, Publish).
-- **Queues read from a stored front**, so popped entries are never rescanned (Retention and
-  recovery, "Scheduled jobs").
+- **Queues read from a stored front**, so popped entries are never rescanned (`docs/spec/principles.yaml`,
+  Cost).
 - **A mutation's run holds the gate**, so search and indexes see one consistent table (`docs/spec/search/consistency.yaml`,
   Queue).
 

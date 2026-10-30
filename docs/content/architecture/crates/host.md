@@ -24,8 +24,8 @@ it.
 The native platforms each have their own threads, run loops and socket APIs, and none of that
 should leak into the core. The host crate is the classic event loop, reduced to what the core
 needs: one serial thread per store, one inbox every event arrives through, and one timer set to
-the instant the core names. It is the I/O half of the sans-I/O split whose protocol half is
-`crates/kernel` and `crates/remote`. Backpressure on inbound frames is the socket's own: a reader
+the instant the core names. It is the I/O half of the [sans-I/O](/architecture/crates/remote#the-idea) split whose protocol
+half is `crates/kernel` and `crates/remote`. Backpressure on inbound frames is the socket's own: a reader
 thread hands the core one frame and waits until the core takes it, so unread frames wait in the
 TCP window rather than in memory.
 
@@ -61,13 +61,14 @@ loop.
 | `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file` | file bytes, a chunk at a time                                                               |
 | `cem_map`, `cem_place`, `cem_delete_path`, `cem_close`         | mapping or placing a pack; deleting a store; closing                                        |
 | `cem_rows_walk`                                                | walks a page's rows (`binding::rows`) into a sink                                           |
+| `cem_json_read`, `cem_json_write`, `cem_buffer_free`           | JSON to and from the value encoding; freeing a returned buffer                              |
 | `CemPerformer`                                                 | the performer table: `perform`, `app` and `release`                                         |
 | `Java_dev_convex_embedded_host_Native_*`                       | the JNI entry points                                                                        |
 | `cem_android_*`                                                | the React Native Android platform bridge                                                    |
 
 Every platform admits the library before it opens a store: it hands `cem_admit` (or JNI's
 `Native.admit`) the bridge, wire and storage contracts it was generated with, and the ABI refuses a
-mismatch `EMBEDDED_RUNTIME`, the one code every host answers it with (Contracts; Errors).
+mismatch `EMBEDDED_RUNTIME`, the one code every host answers it with (`docs/spec/sync/contracts.yaml`, Admit).
 
 - **Swift.** `Core.open` builds a `CemPerformer` whose `perform` and `app` forward each reply to
   the device's serial queue, which decodes the effects (generated `Wire.swift`), performs sockets
@@ -87,7 +88,7 @@ core assigned it, so no host keeps a counter. `cem_frame` answers the core's rea
 will never be read. `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp` and the C header (from
 cbindgen, which the build script writes only with `abi-c`) are written by `node tools/generate.ts`
 from the binding declaration's `performer` section; `--check` refuses drift. The `host` contract identity digests this crate's surface, its ABIs included, so changing
-a signature rotates it (Contracts).
+a signature rotates it (`docs/spec/sync/contracts.yaml`, Derived).
 
 ## The loop
 
@@ -109,7 +110,7 @@ late transfer) is refused as closed rather than reaching another store.
 
 - **Every wait ends on its event**: the loop waits on its inbox or the core's wake and never
   polls; it checks its inbox before every continuation (`docs/spec/principles.yaml`, Events).
-- **Inbound frames are bounded by the driver taking them** (Frames, `docs/spec/sync/frames.yaml`).
+- **Inbound frames are bounded by the driver taking them** (`docs/spec/sync/frames.yaml`).
 - **Time and entropy enter here**, never in the core (`docs/engineering/shape.yaml`, Time, Entropy).
 - **Placing a pack is single-flight and verifies each file once** (`docs/spec/runtime/pack/manifest.yaml`, Verified).
 - **A panic ends the pass** it happened in, and the store answers `EMBEDDED_INVARIANT` from then on.
@@ -134,7 +135,7 @@ late transfer) is refused as closed rather than reaching another store.
 
 ## Further reading
 
-- [Network protocols, sans I/O](https://sans-io.readthedocs.io/), Sans-I/O documentation: the split between the core and this loop.
+- [remote](/architecture/crates/remote#the-idea): the sans-I/O split between the core and this loop.
 - The platform pages: [iOS](/platform/ios), [Android](/platform/android),
   [React Native](/platform/native).
 - [Influences](/architecture/influences).
