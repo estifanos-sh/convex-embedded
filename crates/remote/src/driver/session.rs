@@ -180,7 +180,7 @@ pub(crate) struct Session {
     pub close: Close,
     pub silence: Silence,
     pub last_close_reason: String,
-    /// The socket's failures since it last opened; a transfer's wait on the shared clock is none.
+    /// The socket's failures since the deployment last answered it; a transfer's wait on the shared clock is none.
     drops: u32,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
@@ -364,7 +364,6 @@ impl Session {
             return Some(false);
         }
         self.link = Link::Open { socket };
-        self.drops = 0;
         self.silence.heard(socket, self.clock);
         self.ops.reconnect.network(true);
         let connect = ClientMessage::Connect {
@@ -536,6 +535,7 @@ impl Session {
                 ..
             } => {
                 self.results_ts = Some(server_ts_ms(end_version.ts));
+                self.drops = 0;
                 if end_version.identity > start_version.identity {
                     self.auth_rejections = 0;
                     self.confirming = false;

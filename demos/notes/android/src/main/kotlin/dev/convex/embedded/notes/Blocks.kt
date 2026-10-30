@@ -565,7 +565,7 @@ private fun cellText(cell: JsonElement): String {
 private fun resolved(body: Body, row: BlockRow): String? {
     val url = row.text("url").orEmpty()
     var address by remember(url) { mutableStateOf<String?>(null) }
-    LaunchedEffect(url) { address = body.resolve(url) }
+    LaunchedEffect(url) { body.resolve(url).collect { address = it } }
     return address
 }
 

@@ -172,7 +172,7 @@ impl Client {
         self.driver.connected()
     }
 
-    /// The session's socket failures since it last opened.
+    /// The session's socket failures since the deployment last answered it.
     pub(crate) const fn drops(&self) -> u32 {
         self.driver.drops()
     }

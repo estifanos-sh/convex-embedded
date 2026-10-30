@@ -892,12 +892,9 @@ export const render = query({
     const meter = new Meter(ctx);
     const answered = [];
     let most: Partial<Usage> = {};
-    let bytes = DocumentSize.value({ rows: [] });
-    for (const { table, rowId, fields } of rows) {
-      if (answered.length > 0) {
-        const short = await meter.shortfall(most);
-        if (short !== undefined) return { rows: answered, short };
-      }
+    const empty = DocumentSize.value({ rows: [] });
+    let bytes = empty;
+    for (const [index, { table, rowId, fields }] of rows.entries()) {
       const before = await meter.used();
       const held = await rendered.row(table, rowId);
       const lineage = held.lineage ?? rowId;
@@ -938,9 +935,12 @@ export const render = query({
       };
       most = Meter.most(most, before, await meter.used());
       const size = DocumentSize.value(answer);
-      if (answered.length > 0 && bytes + size > LIMITS.functionResultBytes) break;
+      const short = index + 1 < rows.length ? await meter.shortfall(most) : undefined;
+      const tail = short === undefined ? 0 : DocumentSize.value({ rows: [], short }) - empty;
+      if (answered.length > 0 && bytes + size + tail > LIMITS.functionResultBytes) break;
       bytes += size;
       answered.push(answer);
+      if (short !== undefined) return { rows: answered, short };
     }
     return { rows: answered };
   },

@@ -21,7 +21,10 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -642,15 +645,18 @@ class Body(
 
     private fun token(url: String): String? = url.substringAfter(FILES, missingDelimiterValue = "").takeIf { url.contains(FILES) }
 
-    /** The address [url] names: a file the device holds by its token, as the web resolves it, else [url] itself. */
-    suspend fun resolve(url: String): String? {
+    /** The address [url] names, as the watch of a device file's token answers it, else [url] itself; an error leaves the last. */
+    fun resolve(url: String): Flow<String?> {
         val token = token(url)
-        val address = if (token == null) {
-            url
+        val addresses = if (token == null) {
+            flowOf(url)
         } else {
-            client.subscribe<String?>("files:resolve", mapOf("token" to Uri.decode(token))).first().getOrNull()
+            flow {
+                client.subscribe<String?>("files:resolve", mapOf("token" to Uri.decode(token)))
+                    .collect { result -> result.onSuccess { emit(it) } }
+            }
         }
-        return address?.replace(LOOPBACK, "$1://10.0.2.2")?.takeIf { it.isNotEmpty() }
+        return addresses.map { it?.replace(LOOPBACK, "$1://10.0.2.2")?.takeIf { address -> address.isNotEmpty() } }
     }
 
     /**
