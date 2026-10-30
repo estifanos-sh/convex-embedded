@@ -3,8 +3,6 @@ title: Browser and Vite
 description: Build the browser worker, the WASM core and the device pack, and run the store over OPFS.
 ---
 
-# Browser and Vite
-
 ```ts
 import { convexEmbedded } from "@estifanos-sh/convex-embedded/vite";
 import { defineConfig } from "vite";

@@ -4,7 +4,7 @@
 //! resolved edits; a save is the field's text); and, built for the browser, the merge race's and
 //! the LSM bench's C ABIs (`wasm.rs`). The measures themselves are the binary's (`main.rs`).
 //!
-//! Architecture: `docs/content/architecture/crates/heap-and-bench/+page.md`.
+//! Architecture: `docs/content/architecture/crates/heap-and-bench.md`.
 #![expect(
     clippy::panic,
     reason = "a bench harness: an engine that refuses a trace ends the race loudly"

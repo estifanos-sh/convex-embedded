@@ -37,24 +37,24 @@ own hooks read and write through it.
 
 ## Documentation
 
-- [Quickstart](docs/content/start/quickstart/+page.md): a Vite app from an empty directory, step
+- [Quickstart](docs/content/start/quickstart.md): a Vite app from an empty directory, step
   by step, every sample from the notes demo in [`demos/notes`](demos/notes).
-- [Functions](docs/content/guide/functions/+page.md): the schema's placements, the
+- [Functions](docs/content/guide/functions.md): the schema's placements, the
   `replicated` and `local` builders, what runs where, and where the device differs from Convex.
-- [Client](docs/content/guide/client/+page.md): calls, reads, connection state, authentication,
+- [Client](docs/content/guide/client.md): calls, reads, connection state, authentication,
   `flush` and `reset`.
-- Platforms: [browser and Vite](docs/content/platform/browser/+page.md),
-  [Node and Bun](docs/content/platform/node/+page.md),
-  [React Native and Metro](docs/content/platform/native/+page.md),
-  [iOS (Swift)](docs/content/platform/ios/+page.md) and
-  [Android (Kotlin)](docs/content/platform/android/+page.md).
-- Data: [collaborative fields](docs/content/features/collaborative-fields/+page.md),
-  [revisions](docs/content/features/revisions/+page.md),
-  [files](docs/content/features/files/+page.md), [search](docs/content/features/search/+page.md)
-  and the [guarantees](docs/content/features/guarantees/+page.md).
-- Reference: [errors](docs/content/reference/errors/+page.md) and
-  [exports](docs/content/reference/exports/+page.md).
+- Platforms: [browser and Vite](docs/content/platform/browser.md),
+  [Node and Bun](docs/content/platform/node.md),
+  [React Native and Metro](docs/content/platform/native.md),
+  [iOS (Swift)](docs/content/platform/ios.md) and
+  [Android (Kotlin)](docs/content/platform/android.md).
+- Data: [collaborative fields](docs/content/features/collaborative-fields.md),
+  [revisions](docs/content/features/revisions.md),
+  [files](docs/content/features/files.md), [search](docs/content/features/search.md)
+  and the [guarantees](docs/content/features/guarantees.md).
+- Reference: [errors](docs/content/reference/errors.md) and
+  [exports](docs/content/reference/exports.md).
 
-How it is built is in the [architecture](docs/content/architecture/overview/+page.md); the
+How it is built is in the [architecture](docs/content/architecture/overview.md); the
 normative specification, for contributors, is in [`docs/spec`](docs/spec/index.md), and the code's
 own rules in [`docs/engineering`](docs/engineering/shape.yaml).

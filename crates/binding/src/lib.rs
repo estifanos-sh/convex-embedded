@@ -6,7 +6,7 @@
 //! status byte and the answer or the typed `Failure`. Every transport carries these bytes
 //! unchanged: the Node and Bun addons, the browser's WASM exports, and the host's C and JNI ABIs.
 //!
-//! Architecture: `docs/content/architecture/crates/binding/+page.md`.
+//! Architecture: `docs/content/architecture/crates/binding.md`.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]

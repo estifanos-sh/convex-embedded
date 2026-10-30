@@ -3,8 +3,6 @@ title: Exports
 description: Every entrypoint of @estifanos-sh/convex-embedded and what it exports.
 ---
 
-# Exports
-
 The package has no root import.
 
 | Entrypoint                                                                           | Exports                                                                                                                                                                                                                                                                                                                                                                            |

@@ -3,8 +3,6 @@ title: React Native and Metro
 description: Configure Metro and run the native core on iOS and Android from React Native.
 ---
 
-# React Native and Metro
-
 React Native apps on iOS and Android use `@estifanos-sh/convex-embedded/native`, with the New
 Architecture and a development or release build: a build that links native code, so a host that
 cannot link it (such as Expo Go) cannot load the module. Native Swift and Kotlin apps use the

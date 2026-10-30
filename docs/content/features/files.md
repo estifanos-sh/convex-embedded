@@ -3,8 +3,6 @@ title: Files
 description: Convex file storage on the device, offline included, and how files move between devices and the deployment.
 ---
 
-# Files
-
 Convex's file storage works on the device, offline included: `ctx.storage.generateUploadUrl`,
 `getUrl`, `delete` and `getMetadata` in replicated functions, `ctx.storage.store` and `get` in a
 mutation (convex 1.48) and in a local action, and `ctx.db.system.get` and `ctx.db.system.query`

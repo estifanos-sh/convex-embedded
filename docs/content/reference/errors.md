@@ -3,8 +3,6 @@ title: Errors
 description: Every error code Convex Embedded throws, what it means, and how to branch on it.
 ---
 
-# Errors
-
 Every error the package throws is an `EmbeddedError` with a stable `code`; the deployment throws a
 `ConvexError` whose `data.code` is the same code. Branch on the code, never on the message. An
 application's own error is rethrown as its handler threw it, and a `ConvexError` its handler threw

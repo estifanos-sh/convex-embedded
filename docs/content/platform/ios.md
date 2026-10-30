@@ -3,8 +3,6 @@ title: iOS (Swift)
 description: The Convex Swift client's API over the device's own store, for native iOS apps.
 ---
 
-# iOS (Swift)
-
 `ConvexMobile`, the Swift package (iOS 15 or later), is Convex's Swift client
 (`convex-swift`) with its calls over the device's store, plus `flush()` and `close()`, the `store`
 parameter of the initializer, `EmbeddedStore`, and `ClientError.EmbeddedError` for a failure that

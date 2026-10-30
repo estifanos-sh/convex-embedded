@@ -67,7 +67,7 @@ for (const page of pages) {
   const text = readFileSync(page, "utf8");
   for (const [, target] of text.matchAll(LINK)) {
     const path = target.startsWith("/")
-      ? `${SITE}${target.replace(/^\/+|\/+$/g, "")}/+page.md`
+      ? `${SITE}${target.replace(/^\/+|\/+$/g, "")}.md`
       : posix.normalize(posix.join(posix.dirname(page), target));
     if (!existsSync(path)) found.push(`${page}: link \`${target}\` names no file or directory`);
   }

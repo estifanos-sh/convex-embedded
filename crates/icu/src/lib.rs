@@ -20,7 +20,7 @@
 //! ICU4C links into this crate; in the browser it is a WebAssembly module of its own that shares the engine's
 //! memory, which the host instantiates at the first call into it.
 //!
-//! Architecture: `docs/content/architecture/crates/icu/+page.md`.
+//! Architecture: `docs/content/architecture/crates/icu.md`.
 
 pub mod collator;
 mod data;

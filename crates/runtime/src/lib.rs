@@ -6,7 +6,7 @@
 //! section, bytecode loaded once into a warm [`Engine`], and the engine half of the two-phase
 //! handler port ([`Port`]).
 //!
-//! Architecture: `docs/content/architecture/crates/runtime/+page.md`.
+//! Architecture: `docs/content/architecture/crates/runtime.md`.
 
 mod budget;
 #[cfg(feature = "compile")]

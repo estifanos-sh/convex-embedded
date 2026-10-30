@@ -3,8 +3,6 @@ title: Quickstart
 description: A Vite app on Convex Embedded, from an empty directory to a page that works offline.
 ---
 
-# Quickstart
-
 This walks through a Vite app step by step. Every sample comes from the notes demo
 (`demos/notes` in the repository) and is checked against it: its Convex functions are in
 `convex/`, its device-only functions in `local/`, the browser app in `web/` and the React Native
@@ -232,12 +230,15 @@ signs the demo's users in):
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
+import { Held } from "./held";
 import { Session } from "./session";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
 
 export const session = new Session(client);
 session.open();
+
+export const held = new Held(client);
 ```
 
 The demo hands the client to `ConvexProvider` (`web/src/main.tsx`), and Convex's own hooks read

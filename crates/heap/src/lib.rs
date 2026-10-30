@@ -2,7 +2,7 @@
 //! into the `heap` builds of the Node addon and the browser module and into the bench, none of
 //! which is packed; memory is reported, never gated.
 //!
-//! Architecture: `docs/content/architecture/crates/heap-and-bench/+page.md`.
+//! Architecture: `docs/content/architecture/crates/heap-and-bench.md`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

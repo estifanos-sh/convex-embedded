@@ -8,7 +8,7 @@
 //! the one instant its single timer wakes the core at: the earliest of Convex's three clocks, whose
 //! arithmetic is all the core's.
 //!
-//! Architecture: `docs/content/architecture/crates/kernel/+page.md`.
+//! Architecture: `docs/content/architecture/crates/kernel.md`.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]

@@ -3,8 +3,6 @@ title: Node and Bun
 description: Run the native core on a worker thread with the packaged addon.
 ---
 
-# Node and Bun
-
 Node and Bun run the core (the store, replication and the QuickJS runtime the device-capable
 Convex functions run in) on a `worker_threads` Worker the client starts, from the packaged
 native addon. Your program's

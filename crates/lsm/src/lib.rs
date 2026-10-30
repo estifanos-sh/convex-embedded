@@ -8,7 +8,7 @@
 //! the checksum-valid prefix of the live one. Reads pin a version and take neither the state lock
 //! nor the work lock.
 //!
-//! Architecture: `docs/content/architecture/crates/lsm/+page.md`.
+//! Architecture: `docs/content/architecture/crates/lsm.md`.
 
 #![feature(vec_push_within_capacity)]
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.

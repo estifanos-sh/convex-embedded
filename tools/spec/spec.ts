@@ -51,8 +51,8 @@ export interface Rule {
 // A citation names a spec file by its path, rooted (`docs/spec/sync/pages.yaml`) or, on a page of
 // the spec, relative to `docs/spec` (`sync/pages.yaml`), and then any rules after commas (`, Held,
 // Ack`). A rule may open the next line, after a comment's marker, and may sit in backticks, which
-// clippy's `doc_markdown` asks of a compound id in a doc comment. A path is a whole token: no
-// `+page.md`.
+// clippy's `doc_markdown` asks of a compound id in a doc comment. A path is a whole
+// token: a site page such as `docs/content/guide/client.md` is not one.
 const CITATION =
   /(?<![\w/+.-])(docs\/(?:spec|engineering)\/)?([a-z]+(?:\/[a-z]+)*\.(?:md|yaml))`?((?:,(?: |\n[ \t]*(?:\/\/[/!]?|#)?[ \t]*)`?[A-Z][A-Za-z0-9]*\b`?)*)/g;
 const CITED = /[A-Z][A-Za-z0-9]*/g;

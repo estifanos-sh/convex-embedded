@@ -3,8 +3,6 @@ title: Client
 description: The ConvexEmbeddedClient's members, how its reads answer, its connection state, authentication, and its platform options.
 ---
 
-# Client
-
 <!-- sample: demos/notes/web/src/lib/client.ts -->
 
 ```ts

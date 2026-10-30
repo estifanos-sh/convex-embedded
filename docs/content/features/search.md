@@ -3,8 +3,6 @@ title: Search
 description: Full-text search indexes on the device, ranked with Convex's algorithm over the rows it holds.
 ---
 
-# Search
-
 A `searchIndex` on a replicated or local table is kept on the device too, and `withSearchIndex`
 ranks rows with Convex's own algorithm over the rows the device holds. Its search field may be a
 collaborative `e.text()`, whose versions the deployment's index reads from

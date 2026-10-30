@@ -3,8 +3,6 @@ title: Guarantees
 description: What an acknowledged write means for commit, sync, remote settlement, and recovery, per fault class and field kind.
 ---
 
-# Guarantees
-
 This page summarises the normative specification in `docs/spec`. Each unsupported outcome is named explicitly. A converged replica is not
 evidence of zero loss: a write is accounted for only when it merged, or its version is archived.
 

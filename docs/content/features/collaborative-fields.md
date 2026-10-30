@@ -3,8 +3,6 @@ title: Collaborative fields
 description: Collaborative fields are columns you read and write like any other; their schema kind decides how concurrent writes merge.
 ---
 
-# Collaborative fields
-
 A collaborative field is a column. A query returns it like any other field, and a mutation writes
 it with `ctx.db.insert`, `ctx.db.patch` or `ctx.db.replace`. The schema kind decides only how two
 writers' changes merge: the engine diffs the value a mutation writes against the field as the

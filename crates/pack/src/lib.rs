@@ -10,7 +10,7 @@
 //! the bytes, answers that the installed section holds no such item ([`Error::Absent`]), or fails
 //! because no section is the name's, which is a packaging bug.
 //!
-//! Architecture: `docs/content/architecture/crates/pack/+page.md`.
+//! Architecture: `docs/content/architecture/crates/pack.md`.
 
 #[cfg(unix)]
 mod archive;

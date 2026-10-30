@@ -7,7 +7,7 @@
 //! `packages/embedded/src/sequence` is the same engine in TypeScript, for the deployment;
 //! `packages/embedded/bench/run.ts --race merge` holds the two together line for line.
 //!
-//! Architecture: `docs/content/architecture/crates/sequence/+page.md`.
+//! Architecture: `docs/content/architecture/crates/sequence.md`.
 
 mod claim;
 mod diff;

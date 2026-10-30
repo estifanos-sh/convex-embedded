@@ -8,7 +8,7 @@
 //! beside the engine, and unsent writes in the frozen outbox (`outbox.rs`). The crate is
 //! network-free: replication drives it from `crates/remote`.
 //!
-//! Architecture: `docs/content/architecture/crates/storage/+page.md`.
+//! Architecture: `docs/content/architecture/crates/storage.md`.
 
 mod arena;
 mod chunks;

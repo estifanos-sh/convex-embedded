@@ -18,7 +18,7 @@
 //! outlives its store (a socket's reader, a transfer finishing late) is refused as closed rather
 //! than reaching freed memory or another store.
 //!
-//! Architecture: `docs/content/architecture/crates/host/+page.md`.
+//! Architecture: `docs/content/architecture/crates/host.md`.
 
 #[cfg(feature = "abi-c")]
 pub mod abi;

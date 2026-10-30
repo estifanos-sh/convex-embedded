@@ -3,8 +3,6 @@ title: Android (Kotlin)
 description: The Convex Android client's API over the device's own store, for native Android apps.
 ---
 
-# Android (Kotlin)
-
 The Android library in `packages/kotlin` (package `dev.convex.android`, minimum SDK 26) is Convex's
 Android client with its calls over the device's store, plus `flush()` and `close()`,
 `ServerError.code` and `ServerError.refusal` for a failure that carries an error code,

@@ -3,8 +3,6 @@ title: Functions
 description: Where a table's rows live, which builder runs where, and what a replicated write does on the device and the deployment.
 ---
 
-# Functions
-
 ## Schema
 
 `defineEmbeddedSchema(tables, options?)` from `@estifanos-sh/convex-embedded/schema` takes

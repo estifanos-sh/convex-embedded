@@ -6,7 +6,7 @@
 //! durable local engine remains [`storage`]; this crate depends on it, and storage stays
 //! network-free.
 //!
-//! Architecture: `docs/content/architecture/crates/remote/+page.md`.
+//! Architecture: `docs/content/architecture/crates/remote.md`.
 
 mod chunk;
 mod claims;

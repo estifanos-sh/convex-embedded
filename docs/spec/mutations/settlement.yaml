@@ -1,5 +1,5 @@
 # Settlement: how a replicated mutation's outcome is decided, kept, reported and ordered
-# (`docs/content/features/guarantees/+page.md` is the normative matrix).
+# (the guarantees page, `/features/guarantees`, is the normative matrix).
 
 Outcomes:
   rule: >-
