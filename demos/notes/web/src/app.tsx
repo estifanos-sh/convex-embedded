@@ -59,7 +59,6 @@ type UploadNotice = {
   token?: string;
 };
 
-const reselectGraceMs = 1_500;
 const noSubscription = () => {};
 /** Rows per page of the list; the deployment serves at most 64 documents a page. */
 const pageSize = 32;
@@ -189,11 +188,8 @@ export function App(): ReactElement {
   const sections = useMemo(() => revisionSections(revisions), [revisions]);
   const preview = revisions.find((revision) => revision.revId === selectedHistoryRevId) ?? null;
 
-  // A push rebases the local rows against the server's answer, and a read taken inside that
-  // window omits rows that are about to come back. Re-selecting on such a snapshot moves the user
-  // onto another document and discards the title they were typing, so an absence only counts as a
-  // deletion once it outlives the window. The list holds only the pages loaded so far, so the
-  // selected document's own read is what says it is gone.
+  // The list holds only the pages loaded so far, so the selected document's own read is what
+  // says it is gone; the selection moves on that answer.
   const selectedMissing = selectedDocumentRows !== undefined && selectedDocumentRows.length === 0;
   useEffect(() => {
     if (selection.kind === "none") {
@@ -202,14 +198,8 @@ export function App(): ReactElement {
       return;
     }
     if (!selectedMissing) return;
-    const reselect = window.setTimeout(() => {
-      setSelection((current) => {
-        if (current !== selection) return current;
-        const next = documents.find((item) => item._id !== selectedId)?._id;
-        return next === undefined ? none : { kind: "chosen", id: next };
-      });
-    }, reselectGraceMs);
-    return () => window.clearTimeout(reselect);
+    const next = documents.find((item) => item._id !== selectedId)?._id;
+    setSelection(next === undefined ? none : { kind: "chosen", id: next });
   }, [documents, selection, selectedId, selectedMissing]);
 
   // One binding per document, kept across switches, so a document switched back to while its

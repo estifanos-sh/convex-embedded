@@ -7,7 +7,7 @@ use crate::store::{
     RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn,
     REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::Membership;
+use crate::types::{Holding, Membership};
 
 /// What a write that moves no row answers.
 fn unwritten() -> RemotePageWriteResult {
@@ -172,6 +172,31 @@ impl HeldPage<'_> {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.membership_fields(&identity, subscription))
+        })
+    }
+
+    /// What `subscription`'s page discloses of `members` (docs/spec/fields/feeds.yaml, Piece).
+    pub fn took(
+        &self,
+        subscription: &str,
+        members: &[&RemoteMember],
+    ) -> Result<Vec<Holding>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| {
+                let mut took = Vec::new();
+                for member in members {
+                    let fields = keys.membership_disclosed(&identity, subscription, member)?;
+                    if !fields.is_empty() {
+                        took.push(Holding {
+                            member: (*member).clone(),
+                            fields,
+                            files: Vec::new(),
+                        });
+                    }
+                }
+                Ok(took)
+            })
         })
     }
 

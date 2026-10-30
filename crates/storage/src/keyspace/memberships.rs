@@ -190,6 +190,22 @@ impl Keys<'_> {
         Ok(refs)
     }
 
+    /// The `fieldRef`s `subscription` discloses of `member`: none when it holds no such row.
+    pub(crate) fn membership_disclosed(
+        &self,
+        identity: &str,
+        subscription: &str,
+        member: &RemoteMember,
+    ) -> Result<Vec<String>, StorageError> {
+        let Some(page) = self.membership_page(identity, subscription)? else {
+            return Ok(Vec::new());
+        };
+        let key = self
+            .membership_row(identity, page, &member.table, &member.server_document_id)?
+            .into_bytes();
+        self.membership_listed(&key)
+    }
+
     /// Whether the subscription whose rows are under `page` holds `table`'s row
     /// `server_document_id`.
     pub(crate) fn membership_holds(

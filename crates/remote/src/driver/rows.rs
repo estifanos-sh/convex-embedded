@@ -1345,7 +1345,14 @@ impl RowsLane {
             result,
             page: None,
         };
-        let generation = self.stage(session, pulls, page_id, Self::empty(), vec![part], true)?;
+        let generation = self.stage(
+            session,
+            pulls,
+            page_id,
+            Self::empty(),
+            vec![part],
+            (true, None),
+        )?;
         if let Some(fresh) = self
             .pages
             .get_mut(page_id)
@@ -2304,7 +2311,7 @@ impl RowsLane {
         let ((watched, results), fault) = self.watch_answers(session);
         if !watched.is_empty() {
             let taken = Self::taken(&watched);
-            match self.apply(session, pulls, watched) {
+            match self.apply(session, pulls, watched, None) {
                 Ok(applied) => tick.merge(applied),
                 Err(error) => {
                     self.untaken
@@ -2729,7 +2736,7 @@ impl RowsLane {
             .map(|answer| answer.at(snapshot))
             .collect();
         let owned = self.opened(opens, &groups, answers, ahead)?;
-        let tick = self.apply(session, pulls, owned)?;
+        let tick = self.apply(session, pulls, owned, None)?;
         pulls.feeds.decided(self.reads);
         Ok(tick)
     }
@@ -2950,7 +2957,7 @@ impl RowsLane {
             }
             Then::Open { opens, groups } => {
                 let owned = self.opened(opens, &groups, answers, ahead)?;
-                self.apply(session, pulls, owned)
+                self.apply(session, pulls, owned, None)
             }
             Then::Hold { .. } => Ok(RemoteTick::default()),
             Then::Rerun { page_id } => {
@@ -3046,7 +3053,7 @@ impl RowsLane {
             }
             owned.push((answer, page));
         }
-        self.apply(session, pulls, owned)
+        self.apply(session, pulls, owned, Some(page_id))
     }
 
     /// The retained results of the entries whose first page landed since last reported.
@@ -3588,6 +3595,7 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
         answers: Vec<(PageAnswer, HeldPage)>,
+        split: Option<&str>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
@@ -3684,7 +3692,7 @@ impl RowsLane {
                 Vec::new()
             };
             tick.pull_attempted += 1;
-            let generation = self.stage(session, pulls, &page_id, page, carried, kept)?;
+            let generation = self.stage(session, pulls, &page_id, page, carried, (kept, split))?;
             if let Some(fresh) = self
                 .pages
                 .get_mut(page_id.as_str())
@@ -3725,7 +3733,7 @@ impl RowsLane {
         page_id: &str,
         page: pull::PullPage,
         carried: Vec<Part>,
-        kept: bool,
+        (kept, split): (bool, Option<&str>),
     ) -> RemoteResult<u64> {
         let key = Self::key(page_id);
         let held = self
@@ -3787,6 +3795,22 @@ impl RowsLane {
         let read_at = page.read_at;
         let (mut write, pull_changes, fields) =
             PullLane::prepare_page(session, page, &key, results);
+        let from = split.filter(|parent| *parent != page_id).map(Self::key);
+        if let (Some(from), storage::Membership::Whole(members)) = (from, &write.members) {
+            let carried = write
+                .holdings
+                .iter()
+                .map(|holding| &holding.member)
+                .collect::<BTreeSet<_>>();
+            let taken = members
+                .iter()
+                .filter(|member| !carried.contains(member))
+                .collect::<Vec<_>>();
+            let took = session
+                .store
+                .read(|store| Ok(store.remote().held().took(&from, &taken)?))?;
+            write.holdings.extend(took);
+        }
         write.kept = kept;
         write.stands = held.fresh.as_ref().is_some_and(|fresh| fresh.stands);
         let receipt = WriteQueue::receipt(&mut session.entropy);

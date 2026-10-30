@@ -17,7 +17,9 @@ a hosted id naming it lands meanwhile as the minted id, so indexes, filters and 
 
 The settlement answering the hosted id refiles the row in one transaction (document, index, order and
 search entries, mapping, head, pending change, revisions, fields, accepted base), keeps the minted id
-as lineage, and rewrites the rows naming it through their `[Refs]` entries, never a scan.
+as lineage, and rewrites the rows naming it, in a plain or a collaborative value, through their
+`[Refs]` entries, never a scan: each such row changes for every read of it, its collaborative values
+now rendering the hosted id by lineage.
 
 ## Files
 

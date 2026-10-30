@@ -37,6 +37,10 @@ impl Txn<'_> {
             found.push((id.table.to_owned(), id.text()));
         })
         .map_err(crate::data::refused)?;
+        Ok(self.settling(found))
+    }
+
+    fn settling(&self, mut found: Vec<(String, String)>) -> Vec<(String, String)> {
         found.sort_unstable();
         found.dedup();
         found.retain(|(table, _)| {
@@ -44,43 +48,63 @@ impl Txn<'_> {
                 || (table != super::revision::REVISIONS
                     && self.store().replicated_def(table).is_ok())
         });
-        Ok(found)
+        found
     }
 
     /// Before a batch writes its rows, names each id they hold of a row or file whose settlement
     /// filed it under its hosted id by that hosted id, and records each they hold of one filed
     /// under its minted id still: a row with a mapping, a file whose upload has not completed (a
     /// hosted file's alias stays): a stale id an application kept, or a deployment's row that
-    /// names one, is never stored.
+    /// names one, is never stored. A collaborative value keeps its ids as written
+    /// (docs/spec/fields/lineage.yaml, Row), so only what it holds still filed is recorded.
     pub(super) fn refs_note(&self, batch: &mut WriteBatch<'_>) -> Result<(), StorageError> {
-        let mut unsettled: Option<FxHashSet<(&str, &str)>> = None;
-        let mappings = &batch.id_mappings;
+        let mut held = Vec::new();
         for write in &mut batch.doc_writes {
             let mut renamed = FxHashMap::default();
             for (table, id) in self.minted_in(&write.data)? {
-                let fresh = unsettled.get_or_insert_with(|| {
-                    mappings
-                        .iter()
-                        .map(|mapping| (mapping.table.as_str(), mapping.local_id.as_str()))
-                        .collect()
-                });
                 if let Some(hosted) = self.lineage_read(&table, &id)? {
                     renamed.insert(id, hosted);
-                } else if fresh.contains(&(table.as_str(), id.as_str()))
-                    || self
-                        .id_read(&table, &id)?
-                        .is_some_and(|mapping| table != STORAGE || mapping.convex_id().is_none())
-                {
-                    let identity = self.identity_key.read();
-                    self.driver.keys(&mut |keys| {
-                        keys.ref_write(&identity, &table, &id, &write.table, &write.id)
-                    })?;
+                } else {
+                    held.push((table, id, write.table.clone(), write.id.clone()));
                 }
             }
             if !renamed.is_empty() {
                 let mut value = Value::decode(&write.data).map_err(crate::data::refused)?;
                 value.rename(&|text| renamed.get(text).cloned());
                 write.data = std::borrow::Cow::Owned(value.encode());
+            }
+        }
+        for write in &batch.field_writes {
+            let mut found = Vec::new();
+            write.value.held_minted(&mut |id| {
+                if let Some(minted) = Minted::decode(id) {
+                    found.push((minted.table.to_owned(), id.to_owned()));
+                }
+            });
+            for (table, id) in self.settling(found) {
+                if self.lineage_read(&table, &id)?.is_none() {
+                    let row = &write.row;
+                    held.push((table, id, row.table.clone(), row.document_id.clone()));
+                }
+            }
+        }
+        if held.is_empty() {
+            return Ok(());
+        }
+        let fresh = batch
+            .id_mappings
+            .iter()
+            .map(|mapping| (mapping.table.as_str(), mapping.local_id.as_str()))
+            .collect::<FxHashSet<_>>();
+        for (table, id, holder, holder_id) in &held {
+            if fresh.contains(&(table.as_str(), id.as_str()))
+                || self
+                    .id_read(table, id)?
+                    .is_some_and(|mapping| table != STORAGE || mapping.convex_id().is_none())
+            {
+                let identity = self.identity_key.read();
+                self.driver
+                    .keys(&mut |keys| keys.ref_write(&identity, table, id, holder, holder_id))?;
             }
         }
         Ok(())
@@ -225,12 +249,11 @@ impl Txn<'_> {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(&id))? else {
                 continue;
             };
-            if self.doc_renamed(&runtime, &id, &doc, &rename, false)? {
-                rows.push(RowKey {
-                    table,
-                    document_id: id,
-                });
-            }
+            self.doc_renamed(&runtime, &id, &doc, &rename, false)?;
+            rows.push(RowKey {
+                table,
+                document_id: id,
+            });
         }
         let mut tables: Vec<String> = rows.iter().map(|row| row.table.clone()).collect();
         tables.sort_unstable();
@@ -319,8 +342,7 @@ impl Txn<'_> {
     }
 
     /// Writes `doc` under `id` with its plain fields as `rename` leaves them: as it is stored when
-    /// they are as they were and it `moved`, and not at all when they are and it did not; answers
-    /// whether it wrote.
+    /// they are as they were and it `moved`, and not at all when they are and it did not.
     fn doc_renamed(
         &self,
         runtime: &TableRuntime,
@@ -328,7 +350,7 @@ impl Txn<'_> {
         doc: &Doc,
         rename: &dyn Fn(&mut Value) -> bool,
         moved: bool,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(), StorageError> {
         let mut fields = Value::Object(runtime.layout.data.decode(doc.data())?);
         let data = if rename(&mut fields) {
             runtime
@@ -338,14 +360,13 @@ impl Txn<'_> {
         } else if moved {
             runtime.layout.data.restored(&doc.bytes)?
         } else {
-            return Ok(false);
+            return Ok(());
         };
         let mut data = Some(data);
         self.texts_documents(runtime, &mut |documents, texts| match data.take() {
             Some(data) => documents.write(id, data, false, texts),
             None => Ok(()),
-        })?;
-        Ok(true)
+        })
     }
 
     /// Files the row's accepted base under its hosted id. Its queued base stays under the minted
