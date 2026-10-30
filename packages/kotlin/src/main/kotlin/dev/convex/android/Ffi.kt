@@ -66,8 +66,8 @@ interface QuerySubscriber {
 internal interface TypedSubscriber {
     fun onEmbeddedError(error: ClientException.EmbeddedException)
 
-    /** Decodes [value] now, off the main thread, and returns what sends it. */
-    fun decoded(value: String): () -> Unit
+    /** Decodes [tree] now, off the main thread, reusing what [memo] kept, and returns what sends it. */
+    fun decoded(tree: kotlinx.serialization.json.JsonElement, memo: Memo): () -> Unit
 }
 
 /** The argument [SubscriptionHandle]'s constructor takes, kept from the official SDK's generated bindings. */

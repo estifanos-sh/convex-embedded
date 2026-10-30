@@ -9,11 +9,12 @@ struct Deployment {
 }
 
 /// One subscriber of a watch the core shares among every subscription of its query: each answer
-/// the core releases to it, whole, as Convex's SDK hands it on; nil while it loads.
+/// the core releases to it, whole or as the edits from the value it was handed last, as Convex's
+/// SDK hands it on; neither while it loads.
 protocol Watching: AnyObject {
-  /// Reads `answer` on the host's queue and answers what hands it to the subscriber, which runs
-  /// on the main thread with the rest of its turn's answers; nil hands nothing.
-  func publish(_ answer: Wire.CoreAnswer?) -> (() -> Void)?
+  /// Reads `answer` or `edits` on the host's queue and answers what hands it to the subscriber,
+  /// which runs on the main thread with the rest of its turn's answers; nil hands nothing.
+  func publish(_ answer: Wire.CoreAnswer?, _ edits: [Wire.WatchEdit]?, _ puts: [UInt8]?) -> (() -> Void)?
 }
 
 /// A token source: the ID token the application's provider holds, fresh when `refresh` asks.
@@ -363,9 +364,9 @@ final class Device: CorePerformer, @unchecked Sendable {
     case .status(let status):
       self.status = status
       onStatus?(status)
-    case .publish(_, let subscribers, _, let answer, _):
+    case .publish(_, let subscribers, _, let answer, let edits, let puts):
       for subscriber in subscribers {
-        if let hand = watches[subscriber]?.publish(answer) { landing.append(hand) }
+        if let hand = watches[subscriber]?.publish(answer, edits, puts) { landing.append(hand) }
       }
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")

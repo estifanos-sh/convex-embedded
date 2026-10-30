@@ -18,6 +18,7 @@ import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Stand
 import dev.convex.embedded.wire.Status
 import dev.convex.embedded.wire.Transport
+import dev.convex.embedded.wire.WatchEdit
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
@@ -68,14 +69,15 @@ internal class Deployment(val url: String, val clientId: String)
 
 /**
  * One subscriber of a watch the core shares among every subscription of its query: each answer
- * the core releases to it, whole, as Convex's SDK hands it on; `null` while it loads.
+ * the core releases to it, whole or as edits, as Convex's SDK hands it on; neither while it loads.
  */
 internal interface Watching {
   /**
-   * Reads [answer] on the host's thread and returns what hands it to the subscriber, run on the
-   * main thread with the rest of its turn's answers; `null` hands nothing.
+   * Reads [answer], or the [edits] from the value the subscriber was handed last, on the host's
+   * thread and returns what hands it to the subscriber, run on the main thread with the rest of
+   * its turn's answers; `null` hands nothing.
    */
-  fun publish(answer: CoreAnswer?): (() -> Unit)?
+  fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?): (() -> Unit)?
 }
 
 /**
@@ -236,7 +238,7 @@ internal class Device private constructor(
       watches[watch] = handler
     } else {
       val failure = (closed.error as? StoreFailure)?.failure ?: ENDED
-      handler.publish(CoreAnswer.Failed(failure))?.let { hand -> main { hand() } }
+      handler.publish(CoreAnswer.Failed(failure), null, null)?.let { hand -> main { hand() } }
     }
     return watch
   }
@@ -322,7 +324,7 @@ internal class Device private constructor(
       }
       is CoreEffect.Publish ->
         effect.subscribers.forEach { subscriber ->
-          watches[subscriber]?.publish(effect.answer)?.let { landing.add(it) }
+          watches[subscriber]?.publish(effect.answer, effect.edits, effect.puts)?.let { landing.add(it) }
         }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)

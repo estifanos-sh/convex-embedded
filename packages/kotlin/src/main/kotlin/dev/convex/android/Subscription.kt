@@ -8,15 +8,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.json.JsonElement
 
 @PublishedApi
 internal fun <T> subscription(
     client: MobileConvexClientInterface,
     name: String,
     args: Map<String, Any?>?,
-    decode: (String) -> T,
+    deserializer: DeserializationStrategy<T>,
 ): Flow<Result<T>> = flow {
-    val results = Results(decode)
+    val results = Results(deserializer)
     val handle = client.subscribe(name, args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf(), results)
     try {
         while (true) emit(results.next())
@@ -25,7 +27,7 @@ internal fun <T> subscription(
     }
 }
 
-private class Results<T>(private val decode: (String) -> T) : QuerySubscriber, TypedSubscriber {
+private class Results<T>(private val deserializer: DeserializationStrategy<T>) : QuerySubscriber, TypedSubscriber {
     private var latest: Result<T>? = null
     private var ended: Throwable? = null
     private var waiting: CancellableContinuation<Result<T>>? = null
@@ -72,12 +74,14 @@ private class Results<T>(private val decode: (String) -> T) : QuerySubscriber, T
     }
 
     override fun onUpdate(value: String) {
-        decoded(value)()
+        decoded { jsonApi.decodeFromString(deserializer, value) }()
     }
 
-    override fun decoded(value: String): () -> Unit {
+    override fun decoded(tree: JsonElement, memo: Memo): () -> Unit = decoded { memo.decode(deserializer, tree) }
+
+    private fun decoded(decode: () -> T): () -> Unit {
         try {
-            val data = decode(value)
+            val data = decode()
             return { send(Result.success(data)) }
         } catch (e: Throwable) {
             // Don't catch when https://github.com/mozilla/uniffi-rs/issues/2194 is fixed.

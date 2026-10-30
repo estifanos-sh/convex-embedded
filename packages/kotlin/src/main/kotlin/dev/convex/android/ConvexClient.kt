@@ -16,6 +16,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.contextual
+import kotlinx.serialization.serializer
 
 @PublishedApi
 internal val jsonApi = Json {
@@ -163,7 +164,7 @@ open class ConvexClient(
      */
     inline fun <reified T> subscribe(
         name: String, args: Map<String, Any?>? = null
-    ): Flow<Result<T>> = subscription(ffiClient, name, args) { jsonApi.decodeFromString<T>(it) }
+    ): Flow<Result<T>> = subscription(ffiClient, name, args, jsonApi.serializersModule.serializer<T>())
 
     /**
      * Executes the action with the given [name] and [args] and returns the result.

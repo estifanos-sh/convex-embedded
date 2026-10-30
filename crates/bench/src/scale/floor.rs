@@ -1,4 +1,4 @@
-//! `core <pack> [dir] [--n <n>] [--rounds <r>]`: what each operation of the notes demo costs the
+//! `core <pack> [dir] [--n <n>] [--blocks <b>] [--rounds <r>]`: what each operation of the notes demo costs the
 //! core with no platform around it, at `n` and `10n` documents, the deployment played in process
 //! (`floor/played.rs`) so replication is in the path and the network is not.
 //!
@@ -239,6 +239,8 @@ impl Row {
 struct Run {
     dir: PathBuf,
     n: u64,
+    /// The blocks of the note the session types into.
+    blocks: u64,
     rounds: usize,
     table: Table,
     /// Under `--trace`, each keystroke's marks, by operation.
@@ -423,7 +425,7 @@ fn flag(args: &[String], name: &str) -> Option<usize> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--rounds <r>] [--trace | --launch | --held <notes>]");
+        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--blocks <b>] [--rounds <r>] [--trace | --launch | --held <notes>]");
         return ExitCode::FAILURE;
     };
     let dir = args
@@ -432,14 +434,15 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         .map_or_else(|| std::env::temp_dir().join("core-floor"), PathBuf::from);
     let n = u64::try_from(flag(args, "--n").unwrap_or(1_000)).unwrap_or(1_000);
     let rounds = flag(args, "--rounds").unwrap_or(30);
+    let blocks = u64::try_from(flag(args, "--blocks").unwrap_or(1)).unwrap_or(1);
     let measured = if args.iter().any(|arg| arg == "--trace") {
-        traced(pack, &dir, n, rounds)
+        traced(pack, &dir, n, blocks, rounds)
     } else if args.iter().any(|arg| arg == "--launch") {
-        launched(pack, &dir, n, rounds)
+        launched(pack, &dir, n, blocks, rounds)
     } else if let Some(notes) = flag(args, "--held") {
-        resident(pack, &dir, n, notes)
+        resident(pack, &dir, n, blocks, notes)
     } else {
-        measure(pack, &dir, n, rounds)
+        measure(pack, &dir, n, blocks, rounds)
     };
     std::fs::remove_dir_all(&dir).ok();
     match measured {
@@ -451,7 +454,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     }
 }
 
-fn measure(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> {
+fn measure(pack: &str, dir: &Path, n: u64, blocks: u64, rounds: usize) -> Result<(), String> {
     std::fs::remove_dir_all(dir).ok();
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let placed = super::device::place(pack, &dir.join("pack"))?;
@@ -463,6 +466,7 @@ fn measure(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> 
         let mut run = Run {
             dir: dir.join(format!("n{size}")),
             n: size,
+            blocks,
             rounds,
             table: Table::default(),
             traced: BTreeMap::new(),
@@ -511,13 +515,14 @@ fn measure(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> 
 
 /// `--launch`: `rounds` cold opens of a held store at `n` documents on the kernel, each part
 /// printed as a `launch` line.
-fn launched(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> {
+fn launched(pack: &str, dir: &Path, n: u64, blocks: u64, rounds: usize) -> Result<(), String> {
     std::fs::remove_dir_all(dir).ok();
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let placed = super::device::place(pack, &dir.join("pack"))?;
     let mut run = Run {
         dir: dir.join(format!("n{n}")),
         n,
+        blocks,
         rounds,
         table: Table::default(),
         traced: BTreeMap::new(),
@@ -530,13 +535,14 @@ fn launched(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String>
     clippy::cast_precision_loss,
     reason = "bytes per note printed as averages"
 )]
-fn resident(pack: &str, dir: &Path, n: u64, notes: usize) -> Result<(), String> {
+fn resident(pack: &str, dir: &Path, n: u64, blocks: u64, notes: usize) -> Result<(), String> {
     std::fs::remove_dir_all(dir).ok();
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let placed = super::device::place(pack, &dir.join("pack"))?;
     let mut run = Run {
         dir: dir.join(format!("n{n}")),
         n,
+        blocks,
         rounds: 1,
         table: Table::default(),
         traced: BTreeMap::new(),
@@ -589,7 +595,7 @@ fn resident(pack: &str, dir: &Path, n: u64, notes: usize) -> Result<(), String> 
 
 /// `--trace`: the session at `n` documents on the kernel and then through the C ABI, unsampled,
 /// each keystroke's hops timed (`floor/trace.rs`).
-fn traced(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> {
+fn traced(pack: &str, dir: &Path, n: u64, blocks: u64, rounds: usize) -> Result<(), String> {
     std::fs::remove_dir_all(dir).ok();
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let placed = super::device::place(pack, &dir.join("pack"))?;
@@ -597,6 +603,7 @@ fn traced(pack: &str, dir: &Path, n: u64, rounds: usize) -> Result<(), String> {
     let mut run = Run {
         dir: dir.join(format!("n{n}")),
         n,
+        blocks,
         rounds,
         table: Table::default(),
         traced: BTreeMap::new(),

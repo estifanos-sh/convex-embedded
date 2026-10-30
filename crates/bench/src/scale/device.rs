@@ -41,11 +41,13 @@
 //!   store reads it as decoded where it stands and not joined whole first.
 //! - `R1`..`R5` (`reopen.rs`): the core's reopen of a store instance that ended under it.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{
     CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, RemoteOptions, Reply, Stand,
+    WatchEdit,
 };
 use kernel::{Core, Time};
 use value::{Object, Value};
@@ -93,7 +95,14 @@ pub(super) struct Driven {
     plays: bool,
     /// The publications the core released, each with the subscribers it named, kept only for a
     /// gate that reads them.
-    pub(super) published: Option<Vec<(Vec<u32>, Option<CoreAnswer>)>>,
+    pub(super) published: Option<Vec<Publication>>,
+    held: BTreeMap<u32, Vec<u8>>,
+}
+
+pub(super) struct Publication {
+    pub(super) subscribers: Vec<u32>,
+    pub(super) answer: Option<CoreAnswer>,
+    pub(super) bytes: Option<u64>,
 }
 
 impl Driven {
@@ -218,6 +227,7 @@ impl Driven {
             wire: Vec::new(),
             plays,
             published: None,
+            held: BTreeMap::new(),
         })
     }
 
@@ -270,6 +280,7 @@ impl Driven {
         let answers = &mut self.answers;
         let wire = &mut self.wire;
         let published = &mut self.published;
+        let held = &mut self.held;
         let plays = self.plays;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
@@ -283,12 +294,39 @@ impl Driven {
                         wire.push(effect);
                     }
                     CoreEffect::Publish {
+                        watch,
                         subscribers,
                         answer,
+                        edits,
+                        puts,
                         ..
                     } => {
+                        let (answer, bytes) = match (answer, &edits) {
+                            (None, Some(edits)) => {
+                                let puts = puts.unwrap_or_default();
+                                let landed = super::edited::apply(
+                                    held.get(&watch).map_or(&[][..], Vec::as_slice),
+                                    edits,
+                                    &puts,
+                                )?;
+                                let bytes = carried(edits, &puts);
+                                (Some(CoreAnswer::Returned { value: landed }), Some(bytes))
+                            }
+                            (Some(CoreAnswer::Returned { value }), _) => {
+                                let bytes = Some(value.len() as u64);
+                                (Some(CoreAnswer::Returned { value }), bytes)
+                            }
+                            (answer, _) => (answer, None),
+                        };
+                        if let Some(CoreAnswer::Returned { value }) = &answer {
+                            held.insert(watch, value.clone());
+                        }
                         if let Some(published) = published.as_mut() {
-                            published.push((subscribers, answer));
+                            published.push(Publication {
+                                subscribers,
+                                answer,
+                                bytes,
+                            });
                         }
                     }
                     _ => {}
@@ -1244,17 +1282,32 @@ impl Fanned {
             subscribers,
             answer,
             edits,
+            puts,
             ..
         } = effect
         {
             self.publishes += 1;
             self.subscribers += subscribers.len() as u64;
-            self.edits += edits.as_ref().map_or(0, |edits| edits.len() as u64);
+            if let Some(edits) = edits {
+                self.edits += edits.len() as u64;
+                self.bytes += carried(edits, puts.as_deref().unwrap_or_default());
+            }
             if let Some(CoreAnswer::Returned { value }) = answer {
                 self.bytes += value.len() as u64;
             }
         }
     }
+}
+
+fn carried(edits: &[WatchEdit], puts: &[u8]) -> u64 {
+    let text: usize = edits
+        .iter()
+        .map(|edit| match edit {
+            WatchEdit::Text { put, .. } => put.len(),
+            _ => 0,
+        })
+        .sum();
+    (puts.len() + text) as u64
 }
 
 /// Runs the core with `inputs` until it idles, counting what it published.
@@ -1327,8 +1380,8 @@ fn handed(driven: &Driven, subscriber: u32) -> Vec<bool> {
         .published
         .iter()
         .flatten()
-        .filter(|(subscribers, _)| subscribers.contains(&subscriber))
-        .map(|(_, answer)| matches!(answer, Some(CoreAnswer::Returned { .. })))
+        .filter(|publication| publication.subscribers.contains(&subscriber))
+        .map(|publication| publication.bytes.is_some())
         .collect()
 }
 

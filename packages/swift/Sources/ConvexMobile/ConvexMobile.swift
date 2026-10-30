@@ -597,12 +597,16 @@ where S.Input: Decodable, S.Failure == ClientError {
   }
 
   func onUpdate(value: String) {
-    decoded(value: value)()
+    decoded { try JSONDecoder().decode(S.Input.self, from: Data(value.utf8)) }()
   }
 
-  func decoded(value: String) -> () -> Void {
+  func decoded(node: Node, memo: Memo) -> () -> Void {
+    decoded { try memo.decode(S.Input.self, from: node) }
+  }
+
+  private func decoded(_ decode: () throws -> S.Input) -> () -> Void {
     do {
-      let output = try JSONDecoder().decode(S.Input.self, from: Data(value.utf8))
+      let output = try decode()
       return { self.send(output) }
     } catch {
       let failure = ClientError.InternalError(msg: error.localizedDescription)

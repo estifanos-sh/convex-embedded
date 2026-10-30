@@ -230,6 +230,7 @@ export class Performer {
         const delivery = this.host.publish(effect.subscribers, {
           answer: effect.answer,
           edits: effect.edits,
+          puts: effect.puts,
           transition,
         });
         if (delivery !== undefined) this.deliver(delivery);

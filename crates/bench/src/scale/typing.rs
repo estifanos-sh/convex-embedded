@@ -64,8 +64,8 @@ fn answered(driven: &Driven, watch: u32) -> Option<Value> {
         .iter()
         .flatten()
         .rev()
-        .find(|(subscribers, _)| subscribers.contains(&watch))
-        .and_then(|(_, answer)| match answer {
+        .find(|publication| publication.subscribers.contains(&watch))
+        .and_then(|publication| match &publication.answer {
             Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
             _ => None,
         })
@@ -152,10 +152,7 @@ fn typed(
         publishes: u64::try_from(published.len()).unwrap_or(u64::MAX),
         published: published
             .iter()
-            .map(|(_, answer)| match answer {
-                Some(CoreAnswer::Returned { value }) => value.len() as u64,
-                _ => 0,
-            })
+            .map(|publication| publication.bytes.unwrap_or(0))
             .sum(),
         micros,
         spared: driven.core.store_spared(),

@@ -55,12 +55,12 @@ export class Host {
   /** Hands `released` to each of `subscribers`: one promise for those delivered asynchronously. */
   publish(
     subscribers: readonly number[],
-    { answer, edits, transition }: Omit<Released, "recipients">,
+    { answer, edits, puts, transition }: Omit<Released, "recipients">,
   ): Promise<void> | undefined {
     // Taken before any is handed it: a callback that closes another subscriber must not make
     // the batch smaller than the count its publication holds.
     const handlers = subscribers.flatMap((subscriber) => this.watched.get(subscriber) ?? []);
-    const released: Released = { answer, edits, transition, recipients: handlers.length };
+    const released: Released = { answer, edits, puts, transition, recipients: handlers.length };
     let delivering: Array<Promise<void>> | undefined;
     for (const handler of handlers) {
       const delivery = handler.publish(released);

@@ -313,11 +313,14 @@ export interface RemoteSurface {
 
 /**
  * One answer the core released to the subscribers of a watch, the same record for each of them:
- * `undefined` while it loads, and the edits from the answer each of them holds unless it is whole.
+ * the answer whole, or the edits that turn the value each of them holds into it; neither while it
+ * loads.
  */
 export interface Released {
   readonly answer: CoreAnswer | undefined;
   readonly edits: readonly WatchEdit[] | undefined;
+  /** The encoding of the array of what the edits put, in their order. */
+  readonly puts: Uint8Array | undefined;
   /** The subscribers the host hands it to, each handed it once, delivered or closed. */
   readonly recipients: number;
   /** The turn it was published in, whose end its subscribers hear it at. */

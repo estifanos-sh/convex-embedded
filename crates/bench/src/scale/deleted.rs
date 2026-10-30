@@ -457,7 +457,28 @@ impl Device {
                             });
                         }
                     }
-                    CoreEffect::Publish { watch, answer, .. } => {
+                    CoreEffect::Publish {
+                        watch,
+                        answer,
+                        edits,
+                        puts,
+                        ..
+                    } => {
+                        let answer = match (answer, edits, self.published.get(&watch)) {
+                            (
+                                None,
+                                Some(edits),
+                                Some(Some(CoreAnswer::Returned { value: held })),
+                            ) => Some(CoreAnswer::Returned {
+                                value: super::edited::apply(
+                                    held,
+                                    &edits,
+                                    puts.as_deref().unwrap_or_default(),
+                                )
+                                .map_err(|refusal| refusal.expected.to_owned())?,
+                            }),
+                            (answer, ..) => answer,
+                        };
                         self.published.insert(watch, answer);
                     }
                     CoreEffect::Trace { span, error } => {

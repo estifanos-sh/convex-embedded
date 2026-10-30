@@ -395,6 +395,7 @@ extension Wire {
     case set(path: [String])
     case remove(path: [String])
     case splice(path: [String], at: UInt32, cut: UInt32, put: UInt32)
+    case text(path: [String], at: UInt32, cut: UInt32, put: String)
   }
 
   struct Failure {
@@ -807,7 +808,7 @@ extension Wire {
     case deposed(failure: Failure)
     case moved(key: String)
     case trace(span: String, error: String)
-    case publish(watch: UInt32, subscribers: [UInt32], at: Int64, answer: CoreAnswer? = nil, edits: [WatchEdit]? = nil)
+    case publish(watch: UInt32, subscribers: [UInt32], at: Int64, answer: CoreAnswer? = nil, edits: [WatchEdit]? = nil, puts: [UInt8]? = nil)
     case fetch(op: UInt32, request: FetchRequest)
     case tick(tick: Tick)
     case status(status: Status)
@@ -1527,23 +1528,35 @@ extension Wire {
       out.u32(f_at)
       out.u32(f_cut)
       out.u32(f_put)
+      case .text(let f_path, let f_at, let f_cut, let f_put):
+      out.u32(3)
+      try out.list(f_path) { v0 in out.str(v0) }
+      out.u32(f_at)
+      out.u32(f_cut)
+      out.str(f_put)
     }
   }
 
   static func readWatchEdit(_ input: Reader) throws -> WatchEdit {
-    switch try input.tag(3) {
+    switch try input.tag(4) {
       case 0:
       let f_path = try input.list { try input.str() }
       return .set(path: f_path)
       case 1:
       let f_path = try input.list { try input.str() }
       return .remove(path: f_path)
-      default:
+      case 2:
       let f_path = try input.list { try input.str() }
       let f_at = try input.u32()
       let f_cut = try input.u32()
       let f_put = try input.u32()
       return .splice(path: f_path, at: f_at, cut: f_cut, put: f_put)
+      default:
+      let f_path = try input.list { try input.str() }
+      let f_at = try input.u32()
+      let f_cut = try input.u32()
+      let f_put = try input.str()
+      return .text(path: f_path, at: f_at, cut: f_cut, put: f_put)
     }
   }
 
@@ -2462,13 +2475,14 @@ extension Wire {
       out.u32(14)
       out.str(f_span)
       out.str(f_error)
-      case .publish(let f_watch, let f_subscribers, let f_at, let f_answer, let f_edits):
+      case .publish(let f_watch, let f_subscribers, let f_at, let f_answer, let f_edits, let f_puts):
       out.u32(15)
       out.u32(f_watch)
       try out.list(f_subscribers) { v0 in out.u32(v0) }
       out.i64(f_at)
       try out.option(f_answer) { o0 in try Wire.writeCoreAnswer(out, o0) }
       try out.option(f_edits) { o0 in try out.list(o0) { v1 in try Wire.writeWatchEdit(out, v1) } }
+      try out.option(f_puts) { o0 in out.bytes(o0) }
       case .fetch(let f_op, let f_request):
       out.u32(16)
       out.u32(f_op)
@@ -2553,7 +2567,8 @@ extension Wire {
       let f_at = try input.i64()
       let f_answer = try input.option { try Wire.readCoreAnswer(input) }
       let f_edits = try input.option { try input.list { try Wire.readWatchEdit(input) } }
-      return .publish(watch: f_watch, subscribers: f_subscribers, at: f_at, answer: f_answer, edits: f_edits)
+      let f_puts = try input.option { try input.bytes() }
+      return .publish(watch: f_watch, subscribers: f_subscribers, at: f_at, answer: f_answer, edits: f_edits, puts: f_puts)
       case 16:
       let f_op = try input.u32()
       let f_request = try Wire.readFetchRequest(input)

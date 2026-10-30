@@ -1,8 +1,8 @@
 //! The edits that turn the answer a watch last published into its next
 //! (docs/spec/queries/watches.yaml, Publish). Strings are compared in UTF-16 units, a host's string
 //! positions, and an array's items pairwise when both sides have as many. A file URL is set whole,
-//! since a host swaps it for a local URL of its own. An edit carries no payload: it names where
-//! its value stands in the new answer, which the host decoded once.
+//! since a host swaps it for a local URL of its own. What the edits put travels beside them as
+//! one encoded array, so a host holding the last answer decodes once, and only what changed.
 //!
 //! Both answers are read where they lie, as their encodings: an answer has one encoding, so two
 //! values are the same exactly when their bytes are, and a part both answers hold alike is passed
@@ -12,22 +12,29 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use binding::WatchEdit;
-use value::{Minted, Reader, Refusal, Tag, Value};
+use value::{Minted, Reader, Refusal, Tag, Value, Writer};
 
 /// The path a file URL the core hands a handler names (`handlers/session.rs`).
 const FILE: &str = "/__convex_embedded/file/";
 
-/// The edits from the answer `previous` to `next`, both encoded values: `None` when either is
-/// not one value's encoding, holds a run of a read's records (`Tag::RECORDS`), which no answer
+/// The edits from the answer `previous` to `next`, both encoded values, and the encoding of the
+/// array of the values its sets put and the items its splices put, in order: `None` when either
+/// is not one value's encoding, holds a run of a read's records (`Tag::RECORDS`), which no answer
 /// is written with, or `next` replaces `previous` at its root.
-pub(crate) fn between(previous: &[u8], next: &[u8]) -> Option<Vec<WatchEdit>> {
+pub(crate) fn between(previous: &[u8], next: &[u8]) -> Option<(Vec<WatchEdit>, Vec<u8>)> {
     let (previous, next) = (whole(previous).ok()?, whole(next).ok()?);
-    let mut edits = Vec::new();
-    diff(previous, next, &mut Vec::new(), &mut edits).ok()?;
-    match edits.first() {
+    let mut out = Edits::default();
+    diff(previous, next, &mut Vec::new(), &mut out).ok()?;
+    match out.edits.first() {
         Some(WatchEdit::Set { path }) if path.is_empty() => None,
-        _ => Some(edits),
+        _ => Some((out.edits, array(&out.puts))),
     }
+}
+
+#[derive(Default)]
+struct Edits<'a> {
+    edits: Vec<WatchEdit>,
+    puts: Vec<&'a [u8]>,
 }
 
 /// `bytes`, when they are one value's encoding and nothing past it.
@@ -38,11 +45,11 @@ fn whole(bytes: &[u8]) -> Result<&[u8], Refusal> {
     Ok(value)
 }
 
-fn diff(
+fn diff<'a>(
     previous: &[u8],
-    next: &[u8],
+    next: &'a [u8],
     path: &mut Vec<String>,
-    edits: &mut Vec<WatchEdit>,
+    edits: &mut Edits<'a>,
 ) -> Result<(), Refusal> {
     if previous == next {
         return Ok(());
@@ -62,27 +69,30 @@ fn diff(
         _ => {
             match (text(previous)?, text(next)?) {
                 (Some(before), Some(after)) if !before.contains(FILE) && !after.contains(FILE) => {
-                    splice(&before, &after, path, edits);
+                    splice(&before, &after, path, &mut edits.edits);
                 }
-                _ => edits.push(WatchEdit::Set { path: path.clone() }),
+                _ => {
+                    edits.edits.push(WatchEdit::Set { path: path.clone() });
+                    edits.puts.push(next);
+                }
             }
             Ok(())
         }
     }
 }
 
-/// The splice of the UTF-16 window by which the string `before` differs from `after`.
+/// The splice of the window by which the string `before` differs from `after`, at code point
+/// boundaries and counted in UTF-16 units, so what it puts is whole text.
 fn splice(before: &str, after: &str, path: &[String], edits: &mut Vec<WatchEdit>) {
-    let before: Vec<u16> = before.encode_utf16().collect();
-    let after: Vec<u16> = after.encode_utf16().collect();
-    let (at, cut) = window(before.len(), after.len(), &|left, right| {
-        before[left] == after[right]
-    });
-    edits.push(WatchEdit::Splice {
+    let (left, right): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
+    let (at, cut) = window(left.len(), right.len(), &|l, r| left[l] == right[r]);
+    let put = right.len() + cut - left.len();
+    let units = |chars: &[char]| chars.iter().map(|c| c.len_utf16()).sum::<usize>();
+    edits.push(WatchEdit::Text {
         path: path.to_vec(),
-        at: count(at),
-        cut: count(cut),
-        put: count(after.len() + cut - before.len()),
+        at: count(units(&left[..at])),
+        cut: count(units(&left[at..at + cut])),
+        put: right[at..at + put].iter().collect(),
     });
 }
 
@@ -126,29 +136,31 @@ fn named(value: &[u8]) -> Result<Vec<(&str, &[u8])>, Refusal> {
 }
 
 /// The edits between two objects, whose fields both hold in ascending order of their names.
-fn fields(
+fn fields<'a>(
     before: &[(&str, &[u8])],
-    after: &[(&str, &[u8])],
+    after: &[(&str, &'a [u8])],
     path: &mut Vec<String>,
-    edits: &mut Vec<WatchEdit>,
+    edits: &mut Edits<'a>,
 ) -> Result<(), Refusal> {
     let mut gone = before.iter().peekable();
     for &(name, value) in after {
         while let Some((left, _)) = gone.next_if(|(left, _)| *left < name) {
             path.push((*left).to_owned());
-            edits.push(WatchEdit::Remove { path: path.clone() });
+            edits.edits.push(WatchEdit::Remove { path: path.clone() });
             path.pop();
         }
         path.push(name.to_owned());
-        match gone.next_if(|(left, _)| *left == name) {
-            Some((_, held)) => diff(held, value, path, edits)?,
-            None => edits.push(WatchEdit::Set { path: path.clone() }),
+        if let Some((_, held)) = gone.next_if(|(left, _)| *left == name) {
+            diff(held, value, path, edits)?;
+        } else {
+            edits.edits.push(WatchEdit::Set { path: path.clone() });
+            edits.puts.push(value);
         }
         path.pop();
     }
     for (left, _) in gone {
         path.push((*left).to_owned());
-        edits.push(WatchEdit::Remove { path: path.clone() });
+        edits.edits.push(WatchEdit::Remove { path: path.clone() });
         path.pop();
     }
     Ok(())
@@ -157,12 +169,12 @@ fn fields(
 /// The edits for the array window `[at, at + cut)` of `before` that became `[at, at + put)` of
 /// `after`. Each is addressed in `after`'s positions, since the edits before it have made
 /// everything left of it equal to `after`.
-fn rows(
+fn rows<'a>(
     before: &[&[u8]],
-    after: &[&[u8]],
+    after: &[&'a [u8]],
     (at, cut, put): (usize, usize, usize),
     path: &mut Vec<String>,
-    edits: &mut Vec<WatchEdit>,
+    edits: &mut Edits<'a>,
 ) -> Result<(), Refusal> {
     if cut == put {
         for row in at..at + cut {
@@ -205,22 +217,35 @@ fn rows(
             right += 1;
         }
         if left == gone && right == from {
-            edits.push(WatchEdit::Splice {
+            edits.edits.push(WatchEdit::Splice {
                 path: path.clone(),
                 at: count(from),
                 cut: count(at + cut - left),
                 put: count(at + put - from),
             });
+            edits.puts.extend_from_slice(&after[from..at + put]);
             return Ok(());
         }
-        edits.push(WatchEdit::Splice {
+        edits.edits.push(WatchEdit::Splice {
             path: path.clone(),
             at: count(from),
             cut: count(left - gone),
             put: count(right - from),
         });
+        edits.puts.extend_from_slice(&after[from..right]);
     }
     Ok(())
+}
+
+/// The encoding of the array of the values `items` encode.
+fn array(items: &[&[u8]]) -> Vec<u8> {
+    let mut out = Writer::default();
+    out.byte(Tag::ARRAY);
+    out.count(items.len());
+    for item in items {
+        out.raw(item);
+    }
+    out.finish()
 }
 
 /// The encoding of the `_id` the object `item` encodes holds when it is a string: two ids are

@@ -21,6 +21,8 @@ const DOCUMENTS: u32 = 10_001;
 const META: u32 = 10_002;
 const BLOCKS: u32 = 10_003;
 
+const PROPS: &str = r#"{"backgroundColor":"default","textAlignment":"left","textColor":"default"}"#;
+
 /// The prefix of the arguments that seed a store: `documents:read` with `prefix: "seed-<k>"`
 /// discloses the `k`th run of `SEED` documents.
 pub(super) const SEED: usize = 64;
@@ -119,11 +121,19 @@ pub(super) struct Played {
     /// The records the session's pushes carried, which each answer's `readyThrough` counts.
     records: i64,
     inserted: u64,
+    /// The blocks of the newest document, the one the session types into, in their index order.
+    blocks: Vec<Block>,
+}
+
+#[derive(Clone)]
+struct Block {
+    id: String,
+    created: u64,
 }
 
 impl Played {
-    /// A deployment holding `n` documents.
-    pub(super) fn holding(n: u64) -> Self {
+    /// A deployment holding `n` documents, the newest with `blocks` blocks.
+    pub(super) fn holding(n: u64, blocks: u64) -> Self {
         let mut docs: Vec<Doc> = (0..n)
             .map(|at| Doc {
                 id: hosted(DOCUMENTS, at),
@@ -139,9 +149,22 @@ impl Played {
             })
             .collect();
         docs.reverse();
+        let blocks = docs.first().map_or_else(Vec::new, |doc| {
+            (0..blocks.max(1))
+                .map(|at| Block {
+                    id: if at == 0 {
+                        doc.block.clone()
+                    } else {
+                        hosted(BLOCKS, n + at)
+                    },
+                    created: doc.created + at,
+                })
+                .collect()
+        });
         Self {
             docs,
             inserted: n,
+            blocks,
             ..Self::default()
         }
     }
@@ -497,12 +520,7 @@ impl Played {
                 }
                 "[]".clone_into(&mut page.result);
             }
-            "documents:blocks" => {
-                if let Some(doc) = self.doc(id) {
-                    page.block(doc);
-                }
-                r#"{"page":[],"isDone":true,"continueCursor":"end","pageStatus":null,"splitCursor":null}"#.clone_into(&mut page.result);
-            }
+            "documents:blocks" => self.blocks(id, open, &mut page),
             "meta:get" => {
                 page.result = self.doc(id).map_or_else(
                     || "null".to_owned(),
@@ -524,6 +542,47 @@ impl Played {
             _ => "null".clone_into(&mut page.result),
         }
         page.opened(function)
+    }
+    fn blocks(&self, id: &str, open: &Json, page: &mut Page) {
+        let newest = self.docs.first().filter(|doc| doc.id == id);
+        let Some(doc) = newest else {
+            if let Some(doc) = self.doc(id) {
+                page.block(doc, &doc.block, doc.created);
+            }
+            r#"{"page":[],"isDone":true,"continueCursor":"end","pageStatus":null,"splitCursor":null}"#.clone_into(&mut page.result);
+            return;
+        };
+        let after = open["boundary"]["rowId"].as_str();
+        let from = after
+            .and_then(|row| self.blocks.iter().position(|block| block.id == row))
+            .map_or(0, |at| at + 1);
+        let items = usize::try_from(
+            open["args"]["paginationOpts"]["numItems"]
+                .as_u64()
+                .unwrap_or(64),
+        )
+        .unwrap_or(64);
+        let to = (from + items).min(self.blocks.len());
+        let blocks = self.blocks.get(from..to).unwrap_or(&[]);
+        for block in blocks {
+            page.block(doc, &block.id, block.created);
+        }
+        page.result = format!(
+            r#"{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}}"#,
+            blocks
+                .iter()
+                .map(|block| Page::row(doc, block))
+                .collect::<Vec<_>>()
+                .join(","),
+            to == self.blocks.len(),
+            blocks.last().map_or_else(
+                || "end".to_owned(),
+                |block| format!(
+                    r#"{{\"k\":[[\"{}\"],[{}],[\"{}\"]]}}"#,
+                    doc.id, block.created, block.id
+                )
+            )
+        );
     }
 }
 
@@ -553,20 +612,25 @@ impl Page {
         }
     }
 
-    fn block(&mut self, doc: &Doc) {
-        let id = &doc.block;
+    fn block(&mut self, doc: &Doc, id: &str, created: u64) {
         self.members
             .push(format!(r#"{{"table":"blocks","rowId":"{id}"}}"#));
         self.changes.push(format!(
-            r#"{{"op":"put","table":"blocks","rowId":"{id}","creationTime":{},"plainHash":"b{}","fields":{{"documentId":"{}","props":{{}},"type":"paragraph"}}}}"#,
-            doc.created, doc.created, doc.id
+            r#"{{"op":"put","table":"blocks","rowId":"{id}","creationTime":{created},"plainHash":"b{created}","fields":{{"documentId":"{}","props":{PROPS},"type":"paragraph"}}}}"#,
+            doc.id
         ));
         for (field, kind) in [("content", "text"), ("children", "doc")] {
             self.merge.push(format!(
-                r#"{{"table":"blocks","rowId":"{id}","field":"{field}","kind":"{kind}","ref":"{field}-{}","seq":0}}"#,
-                doc.created
+                r#"{{"table":"blocks","rowId":"{id}","field":"{field}","kind":"{kind}","ref":"{field}-{created}","seq":0}}"#
             ));
         }
+    }
+
+    fn row(doc: &Doc, block: &Block) -> String {
+        format!(
+            r#"{{"_creationTime":{},"_id":"{}","children":{{}},"content":{{"marks":[],"text":""}},"documentId":"{}","props":{PROPS},"type":"paragraph"}}"#,
+            block.created, block.id, doc.id
+        )
     }
 
     fn meta(&mut self, doc: &Doc) {

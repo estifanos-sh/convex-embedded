@@ -92,7 +92,7 @@ pub fn sync_url(deployment: &str) -> Option<String> {
 #[cfg(feature = "bench")]
 #[must_use]
 pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
-    edits::between(previous, next).map(|edits| edits.len())
+    edits::between(previous, next).map(|(edits, _)| edits.len())
 }
 
 #[cfg(feature = "bench")]

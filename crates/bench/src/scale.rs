@@ -53,6 +53,8 @@ mod deleted;
 mod device;
 #[cfg(not(target_arch = "wasm32"))]
 mod driver;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+pub(crate) mod edited;
 mod engine;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod failover;

@@ -1,6 +1,5 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { Value } from "./value";
-import type { WatchEdit as CoreEdit } from "../storage/call";
 
 /**
  * One edit of a watch answer at `path` (object keys and array indexes from the root): a value set
@@ -19,64 +18,11 @@ export interface WatchPatch {
 
 /**
  * A watch answer as the edits that turn the value a subscriber last received into it, so what
- * crosses to a tab is what changed, not the whole answer. The core decides the edits
- * (`crates/kernel/src/edits.rs`) and names where each one's payload stands in the new answer;
- * the host takes the payloads from the answer it decoded once. Applying a patch copies only the
- * containers on an edited path, so every unchanged row keeps its identity.
+ * crosses to a tab is what changed, not the whole answer. The core decides the edits and carries
+ * what each puts (`crates/kernel/src/edits.rs`). Applying a patch copies only the containers on
+ * an edited path, so every unchanged row keeps its identity.
  */
 export class Patch {
-  /** The patch the core's `edits` make, their payloads taken from `next`, the answer they reach. */
-  static resolve(edits: readonly CoreEdit[], next: unknown): WatchPatch {
-    return {
-      edits: edits.map((edit): WatchEdit => {
-        switch (edit.kind) {
-          case "set":
-            return { path: edit.path, value: Patch.at(next, edit.path) };
-          case "remove":
-            return { path: edit.path, remove: true };
-          case "splice": {
-            const node = Patch.at(next, edit.path);
-            if (typeof node !== "string" && !Array.isArray(node)) throw Patch.broken();
-            return {
-              at: edit.at,
-              cut: edit.cut,
-              insert: node.slice(edit.at, edit.at + edit.put),
-              path: edit.path,
-            };
-          }
-        }
-      }),
-    };
-  }
-
-  static of(edits: readonly CoreEdit[], payloads: unknown): WatchPatch {
-    if (!Array.isArray(payloads)) throw Patch.broken();
-    return {
-      edits: edits.map((edit, at): WatchEdit => {
-        switch (edit.kind) {
-          case "set":
-            return { path: edit.path, value: payloads[at] };
-          case "remove":
-            return { path: edit.path, remove: true };
-          case "splice": {
-            const insert = payloads[at];
-            if (typeof insert !== "string" && !Array.isArray(insert)) throw Patch.broken();
-            return { at: edit.at, cut: edit.cut, insert, path: edit.path };
-          }
-        }
-      }),
-    };
-  }
-
-  private static at(root: unknown, path: readonly string[]): unknown {
-    let node = root;
-    for (const key of path) {
-      if (typeof node !== "object" || node === null) throw Patch.broken();
-      node = Reflect.get(node, key);
-    }
-    return node;
-  }
-
   /** `value` with `patch` applied, sharing every container no edit reaches. */
   static apply(value: unknown, patch: WatchPatch, removed?: (old: unknown) => void): unknown {
     const fresh = new WeakSet<object>();

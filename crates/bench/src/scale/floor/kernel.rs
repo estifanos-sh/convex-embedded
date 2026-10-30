@@ -150,14 +150,26 @@ impl Driver {
                     CoreEffect::Publish {
                         subscribers,
                         answer,
+                        edits,
+                        puts,
                         ..
                     } => {
                         seen.publishes += 1;
-                        if let Some(CoreAnswer::Returned { value }) = answer {
-                            for watch in subscribers {
-                                seen.landed.push(watch);
-                                published.insert(watch, value.clone());
-                            }
+                        for watch in subscribers {
+                            let value = match (&answer, &edits) {
+                                (Some(CoreAnswer::Returned { value }), _) => value.clone(),
+                                (None, Some(edits)) => {
+                                    let held = published.get(&watch).map_or(&[][..], Vec::as_slice);
+                                    crate::scale::edited::apply(
+                                        held,
+                                        edits,
+                                        puts.as_deref().unwrap_or_default(),
+                                    )?
+                                }
+                                _ => continue,
+                            };
+                            seen.landed.push(watch);
+                            published.insert(watch, value);
                         }
                     }
                     _ => {}

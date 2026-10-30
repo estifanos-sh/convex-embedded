@@ -204,7 +204,8 @@ export interface WatchChange {
 export type WatchEdit =
   | { kind: "set"; path: string[] }
   | { kind: "remove"; path: string[] }
-  | { kind: "splice"; path: string[]; at: number; cut: number; put: number };
+  | { kind: "splice"; path: string[]; at: number; cut: number; put: number }
+  | { kind: "text"; path: string[]; at: number; cut: number; put: string };
 export interface Failure {
   code?: string;
   refusal?: string;
@@ -434,6 +435,7 @@ export type CoreEffect =
       at: number;
       answer?: CoreAnswer;
       edits?: WatchEdit[];
+      puts?: Uint8Array;
     }
   | { kind: "fetch"; op: number; request: FetchRequest }
   | { kind: "tick"; tick: Tick }
@@ -1080,7 +1082,7 @@ function writeWatchChange(out: Writer, value: WatchChange): void {
   }
 }
 function readWatchEdit(input: Reader): WatchEdit {
-  switch (input.tag(3)) {
+  switch (input.tag(4)) {
     case 0: {
       const $path = input.list(() => input.str());
       const result: Extract<WatchEdit, { kind: "set" }> = { kind: "set", path: $path };
@@ -1091,13 +1093,27 @@ function readWatchEdit(input: Reader): WatchEdit {
       const result: Extract<WatchEdit, { kind: "remove" }> = { kind: "remove", path: $path };
       return result;
     }
-    default: {
+    case 2: {
       const $path = input.list(() => input.str());
       const $at = input.u32();
       const $cut = input.u32();
       const $put = input.u32();
       const result: Extract<WatchEdit, { kind: "splice" }> = {
         kind: "splice",
+        path: $path,
+        at: $at,
+        cut: $cut,
+        put: $put,
+      };
+      return result;
+    }
+    default: {
+      const $path = input.list(() => input.str());
+      const $at = input.u32();
+      const $cut = input.u32();
+      const $put = input.str();
+      const result: Extract<WatchEdit, { kind: "text" }> = {
+        kind: "text",
         path: $path,
         at: $at,
         cut: $cut,
@@ -1943,6 +1959,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       const $at = input.i64();
       const $answer = input.bool() ? readCoreAnswer(input) : undefined;
       const $edits = input.bool() ? input.list(() => readWatchEdit(input)) : undefined;
+      const $puts = input.bool() ? input.bytes() : undefined;
       const result: Extract<CoreEffect, { kind: "publish" }> = {
         kind: "publish",
         watch: $watch,
@@ -1951,6 +1968,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       if ($answer !== undefined) result.answer = $answer;
       if ($edits !== undefined) result.edits = $edits;
+      if ($puts !== undefined) result.puts = $puts;
       return result;
     }
     case 16: {

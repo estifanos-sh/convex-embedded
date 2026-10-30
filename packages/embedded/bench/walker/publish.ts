@@ -1,9 +1,9 @@
 /**
  * The publish gates ({@link Cost}): one watched answer of `n` rows, each naming a file,
  * is published and then published again with two rows changed, through the runtime's `Watch` over a
- * counting store. Each gate counts what the second publish spends at `n` and `10n`: the decodes of
- * the answer, which stay one; the bytes of the patch the core's edits for it make, which stay with
- * the two changed rows; the characters spent building field names, which stay with the distinct
+ * counting store. Each gate counts what the second publish spends at `n` and `10n`: the decodes
+ * of what its edits put, which stay one; the bytes the core's edits carry, which stay with the two changed
+ * rows; the characters spent building field names, which stay with the distinct
  * names; and the reads of file metadata, which stay one. Each is one `gate` line, as `run.ts --race scale` reads it.
  *
  * The lease gates (`W4`) race two subscribers of one answer naming `n` files through the store's
@@ -19,7 +19,6 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { StoreBinding } from "../../src/storage/binding";
 import { Host } from "../../src/storage/host";
 import { Answers } from "../../src/client/answers";
-import { Patch } from "../../src/client/patch";
 import { Watch } from "../../src/client/watch";
 import { Reader } from "../../src/lib/reader";
 import { Transition } from "../../src/lib/transition";
@@ -62,14 +61,16 @@ export class PublishCost {
     watch.open(makeFunctionReference<"query">("watch:window"), {}, () => undefined);
     const publish = async (value: unknown, edits?: WatchEdit[]): Promise<void> => {
       await handler?.publish({
-        answer: PublishCost.encoded(value),
+        answer: edits === undefined ? PublishCost.encoded(value) : undefined,
         edits,
+        puts: edits === undefined ? undefined : puts,
         recipients: 1,
         transition: new Transition(),
       });
     };
     const changed = [2, Math.floor(rows * 0.9)];
     const edits = changed.map((row): WatchEdit => ({ kind: "set", path: [String(row), "title"] }));
+    const puts = Writer.encode((out) => out.value(changed.map(() => "changed")), 32);
     await publish(PublishCost.answer(rows, []));
     const value: Reader["value"] = Reflect.get(Reader.prototype, "value");
     const from = String.fromCharCode;
@@ -88,8 +89,8 @@ export class PublishCost {
       Reader.prototype.value = value;
       String.fromCharCode = from;
     }
-    const patch = Patch.resolve(edits, PublishCost.answer(rows, changed));
-    counts.bytes = JSON.stringify(patch).length;
+    counts.bytes =
+      puts.byteLength + edits.reduce((sum, edit) => sum + edit.path.join("").length, 0);
     return counts;
   }
 
@@ -124,6 +125,7 @@ export class PublishCost {
     const released = {
       answer: PublishCost.encoded(PublishCost.answer(rows, [])),
       edits: undefined,
+      puts: undefined,
       transition: new Transition(),
     };
     let revoked = 0;
@@ -151,7 +153,7 @@ export class PublishCost {
     const small = await PublishCost.run(n);
     const large = await PublishCost.run(10 * n);
     const gates = [
-      ["H1", "decodes", "decodes of the answer", small.decodes, large.decodes, 1],
+      ["H1", "decodes", "decodes of what the edits put", small.decodes, large.decodes, 1],
       ["H8", "names", "characters building names", small.names, large.names, Infinity],
       ["H1", "bytes", "bytes of edits, two rows changed", small.bytes, large.bytes, Infinity],
       ["H7", "reads", "file metadata reads", small.reads, large.reads, 1],

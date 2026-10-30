@@ -101,8 +101,8 @@ impl Outbox {
 
     /// Publishes the answer of a watch that owes none for any commit: the deployment's result of
     /// its query. A watch of the core's own settles its call with its first answer instead. The
-    /// answer is encoded once for every subscriber of the watch, with the edits from the answer
-    /// they hold.
+    /// answer is encoded once for every subscriber of the watch: as the edits from the answer
+    /// they hold, when there are some, else whole.
     pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
         if let Some(call) = self.firsts.get(&watch).copied() {
             if let Some(answer) = answer {
@@ -121,16 +121,21 @@ impl Outbox {
             }
             _ => None,
         };
+        let (answer, edited, edits, puts) = match edits {
+            Some((edits, puts)) => (None, answer, Some(edits), Some(puts)),
+            None => (answer, None, None, None),
+        };
         let effect = CoreEffect::Publish {
             watch,
             subscribers,
             at,
             answer,
             edits,
+            puts,
         };
         effect.encode(&mut self.released);
         if let CoreEffect::Publish { answer, .. } = effect {
-            self.fan.published(watch, at, answer);
+            self.fan.published(watch, at, answer.or(edited));
         }
     }
 
@@ -143,6 +148,7 @@ impl Outbox {
                 at,
                 answer: Some(answer),
                 edits: None,
+                puts: None,
             }
             .encode(&mut self.released);
         }
@@ -158,6 +164,7 @@ impl Outbox {
                 at,
                 answer: None,
                 edits: None,
+                puts: None,
             }
             .encode(&mut self.released);
         }

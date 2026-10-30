@@ -11,9 +11,11 @@ import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
 import dev.convex.embedded.wire.Value
+import dev.convex.embedded.wire.WatchEdit
 import dev.convex.embedded.wire.WireException
 import dev.convex.embedded.wire.WireFailure
 import dev.convex.embedded.wire.Writer
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -239,18 +241,40 @@ class MobileConvexClient(
     }
 
     private class Watcher(private val subscriber: QuerySubscriber) : Watching {
-        override fun publish(answer: CoreAnswer?): (() -> Unit)? =
-            when (answer) {
-                is CoreAnswer.Returned -> deliver(Held.Data(json(answer.value)))
-                is CoreAnswer.Threw -> deliver(failed(answer.failure))
-                is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
-                else -> null
+        private var tree: JsonElement? = null
+        private val memo = Memo()
+
+        override fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?): (() -> Unit)? {
+            val held = tree
+            tree = null
+            return try {
+                when {
+                    edits != null -> landed((held ?: throw unlanded()).landing(edits, puts ?: throw unlanded()), null)
+                    answer is CoreAnswer.Returned -> {
+                        val json = json(answer.value)
+                        landed(jsonApi.parseToJsonElement(json), json)
+                    }
+                    answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
+                    answer is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
+                    else -> null
+                }
+            } catch (error: Exception) {
+                val failure = failure(error)
+                val coded = failure as? ClientException.EmbeddedException
+                deliver(Held.Error(coded?.msg ?: failure.message ?: "", null, coded?.code, coded?.refusal))
             }
+        }
+
+        private fun landed(node: JsonElement, json: String?): () -> Unit {
+            tree = node
+            val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data(json ?: node.toString()))
+            return typed.decoded(node, memo)
+        }
 
         private fun deliver(held: Held): () -> Unit {
             val typed = subscriber as? TypedSubscriber
             return when (held) {
-                is Held.Data -> typed?.decoded(held.json) ?: { subscriber.onUpdate(held.json) }
+                is Held.Data -> { { subscriber.onUpdate(held.json) } }
                 is Held.Error -> {
                     if (held.data == null && held.code != null && typed != null) {
                         val error = coded(held.code, held.message, held.refusal)

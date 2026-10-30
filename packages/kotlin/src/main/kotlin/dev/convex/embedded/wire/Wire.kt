@@ -154,6 +154,7 @@ sealed interface WatchEdit {
   data class Set(val path: List<String>) : WatchEdit
   data class Remove(val path: List<String>) : WatchEdit
   data class Splice(val path: List<String>, val at: Long, val cut: Long, val put: Long) : WatchEdit
+  data class Text(val path: List<String>, val at: Long, val cut: Long, val put: String) : WatchEdit
 }
 
 data class Failure(val message: String, val code: String? = null, val refusal: String? = null, val name: String? = null, val data: dev.convex.embedded.wire.Value? = null, val path: String? = null)
@@ -340,7 +341,7 @@ sealed interface CoreEffect {
   data class Deposed(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Moved(val key: String) : CoreEffect
   data class Trace(val span: String, val error: String) : CoreEffect
-  data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null) : CoreEffect
+  data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null, val puts: ByteArray? = null) : CoreEffect
   data class Fetch(val op: Long, val request: dev.convex.embedded.wire.FetchRequest) : CoreEffect
   data class Tick(val tick: dev.convex.embedded.wire.Tick) : CoreEffect
   data class Status(val status: dev.convex.embedded.wire.Status) : CoreEffect
@@ -1109,11 +1110,18 @@ internal fun writeWatchEdit(out: Writer, value: WatchEdit) {
       out.u32(value.cut)
       out.u32(value.put)
     }
+    is WatchEdit.Text -> {
+      out.u32(3L)
+      out.list(value.path) { v0 -> out.str(v0) }
+      out.u32(value.at)
+      out.u32(value.cut)
+      out.str(value.put)
+    }
   }
 }
 
 internal fun readWatchEdit(input: Reader): WatchEdit {
-  return when (input.tag(3)) {
+  return when (input.tag(4)) {
     0 -> {
       val f_path = input.list { input.str() }
       WatchEdit.Set(path = f_path)
@@ -1122,12 +1130,19 @@ internal fun readWatchEdit(input: Reader): WatchEdit {
       val f_path = input.list { input.str() }
       WatchEdit.Remove(path = f_path)
     }
-    else -> {
+    2 -> {
       val f_path = input.list { input.str() }
       val f_at = input.u32()
       val f_cut = input.u32()
       val f_put = input.u32()
       WatchEdit.Splice(path = f_path, at = f_at, cut = f_cut, put = f_put)
+    }
+    else -> {
+      val f_path = input.list { input.str() }
+      val f_at = input.u32()
+      val f_cut = input.u32()
+      val f_put = input.str()
+      WatchEdit.Text(path = f_path, at = f_at, cut = f_cut, put = f_put)
     }
   }
 }
@@ -2145,6 +2160,7 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.i64(value.at)
       out.option(value.answer) { o0 -> writeCoreAnswer(out, o0) }
       out.option(value.edits) { o0 -> out.list(o0) { v1 -> writeWatchEdit(out, v1) } }
+      out.option(value.puts) { o0 -> out.bytes(o0) }
     }
     is CoreEffect.Fetch -> {
       out.u32(16L)
@@ -2250,7 +2266,8 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_at = input.i64()
       val f_answer = input.option { readCoreAnswer(input) }
       val f_edits = input.option { input.list { readWatchEdit(input) } }
-      CoreEffect.Publish(watch = f_watch, subscribers = f_subscribers, at = f_at, answer = f_answer, edits = f_edits)
+      val f_puts = input.option { input.bytes() }
+      CoreEffect.Publish(watch = f_watch, subscribers = f_subscribers, at = f_at, answer = f_answer, edits = f_edits, puts = f_puts)
     }
     16 -> {
       val f_op = input.u32()

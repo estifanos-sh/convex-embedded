@@ -1,4 +1,5 @@
 import { Value } from "./value";
+import { EmbeddedInvariantError } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
@@ -45,6 +46,8 @@ class Publication {
     private readonly lease: Lease | undefined,
     recipients: number,
     readonly files: ReadonlyMap<string, number> = new Map(),
+    /** The value the core holds its subscribers were handed, which its next edits land over. */
+    readonly held?: { value: unknown },
   ) {
     this.holders = recipients;
   }
@@ -190,37 +193,41 @@ export class Watch {
   }
 
   private decode(
-    { answer, edits, transition, recipients }: Released,
+    { answer, edits, puts, transition, recipients }: Released,
     base: Publication | undefined,
   ): Publication | Promise<Publication> {
-    const failed = (error: unknown) =>
-      new Publication({ kind: "error", error }, undefined, transition, undefined, recipients);
-    if (answer === undefined)
-      return new Publication({ kind: "loading" }, undefined, transition, undefined, recipients);
-    const over =
-      edits !== undefined && base?.shown.kind === "value" && answer.kind === "returned"
-        ? { edits, base, held: base.shown.value }
-        : undefined;
+    const failed = (error: unknown, held?: { value: unknown }) =>
+      new Publication(
+        { kind: "error", error },
+        undefined,
+        transition,
+        undefined,
+        recipients,
+        undefined,
+        held,
+      );
+    const held = base?.held;
     let decoded: Decoded;
+    let patch: WatchPatch | undefined;
     try {
-      decoded =
-        over !== undefined && answer.kind === "returned"
-          ? Answers.edited(answer.value, over.edits)
-          : Answers.plain(answer);
+      if (edits !== undefined) {
+        if (held === undefined) throw Watch.unheld();
+        ({ decoded, patch } = Answers.edited(edits, puts));
+      } else if (answer === undefined)
+        return new Publication({ kind: "loading" }, undefined, transition, undefined, recipients);
+      else decoded = Answers.plain(answer);
     } catch (error) {
       return failed(error);
     }
     const lease = this.core.objects.lease();
+    const landed = (value: unknown, files: Map<string, number>): unknown =>
+      patch === undefined || held === undefined
+        ? value
+        : Patch.apply(held.value, patch, (old) => this.forget(old, files));
     const shown = (value: unknown): Publication => {
-      const files = new Map(over?.base.files);
+      const files = new Map(patch === undefined ? undefined : base?.files);
       try {
-        let landed = value;
-        let patch: WatchPatch | undefined;
-        if (over === undefined) patch = Watch.patch(edits, value);
-        else {
-          patch = Patch.of(over.edits, value);
-          landed = Patch.apply(over.held, patch, (old) => this.forget(old, files));
-        }
+        const next = landed(value, files);
         for (const spot of decoded.spots) {
           const url = spot.holder === undefined ? value : Reflect.get(spot.holder, spot.key);
           const local = Answers.file(spot);
@@ -228,12 +235,13 @@ export class Watch {
         }
         for (const local of files.keys()) lease.take(local);
         return new Publication(
-          { kind: "value", value: landed },
+          { kind: "value", value: next },
           patch,
           transition,
           lease,
           recipients,
           files,
+          { value: next },
         );
       } catch (error) {
         callSafely(() => lease.release());
@@ -243,8 +251,18 @@ export class Watch {
     if (decoded.spots.length === 0) return shown(decoded.value);
     return this.answers.swapped(decoded, lease).then(shown, (error: unknown) => {
       callSafely(() => lease.release());
-      return failed(error);
+      let kept: { value: unknown } | undefined;
+      try {
+        kept = { value: landed(decoded.value, new Map()) };
+      } catch {}
+      return failed(error, kept);
     });
+  }
+
+  private static unheld(): EmbeddedInvariantError {
+    return new EmbeddedInvariantError(
+      "the core edited a watch answer its subscriber does not hold",
+    );
   }
 
   private forget(old: unknown, files: Map<string, number>): void {
@@ -259,16 +277,6 @@ export class Watch {
       const fields = Value.plain(old);
       if (fields !== undefined)
         for (const field of Object.values(fields)) this.forget(field, files);
-    }
-  }
-
-  /** The patch the core's edits make, or none when they do not fit: the answer goes whole. */
-  private static patch(edits: Released["edits"], value: unknown): WatchPatch | undefined {
-    if (edits === undefined) return undefined;
-    try {
-      return Patch.resolve(edits, value);
-    } catch {
-      return undefined;
     }
   }
 

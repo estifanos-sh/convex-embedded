@@ -1227,6 +1227,12 @@ pub enum WatchEdit {
         cut: u32,
         put: u32,
     },
+    Text {
+        path: Vec<String>,
+        at: u32,
+        cut: u32,
+        put: String,
+    },
 }
 
 impl WatchEdit {
@@ -1253,22 +1259,37 @@ impl WatchEdit {
                 out.u32(*cut);
                 out.u32(*put);
             }
+            Self::Text { path, at, cut, put } => {
+                out.u64(3);
+                out.list(path, &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.u32(*at);
+                out.u32(*cut);
+                out.str(put);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
+        Ok(match input.tag(4)? {
             0 => Self::Set {
                 path: input.list(&mut |input| input.str())?,
             },
             1 => Self::Remove {
                 path: input.list(&mut |input| input.str())?,
             },
-            _ => Self::Splice {
+            2 => Self::Splice {
                 path: input.list(&mut |input| input.str())?,
                 at: input.u32()?,
                 cut: input.u32()?,
                 put: input.u32()?,
+            },
+            _ => Self::Text {
+                path: input.list(&mut |input| input.str())?,
+                at: input.u32()?,
+                cut: input.u32()?,
+                put: input.str()?,
             },
         })
     }
@@ -3027,6 +3048,7 @@ pub enum CoreEffect {
         at: i64,
         answer: Option<CoreAnswer>,
         edits: Option<Vec<WatchEdit>>,
+        puts: Option<Vec<u8>>,
     },
     Fetch {
         op: u32,
@@ -3140,6 +3162,7 @@ impl CoreEffect {
                 at,
                 answer,
                 edits,
+                puts,
             } => {
                 out.u64(15);
                 out.u32(*watch);
@@ -3154,6 +3177,9 @@ impl CoreEffect {
                     out.list(v0, &mut |out, v1| {
                         v1.encode(out);
                     });
+                });
+                out.option(puts.as_ref(), &mut |out, v0| {
+                    out.bytes(v0);
                 });
             }
             Self::Fetch { op, request } => {
@@ -3242,6 +3268,7 @@ impl CoreEffect {
                 answer: input.option(&mut |input| CoreAnswer::decode(input))?,
                 edits: input
                     .option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
+                puts: input.option(&mut |input| input.bytes())?,
             },
             16 => Self::Fetch {
                 op: input.u32()?,
@@ -3350,6 +3377,9 @@ impl CoreEffect {
                         WatchEdit::skip(input)?;
                     }
                 }
+                if input.bool()? {
+                    input.slice()?;
+                }
                 Err(Unread::Passed)
             }
             16 => {
@@ -3415,11 +3445,19 @@ impl Reroot {
 
 impl WatchEdit {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        match input.tag(3)? {
+        match input.tag(4)? {
             0 | 1 => {
                 for _ in 0..input.count()? {
                     input.slice()?;
                 }
+            }
+            2 => {
+                for _ in 0..input.count()? {
+                    input.slice()?;
+                }
+                input.u32()?;
+                input.u32()?;
+                input.u32()?;
             }
             _ => {
                 for _ in 0..input.count()? {
@@ -3427,7 +3465,7 @@ impl WatchEdit {
                 }
                 input.u32()?;
                 input.u32()?;
-                input.u32()?;
+                input.slice()?;
             }
         }
         Ok(())

@@ -106,7 +106,7 @@ pub(super) fn seed(run: &mut Run, root: &str) -> Result<(PathBuf, Played), Strin
     let (driver, _) = super::kernel::Driver::open(&image.join("store"))?;
     let mut device: Box<dyn Device> = Box::new(driver);
     let device = device.as_mut();
-    let mut played = Played::holding(run.n);
+    let mut played = Played::holding(run.n, run.blocks);
     install(device, &mut played, root)?;
     let inputs = start(device);
     device.run(&mut played, inputs, &[])?;
@@ -310,7 +310,7 @@ pub(super) fn session(
             &dir.join("store"),
             root,
             "cold open, store fresh",
-            Played::holding(run.n),
+            Played::holding(run.n, run.blocks),
         )?;
     }
     let (mut device, mut played) = kept.ok_or("no cold open ran")?;

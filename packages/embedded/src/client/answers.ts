@@ -8,6 +8,7 @@ import { Reader, type Spot } from "../lib/reader";
 import type { CoreAnswer, WatchEdit } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
 import type { Lease } from "./objects";
+import type { WatchEdit as PatchEdit, WatchPatch } from "./patch";
 import type { Core } from "./core";
 
 /** The path a file URL the core hands a handler names, which the host swaps for a local URL. */
@@ -59,26 +60,52 @@ export class Answers {
     return new Decoded(value, input.spots);
   }
 
-  static edited(bytes: Uint8Array, edits: readonly WatchEdit[]): Decoded {
-    const payloads: unknown[] = [];
-    const spots: Spot[] = [];
-    for (const edit of edits) {
-      if (edit.kind === "remove") {
-        payloads.push(undefined);
-        continue;
-      }
-      const input = new Reader(bytes, Answers.named);
-      input.seek(edit.path);
-      payloads.push(edit.kind === "set" ? input.value() : input.window(edit.at, edit.put));
-      for (const spot of input.spots) {
-        if (spot.holder === undefined) {
-          spot.holder = payloads;
-          spot.key = payloads.length - 1;
+  static edited(
+    edits: readonly WatchEdit[],
+    bytes: Uint8Array | undefined,
+  ): { decoded: Decoded; patch: WatchPatch } {
+    if (bytes === undefined) throw Answers.unlanded();
+    const input = new Reader(bytes, Answers.named);
+    const puts = input.value();
+    input.finish();
+    if (!Array.isArray(puts)) throw Answers.unlanded();
+    const placed: Array<{ holder: unknown[] | Record<string, unknown>; key: number | string }> = [];
+    let next = 0;
+    const take = (count: number): unknown[] => {
+      if (next + count > puts.length) throw Answers.unlanded();
+      next += count;
+      return puts.slice(next - count, next);
+    };
+    const patch: WatchPatch = {
+      edits: edits.map((edit): PatchEdit => {
+        switch (edit.kind) {
+          case "set": {
+            const put = { path: edit.path, value: take(1)[0] };
+            placed.push({ holder: put, key: "value" });
+            return put;
+          }
+          case "remove":
+            return { path: edit.path, remove: true };
+          case "splice": {
+            const insert = take(edit.put);
+            for (let at = 0; at < insert.length; at++) placed.push({ holder: insert, key: at });
+            return { at: edit.at, cut: edit.cut, insert, path: edit.path };
+          }
+          case "text":
+            return { at: edit.at, cut: edit.cut, insert: edit.put, path: edit.path };
         }
-        spots.push(spot);
-      }
-    }
-    return new Decoded(payloads, spots);
+      }),
+    };
+    for (const spot of input.spots)
+      if (spot.holder === puts && typeof spot.key === "number")
+        Object.assign(spot, placed[spot.key]);
+    return { decoded: new Decoded(patch, input.spots), patch };
+  }
+
+  private static unlanded(): EmbeddedInvariantError {
+    return new EmbeddedInvariantError(
+      "the core's watch edits put more than their publication carries",
+    );
   }
 
   private static named(this: void, text: string): boolean {

@@ -244,16 +244,16 @@ export const BINDING_DECLARATION = {
     WatchChange: { fields: { tables: "str[]", rows: "WatchedDoc[]" } },
     // One edit that turns the answer a watch's subscribers hold into the one published, at
     // \`path\` (object keys and array indexes, from the root, in the new answer's positions): the
-    // value there set, the key there removed, or the window \`[at, at + cut)\` of the array or
-    // string there replaced by the \`put\` items or UTF-16 units the new answer holds from \`at\`.
-    // An edit names where its payload stands in the new answer and carries none, so a host that
-    // decoded the answer once takes each payload from it.
+    // value there set to the next of the publication's \`puts\`, the key there removed, the
+    // window \`[at, at + cut)\` of the array there replaced by the next \`put\` of them, or that
+    // window of the string there, in UTF-16 units, replaced by \`put\`.
     WatchEdit: {
       tag: "kind",
       variants: {
         set: { path: "str[]" },
         remove: { path: "str[]" },
         splice: { path: "str[]", at: "u32", cut: "u32", put: "u32" },
+        text: { path: "str[]", at: "u32", cut: "u32", put: "str" },
       },
     },
     // A failure the core reports: the lexicon code it carries (an application's own error has
@@ -627,15 +627,17 @@ export const BINDING_DECLARATION = {
         // The core's own work failed in the span \`span\`: the host traces it with \`error\`.
         trace: { span: "str", error: "str" },
         // The answer of the watch \`watch\` at the commit sequence \`at\`, encoded once for the
-        // \`subscribers\` it reaches: what its query returned or threw, or none while it loads.
-        // \`edits\` turn the answer it last published, which each of them holds, into this one;
-        // none for a whole answer: a first, a subscriber's first, or one replaced at its root.
+        // \`subscribers\` it reaches: what its query returned or threw, or, with neither, loading.
+        // \`edits\` in place of \`answer\` turn the value it last returned, which each of them
+        // holds, into the one it returns now, \`puts\` encoding the array of what they put, in
+        // order; a whole answer goes to a first, a subscriber's first, and one replaced at its root.
         publish: {
           watch: "u32",
           subscribers: "u32[]",
           at: "i64",
           answer: "CoreAnswer?",
           edits: "WatchEdit[]?",
+          puts: "bytes?",
         },
         // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
         fetch: { op: "u32", request: "FetchRequest" },

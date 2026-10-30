@@ -261,25 +261,36 @@ private actor Opening {
 /// `QuerySubscriber.onError` takes, which drop its code.
 protocol TypedSubscriber: QuerySubscriber {
   func onError(_ error: ClientError)
-  /// Decodes `value` now, off the main thread, and answers what sends it.
-  func decoded(value: String) -> () -> Void
+  /// Decodes `node` now, off the main thread, reusing what `memo` kept, and answers what sends it.
+  func decoded(node: Node, memo: Memo) -> () -> Void
 }
 
-/// A subscription's handler: each answer the core releases reaches the subscriber as Convex JSON.
+/// A subscription's handler: each answer the core releases reaches a typed subscriber as the tree
+/// it decodes, and any other as Convex JSON.
 private final class Watcher: Watching {
   private let subscriber: QuerySubscriber
+  private var held: Node?
+  private let memo = Memo()
 
   init(_ subscriber: QuerySubscriber) {
     self.subscriber = subscriber
   }
 
-  func publish(_ answer: Wire.CoreAnswer?) -> (() -> Void)? {
+  func publish(_ answer: Wire.CoreAnswer?, _ edits: [Wire.WatchEdit]?, _ puts: [UInt8]?) -> (() -> Void)? {
     let subscriber = self.subscriber
+    let held = self.held
+    self.held = nil
     do {
+      if let edits {
+        guard let held, let puts else { throw Node.Unlanded() }
+        return try deliver(held.landing(edits, puts))
+      }
       switch answer {
       case .returned(let value)?:
         let json = try MobileConvexClient.json(value)
-        if let typed = subscriber as? TypedSubscriber { return typed.decoded(value: json) }
+        let node = try Node.read(json: json)
+        self.held = node
+        if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node, memo: memo) }
         return { subscriber.onUpdate(value: json) }
       case .threw(let failure)?:
         guard failure.data == nil, let typed = subscriber as? TypedSubscriber else {
@@ -303,6 +314,13 @@ private final class Watcher: Watching {
       }
       return { typed.onError(failure) }
     }
+  }
+
+  private func deliver(_ node: Node) throws -> () -> Void {
+    held = node
+    if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node, memo: memo) }
+    let json = try node.json
+    return { [subscriber] in subscriber.onUpdate(value: json) }
   }
 }
 
