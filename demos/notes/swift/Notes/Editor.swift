@@ -1214,7 +1214,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       let middle = texts[texts.count / 2]
       focus(middle.id, at: Int.max)
       play(Array("typed in the middle").map(String.init)) { [weak self] in
-        self?.saveBodyBytes(middle.id)
         self?.scrollThrough()
       }
     case "image":
@@ -1265,25 +1264,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// A key went down: the keystroke's main-thread time runs from here.
   func pressed() {
     if keyAt == nil { keyAt = .now }
-  }
-
-  /// The bytes main's editor sent for one keystroke into `id`: `documents:saveBody` with every
-  /// top-level block, the edited one whole and the rest as their ids, and the order it read.
-  private func saveBodyBytes(_ id: String) {
-    let top = lines.filter { $0.parent == nil }.map(\.id)
-    let blocks: [JSON] = top.map { block in
-      guard block == id, let row = row(block) else { return .object(["id": .string(block)]) }
-      return .object([
-        "id": .string(block), "key": .string(block),
-        "base": .object(["content": .bool(true), "text": .string(row.content.text), "children": .array([])]),
-        "type": .string(row.type), "props": .object(row.props), "content": row.content.json,
-      ])
-    }
-    let args = JSON.object([
-      "id": .string(content.documentId), "blocks": .array(blocks), "base": .array(top.map(JSON.string)),
-      "removed": .array([]),
-    ])
-    perf.wrote("documents:saveBody (main's shape)", (try? args.convexEncode().utf8.count) ?? 0)
   }
 
   private var ticker: CADisplayLink?

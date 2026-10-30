@@ -30,25 +30,25 @@ internal fun <T> subscription(
 }
 
 /**
- * One collector's results, in the order the core answered, until it takes each: none is dropped,
- * so the latest always reaches it. A value that cannot be decoded ends the collection with a
+ * One collector's results: it takes the newest answer the core gave since it last took one, as
+ * Convex's client hands a subscriber the latest result. A value that cannot be decoded ends the collection with a
  * [CancellationException] whose cause it is, as Convex's client cancels its flow.
  */
 private class Results<T>(private val decode: (String) -> T) : QuerySubscriber, TypedSubscriber {
-    private val ready = ArrayDeque<Result<T>>()
+    private var latest: Result<T>? = null
     private var ended: Throwable? = null
     private var waiting: CancellableContinuation<Result<T>>? = null
 
     suspend fun next(): Result<T> {
         synchronized(this) {
-            ready.removeFirstOrNull()?.let { return it }
+            latest?.also { latest = null }?.let { return it }
             ended?.let { throw it }
         }
         return suspendCancellableCoroutine { taker ->
             val next: Result<T>?
             val error: Throwable?
             synchronized(this) {
-                next = ready.removeFirstOrNull()
+                next = latest.also { latest = null }
                 error = if (next == null) ended else null
                 if (next == null && error == null) waiting = taker
             }
@@ -64,7 +64,7 @@ private class Results<T>(private val decode: (String) -> T) : QuerySubscriber, T
         val taker = synchronized(this) {
             if (ended != null) return
             waiting?.also { waiting = null } ?: run {
-                ready.addLast(result)
+                latest = result
                 return
             }
         }
