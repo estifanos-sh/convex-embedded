@@ -15,7 +15,8 @@ calls fail `EMBEDDED_OFFLINE`. The package links the core as
 
 Add it in Xcode with File, Add Package Dependencies, the URL
 `https://pkg.estifanos.sh/swift/convex-embedded.git`, and the version matching the
-`@estifanos-sh/convex-embedded` the app installs, then link its `ConvexMobile` product to the
+`@estifanos-sh/convex-embedded` the app installs (the repository holds one tag per release,
+the npm version), then link its `ConvexMobile` product to the
 app's target. The package names the core, `ConvexEmbedded.xcframework`, by its URL and checksum.
 
 ```swift
@@ -56,14 +57,15 @@ package changes.
   --allow-writing-to-directory <functions directory> generate-convex-embedded`, which a refused
   write names.
 
-It writes `convex-embedded.pack/` into the bundle. Given the path of the developer's Ed25519 private key, a PKCS #8
+It writes `<name>.pack/` into the bundle, the name being the environment variable
+`CONVEX_EMBEDDED_PACK_NAME` (default `convex-embedded`; Gradle's `name` and the pack's `<name>.key` follow the same rule). Given the path of the developer's Ed25519 private key, a PKCS #8
 PEM file, in the environment variable `CONVEX_EMBEDDED_SIGNING_KEY_FILE` (a path, as SwiftPM may write the
 environment to disk, a relative one read from the package's or Xcode project's directory; the Vite and Metro adapters' `pack.signingKey` is the PEM; write CI's secret to a file),
 `PackConvexEmbedded` signs the pack's manifest and bundles the
 public half as `<name>.key` (`convex-embedded.key`), the key the device verifies every pack it installs under; a
 build without one installs its pack unverified. `EmbeddedStore.open(path:name:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory
-unless absolute) and the pack (default `convex-embedded`), which the client maps where it lies in
+unless absolute) and the pack, which must be the name the build wrote (default `convex-embedded`), which the client maps where it lies in
 the app's bundle, nothing copied. Pass a store as `ConvexClient(deploymentUrl:store:)`.
 
 Beside `convex-swift`'s API the client has:

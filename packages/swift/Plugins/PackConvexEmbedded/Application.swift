@@ -13,6 +13,7 @@ struct Application {
   static let package = "node_modules/@estifanos-sh/convex-embedded"
   static let setting = "CONVEX_EMBEDDED_NODE"
   static let signing = "CONVEX_EMBEDDED_SIGNING_KEY_FILE"
+  static let naming = "CONVEX_EMBEDDED_PACK_NAME"
 
   /// The package's or Xcode project's directory the plugin runs for, which a relative path the
   /// environment names is read from.
