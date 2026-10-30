@@ -57,6 +57,7 @@ import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
 import { handlesValidator, Search, searchValidator, settlementValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
+import { versionFields } from "./sequenced/head";
 import {
   placedValidator,
   snapshotPageValidator,
@@ -88,7 +89,7 @@ import type {
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Settle } from "../../../../docs/spec/fields/floor.yaml";
-import type { Head as HeadLaw } from "../../../../docs/spec/fields/merge.yaml";
+import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
 import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
@@ -119,7 +120,7 @@ import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.ya
  * record's `B` holds only while every record before it merged; past one that did not, its handler
  * reads `ahead`. It reads only the fields the device names, at the seqs it names them, from
  * documents a later batch never rewrites and collects only once a floor passes them; a field the
- * device did not name stands at its head, which the run reads (`ahead`) in the push's own transaction ({@link Run}) ({@link DriverLaw}).
+ * device did not name stands at its head, which the run reads on the push's snapshot (`standing`) ({@link Run}) ({@link DriverLaw}).
  */
 export const prepare = query({
   args: {
@@ -209,6 +210,8 @@ export const prepare = query({
   },
 });
 
+const standingValidator = v.object({ ref: v.string(), seq: v.number() });
+
 /**
  * The `B` of the collaborative fields of `rows` a record's handler reads: its writer, record and
  * bases as its replay carries them, or, from a run that joined its nested calls, as its join holds
@@ -229,9 +232,11 @@ export const ahead = query({
       }),
       v.object({ join: v.id("joins") }),
     ),
+    /** Each unnamed field's head seq as the push's snapshot holds it (`standing`). */
+    heads: v.array(standingValidator),
   },
   returns: readValidator,
-  handler: async (ctx, { rows, from }) => {
+  handler: async (ctx, { rows, from, heads }) => {
     await new Stamp(ctx.db).ensure();
     const lineages = new Map<string, string>();
     let replay;
@@ -263,10 +268,32 @@ export const ahead = query({
       bound,
       new Map(),
       lineages,
-      new Map(),
+      new Map(heads.map(({ ref, seq }) => [ref, seq])),
       { since, counter },
       writes,
     ).read(rows);
+  },
+});
+
+/** The head seq of each field of `rows` but those `named`, on the push's snapshot ({@link ReadsLaw}). */
+export const standing = query({
+  args: { rows: rowsValidator, named: v.array(v.string()) },
+  returns: v.array(standingValidator),
+  handler: async (ctx, { rows, named }) => {
+    const skipped = new Set(named);
+    const lineages = await new Lineage(ctx.db).of(
+      rows.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
+    const refs = rows.flatMap(({ table, rowId, fields }, at) =>
+      fields.map(({ field }) => Lineage.ref(table, lineages[at] ?? rowId, field)),
+    );
+    const fields = new Fields(ctx.db);
+    const heads = await Promise.all(
+      refs
+        .filter((ref) => !skipped.has(ref))
+        .map(async (ref) => ({ ref, head: await fields.row(ref) })),
+    );
+    return heads.flatMap(({ ref, head }) => (head === null ? [] : [{ ref, seq: head.seq }]));
   },
 });
 
@@ -1253,44 +1280,39 @@ async function opening(
   };
 }
 
-/**
- * Open a snapshot: read the head's first answer page and, while pages are left to read, pin the
- * head's tree under the opening replica's hold of the field, so collection keeps its pages and the
- * log from its seq until the device closes it or opens the field again. Either way it ends any hold
- * its earlier open left. Its caller shows a capability of the field, at any seq, since the open
- * serves the head and not the log; it answers the hold, if one was taken, its seq, its root, the
- * version's tops (a text's `Roots`, empty for any other kind), its capability, and which of the
- * opener's `pending` records it holds ({@link InstallLaw}).
- */
-export const open = mutation({
-  args: {
-    writer: v.bytes(),
-    identity: v.optional(v.string()),
-    fields: v.array(
-      v.object({
-        field: v.string(),
-        pending: v.array(runValidator),
-        seq: v.number(),
-        cap: v.optional(v.string()),
-      }),
-    ),
-    handles: v.optional(handlesValidator),
-    ids: idFieldsValidator,
-  },
-  returns: v.array(
-    v.union(
-      v.object({ hold: v.optional(v.string()), ...placedValidator.fields }),
-      Fieldwise.refusedValidator,
-    ),
+const openedValidator = v.object({ hold: v.optional(v.string()), ...placedValidator.fields });
+
+const openingValidator = v.array(
+  v.union(
+    v.object({ answer: placedValidator, version: v.object(versionFields) }),
+    Fieldwise.refusedValidator,
   ),
-  handler: async (ctx, { writer, identity, fields, handles, ids }) => {
-    await Stamp.admit(ctx);
-    await new Owed(ctx, handles).check();
+);
+
+const openReturns = v.array(v.union(openedValidator, Fieldwise.refusedValidator));
+
+const openArgs = {
+  writer: v.bytes(),
+  identity: v.optional(v.string()),
+  fields: v.array(
+    v.object({
+      field: v.string(),
+      pending: v.array(runValidator),
+      seq: v.number(),
+      cap: v.optional(v.string()),
+    }),
+  ),
+  ids: idFieldsValidator,
+};
+
+/** What `open` answers of each field and the version it would hold, on the push's snapshot. */
+export const opened = internalQuery({
+  args: openArgs,
+  returns: openingValidator,
+  handler: async (ctx, { writer, identity, fields, ids }) => {
     const capabilities = await Capabilities.open(ctx.db);
     const hex = new Writer(Bytes.of(writer)).hex;
-    const detached = new Detached(ctx, handles);
-    const woken: string[] = [];
-    const opened = await Fieldwise.each(ctx, fields, async ({ field, pending, seq, cap }) => {
+    return await Fieldwise.each(ctx, fields, async ({ field, pending, seq, cap }) => {
       const doc = await new Fields(ctx.db).row(field);
       // An open serves the head, not the log below it, so a capability of this caller and field
       // discloses it at any seq: only a feed read past the floor is stale.
@@ -1298,22 +1320,56 @@ export const open = mutation({
       if (doc === null) throw Capabilities.gone(field, seq);
       const version = Snapshots.version(doc, hex);
       const page = await snapshotPage(ctx.db, version, new Uint8Array());
-      const { hold, released } = await Snapshots.open(ctx.db, version, !page.done);
-      if (released) {
-        await detached.wake(field);
-        woken.push(field);
-      }
       // A record that has left the queue, merged or Head'ed, was placed by a batch this
-      // transaction reads past, so the snapshot holds its entry; every other one the device holds
-      // pending is authored again on it. The device's pushes run in order
-      // before this, so its replica's admission row answers for each of `pending` it pushed.
+      // snapshot reads past, so it holds its entry; every other one the device holds pending is
+      // authored again on it. The device's pushes commit in order before this, so its replica's
+      // admission row answers for each of `pending` it pushed.
       const held = await Held.of(ctx.db, field, hex, pending);
       const capability = { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) };
-      return {
-        ...(hold === undefined ? {} : { hold }),
-        ...(await opening(ctx.db, doc, page, held, capability, ids)),
-      };
+      return { answer: await opening(ctx.db, doc, page, held, capability, ids), version };
     });
+  },
+});
+
+/**
+ * Open a snapshot of the head as the push's snapshot holds it (`opened`) and, while pages are left
+ * to read, hold that version under the opening replica's hold of the field, so collection keeps
+ * its pages and the log from its seq until the device closes it or opens the field again; the hold
+ * reads the version again here, which only a floor moving past it deletes. Either way it ends any
+ * hold its earlier open left. Its caller shows a capability of the field, at any seq, since the
+ * open serves the head and not the log; it answers the hold, if one was taken, its seq, its root,
+ * the version's tops (a text's `Roots`, empty for any other kind), its capability, and which of
+ * the opener's `pending` records it holds ({@link InstallLaw}).
+ */
+export const open = mutation({
+  args: { ...openArgs, handles: v.optional(handlesValidator) },
+  returns: openReturns,
+  handler: async (ctx, { handles, ...args }): Promise<Infer<typeof openReturns>> => {
+    await Stamp.admit(ctx);
+    await new Owed(ctx, handles).check();
+    const read: Infer<typeof openingValidator> = await ctx.runQuery(
+      internal.sequencer.opened,
+      args,
+      { useStaleSnapshot: true },
+    );
+    const detached = new Detached(ctx, handles);
+    const woken: string[] = [];
+    const opened: Infer<typeof openReturns> = [];
+    for (const each of read) {
+      if ("refused" in each) {
+        opened.push(each);
+        continue;
+      }
+      const { answer, version } = each;
+      const more = !answer.page.done;
+      if (more) await Tops.stood(ctx.db, [{ field: version.field, needs: version.seq }]);
+      const { hold, released } = await Snapshots.open(ctx.db, version, more);
+      if (released) {
+        await detached.wake(version.field);
+        woken.push(version.field);
+      }
+      opened.push(hold === undefined ? answer : { ...answer, hold });
+    }
     await Retention.wake(ctx, woken);
     return opened;
   },

@@ -56,8 +56,10 @@ Line:
 
 Meets:
   rule: >-
-    A batch meets a push only by moving a floor past the oldest version a record's `B` stands on, or
-    under a later read-ahead segment or `ahead`, which read the call's own writes in its transaction.
+    A batch meets a push only by moving a floor past the oldest version a record's `B` stands on or
+    an open holds: a push reads every head a batch moves on its snapshot (fields/merge.yaml, Reads;
+    fields/feeds.yaml, Install), and a later read-ahead segment or `ahead` reads in its transaction
+    only the call's own writes and documents a batch never rewrites.
   from: [fields/floor.Append, fields/pins.Carried]
 
 Rest:

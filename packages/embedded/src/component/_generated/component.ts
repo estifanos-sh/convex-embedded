@@ -674,6 +674,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 writes: Array<string>;
               }
             | { join: string };
+          heads: Array<{ ref: string; seq: number }>;
           rows: Array<{
             fields: Array<{ field: string; kind?: any; optional?: boolean }>;
             rowId: string;
@@ -1326,6 +1327,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
         },
         { selected: Array<boolean>; snap: bigint },
+        Name
+      >;
+      standing: FunctionReference<
+        "query",
+        "internal",
+        {
+          named: Array<string>;
+          rows: Array<{
+            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
+            rowId: string;
+            table: string;
+          }>;
+        },
+        Array<{ ref: string; seq: number }>,
         Name
       >;
       stats: FunctionReference<

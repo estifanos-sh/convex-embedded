@@ -101,8 +101,16 @@ export class Run {
     this.#join = joining?.id;
     const replay = replayed?.replay;
     const record = replayed?.record;
-    const fetch = (rows: Rows) =>
-      ctx.runQuery(component.sequencer.ahead, { rows, from: this.#ahead() });
+    const fetch = async (rows: Rows) => {
+      const from = this.#ahead();
+      const named = "join" in from ? [] : from.bases.map(({ ref }) => ref);
+      const heads = await ctx.runQuery(
+        component.sequencer.standing,
+        { rows, named },
+        { useStaleSnapshot: true },
+      );
+      return await ctx.runQuery(component.sequencer.ahead, { rows, from, heads });
+    };
     this.source =
       replay !== undefined
         ? new Bases(installation, fetch, replay.ahead)

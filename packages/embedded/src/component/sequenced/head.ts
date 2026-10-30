@@ -67,3 +67,16 @@ export const headValidator = v.object({
   _creationTime: v.number(),
   ...headFields,
 });
+
+/** The version of a head a snapshot reads (`snapshots`), as `schema.ts` defines its table. */
+export const versionFields = {
+  field: v.string(),
+  /** The opening replica's writer, in hex. */
+  writer: v.string(),
+  seq: v.number(),
+  /** A text's version tops at `seq` (`sequence/v2/roots.ts`). */
+  roots: v.optional(v.bytes()),
+  /** Any other kind's version tops at `seq` (`Field.persist`). */
+  tops: v.optional(v.bytes()),
+  count: v.number(),
+};

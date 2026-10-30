@@ -10,7 +10,7 @@ import {
 } from "./joins";
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
-import { headFields } from "./sequenced/head";
+import { headFields, versionFields } from "./sequenced/head";
 import { handlesValidator, searchValidator } from "./sequenced/search";
 import { memberBucketValidator, storedPageValidator } from "./pages";
 import {
@@ -370,17 +370,7 @@ export default defineSchema({
    * A snapshot's pinned tree, read a page range at a time until the device closes it: one a
    * replica and field, which the replica's next open of the field replaces.
    */
-  snapshots: defineTable({
-    field: v.string(),
-    /** The opening replica's writer, in hex. */
-    writer: v.string(),
-    seq: v.number(),
-    /** A text's version tops at `seq` (`sequence/v2/roots.ts`). */
-    roots: v.optional(v.bytes()),
-    /** Any other kind's version tops at `seq` (`Field.persist`). */
-    tops: v.optional(v.bytes()),
-    count: v.number(),
-  })
+  snapshots: defineTable(versionFields)
     .index("by_writer_and_field", ["writer", "field"])
     .index("by_field_and_seq", ["field", "seq"]),
   /**

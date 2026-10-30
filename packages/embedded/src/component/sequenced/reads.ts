@@ -15,9 +15,9 @@ import type { Seqs } from "../../../../../docs/spec/storage/component/rendered.m
  * What a record's handler reads of collaborative fields ({@link Seqs}): each row's
  * lineage, and each field's `B` at the seq the device's run read it at (`bases`, by `fieldRef`),
  * with the writer's pending records folded on: reads of immutable documents. A field the device's
- * run did not read, which only a run reading otherwise than its device's reads, stands at its head,
- * whose row the sequencer writes: only that read can meet a batch, and a read-ahead (no `heads`)
- * leaves it to the run. A field no head row holds yet is empty at seq 0.
+ * run did not read, which only a run reading otherwise than its device's reads, stands at its head
+ * as `standing` read it on the push's snapshot, and a read-ahead (no `heads`) leaves it to the run;
+ * only a head the call itself started is read here. A field no head row holds yet is empty at seq 0.
  */
 export class Reads {
   constructor(

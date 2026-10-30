@@ -24,7 +24,8 @@ Rooted:
 Reads:
   rule: >-
     The run reads a field at the seq the device read it: the record's `B` if written, the push's if
-    only read, the head if unnamed; plain reads answer the deployment's state.
+    only read, the head on the push's snapshot if unnamed (the call's own if the call started it);
+    plain reads answer the deployment's state.
   from: []
 
 Merged:
