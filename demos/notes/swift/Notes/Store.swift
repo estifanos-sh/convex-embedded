@@ -190,7 +190,10 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
   private(set) var results: [Item] = []
   private(set) var status: Status = .loadingFirstPage
   private(set) var failure: String?
+  /// A page that answered failed or is held again, so `results` stop short of rows already taken (`docs/spec/principles.yaml, Deterministic`).
+  private(set) var broken = false
   @ObservationIgnored var changed: (() -> Void)?
+  @ObservationIgnored private var healing = false
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
@@ -216,6 +219,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
   }
 
   func reopen() {
+    healing = healing || pages.contains { $0.failure != nil }
     for page in pages { page.reopen() }
   }
 
@@ -271,6 +275,9 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
       results.replaceSubrange(kept..., with: items)
       rewrote = min(rewrote, kept)
     }
+    if healing && pages.allSatisfy({ $0.value != nil }) { healing = false }
+    let hurt = failed != nil || healing
+    if hurt != broken { broken = hurt }
     if next != status { status = next }
     if failed != failure { failure = failed }
     changed?()

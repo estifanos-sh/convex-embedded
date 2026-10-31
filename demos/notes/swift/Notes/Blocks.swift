@@ -317,11 +317,7 @@ final class Body {
   /// The rows as they now stand, once both reads and the first page of blocks answered, each later
   /// page growing them as it lands.
   private func read() {
-    guard let order = outline.value, blocks.status != .loadingFirstPage else {
-      changed?()
-      return
-    }
-    guard blocks.failure == nil else {
+    guard let order = outline.value, !blocks.broken, blocks.status != .loadingFirstPage else {
       changed?()
       return
     }
@@ -427,7 +423,7 @@ final class Body {
     var last: String?
     var shown: Set<String> = []
     if resumed == nil {
-      last = lines.last?.id
+      last = lines.last { rows[$0.id] != nil }?.id
       if !whole { shown = Set(lines.map(\.id)) }
       laid.reserveCapacity(rows.count)
       seen.removeAll(keepingCapacity: true)
