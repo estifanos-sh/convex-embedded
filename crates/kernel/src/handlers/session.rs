@@ -9,8 +9,8 @@ use std::sync::Arc;
 use binding::Failure;
 use runtime::{Answer, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
-    EmbeddedStore, Filing, JobCompletion, Page, RunWrite, ScheduledFunctionKind, ScheduledJob,
-    StorageError, TableDef, TablePlacement,
+    Built, EmbeddedStore, Filing, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
+    ScheduledJob, StorageError, TableDef, TablePlacement,
 };
 use value::{Entropy, Limits, Object, Reader, Tag, Time, Value, Writer};
 
@@ -989,7 +989,9 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The value of the top-level key holding `fields` in each row `ids` and `times` name, with
-    /// them built: `at` the index in `ids` of each row holding one, `values` its value.
+    /// them built: `at` the index in `ids` of each row holding one, `values` its value, and
+    /// `pending` the index of each row beside `read`, the one the handler read, holding a field
+    /// the device lacks.
     fn built(&self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let ids = argument
@@ -1025,19 +1027,25 @@ impl<'a, 'e> Session<'a, 'e> {
             .env
             .store
             .doc()
-            .built(table, &rows, root, &fields)
+            .built(table, &rows, text(argument, "read"), root, &fields)
             .map_err(typed)?;
         let mut at = Vec::with_capacity(built.len());
         let mut values = Vec::with_capacity(built.len());
-        for (index, value) in built.into_iter().enumerate() {
-            if let Some(value) = value {
-                at.push(Value::Float64(index as f64));
-                values.push(value);
+        let mut pending = Vec::new();
+        for (index, built) in built.into_iter().enumerate() {
+            match built {
+                Built::Held(value) => {
+                    at.push(Value::Float64(index as f64));
+                    values.push(value);
+                }
+                Built::Pending => pending.push(Value::Float64(index as f64)),
+                Built::Absent => {}
             }
         }
         let mut out = Object::new();
         out.insert("at", Value::Array(at));
         out.insert("values", Value::Array(values));
+        out.insert("pending", Value::Array(pending));
         Ok(Value::Object(out))
     }
 

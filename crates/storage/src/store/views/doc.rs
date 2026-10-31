@@ -16,6 +16,14 @@ subviews!(Doc {
     search: Search,
 });
 
+/// One row's key as a handler's first read of it builds it.
+pub enum Built {
+    Held(value::Value),
+    Absent,
+    /// A field under it the device does not hold, in a row the handler did not read.
+    Pending,
+}
+
 impl Doc<'_> {
     /// Reads the documents of `table` that `ids` names, in that order, from one snapshot,
     /// materialising only the merge `fields` the caller discloses (`None` keeps every declared
@@ -34,16 +42,18 @@ impl Doc<'_> {
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
     /// in that order, with the merge `fields` under it rendered: what a query's handler builds on
-    /// its first read of the key. `None` where a row holds nothing under it.
+    /// its first read of the key. The row `read` names is the one the handler read: a field it
+    /// lacks refuses the read; another row's leaves that row `Pending`.
     pub fn built(
         &self,
         table: &str,
         rows: &[(String, f64)],
+        read: Option<&str>,
         root: &str,
         fields: &[String],
-    ) -> Result<Vec<Option<value::Value>>, StorageError> {
+    ) -> Result<Vec<Built>, StorageError> {
         self.store
-            .snapshot(|txn| txn.doc_built(table, rows, root, fields))
+            .snapshot(|txn| txn.doc_built(table, rows, read, root, fields))
     }
 
     /// The plain fields of the document `id` of `table`, its id and creation time among them;

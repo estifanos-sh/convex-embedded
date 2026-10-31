@@ -1,7 +1,7 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 import { pointerPart } from "./id";
-import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /** One collaborative field a table declares, as a row handed to a handler carries it. */
 export interface Declared {
@@ -14,14 +14,17 @@ export interface Declared {
 export interface Rows {
   /**
    * The value of the top-level key holding `fields` in each row `ids` name, each created at its
-   * time in `times`, with them built, by id; a row holding nothing under it is left out.
+   * time in `times`, with them built, by id; a row holding nothing under it is left out. Only the
+   * row `read` names, the one the handler read, refuses a field the store lacks; another such row
+   * is named `pending`.
    */
   read(
     table: string,
     ids: readonly string[],
     times: readonly number[],
     fields: readonly string[],
-  ): ReadonlyMap<string, unknown>;
+    read: string | undefined,
+  ): { values: ReadonlyMap<string, unknown>; pending: ReadonlySet<string> };
   /** Told each collaborative field the handler first reads, as the run's reads. */
   disclose?(table: string, field: string): void;
 }
@@ -62,6 +65,8 @@ interface Waiting {
   readonly carried: Map<number, unknown>;
   /** The rows the handler assigned the key before reading it, which keep what it assigned. */
   assigned: WeakSet<object> | undefined;
+  /** Whether a read asked for every row: a row left pending is asked for again only when read. */
+  asked: boolean;
 }
 
 /**
@@ -77,8 +82,9 @@ interface Keyed {
 /**
  * The collaborative fields a replicated query reads, derived from its handler rather than
  * declared. Each row the handler receives carries its collaborative fields as accessors: the
- * first read of one records it as read and builds it, through `rows` unless the run built it
- * already, in every row handed with it, and from then on it is a plain data property. A field
+ * first read of one records it as read, of the rows handed with it, and builds it, through `rows`
+ * unless the run built it already, in every row handed with it whose store holds it, and from
+ * then on it is a plain data property. A field
  * the handler never reads is never built, and an edit of it never runs the query again. On the
  * device the handler runs once; a run asks to run again only when a search's store moved under
  * rows it had already handed out (`stale`). The deployment has no store to build from on the
@@ -89,6 +95,8 @@ export class Disclosure {
   readonly #built: ReadonlyMap<string, ReadonlySet<string>>;
   readonly #rows: Rows | undefined;
   readonly #read = new Map<string, Set<string>>();
+  /** {@link Capability} */
+  readonly #rowRead = new Map<string, Map<string, Set<string>>>();
   readonly #layouts = new WeakMap<readonly Declared[], readonly Root[]>();
   readonly #data: PropertyDescriptor = {
     value: undefined,
@@ -175,10 +183,11 @@ export class Disclosure {
     return this.#returned;
   }
 
-  /** The collaborative fields of `table` the handler read, sorted. */
-  disclosed(table: string): string[] {
-    const fields = new Set(this.#read.get(table));
-    for (const returned of this.#returned) if (returned.table === table) fields.add(returned.field);
+  /** The collaborative fields of row `rowId` of `table` the handler read or returned, sorted. */
+  disclosed(table: string, rowId: string): string[] {
+    const fields = new Set(this.#rowRead.get(table)?.get(rowId));
+    for (const returned of this.#returned)
+      if (returned.table === table && returned.rowId === rowId) fields.add(returned.field);
     return [...fields].sort();
   }
 
@@ -264,7 +273,14 @@ export class Disclosure {
   #waiting(handed: Handed, root: Root): Keyed {
     const take = (row: object): void => this.#take(waiting, row);
     const give = (row: object, value: unknown): void => this.#give(row, root.key, value);
-    const waiting: Waiting = { handed, root, rows: [], carried: new Map(), assigned: undefined };
+    const waiting: Waiting = {
+      handed,
+      root,
+      rows: [],
+      carried: new Map(),
+      assigned: undefined,
+      asked: false,
+    };
     const keyed: Keyed = {
       waiting,
       accessor: {
@@ -297,11 +313,6 @@ export class Disclosure {
     this.#handed.length = 0;
   }
 
-  /** Records `fields` of `table` read where the store read them for the handler, a filter's. */
-  touch(table: string, fields: Iterable<string>): void {
-    for (const field of fields) this.#mark(table, field);
-  }
-
   /** A read the store moved under after the handler took some of it: the run goes again. */
   stale(): void {
     this.#stale = true;
@@ -315,6 +326,9 @@ export class Disclosure {
     const { handed, root } = waiting;
     const { table } = handed;
     for (const field of root.names) this.#mark(table, field);
+    const at = handed.rows.findIndex((row) => row === self);
+    const own = record(self)?._id;
+    const reader = at >= 0 ? handed.ids[at] : typeof own === "string" ? own : undefined;
     // A field the run builds is in each row the store held it in; one it held unbuilt (the
     // device has not caught up on it) is asked for as the run had not built it.
     const built = this.#built.get(table);
@@ -326,32 +340,43 @@ export class Disclosure {
     }
     const ids: string[] = [];
     const times: number[] = [];
-    for (const index of waiting.rows) {
-      const row = handed.rows[index];
-      if (row === undefined || waiting.assigned?.has(row)) continue;
-      if (prebuilt && waiting.carried.has(index)) continue;
-      ids.push(handed.ids[index] ?? "");
-      times.push(handed.times[index] ?? 0);
-    }
-    const kept = handed.rows.length === 0 ? record(self) : undefined;
-    if (typeof kept?._id === "string" && typeof kept._creationTime === "number") {
-      ids.push(kept._id);
-      times.push(kept._creationTime);
-    }
-    const read =
-      rows !== undefined && ids.length > 0
-        ? rows.read(table, ids, times, root.names)
-        : new Map<string, unknown>();
+    const unasked = new Set<number>();
     for (const index of waiting.rows) {
       const row = handed.rows[index];
       if (row === undefined || waiting.assigned?.has(row)) continue;
       const id = handed.ids[index] ?? "";
-      this.#give(row, root.key, read.has(id) ? read.get(id) : waiting.carried.get(index));
+      this.#markRow(table, id, root.names);
+      if (prebuilt && waiting.carried.has(index)) continue;
+      if (waiting.asked && id !== reader) {
+        unasked.add(index);
+        continue;
+      }
+      ids.push(id);
+      times.push(handed.times[index] ?? 0);
+    }
+    waiting.asked = true;
+    const kept = handed.rows.length === 0 ? record(self) : undefined;
+    if (typeof kept?._id === "string" && typeof kept._creationTime === "number") {
+      this.#markRow(table, kept._id, root.names);
+      ids.push(kept._id);
+      times.push(kept._creationTime);
+    }
+    const { values: read, pending } =
+      rows !== undefined && ids.length > 0
+        ? rows.read(table, ids, times, root.names, reader)
+        : Disclosure.#none;
+    const left: number[] = [];
+    for (const index of waiting.rows) {
+      const row = handed.rows[index];
+      if (row === undefined || waiting.assigned?.has(row)) continue;
+      const id = handed.ids[index] ?? "";
+      if (pending.has(id) || unasked.has(index)) left.push(index);
+      else this.#give(row, root.key, read.has(id) ? read.get(id) : waiting.carried.get(index));
     }
     const id = kept?._id;
     if (kept !== undefined && typeof id === "string" && read.has(id))
       this.#give(kept, root.key, read.get(id));
-    waiting.rows = [];
+    waiting.rows = left;
   }
 
   /** `key` of a handed row as a plain data property holding `value`, read from then on. */
@@ -381,6 +406,16 @@ export class Disclosure {
       .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
     this.#layouts.set(declared, roots);
     return roots;
+  }
+
+  static readonly #none = { values: new Map<string, unknown>(), pending: new Set<string>() };
+
+  #markRow(table: string, rowId: string, fields: readonly string[]): void {
+    const rows = this.#rowRead.get(table) ?? new Map<string, Set<string>>();
+    const read = rows.get(rowId) ?? new Set<string>();
+    for (const field of fields) read.add(field);
+    rows.set(rowId, read);
+    this.#rowRead.set(table, rows);
   }
 
   #mark(table: string, field: string): void {

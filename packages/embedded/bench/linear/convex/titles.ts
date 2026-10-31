@@ -225,6 +225,30 @@ export const archive = replicated.query({
   },
 });
 
+/**
+ * The first title of `run` and the `n` of its second (`bench/disclosed.ts`): the first returned
+ * whole, its title unread, or as its `n` and title read; the second read but never returned.
+ */
+export const pair = replicated.query({
+  args: { run: v.string(), read: v.boolean() },
+  handler: async (ctx, { run, read }) => {
+    const [first, second] = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(2);
+    if (first === undefined || second === undefined) return null;
+    return read
+      ? { n: first.n, title: first.title, other: second.n }
+      : { row: first, other: second.n };
+  },
+});
+
+/** Title `id`'s text, `null` once no such title stands. */
+export const one = replicated.query({
+  args: { id: v.id("titles") },
+  handler: async (ctx, { id }) => (await ctx.db.get(id))?.title ?? null,
+});
+
 // Convex keeps this module's evaluated context for the next call it serves, so a warm call
 // evaluates no module (the embedded server and its engine); the module keeps no state.
 export const experimental_reuseContext = true;

@@ -49,6 +49,7 @@ import { BatchedCheck } from "./batched";
 import { HandlesCheck } from "./handles";
 import { UnlandedCheck } from "./unlanded";
 import { UnreadCheck } from "./unread";
+import { DisclosedCheck } from "./disclosed";
 import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
@@ -159,6 +160,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
  * - `unread`: a field held empty at seq 0 that a hosted write starts and no page reads leaves the
  *   device, so a read of it waits or is refused rather than answering empty (`unread.ts`).
+ * - `disclosed`: a page's run reads two rows and returns one: the other's title is never disclosed
+ *   at a seq nor carried, and offline a query of it is refused (`disclosed.ts`).
  * - `signin`: Principle 4 for a row the device never held: a query call and a watch read it online
  *   only once the deployment's copy lands, signed out and right after a mid-session `setAuth` whose
  *   token names it, a call whose handler throws without the row included (`signin.ts`).
@@ -392,6 +395,7 @@ const SPECS: Record<string, Spec> = {
   nested: { devices: 1, notes: 0, into: one },
   ceiling: { devices: 1, notes: 0, into: one },
   unread: { devices: 1, notes: 0, into: one },
+  disclosed: { devices: 1, notes: 0, into: one },
   unlanded: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
@@ -647,6 +651,8 @@ if (workload === "search") {
   await new PartsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unread") {
   await new UnreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "disclosed") {
+  await new DisclosedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unlanded") {
   await new UnlandedCheck(
     { url, scale, operations, out, stores, settleMs, guardMs },

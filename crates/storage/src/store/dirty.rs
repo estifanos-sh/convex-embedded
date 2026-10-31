@@ -12,6 +12,8 @@ pub(super) enum Reader {
     Caller,
     Whole,
     Store,
+    /// A row beside the one a handler read: a field it lacks refuses uncounted.
+    Beside,
 }
 
 impl Txn<'_> {
@@ -188,12 +190,14 @@ impl Txn<'_> {
                     if field.optional && !held {
                         continue;
                     }
-                    let refusal = self.met(refusal);
                     if matches!(reader, Reader::Store) || (matches!(reader, Reader::Whole) && !held)
                     {
                         continue;
                     }
-                    return Err(refusal);
+                    if matches!(reader, Reader::Beside) {
+                        return Err(refusal);
+                    }
+                    return Err(self.met(refusal));
                 }
                 Err(error) => return Err(error),
             };

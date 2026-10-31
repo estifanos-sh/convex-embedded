@@ -15,16 +15,29 @@ export class Disclosing {
   constructor(port: Port, declared: Map<string, readonly Declared[]>) {
     this.#declared = declared;
     const rows: Rows = {
-      read: (table, ids, times, fields) => {
-        const built = record(port.sync(Op.built, { table, ids, times, fields }));
-        const read = new Map<string, unknown>();
+      read: (table, ids, times, fields, reader) => {
+        const built = record(
+          port.sync(Op.built, {
+            table,
+            ids,
+            times,
+            fields,
+            ...(reader === undefined ? {} : { read: reader }),
+          }),
+        );
+        const values = new Map<string, unknown>();
         const at = Array.isArray(built?.at) ? built.at : [];
-        const values = Array.isArray(built?.values) ? built.values : [];
+        const held = Array.isArray(built?.values) ? built.values : [];
         for (let index = 0; index < at.length; index += 1) {
           const id = ids[Number(at[index])];
-          if (id !== undefined) read.set(id, values[index]);
+          if (id !== undefined) values.set(id, held[index]);
         }
-        return read;
+        const pending = new Set<string>();
+        for (const index of Array.isArray(built?.pending) ? built.pending : []) {
+          const id = ids[Number(index)];
+          if (id !== undefined) pending.add(id);
+        }
+        return { values, pending };
       },
       disclose: (table, field) => {
         port.sync(Op.disclose, { table, field });

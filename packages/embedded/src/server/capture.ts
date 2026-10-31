@@ -451,7 +451,7 @@ export class Capture implements HostedWriter, Reader {
       const other = this.nested.get(key);
       if (row === undefined) return other === undefined ? [] : [other];
       const disclosed = new Set([
-        ...(this.disclosure?.disclosed(row.table) ?? row.mergeFields),
+        ...(this.disclosure?.disclosed(row.table, row.rowId) ?? row.mergeFields),
         ...(other === undefined ? [] : (other.disclosedFields ?? other.mergeFields)),
       ]);
       const narrower = row.mergeFields.some((field) => !disclosed.has(field));

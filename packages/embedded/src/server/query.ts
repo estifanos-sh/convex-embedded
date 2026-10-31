@@ -1015,16 +1015,13 @@ function matchResult(
     );
     return kept.length === Object.keys(fields).length ? fields : Object.fromEntries(kept);
   };
-  const spliced = (row: QueryRow, held: Record<string, unknown>, path: string): boolean => {
-    const disclosed = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
-    return (row.sync?.fields ?? []).every(
+  const spliced = (row: QueryRow, held: Record<string, unknown>, path: string): boolean =>
+    (row.sync?.fields ?? []).every(
       ({ field, seq }) =>
         seq === undefined ||
-        (seq > 0 && disclosed !== undefined && !disclosed.has(field)) ||
         fieldValue(held, field) !== undefined ||
         unreadAt.has(`${path}/${pointerPart(field)}`),
     );
-  };
   const encode = (value: unknown, path: string): unknown => {
     const left = unreadAt.get(path);
     if (left !== undefined) {

@@ -1,5 +1,5 @@
 use super::documents::TableRuntime;
-use super::{StorageError, Txn};
+use super::{Built, StorageError, Txn};
 use std::collections::BTreeMap;
 
 use crate::data::Sink;
@@ -134,23 +134,40 @@ impl Txn<'_> {
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
-    /// in that order, with the collaborative `fields` under it rendered; `None` where a row holds
-    /// nothing under it. A root that is itself the one field is rendered alone: the row's own
-    /// fields hold nothing of it, so they are not read.
+    /// in that order, with the collaborative `fields` under it rendered. A root that is itself the
+    /// one field is rendered alone: the row's own fields hold nothing of it, so they are not read.
+    /// Only the row `read` names refuses a field the device lacks
+    /// (docs/spec/fields/disclosure.yaml, Capability).
     pub(super) fn doc_built(
         &self,
         table: &str,
         rows: &[(String, f64)],
+        read: Option<&str>,
         root: &str,
         fields: &[String],
-    ) -> Result<Vec<Option<value::Value>>, StorageError> {
+    ) -> Result<Vec<Built>, StorageError> {
         let runtime = self.store().runtime(table)?;
         let fields = super::documents::page_merge_fields(&runtime.def, Some(fields));
+        let render = |id: &str| {
+            let reader = if read == Some(id) {
+                super::dirty::Reader::Caller
+            } else {
+                super::dirty::Reader::Beside
+            };
+            match self.rendered(&runtime.def, &fields, id, reader) {
+                Ok(set) => Ok(Some(set)),
+                Err(StorageError::FieldPending(_)) if read != Some(id) => Ok(None),
+                Err(error) => Err(error),
+            }
+        };
         let mut out = Vec::with_capacity(rows.len());
         if fields.iter().all(|field| field.field == root) {
             for (id, _) in rows {
-                let set = self.rendered(&runtime.def, &fields, id, super::dirty::Reader::Caller)?;
-                out.push(set.into_iter().next().map(|(_, value)| value));
+                out.push(render(id)?.map_or(Built::Pending, |set| {
+                    set.into_iter()
+                        .next()
+                        .map_or(Built::Absent, |(_, value)| Built::Held(value))
+                }));
             }
             return Ok(out);
         }
@@ -159,10 +176,13 @@ impl Txn<'_> {
         self.documents_run(&runtime, &identity, &mut |documents| {
             documents.found(rows, &mut |found, at, bytes| {
                 let id = found.id(&found.hits[at]);
+                let Some(set) = render(id)? else {
+                    out.push(Built::Pending);
+                    return Ok(true);
+                };
                 let (mut picked, _) = data.pick(bytes, &[root])?;
-                let set = self.rendered(&runtime.def, &fields, id, super::dirty::Reader::Caller)?;
                 crate::data::Data::set(&mut picked, set);
-                out.push(picked.remove(root));
+                out.push(picked.remove(root).map_or(Built::Absent, Built::Held));
                 Ok(true)
             })?;
             Ok(())
