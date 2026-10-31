@@ -3,15 +3,17 @@ import { Writer as Bytes } from "../../lib/writer";
 import { FOLD } from "../../sequence/v2/integrate";
 import { OrderPage } from "../../sequence/v2/order";
 import type { Run } from "../../sequence/v2/run";
-import { Key, type Nodes, type Page, Position } from "../../sequence/v2/store";
+import { BUDGET, Key, type Nodes, type Page, Position } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
 import { ViewPage } from "../../sequence/v2/view";
 import { DocumentSize } from "../../lib/size";
 import { LIMITS } from "../../lib/limits";
+import { Reader } from "../../lib/reader";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes as Buffers } from "./bytes";
 import { type Filed, type Piece, Segments } from "./segments";
 import type { Pages } from "../../../../../docs/spec/storage/component/versions.md";
+import type { Carried } from "../../../../../docs/spec/storage/component/heads.md";
 
 type Table = "orderPages" | "viewPages";
 
@@ -232,6 +234,61 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     const key = new Key(position, row.from);
     const held = this.#rows.get(key.key)?.page;
     return { page: held ?? this.#hold(key, row, this.under === undefined), key };
+  }
+
+  /** The pages a head carries ({@link Carried}), by key. */
+  static carried(
+    this: void,
+    head: { readonly carried?: ArrayBuffer | undefined },
+  ): Map<string, Page> {
+    const out = new Map<string, Page>();
+    if (head.carried === undefined) return out;
+    const reader = new Reader(Buffers.of(head.carried));
+    for (let count = reader.count(); count > 0; count--) {
+      const key = Key.read(reader);
+      const data = reader.bytes();
+      out.set(
+        key.key,
+        key.position.tree === "order" ? OrderPage.decode(data) : ViewPage.decode(data),
+      );
+    }
+    reader.finish();
+    return out;
+  }
+
+  /** {@link Carried}: read before `flush`, which forgets the pages the version wrote. */
+  async carry(roots: Roots): Promise<ArrayBuffer | undefined> {
+    const carried: { readonly key: Key; readonly data: Uint8Array }[] = [];
+    let bytes = 0;
+    let level = Store.tops(roots);
+    while (level.length > 0) {
+      const next: Key[] = [];
+      for (const key of level) {
+        const page = await this.fetch(key);
+        const data = this.#rows.get(key.key)?.data ?? page.encode();
+        bytes += data.length;
+        if (bytes > BUDGET) return undefined;
+        carried.push({ key, data });
+        next.push(...Store.children(page));
+      }
+      level = next;
+    }
+    return Store.#carried(carried);
+  }
+
+  static #carried(
+    this: void,
+    pages: readonly { readonly key: Key; readonly data: Uint8Array }[],
+  ): ArrayBuffer {
+    return Buffers.buffer(
+      Bytes.encode((out) => {
+        out.count(pages.length);
+        for (const { key, data } of pages) {
+          key.write(out);
+          out.bytes(data);
+        }
+      }),
+    );
   }
 
   /** The keys of the nodes a version's tops name. */

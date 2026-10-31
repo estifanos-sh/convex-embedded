@@ -18,6 +18,16 @@ aliases. Any other kind's are `tops` (its directory's top and next page containe
 reclaims it took, and each history container's overrides and own-authored-delete marks by its order's
 page container).
 
+## Carried
+
+A text's head carries its version's pages, each as its row holds it (`carried`), while together they
+fit one stored page's budget (24 KiB, storage/component/trees.md, Budget), as a container lives in its entry while its
+pages fit it (storage/component/trees.md, Inline); a version past it carries none. The placement moving the head writes
+them from the pages it wrote and read and those its opened head carried. Every store opened at a
+head's version takes them before reading any row, the one path a page is read by: a row at a key is
+written once (storage/component/versions.md, Immutable), so its copy is the row. A head a hosted `B` hands through the
+application leaves them behind. So a text whose version fits the budget is read whole from its head.
+
 ## Tracks
 
 A text's standing overrides and own-authored-delete marks are rows (`tracks`), each with the seq it

@@ -45,12 +45,15 @@ reads them, so only their field's placements and hosted reads meet them.
 ## Hosted
 
 A hosted read (a query, a page run) reads a batch of rows a call, each row's lineage and starts in one
-range of `rendered`, and at its head only each field the run builds.
+range of `rendered`, and at its head only each field the run builds. A row whose every field the run
+shows is a text whose head was minted under the row's own id (`Lineage.ref`) reads no range: its
+heads answer its starts and its lineage is its id, and the transaction filing a start moves the head
+the read already holds.
 
 ## Built
 
 A built non-text field is one range of `rendered`; a text is one range of `heads` and its view pages by
-exact keys from its tops a level at a time, a rich text's marks also reading each order page their
+exact keys from its tops a level at a time, past those its head carries (storage/component/heads.md, Carried), a rich text's marks also reading each order page their
 ends stand in once.
 
 ## Answers

@@ -90,6 +90,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
+                carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
                 droppedAt?: number;
@@ -238,6 +239,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   head?: {
                     _creationTime: number;
                     _id: string;
+                    carried?: ArrayBuffer;
                     count: number;
                     dropped: number;
                     droppedAt?: number;
@@ -838,6 +840,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
+                carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
                 droppedAt?: number;
@@ -1069,6 +1072,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
+                carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
                 droppedAt?: number;
@@ -1200,6 +1204,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
+                carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
                 droppedAt?: number;
@@ -1392,6 +1397,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   head?: {
                     _creationTime: number;
                     _id: string;
+                    carried?: ArrayBuffer;
                     count: number;
                     dropped: number;
                     droppedAt?: number;
@@ -1698,6 +1704,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
+                carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
                 droppedAt?: number;

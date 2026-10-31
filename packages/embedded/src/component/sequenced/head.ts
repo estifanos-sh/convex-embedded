@@ -2,8 +2,12 @@ import { v } from "convex/values";
 
 import { searchValidator } from "./search";
 import type { Author } from "../../../../../docs/spec/search/versions.yaml";
+import type { Carried as HeadPages } from "../../../../../docs/spec/storage/component/heads.md";
 
-/** A field's head row (`heads`), as `schema.ts` defines its table; `search` is {@link Author}'s. */
+/**
+ * A field's head row (`heads`), as `schema.ts` defines its table; `search` is {@link Author}'s,
+ * `carried` {@link HeadPages}'s.
+ */
 export const headFields = {
   field: v.string(),
   /** The field's declared kind (`sequence/schema.ts` `Kind`); a text when absent. */
@@ -46,6 +50,7 @@ export const headFields = {
   tops: v.optional(v.bytes()),
   /** Beside them, its history containers' overrides and marks (`Field.lists`). */
   lists: v.optional(v.bytes()),
+  carried: v.optional(v.bytes()),
   /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
   table: v.optional(v.string()),
   rowId: v.optional(v.string()),

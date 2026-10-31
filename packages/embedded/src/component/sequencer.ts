@@ -999,10 +999,13 @@ export const render = query({
       const texts = fields.filter(
         ({ field, kind }) => shows.has(field) && Texts.of(kind) !== undefined,
       );
-      const [held, found] = await Promise.all([
-        rendered.row(table, rowId),
-        Promise.all(texts.map(({ field }) => heads.at(table, rowId, field))),
-      ]);
+      const found = await Promise.all(texts.map(({ field }) => heads.at(table, rowId, field)));
+      const own =
+        texts.length === fields.length &&
+        texts.every(({ field }, at) => found[at]?.field === Lineage.ref(table, rowId, field));
+      const held = own
+        ? { lineage: undefined, started: new Map<string, string>() }
+        : await rendered.row(table, rowId);
       const headed = new Map(texts.map(({ field }, at) => [field, found[at] ?? null]));
       const lineage = held.lineage ?? rowId;
       const shown = (
@@ -1015,7 +1018,7 @@ export const render = query({
             const store =
               head === undefined || head === null
                 ? undefined
-                : new Store(ctx.db, head.field, "", head.seq);
+                : new Store(ctx.db, head.field, "", head.seq, undefined, Store.carried(head));
             const read: { ref: string; seq: number; value?: Shown["value"] } | undefined =
               !shows.has(field)
                 ? undefined
@@ -1365,7 +1368,12 @@ export const opened = internalQuery({
       capabilities.check(identity, field, seq, cap);
       if (doc === null) throw Capabilities.gone(field, seq);
       const version = Snapshots.version(doc, hex);
-      const page = await snapshotPage(ctx.db, version, new Uint8Array());
+      const page = await snapshotPage(
+        ctx.db,
+        version,
+        new Uint8Array(),
+        new Store(ctx.db, field, "", doc.seq, undefined, Store.carried(doc)),
+      );
       // A record that has left the queue, merged or Head'ed, was placed by a batch this
       // snapshot reads past, so it holds its entry; every other one the device holds pending is
       // authored again on it. The device's pushes commit in order before this, so its replica's

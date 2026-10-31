@@ -53,7 +53,7 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
       "",
       doc.seq,
       undefined,
-      undefined,
+      Store.carried(doc),
       doc._id !== undefined,
     );
     const ids = new Ids(store, doc.seq);

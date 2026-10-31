@@ -344,6 +344,7 @@ export class Place {
     const store = head.store;
     store.stamp(seq);
     const roots = await head.run((text) => text.persist(store, new Hashes()));
+    const carried = await store.carry(roots);
     await store.flush();
     const text = head.text;
     const encoded = Bytes.buffer(encodeRoots(roots));
@@ -361,6 +362,7 @@ export class Place {
     await Writes.move(db, doc, {
       seq,
       roots: encoded,
+      carried,
       pages,
       stored: Store.plus(Store.plus(doc.stored, store.stored), tracks),
       shown: Store.plus(doc.shown, store.shown),

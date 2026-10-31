@@ -124,7 +124,8 @@ Carried:
     transaction hold (runtime/limits/transactions.yaml, Whole): so a page whose fields' snapshots
     each answer in one page lands whole in one round trip. A re-run, whose rows its replica holds,
     carries none. The render that builds a field's value for the read reads its open's answer from
-    the same head and pages, so a carried field's head and pages are read once a read, and nothing
+    the same head and pages, the pages its head carries read from it
+    (storage/component/heads.md, Carried), so a carried field's head and pages are read once a read, and nothing
     of the replica's pins or snapshots is read for it. The device takes such an answer as the
     open's, at the read's time, for a field it holds nothing of with no record pending in it, while
     no record of the replica awaits its answer; the rest open as Snapshot states.

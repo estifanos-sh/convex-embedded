@@ -22,6 +22,7 @@ import { Store } from "./store";
 import { Standing } from "./standing";
 import { Texts } from "./texts";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
+import type { Carried } from "../../../../../docs/spec/storage/component/heads.md";
 
 /**
  * The writes of mutations no device ran (internal, scheduled, cron): each field's hosted writer
@@ -72,12 +73,24 @@ export class Hosted {
       throw new EmbeddedInvariantError("sequencer: a row's field filed under another's name");
     if (doc.roots !== undefined && Texts.of(this.kind) !== undefined) {
       const roots = decodeRoots(Bytes.of(doc.roots));
-      const held = { base: doc.seq, needs: doc.seq, head: doc, token: Hosted.TOKEN };
+      const held = {
+        base: doc.seq,
+        needs: doc.seq,
+        head: Hosted.#handed(doc),
+        token: Hosted.TOKEN,
+      };
       if (Texts.of(this.kind) !== "rich") {
-        const value = await Texts.value(db, this.field, doc.seq, roots, false);
+        const value = await Texts.value(
+          db,
+          this.field,
+          doc.seq,
+          roots,
+          false,
+          new Store(db, this.field, "", doc.seq, undefined, Store.carried(doc)),
+        );
         return { ...held, text: typeof value === "string" ? value : "" };
       }
-      const store = new Store(db, this.field, "", doc.seq);
+      const store = new Store(db, this.field, "", doc.seq, undefined, Store.carried(doc));
       const descent = await Branch.open(
         store,
         roots,
@@ -98,7 +111,12 @@ export class Hosted {
       undefined,
       true,
     );
-    return { ...read, head: doc, token: Hosted.TOKEN };
+    return { ...read, head: Hosted.#handed(doc), token: Hosted.TOKEN };
+  }
+
+  /** {@link Carried}: a head handed through the application leaves its carried pages behind. */
+  static #handed(this: void, doc: Head): Head {
+    return { ...doc, carried: undefined };
   }
 
   /** Move the writer's admission past `counter` and the scalars it minted. */

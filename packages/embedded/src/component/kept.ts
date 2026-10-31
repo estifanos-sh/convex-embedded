@@ -358,7 +358,14 @@ export class Kept {
         : (await new Rendered(this.ctx.db).shown(table, rowId, name))?.value;
     if (head.roots === undefined) return undefined;
     const roots = decodeRoots(Bytes.of(head.roots));
-    return await Texts.value(this.ctx.db, head.field, head.seq, roots, rich === "rich");
+    return await Texts.value(
+      this.ctx.db,
+      head.field,
+      head.seq,
+      roots,
+      rich === "rich",
+      new Store(this.ctx.db, head.field, "", head.seq, undefined, Store.carried(head)),
+    );
   }
 
   /** What keeping `json` writes: its header and parts, and its UTF-8 bytes. */

@@ -43,4 +43,5 @@ and one of another base or `since` replaces the row, its old space's pages left 
 ## View
 
 A text's value is its head's view, whose tree holds the visible content with its digest: a placement
-splices the leaves it changes and rehashes their path, and nothing holds the value twice.
+splices the leaves it changes and rehashes their path, and nothing holds the value in another
+form: a head's carried pages are its rows' bytes (storage/component/heads.md, Carried).
