@@ -34,6 +34,13 @@ store opened on a version's row (a branch's, a snapshot's later answer pages) re
 A head a hosted `B` hands through the application leaves them behind. So a text whose version fits
 the budget is read whole from its head.
 
+## Ranged
+
+A row's heads are adjacent, by name, on one index: a read of the fields a page shows takes them in
+the fewest ranges of it that hold no other declared field of the row, one range a row whose every
+field it shows, so it costs an index query a row, not one a field, and re-runs for exactly the
+fields it shows.
+
 ## Tracks
 
 A text's standing overrides and own-authored-delete marks are rows (`tracks`), each with the seq it

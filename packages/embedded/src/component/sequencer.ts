@@ -101,6 +101,7 @@ import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields
 import type { Absent, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Ranged } from "../../../../docs/spec/storage/component/heads.md";
 
 // The sequencer's functions: the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
@@ -957,8 +958,8 @@ export const disclose = query({
  * required field with no head yet stands at seq 0, and has a capability once the deployment holds a
  * secret, which the first field to start makes; an optional one no write has started is absent, and
  * left out ({@link Absent}). Each row reads its lineage and starts in one index range no
- * batch writes, and each field it builds in one more, which every placement that moves the field
- * rewrites: so a page re-runs when a field its run read moves, and for no other field but its
+ * batch writes, and the heads of the fields it shows in one more ({@link Ranged}), which every
+ * placement that moves a field rewrites: so a page re-runs when a field its run read moves, and for no other field but its
  * start, and for a page read's replica (`carry`) each built field's open ({@link Carried}). It
  * renders the rows in order, a row's fields together, and answers the prefix it took:
  * past the first, it stops before a row once the transaction cannot hold back what its costliest
@@ -1014,14 +1015,19 @@ export const render = query({
     for (const [index, { table, rowId, fields }] of rows.entries()) {
       const before = Meter.usage(metrics);
       const showing = fields.filter(({ field }) => shows.has(field));
-      const found = await Promise.all(showing.map(({ field }) => heads.at(table, rowId, field)));
+      const found = await heads.shown(
+        table,
+        rowId,
+        fields.map(({ field }) => field),
+        shows,
+      );
       const own =
         showing.length === fields.length &&
-        showing.every(({ field }, at) => found[at]?.field === Lineage.ref(table, rowId, field));
+        showing.every(({ field }) => found.get(field)?.field === Lineage.ref(table, rowId, field));
       const held = own
         ? { lineage: undefined, started: new Map<string, string>() }
         : await rendered.row(table, rowId);
-      const headed = new Map(showing.map(({ field }, at) => [field, found[at] ?? null]));
+      const headed = new Map(showing.map(({ field }) => [field, found.get(field) ?? null]));
       const lineage = held.lineage ?? rowId;
       const shown = (
         await Promise.all(

@@ -1,4 +1,6 @@
+import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, QueryCtx } from "../server";
+import type { Ranged } from "../../../../../docs/spec/storage/component/heads.md";
 
 export type Head = Doc<"heads">;
 export type Row = Doc<"logPages">["rows"][number];
@@ -28,6 +30,42 @@ export class Fields {
         q.eq("table", table).eq("rowId", rowId).eq("name", name),
       )
       .unique();
+  }
+
+  /** {@link Ranged}: the heads of a row's `shown` fields among its `declared` ones, by name. */
+  async shown(
+    table: string,
+    rowId: string,
+    declared: readonly string[],
+    shown: ReadonlySet<string>,
+  ): Promise<Map<string, Head>> {
+    const runs: { first: string; last: string }[] = [];
+    let run: { first: string; last: string } | undefined;
+    for (const name of [...declared].sort((a, b) => Number(a > b) - Number(a < b))) {
+      if (!shown.has(name)) run = undefined;
+      else if (run === undefined) runs.push((run = { first: name, last: name }));
+      else run.last = name;
+    }
+    const read = await Promise.all(
+      runs.map(({ first, last }) =>
+        this.db
+          .query("heads")
+          .withIndex("by_table_and_rowid_and_name", (q) =>
+            first === last
+              ? q.eq("table", table).eq("rowId", rowId).eq("name", first)
+              : q.eq("table", table).eq("rowId", rowId).gte("name", first).lte("name", last),
+          )
+          .collect(),
+      ),
+    );
+    const out = new Map<string, Head>();
+    for (const head of read.flat()) {
+      if (head.name === undefined || !shown.has(head.name)) continue;
+      if (out.has(head.name))
+        throw new EmbeddedInvariantError("sequencer: a row with two heads of one field");
+      out.set(head.name, head);
+    }
+    return out;
   }
 
   /** Whether the row holds a field named `name`: whether a write has started it. */

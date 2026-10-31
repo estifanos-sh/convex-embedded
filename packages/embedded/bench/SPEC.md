@@ -268,7 +268,7 @@ acknowledged in a round trip, while a mutation, a held and an unheld query and a
 session each answer within the settle bound), `resumed` (the `paged` lists of `--scales` rows held,
 then the store closed and opened again as an application starts and loads them, twice and once
 more after the backend restarts with its query cache empty: unchanged, it receives no row body,
-asks no feed or open and watches each held page once, the backend's runs over each reopen counted
+asks no feed or open and watches each held page once, as do a second device's two reopens, the second cold, of `paged`'s 2,000-block note, the backend's runs over each reopen counted
 as a part of their own (`200 resumed warm`), with 1% of the rows changed it receives only those, signed in as a new user
 it reads that partition whole, and closed signed in, opened, signed out and signed in again it
 receives no row body in either partition, and the first text of the 2,000-row list, typed into by the

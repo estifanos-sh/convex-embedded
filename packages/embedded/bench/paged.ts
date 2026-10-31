@@ -94,7 +94,8 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
  *   opens again as an application starts, loading each list page by page from the cursors it
  *   answers, twice, then once more after the deployment restarts, its query cache empty:
  *   unchanged, no row body crosses the wire ({@link CatchUp}), each held page is watched once and
- *   no feed or open is asked ({@link Parked}, {@link Joined}); with 1% of each list's rows
+ *   no feed or open is asked ({@link Parked}, {@link Joined}), and so does a second device
+ *   holding `paged`'s 2,000-block note, reopened once and then cold; with 1% of each list's rows
  *   rewritten meanwhile, only those. Each reopen's span is in the report's `windows`, so the
  *   backend's runs over it are counted apart. The first title of the texts list is typed into by
  *   the deployment after the unchanged reopen and again while the device is closed, and once more
@@ -171,7 +172,7 @@ export class PagedCheck {
           await hosted.mutation(titles, { run: into, n: TITLES, title, from });
     }
     let note = "";
-    if (this.workload === "paged") {
+    if (this.workload === "paged" || this.workload === "resumed") {
       note = String(await hosted.mutation(paper, { run: `${run}:note` }));
       for (let from = 0; from < WHOLE; from += TITLES) {
         const ids: string[] = await hosted.mutation(blocks, {
@@ -210,29 +211,30 @@ export class PagedCheck {
     stage = "open";
     await device.open(true);
     /** Loads each list page by page as a mounted paginated list does, each page from the cursor the one before answered. */
-    const load = async (phase: string) => {
-      for (const [name, query, numItems] of [
-        ["paged", paged, PAGE],
-        ["wrapped", wrapped, PAGE],
-        ...(this.workload === "resumed" ? ([["titled", titled, NOTE]] as const) : []),
-      ] as const) {
+    const load = async (phase: string, on = device, noted = false) => {
+      for (const [name, query, numItems, list] of noted
+        ? ([["noted", paragraphs, NOTE, { paper: note }]] as const)
+        : ([
+            ["paged", paged, PAGE, { run: runs.paged }],
+            ["wrapped", wrapped, PAGE, { run: runs.wrapped }],
+            ...(this.workload === "resumed"
+              ? ([["titled", titled, NOTE, { run: runs.titled }]] as const)
+              : []),
+          ] as const)) {
         let cursor: string | null = null;
         for (let k = 0; ; k += 1) {
           stage = `${phase}${name} page ${k}`;
-          const args: Record<string, Value> = {
-            run: runs[name],
-            paginationOpts: { numItems, cursor },
-          };
-          device.watch(query, args, () => {});
+          const args: Record<string, Value> = { ...list, paginationOpts: { numItems, cursor } };
+          on.watch(query, args, () => {});
           const answer: Page | undefined = await bounded(
             stage,
-            device.until<Page>(query, args, (page) => page.page.length > 0 || page.isDone),
+            on.until<Page>(query, args, (page) => page.page.length > 0 || page.isDone),
           );
           if (answer === undefined || answer.isDone) break;
           cursor = answer.continueCursor;
         }
         stage = `${phase}${name} idle`;
-        await bounded(stage, device.idle());
+        await bounded(stage, on.idle());
       }
     };
     if (this.workload === "paged") {
@@ -288,21 +290,33 @@ export class PagedCheck {
     } else if (this.workload === "resumed") {
       await load("");
       const hold = wire.report();
-      const reopen = async (phase: string, cold = false): Promise<Json> => {
-        wire.closed();
-        await device.close();
+      // The note's blocks on a device of their own: the partitions below are the lists'.
+      const blocked = new Wire();
+      const noter = new Replica(join(stores, `resumed-noted-${run}.db`), url, {
+        taps: { sent: (text) => blocked.sent(text), received: (text) => blocked.received(text) },
+      });
+      await noter.open(true);
+      await load("", noter, true);
+      const reopen = async (
+        phase: string,
+        cold = false,
+        on = device,
+        tap = wire,
+      ): Promise<Json> => {
+        tap.closed();
+        await on.close();
         if (cold) {
           stage = `${phase} restart`;
           await PagedCheck.restarted();
         }
-        wire.reset();
+        tap.reset();
         stage = `${phase} reopen`;
         const first = Date.now() / 1000;
-        await device.open(true);
-        await load(`${phase} `);
-        await bounded(`${phase} settled`, device.idle());
+        await on.open(true);
+        await load(`${phase} `, on, on === noter);
+        await bounded(`${phase} settled`, on.idle());
         windows[phase] = [first, Date.now() / 1000];
-        const report = wire.report();
+        const report = tap.report();
         const counts = record(report) && record(report.counts) ? report.counts : {};
         const asked = (kind: string) => (typeof counts[kind] === "number" ? counts[kind] : 0);
         if (phase !== "changed" && asked("add embedded:pull feed") + asked("opens") > 0)
@@ -318,6 +332,9 @@ export class PagedCheck {
       const unchanged = await reopen("unchanged");
       const warm = await reopen("warm");
       const cold = await reopen("cold", true);
+      const reblocked = await reopen("blocks", false, noter, blocked);
+      const blocks = await reopen("blocks cold", true, noter, blocked);
+      await noter.close();
       const bodies = (report: Json) =>
         record(report) && record(report.counts) && typeof report.counts["row bodies"] === "number"
           ? report.counts["row bodies"]
@@ -326,6 +343,8 @@ export class PagedCheck {
         ["an unchanged", unchanged],
         ["a warm", warm],
         ["a cold", cold],
+        ["a blocks", reblocked],
+        ["a blocks cold", blocks],
       ] as const)
         if (bodies(report) > 0)
           failures.push(`${phase} reopen received ${bodies(report)} row bodies`);
@@ -448,7 +467,19 @@ export class PagedCheck {
       await bounded(stage, device.idle());
       const relogin = wire.report();
       wire.reset();
-      phases = { hold, unchanged, warm, cold, changed: moved, fresh, out, again, relogin };
+      phases = {
+        hold,
+        unchanged,
+        warm,
+        cold,
+        reblocked,
+        blocks,
+        changed: moved,
+        fresh,
+        out,
+        again,
+        relogin,
+      };
     } else if (this.workload === "priority") {
       const perChain = Math.ceil(scale / CHAINS);
       const rows = Math.min(HELD, Math.ceil(perChain / PAGES));
