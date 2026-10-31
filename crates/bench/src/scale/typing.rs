@@ -1,15 +1,20 @@
 //! `typing <pack> [dir]`: what one keystroke into a row of a long list costs the core while every
-//! page of the list is watched, at `n` and `10n` rows, over the bench application's pack on a
-//! device offline, whose store answers every page (docs/spec/queries/pagination.yaml, Unpinned,
-//! keeps an unpinned page reading its own write loading online). The list is `watch:paged`, a page of 64 rows of one run at a
-//! time under the index's equality on `run`, each page watched from the cursor the one before it
-//! continued at, as a long note's blocks are watched a page at a time; a keystroke is one
-//! `watch:bump` of the first row, its body one character longer. A write reaches only the page
-//! whose window holds its row (docs/spec/queries/pagination.yaml, Reached), and that page's run
-//! reads to its pinned end (docs/spec/queries/pagination.yaml, Reached), so a keystroke's work is
-//! flat as the list grows.
+//! page of the list is watched, at `n` and `10n` rows, over the bench application's pack. A
+//! deployment played in process holds the rows and answers each page's open, hold and watch
+//! (docs/spec/sync/pages.yaml, Detected), so every page pins and a keystroke reads its page
+//! through the own-write overlay (docs/spec/queries/pagination.yaml, Unpinned keeps an unpinned
+//! page loading online). The keystrokes are counted online, with the network then turned off, and
+//! over rows only the device wrote, which no deployment pins and the store answers.
 //!
-//! Each count is printed per keystroke with no page watched and with every page watched.
+//! The list is `watch:paged`, a page of 64 rows of one run at a time under the index's equality
+//! on `run`, each page watched from the cursor the one before it continued at, as a long note's
+//! blocks are watched a page at a time; a keystroke is one `watch:bump` of the first row, its
+//! body one character longer. A write reaches only the page whose window holds its row
+//! (docs/spec/queries/pagination.yaml, Reached), and that page's run reads to its pinned end
+//! (docs/spec/queries/pagination.yaml, Reached), so a keystroke's work is flat as the list grows.
+//!
+//! Each count is printed per keystroke with no page watched and with every page watched in each
+//! venue.
 //!
 //! A keystroke builds the key of every row and field it reads or writes, and spells and reads
 //! back the deployment ids those rows hold, so the path is counted alone too: `n` and `10n` ids
@@ -27,7 +32,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use binding::{CallKind, CoreAnswer, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::{Object, Value};
 
 use super::device::{request, Driven};
@@ -72,26 +77,234 @@ fn answered(driven: &Driven, watch: u32) -> Option<Value> {
         })
 }
 
-/// `count` rows, every page of their list watched when `watched`, then `keystrokes` keystrokes
-/// into the first after one that warms its page.
+/// The deployment the core speaks to: `count` rows of the run, whose pages it opens, holds and
+/// watches, and whose pushes it never answers, so a row the device writes stays its own.
+struct Deployment {
+    count: u32,
+    socket: u32,
+    version: u64,
+    holds: u32,
+}
+
+impl Deployment {
+    fn id(at: u32) -> String {
+        super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX))
+    }
+
+    /// The deployment's cursor past the row `at` (`server/position.ts`): its index key past the
+    /// read's equality on `run`, the row's `n`, creation time and id.
+    fn cursor(at: u32) -> String {
+        format!(
+            r#"{{\"k\":[[{at}],[{at}],[\"{}\"]],\"x\":true}}"#,
+            Self::id(at)
+        )
+    }
+
+    /// The page an open of `numItems` rows from `cursor` answers, ending at the row `end` names
+    /// when it is pinned.
+    fn page(&self, open: &serde_json::Value) -> String {
+        let options = &open["args"]["paginationOpts"];
+        let items = options["numItems"].as_u64().unwrap_or(0);
+        let start = options["cursor"]
+            .as_str()
+            .and_then(|cursor| serde_json::from_str::<serde_json::Value>(cursor).ok())
+            .and_then(|cursor| cursor["k"][0][0].as_u64())
+            .map_or(0, |last| last + 1);
+        let last = u64::from(self.count) - 1;
+        let end = open["end"]["boundary"]["rowId"]
+            .as_str()
+            .and_then(|id| (start..=last).find(|at| Self::id(at32(*at)) == id))
+            .unwrap_or_else(|| (start + items - 1).min(last));
+        let (mut members, mut changes, mut skeleton, mut spliced) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (index, at) in (start..=end).enumerate() {
+            let id = Self::id(at32(at));
+            members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
+            changes.push(format!(
+                r#"{{"op":"put","table":"watch","rowId":"{id}","creationTime":{at},"plainHash":"h{at}","fields":{{"run":"{RUN}","n":{at},"body":"{at}:{}"}}}}"#,
+                "x".repeat(60)
+            ));
+            skeleton.push("null");
+            spliced.push(format!(
+                r#"{{"path":"/page/{index}","table":"watch","rowId":"{id}"}}"#
+            ));
+        }
+        format!(
+            r#"{{"base":0,"members":[{}],"changes":[{}],"merge":[],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
+            members.join(","),
+            changes.join(","),
+            skeleton.join(","),
+            start + items > u64::from(self.count),
+            Self::cursor(at32(end)),
+            spliced.join(",")
+        )
+    }
+
+    fn reply(&mut self, message: &str) -> Result<Option<String>, String> {
+        let frame: serde_json::Value =
+            serde_json::from_str(message).map_err(|error| error.to_string())?;
+        match frame["type"].as_str() {
+            Some("ModifyQuerySet") => {
+                let new = frame["newVersion"].as_u64().unwrap_or(0);
+                let mut updates = Vec::new();
+                for add in frame["modifications"].as_array().into_iter().flatten() {
+                    if add["type"] != "Add" {
+                        continue;
+                    }
+                    let query = add["queryId"].as_u64().unwrap_or(0);
+                    let request = &add["args"][0]["request"];
+                    let value = match request["kind"].as_str() {
+                        Some("open") => {
+                            let opens = request["opens"].as_array().map_or(&[][..], Vec::as_slice);
+                            let pages =
+                                opens.iter().map(|open| self.page(open)).collect::<Vec<_>>();
+                            let groups = vec![r#"{"pages":[{"at":0}]}"#; opens.len()];
+                            format!(
+                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
+                                pages.join(","),
+                                groups.join(",")
+                            )
+                        }
+                        Some("watch") => format!(
+                            r#"{{"pageId":"{}","removed":[],"base":0,"changes":[],"merge":[],"files":[]}}"#,
+                            request["pageId"].as_str().unwrap_or("")
+                        ),
+                        _ => continue,
+                    };
+                    updates.push(format!(
+                        r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+                    ));
+                }
+                let text = format!(
+                    r#"{{"type":"Transition","startVersion":{{"querySet":{},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{new},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+                    frame["baseVersion"].as_u64().unwrap_or(0),
+                    super::driver::timestamp(self.version),
+                    super::driver::timestamp(self.version + 1),
+                    updates.join(",")
+                );
+                self.version += 1;
+                Ok(Some(text))
+            }
+            Some("Mutation") => {
+                let id = frame["requestId"].as_u64().unwrap_or(0);
+                let request = &frame["args"][0]["request"];
+                let result = match request["kind"].as_str() {
+                    Some("hold") => {
+                        let groups = request["registration"]["groups"]
+                            .as_array()
+                            .map_or(&[][..], Vec::as_slice);
+                        let held = groups
+                            .iter()
+                            .map(|_| {
+                                self.holds += 1;
+                                format!(r#"{{"pageId":"pg{}"}}"#, self.holds)
+                            })
+                            .collect::<Vec<_>>();
+                        format!(r#"{{"held":[{}]}}"#, held.join(","))
+                    }
+                    Some("batch") => {
+                        let pins = request["pins"].as_array().map_or(0, Vec::len);
+                        format!(
+                            r#"{{"answers":[],"pinned":[{}]}}"#,
+                            vec!["null"; pins].join(",")
+                        )
+                    }
+                    Some("ack") => {
+                        let pages = request["pages"].as_array().map_or(0, Vec::len);
+                        format!(r#"{{"acknowledged":{pages}}}"#)
+                    }
+                    _ => return Ok(None),
+                };
+                Ok(Some(format!(
+                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
+                )))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Answers every frame the core sent until it sends none.
+    fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
+        loop {
+            let mut replies = Vec::new();
+            for effect in std::mem::take(&mut driven.wire) {
+                match effect {
+                    CoreEffect::Connect { socket, .. } => {
+                        self.socket = socket;
+                        replies.push(CoreInput::Connected {
+                            socket,
+                            failure: None,
+                        });
+                    }
+                    CoreEffect::Send { message, .. } => {
+                        if let Some(text) = self.reply(&message)? {
+                            replies.push(CoreInput::Frame {
+                                socket: self.socket,
+                                text: text.into(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if replies.is_empty() {
+                return Ok(());
+            }
+            driven.drive(replies)?;
+        }
+    }
+}
+
+fn at32(at: u64) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
+}
+
+/// Where the keystrokes are typed.
+#[derive(Clone, Copy, PartialEq)]
+enum Venue {
+    /// No page watched, the rows the device seeded itself.
+    Unwatched,
+    /// Every page pinned by the deployment, the network up.
+    Online,
+    /// Every page pinned, then the network turned off.
+    Offline,
+    /// Every page watched over rows the device wrote offline, which no deployment answers, so
+    /// the store answers them unpinned.
+    Device,
+}
+
+/// `count` rows, every page of their list watched unless `venue` is [`Venue::Unwatched`], then
+/// `keystrokes` keystrokes into the first after one that warms its page.
 fn typed(
     pack: &str,
     dir: &Path,
     count: u32,
-    watched: bool,
+    venue: Venue,
     keystrokes: u32,
 ) -> Result<Typed, String> {
-    let mut driven = Driven::open(pack, dir)?;
-    driven.drive(vec![CoreInput::Network { online: false }])?;
-    driven.call(
-        CallKind::Mutation,
-        "watch:seed",
-        &object(vec![
-            ("run", Value::String(RUN.to_owned())),
-            ("count", Value::Float64(f64::from(count))),
-            ("bytes", Value::Float64(64.0)),
-        ]),
-    )?;
+    let watched = venue != Venue::Unwatched;
+    let pinned = matches!(venue, Venue::Online | Venue::Offline);
+    let mut driven = Driven::opened(pack, dir, pinned, &|_| Ok(()))?;
+    let mut deployment = Deployment {
+        count,
+        socket: 0,
+        version: 0,
+        holds: 0,
+    };
+    if pinned {
+        deployment.answer(&mut driven)?;
+    } else {
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        driven.call(
+            CallKind::Mutation,
+            "watch:seed",
+            &object(vec![
+                ("run", Value::String(RUN.to_owned())),
+                ("count", Value::Float64(f64::from(count))),
+                ("bytes", Value::Float64(64.0)),
+            ]),
+        )?;
+    }
     driven.published = Some(Vec::new());
     let mut cursor = Value::Null;
     for page in 1.. {
@@ -111,6 +324,7 @@ fn typed(
             request: request(CallKind::Query, "watch:paged", &args),
             hosted: true,
         }])?;
+        deployment.answer(&mut driven)?;
         let answer = answered(&driven, page).ok_or("a page answered nothing")?;
         if answer.get("isDone") == Some(&Value::Boolean(true)) {
             break;
@@ -120,6 +334,10 @@ fn typed(
             .cloned()
             .ok_or("a page has no continueCursor")?;
     }
+    if venue == Venue::Offline {
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        deployment.answer(&mut driven)?;
+    }
     let mut body = String::from("0:");
     let mut keystroke = |driven: &mut Driven| {
         body.push('a');
@@ -128,9 +346,9 @@ fn typed(
             ("n", Value::Float64(0.0)),
             ("body", Value::String(body.clone())),
         ]);
-        driven
-            .call(CallKind::Mutation, "watch:bump", &args)
-            .map(drop)
+        let called = driven.call(CallKind::Mutation, "watch:bump", &args);
+        driven.wire.clear();
+        called.map(drop)
     };
     keystroke(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -318,12 +536,18 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     );
     let (n, keystrokes) = (200, 20);
     for size in [n, 10 * n] {
-        let typed = typed(pack, &dir.join("unwatched"), size, false, keystrokes)?;
+        let typed = typed(
+            pack,
+            &dir.join("unwatched"),
+            size,
+            Venue::Unwatched,
+            keystrokes,
+        )?;
         report("no page watched", size, &typed, keystrokes);
     }
     let (few, many) = (
-        typed(pack, &dir.join("few"), n, true, keystrokes)?,
-        typed(pack, &dir.join("many"), n, true, 10 * keystrokes)?,
+        typed(pack, &dir.join("few"), n, Venue::Online, keystrokes)?,
+        typed(pack, &dir.join("many"), n, Venue::Online, 10 * keystrokes)?,
     );
     println!(
         "typing key buffers kept, {keystrokes} and {} keystrokes: {} and {} buffers of {} and {} bytes",
@@ -341,39 +565,35 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         few.spared.0,
         many.spared.0,
     );
-    let small = typed(pack, &dir.join("n"), n, true, keystrokes)?;
-    let large = typed(pack, &dir.join("10n"), 10 * n, true, keystrokes)?;
-    report("every page watched", n, &small, keystrokes);
-    report("every page watched", 10 * n, &large, keystrokes);
-    for (name, unit, small, large) in [
-        ("watch runs per keystroke", "runs", small.runs, large.runs),
-        (
-            "allocations per keystroke",
-            "allocations",
-            small.blocks,
-            large.blocks,
-        ),
-        (
-            "store operations per keystroke",
-            "operations",
-            small.operations,
-            large.operations,
-        ),
-        (
-            "published bytes per keystroke",
-            "bytes",
-            small.published,
-            large.published,
-        ),
+    for (venue, label, name) in [
+        (Venue::Online, "every page pinned, online", "online"),
+        (Venue::Offline, "every page pinned, offline", "offline"),
+        (Venue::Device, "every page unpinned, offline", "device"),
     ] {
-        pass &= super::flat(
-            "Typing",
-            name,
-            unit,
-            u64::from(n),
-            per(small, keystrokes),
-            per(large, keystrokes),
-        );
+        let small = typed(pack, &dir.join("n"), n, venue, keystrokes)?;
+        let large = typed(pack, &dir.join("10n"), 10 * n, venue, keystrokes)?;
+        report(label, n, &small, keystrokes);
+        report(label, 10 * n, &large, keystrokes);
+        for (what, unit, small, large) in [
+            ("watch runs", "runs", small.runs, large.runs),
+            ("allocations", "allocations", small.blocks, large.blocks),
+            (
+                "store operations",
+                "operations",
+                small.operations,
+                large.operations,
+            ),
+            ("published bytes", "bytes", small.published, large.published),
+        ] {
+            pass &= super::flat(
+                "Typing",
+                &format!("{what} per keystroke {name}"),
+                unit,
+                u64::from(n),
+                per(small, keystrokes),
+                per(large, keystrokes),
+            );
+        }
     }
     Ok(pass)
 }
