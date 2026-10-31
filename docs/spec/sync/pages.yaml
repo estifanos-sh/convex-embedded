@@ -27,8 +27,8 @@ Detected:
     An open stays subscribed once it answers and watches the pages it answered with rows, one
     subscription a read as a paginated query is one in Convex: a page it stands for is not watched
     and stands at every transition until the open's result changes or fails, when each of its pages
-    is watched, which answers against the members its hold recorded, and the open is unsubscribed
-    once. A pending, refused or closed page is watched as any other; an open no page of which
+    is watched, which answers against the members its hold recorded, the fields it parked join
+    their feeds (fields/feeds.yaml, Parked), and the open is unsubscribed once. A pending, refused or closed page is watched as any other; an open no page of which
     answered rows, a page released, re-run or refused by the store, a rebase and a close let go of
     it; an open asked again with the same arguments first lets go of the one it would share.
   from: [Watch, Staged, Applied, principles.Convex, principles.Cost, principles.Events]
@@ -88,8 +88,9 @@ Base:
 
 Hold:
   rule: >-
-    `embedded:page` `hold` registers a read's pages as records no write reaches, so a hold conflicts
-    with no writer.
+    `embedded:page` `hold` registers a read's pages as records no write reaches, and takes the first
+    pins it carries (fields/pins.yaml, Held), which only the replica's own pushes write and only a
+    floor passing their seq reads: so a hold conflicts with no writer of a row or a field.
   from: []
 
 Signed:

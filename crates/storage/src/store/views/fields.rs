@@ -38,6 +38,16 @@ impl Fields<'_> {
         self.store.lock().fields_pinned(pins)
     }
 
+    /// docs/spec/fields/pins.yaml, Held
+    pub fn unpin(&self, names: &[(String, bool)]) -> Result<(), StorageError> {
+        self.store.lock().fields_mark(Mark::Unpinned, names)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Parked
+    pub fn park(&self, names: &[(String, bool)]) -> Result<(), StorageError> {
+        self.store.lock().fields_mark(Mark::Parked, names)
+    }
+
     /// The replica: its writer, the counter its next record takes, and its clock.
     pub fn replica(&self) -> Result<Replica, StorageError> {
         self.store.lock().fields_replica()
@@ -215,7 +225,11 @@ impl Fields<'_> {
     }
 
     pub fn unpinned(&self) -> Result<Vec<String>, StorageError> {
-        self.store.lock().fields_unpinned()
+        self.store.lock().fields_names(Mark::Unpinned)
+    }
+
+    pub fn parked(&self) -> Result<Vec<String>, StorageError> {
+        self.store.lock().fields_names(Mark::Parked)
     }
 
     pub fn pinning(&self) -> Result<Vec<Disclosed>, StorageError> {

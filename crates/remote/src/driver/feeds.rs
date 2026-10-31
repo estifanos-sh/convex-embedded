@@ -18,6 +18,7 @@ use crate::{
     feed::FeedPage,
     protocol,
     pull::{Capability, Disclosed, PullMerge},
+    push::{Pin, Pinned, ReplicaId},
     snapshot::{Opened, Snapshot, SnapshotPage},
     sync::{FunctionResult, QueryId, SubscriberId, Value},
     ChangedRow, ConvexArgs, RemoteError, RemoteResult, RemoteTick,
@@ -144,6 +145,15 @@ pub(crate) struct Feeds {
     /// The reads whose hold answered, numbered as the rows lane numbered them: a snapshot opened
     /// ahead of one whose disclosure is not held once its page writes land lets go.
     decided: BTreeSet<u64>,
+    /// docs/spec/fields/pins.yaml, Held
+    riding: BTreeMap<String, Vec<Pin>>,
+    ridden: BTreeSet<String>,
+    answers: BTreeMap<String, (ReplicaId, Vec<Pinned>)>,
+    /// docs/spec/fields/feeds.yaml, Parked
+    parked: BTreeMap<QueryId, BTreeSet<String>>,
+    parking: BTreeMap<String, QueryId>,
+    watched: BTreeSet<String>,
+    marks: Vec<(String, bool)>,
 }
 
 /// A snapshot install under way: its field and where the store files it, the capability its open
@@ -319,18 +329,22 @@ impl Feeds {
         self.shed(session, &mut tick, draining)?;
         let dropped = session.store.read(|store| Ok(store.fields().dropped()?))?;
         self.shed(session, &mut tick, dropped)?;
-        let (followed, pinning) = session.store.read(|store| {
+        let (followed, pinning, parked) = session.store.read(|store| {
             let fields = store.fields();
             let mut followed = Vec::new();
             for field in fields.followed()? {
                 let page = fields.discloser(&String::from_utf8_lossy(&field.name))?;
                 followed.push((page, field));
             }
-            Ok((followed, fields.pinning()?))
+            Ok((followed, fields.pinning()?, fields.parked()?))
         })?;
+        let mut parked = parked.into_iter().collect::<BTreeSet<_>>();
         let mut pages = BTreeMap::<u64, BTreeSet<String>>::new();
         for (page, field) in followed {
             let reference = self.adopted(field);
+            if parked.remove(&reference) {
+                self.watched.insert(reference.clone());
+            }
             pages
                 .entry(page.unwrap_or(u64::MAX))
                 .or_default()
@@ -339,6 +353,8 @@ impl Feeds {
         for field in pinning {
             self.adopted(field);
         }
+        self.marks
+            .extend(parked.into_iter().map(|reference| (reference, false)));
         for page in pages.into_values() {
             self.group();
             for reference in page {
@@ -539,6 +555,17 @@ impl Feeds {
     /// `reference`, as a page disclosed it, is held: a field the driver already follows takes up
     /// a newer capability, and any other is followed from here.
     fn held_again(&mut self, reference: String, feed: Feed) {
+        let later = self.held.get(reference.as_str()).is_some_and(|known| {
+            feed.capability.as_ref().is_some_and(|capability| {
+                known
+                    .capability
+                    .as_ref()
+                    .is_some_and(|held| held.seq < capability.seq)
+            })
+        });
+        if later {
+            self.unpark_field(&reference);
+        }
         if let Some(known) = self.held.get_mut(reference.as_str()) {
             if let Some(capability) = feed.capability {
                 match &known.capability {
@@ -685,6 +712,7 @@ impl Feeds {
         owned: Vec<(String, Capability, u64)>,
     ) -> RemoteResult<()> {
         for (reference, capability, counter) in owned {
+            self.unpark_field(&reference);
             // A field already followed under a capability as new reads its own entries already.
             if self.held.get(reference.as_str()).is_some_and(|feed| {
                 feed.follows
@@ -812,6 +840,7 @@ impl Feeds {
             Some(number) => {
                 self.ending.entry(number).or_insert(None);
             }
+            None if self.parking.contains_key(reference) || self.watched.contains(reference) => {}
             None => match self.joining.last_mut() {
                 Some(group) => {
                     group.insert(reference.to_owned());
@@ -822,6 +851,7 @@ impl Feeds {
     }
 
     fn unsubscribe(&mut self, reference: &str) {
+        self.unparked(reference);
         if let Some(feed) = self.held.get_mut(reference) {
             feed.follows = false;
             if let Some(number) = feed.tails.take() {
@@ -841,6 +871,12 @@ impl Feeds {
 
     /// docs/spec/fields/feeds.yaml, Split
     pub(crate) fn follow(&mut self, session: &mut Session) -> RemoteResult<()> {
+        if !self.marks.is_empty() {
+            let marks = std::mem::take(&mut self.marks);
+            session
+                .store
+                .write(move |store| Ok(store.fields().park(&marks)?))?;
+        }
         let mut begun = Vec::new();
         for (number, cut) in std::mem::take(&mut self.ending) {
             let Some(tails) = self.tails.remove(&number) else {
@@ -1298,9 +1334,9 @@ impl Feeds {
         mut carried: BTreeMap<String, Value>,
         at: Option<f64>,
         read: u64,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<Vec<Pin>> {
         if !self.restored() || session.epoch()?.is_none() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let fresh = merges
             .iter()
@@ -1316,7 +1352,7 @@ impl Feeds {
             })
             .collect::<BTreeMap<_, _>>();
         if fresh.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let opens = session.store.read(move |store| {
             let fields = store.fields();
@@ -1340,15 +1376,27 @@ impl Feeds {
                 if fields.unanswered(&pending)? {
                     continue;
                 }
+                let name = place.reference.to_string();
+                let fresh = pending.is_empty()
+                    && fields.pin_of(&name)?.is_none()
+                    && fields.floors(&[name])?.first().is_none_or(Option::is_none);
                 let pending = pending
                     .into_iter()
                     .map(|counter| counter.saturating_sub(base))
                     .collect();
-                opens.push((place, capability, pending));
+                opens.push((place, capability, pending, fresh));
             }
             Ok(opens)
         })?;
-        for (place, capability, pending) in opens {
+        let mut pins = Vec::new();
+        for (place, capability, pending, fresh) in opens {
+            if fresh {
+                pins.push(Pin {
+                    field: place.reference.to_string(),
+                    seq: Some(capability.seq),
+                    capability: Some(capability.clone()),
+                });
+            }
             let install = Install {
                 reference: place.reference.to_string(),
                 capability,
@@ -1366,7 +1414,170 @@ impl Feeds {
                 _ => self.asked(install, Step::Opening),
             }
         }
-        self.send(session)
+        self.send(session)?;
+        Ok(pins)
+    }
+
+    /// docs/spec/fields/pins.yaml, Held
+    pub(crate) fn ride(
+        &mut self,
+        session: &Session,
+        token: &str,
+        pins: Vec<Pin>,
+    ) -> RemoteResult<()> {
+        if pins.is_empty() {
+            return Ok(());
+        }
+        let marks = pins
+            .iter()
+            .map(|pin| (pin.field.clone(), true))
+            .collect::<Vec<_>>();
+        session
+            .store
+            .write(move |store| Ok(store.fields().unpin(&marks)?))?;
+        self.ridden.extend(pins.iter().map(|pin| pin.field.clone()));
+        self.riding.insert(token.to_owned(), pins);
+        Ok(())
+    }
+
+    pub(crate) fn ridden(&self, reference: &str) -> bool {
+        self.ridden.contains(reference)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Parked
+    pub(crate) fn park(&mut self, token: &str, query: QueryId) {
+        let Some(pins) = self.riding.get(token) else {
+            return;
+        };
+        for pin in pins {
+            if self.parking.insert(pin.field.clone(), query).is_none() {
+                self.parked
+                    .entry(query)
+                    .or_default()
+                    .insert(pin.field.clone());
+            }
+        }
+    }
+
+    pub(crate) fn unpark(&mut self, query: QueryId) {
+        let Some(fields) = self.parked.remove(&query) else {
+            return;
+        };
+        self.group();
+        for reference in fields {
+            self.parking.remove(&reference);
+            self.join(&reference);
+            self.marks.push((reference, false));
+        }
+        self.group();
+    }
+
+    fn unpark_field(&mut self, reference: &str) {
+        if self.unparked(reference) {
+            self.join(reference);
+        }
+    }
+
+    fn unparked(&mut self, reference: &str) -> bool {
+        if self.watched.remove(reference) {
+            self.marks.push((reference.to_owned(), false));
+            return true;
+        }
+        let Some(query) = self.parking.remove(reference) else {
+            return false;
+        };
+        self.marks.push((reference.to_owned(), false));
+        if let Some(fields) = self.parked.get_mut(&query) {
+            fields.remove(reference);
+            if fields.is_empty() {
+                self.parked.remove(&query);
+            }
+        }
+        true
+    }
+
+    fn join(&mut self, reference: &str) {
+        let followed = self
+            .held
+            .get(reference)
+            .is_some_and(|feed| feed.follows && feed.tails.is_none());
+        if followed && !self.due.contains(reference) {
+            self.subscribe(reference);
+        }
+    }
+
+    pub(crate) fn hold_answered(&mut self, token: &str, replica: &ReplicaId, answers: Vec<Pinned>) {
+        if self.riding.contains_key(token) {
+            self.answers
+                .insert(token.to_owned(), (replica.clone(), answers));
+        }
+    }
+
+    /// docs/spec/fields/pins.yaml, Held
+    pub(crate) fn named_hold(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        token: &str,
+    ) -> RemoteResult<()> {
+        let Some(pins) = self.riding.remove(token) else {
+            return Ok(());
+        };
+        let (replica, answers) = self
+            .answers
+            .remove(token)
+            .map_or((None, Vec::new()), |(replica, answers)| {
+                (Some(replica), answers)
+            });
+        let mut answers = answers.into_iter();
+        let mut kept = Vec::new();
+        let mut marks = Vec::new();
+        let mut parked = Vec::new();
+        let mut refused = BTreeMap::new();
+        for pin in pins {
+            self.ridden.remove(&pin.field);
+            self.pinning.insert(pin.field.clone());
+            match answers.next() {
+                Some(Pinned::Taken) => {
+                    if self.parking.contains_key(&pin.field) {
+                        parked.push((pin.field.clone(), true));
+                    }
+                    marks.push((
+                        pin.field.clone(),
+                        !self.held.contains_key(pin.field.as_str()),
+                    ));
+                    kept.push((pin.field, pin.seq));
+                }
+                Some(Pinned::Refused(refusal)) => {
+                    tick.notice(crate::RemoteMutationCause::new(
+                        Some("EMBEDDED_INVALID_ARGUMENT"),
+                        &format!(
+                            "field {}: its pin was refused ({refusal}); disclosing it again",
+                            pin.field
+                        ),
+                    ));
+                    self.unpark_field(&pin.field);
+                    marks.push((pin.field.clone(), false));
+                    if let Some(capability) = pin.capability {
+                        refused.insert(pin.field, capability);
+                    }
+                }
+                None => {
+                    self.unpark_field(&pin.field);
+                    marks.push((pin.field, false));
+                }
+            }
+        }
+        session.store.write(move |store| {
+            let current = ReplicaId::decode(store.replica().id()?);
+            if !kept.is_empty() && replica.is_some() && current == replica {
+                store.fields().pinned(&kept)?;
+            }
+            store.fields().unpin(&marks)?;
+            store.fields().park(&parked)?;
+            Ok(())
+        })?;
+        self.refused(session, refused)
     }
 
     /// The hold of the read `read` answered.

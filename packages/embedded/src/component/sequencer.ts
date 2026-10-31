@@ -89,6 +89,7 @@ import type {
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Settle } from "../../../../docs/spec/fields/floor.yaml";
+import type { Held as HeldPins } from "../../../../docs/spec/fields/pins.yaml";
 import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
 import type {
   Driver as DriverLaw,
@@ -528,6 +529,21 @@ export const begin = mutation({
     await new Owed(ctx, handles).check();
     if (pins.length === 0) return [];
     return await Pins.apply(ctx, await Secret.find(ctx.db), hex, identity, pins, handles);
+  },
+});
+
+/** {@link HeldPins} */
+export const pin = mutation({
+  args: {
+    writer: v.bytes(),
+    identity: v.optional(v.string()),
+    pins: v.array(pinValidator),
+  },
+  returns: v.array(pinAnswerValidator),
+  handler: async (ctx, { writer, identity, pins }) => {
+    await Stamp.admit(ctx);
+    const hex = new Writer(Bytes.of(writer)).hex;
+    return await Pins.held(ctx, await Secret.find(ctx.db), hex, identity, pins);
   },
 });
 

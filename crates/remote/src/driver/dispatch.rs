@@ -223,6 +223,8 @@ pub(crate) struct PushLane {
     /// records of the field to resolve before it can rise.
     unpinned: BTreeSet<String>,
     blocked: BTreeSet<String>,
+    /// docs/spec/fields/pins.yaml, Held
+    orphaned: BTreeSet<String>,
     /// The fields whose first pin the deployment refused, with the capability it refused, for the
     /// feeds to disclose again.
     refused: BTreeMap<String, Capability>,
@@ -641,6 +643,7 @@ impl PushLane {
             self.pins.clear();
             self.unpinned.clear();
             self.blocked.clear();
+            self.orphaned.clear();
             self.refused.clear();
             self.loaded = false;
             self.reclaimed = session
@@ -653,8 +656,12 @@ impl PushLane {
         if self.loaded || !feeds.restored() {
             return Ok(());
         }
-        self.unpinned
-            .extend(session.store.read(|store| Ok(store.fields().unpinned()?))?);
+        self.orphaned = session
+            .store
+            .read(|store| Ok(store.fields().unpinned()?))?
+            .into_iter()
+            .collect();
+        self.unpinned.extend(self.orphaned.iter().cloned());
         self.loaded = true;
         Ok(())
     }
@@ -691,14 +698,18 @@ impl PushLane {
     /// envelope's `bases`), or the seq the store holds it at when it has none, never the feed's: no
     /// record the device may still push, or author on what it holds, reads below that. A rise the
     /// field's records hold back waits until a settlement, a feed answer of the replica's own
-    /// records or a snapshot lets it go again.
+    /// records or a snapshot lets it go again (docs/spec/fields/pins.yaml, Held).
     fn carry(&mut self, session: &Session, feeds: &Feeds) -> RemoteResult<Vec<Pin>> {
         let mut pins = Vec::new();
         let mut rising = Vec::new();
         for field in std::mem::take(&mut self.unpinned) {
+            if feeds.ridden(&field) {
+                continue;
+            }
             let held = Self::pinned(&mut self.pins, session, &field)?;
+            let orphaned = self.orphaned.remove(&field);
             let Some((seq, kept, capability)) = feeds.pin(&field) else {
-                if held.is_some() {
+                if held.is_some() || orphaned {
                     pins.push(Pin {
                         field,
                         seq: None,

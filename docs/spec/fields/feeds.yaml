@@ -59,6 +59,27 @@ Joined:
   from: [Feed, Durable, principles.Cost, principles.OnePath]
   checked: [resumed]
 
+Parked:
+  rule: >-
+    A field whose first pin its page's hold took joins its feed only once the open that disclosed it
+    stops detecting (sync/pages.yaml, Detected), all such fields of one open in one feed: until
+    then its feed would answer nothing, since every move, newer capability and collection of a field
+    writes what the open's run read of its head, and the field's floor never passes its head, and
+    the pin keeps every entry past the seq disclosed for the feed to read once it joins. A store
+    reopened while it is parked keeps it parked behind its pages' watches, which answer its row
+    again once its head moves. A page disclosing it at a later seq, a device record written in it,
+    a pin refused or left unanswered, or the field let go, has it join at once.
+  from:
+    [
+      Joined,
+      Quiet,
+      fields/pins.Held,
+      sync/pages.Detected,
+      sync/pages.Watch,
+      principles.Cost,
+      principles.Events,
+    ]
+
 Quiet:
   rule: >-
     A feed answers its fields in order, as many as one run holds and at least the first: `null`
@@ -158,7 +179,7 @@ Many:
 Installed:
   rule: >-
     The field answers from the snapshot once its last page is staged, before any close answers, then
-    follows its feed from the seq the open read.
+    follows its feed from the seq the open read, or once its open stops detecting (Parked).
   from: [Install, principles.Deterministic]
 
 LetGo:

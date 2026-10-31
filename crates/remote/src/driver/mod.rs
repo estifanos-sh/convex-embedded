@@ -1208,6 +1208,9 @@ impl RemoteDriver {
             self.lanes(tick)?;
         }
         self.unreachable();
+        for query in self.rows.undetected() {
+            self.pulls.feeds.unpark(query);
+        }
         self.pulls.feeds.follow(&mut self.session)?;
         tick.sent += self.session.flush()?;
         self.tick_release(tick)
@@ -1503,6 +1506,11 @@ impl RemoteDriver {
         let (mut tick, disclosed) = PullLane::complete_write(applied)?;
         if let Some(disclosed) = disclosed {
             tick.merge(self.pulls.feeds.disclose(&mut self.session, disclosed)?);
+        }
+        if let Some(token) = RowsLane::named(&subscription) {
+            self.pulls
+                .feeds
+                .named_hold(&self.session, &mut tick, token)?;
         }
         if downloads {
             self.downloads.owe();

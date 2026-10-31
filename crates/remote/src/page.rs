@@ -12,7 +12,7 @@ use crate::{
     codec::{Number, Object},
     fields::Fields,
     pull::{PullMember, PullMembers, PullMerge, PullPage, PullPart},
-    push::RuntimeWireIdentity,
+    push::{Pinned, RuntimeWireIdentity},
     sync::{SerializedArgs, SyncClient, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
@@ -98,8 +98,11 @@ pub enum PageRequest {
         /// Each page as [`Taken::page`] names it.
         pages: Vec<Value>,
     },
-    /// Holds what a watching replica's read answered, under the registration it named.
-    Hold { registration: Value },
+    /// docs/spec/sync/pages.yaml, Hold
+    Hold {
+        registration: Value,
+        pins: Vec<Value>,
+    },
     /// Every page of a replica this store left, which the deployment removes in slices.
     Remove { replica_id: String },
 }
@@ -216,8 +219,10 @@ impl PageRequest {
                 request = request.value("pages", Value::Array(pages.clone()));
                 "ack"
             }
-            Self::Hold { registration } => {
-                request = request.value("registration", registration.clone());
+            Self::Hold { registration, pins } => {
+                request = request
+                    .value("registration", registration.clone())
+                    .value("pins", Value::Array(pins.clone()));
                 "hold"
             }
             Self::Remove { replica_id: left } => {
@@ -319,6 +324,7 @@ impl PageRead {
     ) -> RemoteResult<ConvexArgs> {
         PageRequest::Hold {
             registration: self.registered()?,
+            pins: Vec::new(),
         }
         .args(runtime, replica_id, era)
     }
@@ -461,7 +467,8 @@ impl PageRead {
             return Ok(Answered::Rebase(era));
         }
         let slots = fields.array("held")?;
-        if !fields.is_empty() || slots.len() != self.pages.len() {
+        let pinned = fields.array("pinned")?;
+        if !fields.is_empty() || !pinned.is_empty() || slots.len() != self.pages.len() {
             return Err(RemoteError::protocol(
                 "embedded:page registration does not name the pages read",
             ));
@@ -508,16 +515,20 @@ pub enum Named {
 }
 
 impl Named {
-    /// Every page a staged read's hold answers (`{ held }`), or the era the deployment holds pages
-    /// at.
-    pub fn decode(value: Value) -> RemoteResult<Answered<Vec<Self>>> {
+    /// docs/spec/fields/pins.yaml, Held
+    pub(crate) fn decode(value: Value) -> RemoteResult<Answered<(Vec<Self>, Vec<Pinned>)>> {
         let mut fields = Fields::open(value, "embedded:page registration")?;
         if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
             return Ok(Answered::Rebase(era));
         }
         let slots = fields.array("held")?;
+        let pinned = fields
+            .array("pinned")?
+            .into_iter()
+            .map(Pinned::decode)
+            .collect::<RemoteResult<Vec<_>>>()?;
         fields.only(&[])?;
-        slots
+        let named = slots
             .into_iter()
             .map(|slot| match &slot {
                 Value::Object(fields) if fields.contains_key("refused") => {
@@ -553,8 +564,8 @@ impl Named {
                     "embedded:page registration names no page",
                 )),
             })
-            .collect::<RemoteResult<_>>()
-            .map(Answered::Pages)
+            .collect::<RemoteResult<_>>()?;
+        Ok(Answered::Pages((named, pinned)))
     }
 }
 

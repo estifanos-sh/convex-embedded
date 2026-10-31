@@ -12,6 +12,7 @@ import {
 
 import { Meter } from "../component/meter";
 import { shownValidator } from "../component/sequenced/shown";
+import { type PinAnswer, pinAnswerValidator, pinValidator } from "../component/sequenced/answers";
 import type { Usage } from "../lib/limit";
 import { ReplicaId } from "../component/replicas";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
@@ -149,9 +150,14 @@ const ackRowValidator = v.object({ table: v.string(), rowId: v.string() });
 const pageRequestValidator = v.union(
   /**
    * Holds the pages a read answered at its snapshot: page records only, so the registration reads
-   * nothing a writer writes.
+   * nothing a writer writes, and the first pins of the read's fresh fields.
    */
-  v.object({ kind: v.literal("hold"), ...scope, registration: registrationValidator }),
+  v.object({
+    kind: v.literal("hold"),
+    ...scope,
+    registration: registrationValidator,
+    pins: v.array(pinValidator),
+  }),
   /** Closes `pageIds` in order, as many as the transaction holds room for, and answers those. */
   v.object({ kind: v.literal("close"), ...scope, pageIds: v.array(v.string()) }),
   /**
@@ -363,7 +369,7 @@ type Held = Infer<typeof heldValidator>;
 type Snapshot = Infer<typeof readValidator> | Infer<typeof eraValidator>;
 type Answered =
   | { pages: PageResult[] }
-  | { held: Held[] }
+  | { held: Held[]; pinned: PinAnswer[] }
   | { acknowledged: number }
   | Infer<typeof eraValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -486,7 +492,7 @@ export class Page {
       args: { request: pageRequestValidator },
       returns: v.union(
         v.object({ pages: v.array(pageResultValidator) }),
-        v.object({ held: v.array(heldValidator) }),
+        v.object({ held: v.array(heldValidator), pinned: v.array(pinAnswerValidator) }),
         v.object({ acknowledged: v.number() }),
         eraValidator,
       ),
@@ -542,7 +548,16 @@ export class Page {
       return { acknowledged };
     }
     const held = await this.hold(ctx, scope, request.registration);
-    return "era" in held ? { kind: "era", era: held.era } : { held };
+    if ("era" in held) return { kind: "era", era: held.era };
+    const pinned =
+      request.pins.length === 0
+        ? []
+        : await ctx.runMutation(this.installation.component.sequencer.pin, {
+            writer: Writer.replica(scope.replicaId).bytes.slice().buffer,
+            ...(scope.identity === undefined ? {} : { identity: scope.identity }),
+            pins: request.pins,
+          });
+    return { held, pinned };
   }
 
   /**

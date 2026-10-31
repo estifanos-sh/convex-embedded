@@ -329,6 +329,20 @@ pub(crate) struct Pin {
 }
 
 impl Pin {
+    pub(crate) fn value(&self) -> Value {
+        let mut pin = Object::default().text("field", &self.field);
+        if let Some(capability) = &self.capability {
+            let shown = Object::default()
+                .text("cap", &capability.cap)
+                .value("seq", count(capability.seq));
+            pin = pin.value("capability", shown.finish());
+        }
+        if let Some(seq) = self.seq {
+            pin = pin.value("seq", count(seq));
+        }
+        pin.finish()
+    }
+
     fn json(&self) -> Json<'_> {
         let mut out = Vec::new();
         if let Some(capability) = &self.capability {
@@ -362,7 +376,7 @@ pub(crate) enum Pinned {
 }
 
 impl Pinned {
-    fn decode(value: Value) -> RemoteResult<Self> {
+    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
         if matches!(value, Value::Null) {
             return Ok(Self::Taken);
         }

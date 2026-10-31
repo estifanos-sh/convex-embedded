@@ -15,6 +15,7 @@ pub(crate) enum Mark {
     Followed = 2,
     Unpinned = 3,
     Pinning = 4,
+    Parked = 5,
 }
 
 impl Keys<'_> {

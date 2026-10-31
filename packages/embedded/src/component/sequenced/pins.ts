@@ -3,13 +3,20 @@ import type { MutationCtx, QueryCtx } from "../server";
 import type { Pin, PinAnswer } from "./answers";
 import { Capabilities, type CapabilityCode } from "./capabilities";
 import { Detached } from "./detached";
+import { Floors } from "./floors";
 import { Retention } from "./retention";
 import type { Handles } from "./handles";
-import type { Carried } from "../../../../../docs/spec/fields/pins.yaml";
+import type { Carried, Held } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /** What one pin spends before its floor's walk: its own row read and written. */
-const PIN = { databaseQueries: 2, documentsRead: 2, documentsWritten: 1 };
+const PIN = { databaseQueries: 3, documentsRead: 3, documentsWritten: 1 };
+
+const HELD = Meter.plus(Meter.plus(Meter.STEP, Meter.LINE), {
+  databaseQueries: 3,
+  documentsRead: 3,
+  documentsWritten: 1,
+});
 
 /**
  * Each replica's pin of each field its device holds (`pins`, {@link Carried}): the lowest
@@ -55,6 +62,45 @@ export class Pins {
     }
   }
 
+  /** {@link Held} */
+  static async held(
+    this: void,
+    ctx: MutationCtx,
+    secret: Uint8Array | undefined,
+    writer: string,
+    identity: string | undefined,
+    pins: readonly Pin[],
+  ): Promise<PinAnswer[]> {
+    const db = ctx.db;
+    const meter = new Meter(ctx);
+    const capabilities = secret === undefined ? undefined : new Capabilities(secret);
+    const floors = new Floors(db);
+    const answers: PinAnswer[] = [];
+    for (const { field, seq, capability } of pins) {
+      if (!(await meter.reserve(HELD))) break;
+      const held = await db
+        .query("pins")
+        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
+        .unique();
+      if (held !== null) {
+        answers.push(null);
+        continue;
+      }
+      if (seq === undefined || capability === undefined) {
+        answers.push({ code: "EMBEDDED_INVALID_ARGUMENT", refusal: "capabilityMissing" });
+        continue;
+      }
+      const refusal = await Pins.#refusal(capabilities, floors, identity, field, capability);
+      if (refusal !== undefined) {
+        answers.push({ code: "EMBEDDED_INVALID_ARGUMENT", refusal });
+        continue;
+      }
+      await db.insert("pins", { field, writer, seq });
+      answers.push(null);
+    }
+    return answers;
+  }
+
   /**
    * Apply `writer`'s carried pins in order, one at a time while the transaction holds room for
    * one past a step's reserve; answers each one it took up, in order, and the device carries the
@@ -75,6 +121,7 @@ export class Pins {
     const db = ctx.db;
     const meter = new Meter(ctx);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
+    const floors = new Floors(db);
     const answers: PinAnswer[] = [];
     const released: string[] = [];
     for (const { field, seq, capability } of pins) {
@@ -93,7 +140,7 @@ export class Pins {
         continue;
       }
       if (held === null) {
-        const refusal = Pins.#refusal(capabilities, identity, field, capability);
+        const refusal = await Pins.#refusal(capabilities, floors, identity, field, capability);
         if (refusal !== undefined) {
           answers.push({ code: "EMBEDDED_INVALID_ARGUMENT", refusal });
           continue;
@@ -110,17 +157,21 @@ export class Pins {
   }
 
   /** Why `capability` does not show `field` disclosed to `identity`; nothing when it does. */
-  static #refusal(
+  static async #refusal(
     this: void,
     capabilities: Capabilities | undefined,
+    floors: Floors,
     identity: string | undefined,
     field: string,
     capability: Pin["capability"],
-  ): CapabilityCode | undefined {
+  ): Promise<CapabilityCode | undefined> {
     if (capability === undefined) return "capabilityMissing";
     // No secret, no seal: nothing this deployment minted.
     if (capabilities === undefined) return "capabilityForeign";
-    return capabilities.refusal(identity, field, capability.seq, capability.cap);
+    return (
+      capabilities.refusal(identity, field, capability.seq, capability.cap) ??
+      ((await floors.above(field, capability.seq)) ? "capabilityStale" : undefined)
+    );
   }
 
   /**

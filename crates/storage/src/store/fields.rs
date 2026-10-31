@@ -513,7 +513,7 @@ impl Txn<'_> {
             replica.writer = Some(to);
             replica.reclaimed = None;
             keys.field_replica_write(&identity, &replica)?;
-            for mark in [Mark::Unpinned, Mark::Pinning] {
+            for mark in [Mark::Unpinned, Mark::Pinning, Mark::Parked] {
                 keys.field_marks_clear(&identity, mark)?;
             }
             keys.field_pins_clear(&identity)
@@ -550,6 +550,25 @@ impl Txn<'_> {
                     Mark::Unpinned
                 };
                 keys.field_unmark(&identity, mark, field)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn fields_mark(
+        &self,
+        mark: Mark,
+        names: &[(String, bool)],
+    ) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            for (name, on) in names {
+                let marked = keys.field_marked(&identity, mark, name)?;
+                if *on && !marked {
+                    keys.field_mark(&identity, mark, name)?;
+                } else if !*on && marked {
+                    keys.field_unmark(&identity, mark, name)?;
+                }
             }
             Ok(())
         })
@@ -1236,9 +1255,9 @@ impl Txn<'_> {
         }))
     }
 
-    pub(crate) fn fields_unpinned(&self) -> Result<Vec<String>, StorageError> {
+    pub(crate) fn fields_names(&self, mark: Mark) -> Result<Vec<String>, StorageError> {
         let identity = self.identity();
-        self.fields_run(&mut |_, keys, _| keys.field_marks(&identity, Mark::Unpinned))
+        self.fields_run(&mut |_, keys, _| keys.field_marks(&identity, mark))
     }
 
     pub(crate) fn fields_disclosed(&self, name: &str) -> Result<bool, StorageError> {
@@ -1339,7 +1358,13 @@ impl Txn<'_> {
                 .remove(&Self::resident(&identity, place));
             keys.delete(prefix.meta.clone());
             keys.field_name_delete(&identity, &name)?;
-            for mark in [Mark::Dropped, Mark::Draining, Mark::Followed, Mark::Pinning] {
+            for mark in [
+                Mark::Dropped,
+                Mark::Draining,
+                Mark::Followed,
+                Mark::Pinning,
+                Mark::Parked,
+            ] {
                 keys.field_unmark(&identity, mark, &name)?;
             }
             if keys.field_pin_read(&identity, &name)?.is_some() {
