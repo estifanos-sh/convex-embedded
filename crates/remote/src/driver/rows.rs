@@ -1271,7 +1271,6 @@ impl RowsLane {
         let asked = |page_id: &Arc<str>| {
             self.pages
                 .get(&**page_id)
-                .filter(|_| !PageRead::staged(page_id))
                 .filter(|page| page.asks(function, &subscription.pull_args))
                 .and_then(|page| Some((page.seam.clone(), page.end()?.0)))
         };

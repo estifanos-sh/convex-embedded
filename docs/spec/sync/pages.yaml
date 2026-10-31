@@ -135,9 +135,10 @@ Order:
     Page requests of the hold's own traffic (re-runs, `ack`s, closes, and the pages a pass opens)
     go one at a time. A query's read goes on the wire in the turn the query arrives, beside them
     and beside every such read already on the wire, whose answer or hold it never waits for
-    (what a read left entries behind waits for, `Cut`): a later page whose predecessor is not yet held opens past its cursor's row, unless a pending page
-    of its query may yet hold that row. A later page's open names the bounds its predecessor's
-    registration holds, reading no record a hold or an `ack` writes, so an edit to one page never
+    (what a read left entries behind waits for, `Cut`): a later page whose predecessor has not landed opens past its cursor's row, unless a pending page
+    of its query may yet hold that row. A later page's open names the bounds and the fields its
+    predecessor's registration holds, staged or held (fields/disclosure.yaml, Lazy), reading no record a
+    hold or an `ack` writes, so an edit to one page never
     runs the next page's open again. So a query asked while another opens costs its own round
     trips alone, and a list loaded a page at a time costs one round trip a page. The read's hold
     follows the mutations already sent, as Convex runs a client's mutations in order.
