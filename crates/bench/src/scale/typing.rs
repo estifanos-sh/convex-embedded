@@ -111,10 +111,13 @@ impl Deployment {
             .and_then(|cursor| cursor["k"][0][0].as_u64())
             .map_or(0, |last| last + 1);
         let last = u64::from(self.count) - 1;
-        let end = open["end"]["boundary"]["rowId"]
-            .as_str()
-            .and_then(|id| (start..=last).find(|at| Self::id(at32(*at)) == id))
-            .unwrap_or_else(|| (start + items - 1).min(last));
+        let end = match &open["end"] {
+            serde_json::Value::Null if open.get("end").is_some() => last,
+            end => end["rowId"]
+                .as_str()
+                .and_then(|id| (start..=last).find(|at| Self::id(at32(*at)) == id))
+                .unwrap_or_else(|| (start + items - 1).min(last)),
+        };
         let (mut members, mut changes, mut skeleton, mut spliced) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (index, at) in (start..=end).enumerate() {
