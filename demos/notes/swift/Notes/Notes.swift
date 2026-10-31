@@ -5,6 +5,8 @@ import UIKit
 /// a search of the titles; a button that creates a document and opens it.
 struct NotesScreen: View {
   @Bindable var app: AppModel
+  @State private var drawn = false
+  @State private var frames = Frames()
 
   var body: some View {
     NavigationStack(path: $app.path) {
@@ -13,11 +15,27 @@ struct NotesScreen: View {
         ListArea(app: app)
       }
       .toolbar(.hidden, for: .navigationBar)
-      .modifier(BottomBar(app: app))
-      .searchable(text: $app.search, prompt: "Search documents")
+      .modifier(Chrome(app: app, shown: drawn))
       .navigationDestination(for: String.self) { id in
         NoteScreen(note: app.note(id), app: app)
       }
+    }
+    .onAppear { frames.after(1) { drawn = true } }
+  }
+}
+
+/// The bar and search join from the second frame: built in the first, they held the list ~100 ms.
+private struct Chrome: ViewModifier {
+  @Bindable var app: AppModel
+  let shown: Bool
+
+  func body(content: Content) -> some View {
+    if shown {
+      content
+        .modifier(BottomBar(app: app))
+        .searchable(text: $app.search, prompt: "Search documents")
+    } else {
+      content
     }
   }
 }
