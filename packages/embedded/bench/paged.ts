@@ -69,7 +69,8 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   whether it carried a pinned `end`, and the bytes its answers carried. It then opens the
  *   queries a note's screen subscribes together and counts the page reads and holds they cost,
  *   and loads a note's 2,000 blocks a page at a time, plain and as texts ({@link Snapshot}),
- *   counting each page's requests and time.
+ *   counting each page's requests and time; the far device's texts are a note of its own, so no
+ *   feed it runs is Convex's cached answer to the near device's.
  * - `persisted`: the device holds `scale` queries (`watch:gated`, each a row of its own and the
  *   control row every one reads) and three pages of a paginated list, closes, the deployment
  *   rewrites the control row, and the device opens online again, signing in as it does: its
@@ -142,8 +143,9 @@ export class PagedCheck {
     if (this.workload === "paged") {
       await seeded(`${run}:whole`, WHOLE, 0, LINE);
       const title = "x".repeat(LINE);
-      for (let from = 0; from < WHOLE; from += TITLES)
-        await hosted.mutation(titles, { run: `${run}:titles`, n: TITLES, title, from });
+      for (const into of [`${run}:titles`, `${run}:fartitles`])
+        for (let from = 0; from < WHOLE; from += TITLES)
+          await hosted.mutation(titles, { run: into, n: TITLES, title, from });
     }
     await hosted.mutation(seed, { run: `${run}:ctl`, count: 1, bytes: SMALL });
     const wire = new Wire();
@@ -220,7 +222,7 @@ export class PagedCheck {
       stage = "fielded list";
       const fielded = await PagedCheck.whole(device, wire, titled, `${run}:titles`, bounded);
       stage = "far fielded list";
-      const farFielded = await PagedCheck.whole(remote, far, titled, `${run}:titles`, bounded);
+      const farFielded = await PagedCheck.whole(remote, far, titled, `${run}:fartitles`, bounded);
       await remote.close();
       hop.close();
       phases = {

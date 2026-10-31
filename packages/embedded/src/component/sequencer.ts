@@ -1171,28 +1171,28 @@ export const feed = query({
     const lineage = new Lineage(ctx.db);
     return await Fieldwise.each(ctx, fields, async ({ field, after, seq, cap }) => {
       capabilities.check(identity, field, seq, cap);
-      const heads = new Fields(ctx.db);
-      let doc: Doc<"heads"> | null | undefined;
-      const { rows, named } = await new Log(ctx.db, field).after(
-        after,
-        LIMITS.arrayItems,
-        new Meter(ctx),
-        async (page) => {
-          if (page.length === 0) return [];
-          doc ??= await heads.row(field);
-          return Lineage.typed(ids, doc)
-            ? await lineage.pairs(page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))))
-            : [];
-        },
-      );
+      const doc = await new Fields(ctx.db).row(field);
+      const { rows, named } =
+        doc !== null && doc.seq <= after
+          ? { rows: [], named: [] }
+          : await new Log(ctx.db, field).after(
+              after,
+              LIMITS.arrayItems,
+              new Meter(ctx),
+              async (page) =>
+                page.length > 0 && Lineage.typed(ids, doc)
+                  ? await lineage.pairs(
+                      page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))),
+                    )
+                  : [],
+            );
       const reached = rows.at(-1)?.seq ?? after;
       const newest = Math.max(reached, seq);
       const floors = new Floors(ctx.db);
       if (rows.length === 0 && newest <= after && !(await floors.above(field, seq))) {
-        if ((await heads.row(field)) === null) throw Capabilities.gone(field, seq);
+        if (doc === null) throw Capabilities.gone(field, seq);
         return null;
       }
-      doc ??= await heads.row(field);
       const floor = await floors.of(field);
       capabilities.check(identity, field, seq, cap, floor);
       return {
