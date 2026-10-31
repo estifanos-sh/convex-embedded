@@ -80,10 +80,10 @@ Whole:
     What the deployment's run takes back from a component call and hands its record's run, a
     join's values and a push's read-ahead, is sized as Convex sizes a function's arguments and
     result (`getConvexSize`) against the whole of each limit: an answer stops before the item that
-    would carry it past Convex's, its caller asking again from there, and a record's read-ahead
-    travels only while the read-ahead's answer and the record's run's arguments hold it, a record
-    whose read-ahead does not reading its `B` in its own run. A join's value alone always fits,
-    since it crossed a flush of the same limit.
+    would carry it past Convex's, its caller asking again from there, and a record's run's
+    arguments carry its read-ahead's rows in order up to the row that would carry them past
+    Convex's, the run reading the rest of its `B` itself as it reads a row no read-ahead read. A
+    join's value alone always fits, since it crossed a flush of the same limit.
   from: [Convex, principles.OnePath]
   source:
     - name: Convex limits

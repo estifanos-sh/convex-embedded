@@ -5,13 +5,12 @@ import {
   checkpointValidator,
   countersValidator,
   joinDrainValidator,
-  joinBasesValidator,
   joinFlushValidator,
   joinReplayValidator,
   joinHeadValidator,
 } from "./joins";
 import { Pass } from "./pass";
-import { basesValidator } from "./sequenced/answers";
+import { basesValidator, readValidator } from "./sequenced/answers";
 import {
   Uploads,
   bindRequestValidator,
@@ -164,7 +163,7 @@ export const bases = query({
     id: v.id("joins"),
     rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
   },
-  returns: joinBasesValidator,
+  returns: readValidator,
   handler: (ctx, { id, rows }) => Joins.bases(ctx.db, id, rows),
 });
 

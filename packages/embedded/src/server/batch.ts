@@ -148,8 +148,8 @@ export const replayValidator = v.object({
   pending: v.array(v.number()),
   /** Whether the record wakes the sequencer: no record before it in the call queued a write. */
   wake: v.boolean(),
-  /** Each read row's `B`, as the batch's prepare read it ahead, while it holds. */
-  ahead: v.optional(readValidator),
+  /** The read rows' `B` as the batch's prepare read it ahead, as many as the call holds. */
+  ahead: readValidator,
   /**
    * The oldest version each `B` of `ahead` stands on that no record before it in the call read in
    * the transaction, which its settle reads (`Tops.stood`).

@@ -127,8 +127,8 @@ interface Prepared {
   readonly from: number;
   readonly answers: readonly (Answered | null)[];
   readonly reads: readonly Read[];
-  /** Each record's `B` reads by their stored pages (`sequencer.prepare`). */
-  readonly pages: readonly number[];
+  /** Each record's `B` reads by their stored pages, by its `bases` (`sequencer.prepare`). */
+  readonly pages: readonly (readonly number[])[];
   readonly crossed?: string;
   /** What the admission of the segment's first record alone threw: its record is refused. */
   readonly failed?: unknown;
@@ -322,41 +322,44 @@ export class Push {
       }
       const { args, ...rest } = pushed;
       const authored = recordOf(args) ?? {};
-      const run = (ahead: Read | undefined) => {
-        const standing = stood(ahead).filter((top) => !settled.has(Push.#top(top)));
-        return {
-          standing,
-          argument: {
-            ...authored,
-            [Transport.FIELD]: {
-              replay: {
-                deployment,
-                replicaId,
-                replicaRoot,
-                contractId: runtime.contractId,
-                acked,
-                pushed: rest,
-                pending: request.pending,
-                wake: !woken,
-                ...(ahead === undefined ? {} : { ahead }),
-                stood: standing,
-              },
-            },
+      const unsettled = (read: Read) => stood(read).filter((top) => !settled.has(Push.#top(top)));
+      const run = (ahead: Read) => ({
+        ...authored,
+        [Transport.FIELD]: {
+          replay: {
+            deployment,
+            replicaId,
+            replicaRoot,
+            contractId: runtime.contractId,
+            acked,
+            pushed: rest,
+            pending: request.pending,
+            wake: !woken,
+            ahead,
+            stood: unsettled(ahead),
           },
-        };
-      };
+        },
+      });
       /**
-       * A record whose `B` the read-ahead did not read, or whose run's arguments do not hold it
-       * ({@link Whole}), reads it in its run, a read a stored page: it starts only while the call
-       * holds those reads back too. A segment's first record was checked before its read-ahead.
+       * The read-ahead's rows travel in order while the run's arguments hold them ({@link Whole}):
+       * the run reads the rest itself, a read a stored page, so it starts only while the call holds
+       * those reads back too. A segment's first record was checked before its read-ahead.
        */
-      const offered = predicted ? prepared.reads[at - prepared.from] : undefined;
-      const carried = run(offered);
-      const read =
-        offered !== undefined &&
-        DocumentSize.value([carried.argument]) <= LIMITS.functionArgumentBytes;
-      const { standing, argument } = read || offered === undefined ? carried : run(undefined);
-      const pages = read ? 0 : (prepared.pages[at - prepared.from] ?? 0);
+      const ahead: Read = [];
+      let used = DocumentSize.value([run(ahead)]);
+      for (const row of predicted ? (prepared.reads[at - prepared.from] ?? []) : []) {
+        used += DocumentSize.value([row, unsettled([row])]) - DocumentSize.value([[]]);
+        if (used > LIMITS.functionArgumentBytes) break;
+        ahead.push(row);
+      }
+      const argument = run(ahead);
+      const standing = unsettled(ahead);
+      const carried = new Set(ahead.flatMap(({ fields }) => fields.map(({ ref }) => ref)));
+      const reserved = prepared.pages[at - prepared.from] ?? [];
+      const pages = pushed.bases.reduce(
+        (sum, { ref }, of) => (carried.has(ref) ? sum : sum + (reserved[of] ?? 0)),
+        0,
+      );
       const limits = await meter.within(
         pages > 0 ? Meter.plus(need, { databaseQueries: pages }) : due ? {} : need,
         reserve,

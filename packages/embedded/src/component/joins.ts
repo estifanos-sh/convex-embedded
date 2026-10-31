@@ -115,8 +115,8 @@ export const joinEffectValidator = v.object({
   checkpoint: v.optional(v.number()),
 });
 
-/** The `B` a join holds of rows, each field's `base` a `Based` as the run that handed it read it. */
-export const joinBasesValidator = v.array(
+/** The `B` a join holds of rows, as stored: `protocol.bases` answers it checked as a `Read`. */
+const joinBasesValidator = v.array(
   v.object({
     table: v.string(),
     rowId: v.string(),

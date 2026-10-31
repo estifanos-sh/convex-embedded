@@ -142,8 +142,8 @@ export const prepare = query({
   returns: v.object({
     answers: v.array(v.union(v.null(), answerValidator)),
     reads: v.array(readValidator),
-    /** Each record's `B` reads by their stored pages, a read each: its run's own cost to reserve. */
-    pages: v.array(v.number()),
+    /** Each record's `B` reads by their stored pages, a read each, by its `bases`. */
+    pages: v.array(v.array(v.number())),
   }),
   handler: async (ctx, { writer, identity, records }) => {
     await new Stamp(ctx.db).ensure();
@@ -176,7 +176,11 @@ export const prepare = query({
     const reads: Read[] = [];
     const lineages = new Map<string, string>();
     let costliest: Partial<Usage> = {};
-    let carried = DocumentSize.value({ answers, reads, pages: records.map(() => 0) });
+    let carried = DocumentSize.value({
+      answers,
+      reads,
+      pages: records.map(({ bases }) => bases.map(() => 0)),
+    });
     for (const [at, { rows, bases }] of records.entries()) {
       const record = claimed[at]?.record;
       if (answers[at] !== null || record === undefined) break;
@@ -202,13 +206,14 @@ export const prepare = query({
       reader.merged(record, read);
     }
     // The versions are immutable rows a batch only adds past these seqs: no batch meets this.
-    const pages: number[] = [];
+    const pages: number[][] = [];
     for (const [at, { bases }] of records.entries()) {
       const record = claimed[at]?.record;
       const commands = record === undefined ? 0 : recordCommands(record);
-      let sum = 0;
-      for (const { ref, base: seq } of bases) sum += await base.tops(ref).reserve(seq, commands);
-      pages.push(sum);
+      const each: number[] = [];
+      for (const { ref, base: seq } of bases)
+        each.push(await base.tops(ref).reserve(seq, commands));
+      pages.push(each);
     }
     return { answers, reads, pages };
   },

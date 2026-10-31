@@ -14,9 +14,10 @@ Join:
     the run's transaction holds, ended before it commits so no outside call joins it: the run flushes
     what it wrote before each nested call, the call reads only what it reads and flushes its writes as
     it returns, so a nested call costs what it reads and writes, and the run settles every write as
-    the caller's. Each flush hands the join the `B` its run read from the component, and a run reads
-    a field's `B` from its join before the component, so a record's `B` is read from the component
-    once however many nested calls read it, and a nested call carries none of it.
+    the caller's. Each flush hands the join every `B` its run holds that the join does not, read
+    ahead or from the component, and a run reads a field's `B` from its join before the component,
+    so a record's `B` is read from the component once however many nested calls read it, and a
+    nested call carries none of it.
   from: [Staged, principles.Cost]
   checked: [nested, batched]
 
