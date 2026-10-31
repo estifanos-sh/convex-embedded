@@ -173,7 +173,7 @@ function composed(a: readonly number[], b: readonly number[]): number[] {
 /**
  * A field's rendered value as the tree of documents that holds it (`rendered`): leaves of its
  * scalars in order, under interior nodes naming each child's part and scalar count, every leaf at
- * one depth, the root at part 0. A splice reads the nodes on its path and rewrites those it
+ * one depth, the root at part 0 (held by its head). A splice reads the nodes on its path and rewrites those it
  * changes: a leaf past `LEAF` scalars splits, one under a quarter of it joins a neighbour, and an
  * interior node does the same by `FAN` children, so a batch writes what it changed and a
  * logarithmic path, whatever the value's size. An interior node keeps each child's JSON shape
@@ -215,7 +215,7 @@ export class Rope {
     for (let reach = FAN / 4; reach < held + leaves; reach *= FAN / 4) levels += 1;
     const inners = Math.ceil(leaves / (FAN / 2)) + splices * levels;
     const rows = leaves + inners;
-    const row = Store.size({ ...place, part: 0, ref, seq: 0, next: 0, json: true, text: "" });
+    const row = Store.size({ ...place, part: 0, ref, text: "" });
     const entry =
       Store.size({ parts: [0], counts: [0], shapes: Array<number>(SHAPE).fill(0) }) -
       Store.size({ parts: [], counts: [], shapes: [] });

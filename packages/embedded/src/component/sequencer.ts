@@ -1296,9 +1296,9 @@ async function shownNamed(
     return [];
   if (!Lineage.typed(ids, doc)) return [];
   const shown = rendered ?? (await new Rendered(db).shown(doc));
-  if (shown?.seq !== doc.seq)
+  if (shown === undefined)
     throw new EmbeddedInvariantError(
-      `sequencer: ${doc.field} is at seq ${doc.seq}, its rendered value at ${shown?.seq}`,
+      `sequencer: ${doc.field} at seq ${doc.seq} has no rendered value`,
     );
   return await new Lineage(db).pairs([shown.value]);
 }
