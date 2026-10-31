@@ -28,11 +28,6 @@ export class Grants<Ctx extends QueryCtx = QueryCtx> {
     return digests.map((digest) => (digest === "" ? "" : Grants.#seal(key.secret, scope, digest)));
   }
 
-  /** Whether the deployment has a key, so a read's registration can be granted. */
-  async keyed(): Promise<boolean> {
-    return (await this.ctx.db.query("keys").first()) !== null;
-  }
-
   /** Whether each `grant` is the deployment's grant of its `digest` under `scope`. */
   async verify(
     scope: Scope,

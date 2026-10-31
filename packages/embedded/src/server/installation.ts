@@ -1,4 +1,9 @@
-import type { EmbeddedSchema, EmbeddedSchemaPlacements } from "../schema/define";
+import type {
+  EmbeddedSchema,
+  EmbeddedSchemaAnalysis,
+  EmbeddedSchemaPlacements,
+  StoreTables,
+} from "../schema/define";
 import type { DefineEmbeddedOptions, EmbeddedComponent, MergeFields } from "./define";
 import type { Placements } from "./query";
 import { Walk } from "../schema/id";
@@ -6,53 +11,100 @@ import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
 import { SearchCopy } from "./search";
 
-/** What an installation derives from its schema, built the first time a function reads any of it. */
+/**
+ * What an installation derives from its schema, each part built the first time a function reads
+ * it, so a call pays for the parts its run reads.
+ */
 class Derived {
-  readonly tableNames: string[];
-  readonly mergeFields: MergeFields;
-  readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
-  readonly placements: EmbeddedSchemaPlacements;
-  readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
-  readonly walks: ReadonlyMap<string, Walk>;
-  readonly idFields: { table: string; field: string }[];
-  readonly searched: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly filters: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly versioned: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  #mergeFields: MergeFields | undefined;
+  #kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>> | undefined;
+  #indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> | undefined;
+  #walks: ReadonlyMap<string, Walk> | undefined;
+  #idFields: { table: string; field: string }[] | undefined;
+  #searched: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  #filters: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  #versioned: ReadonlyMap<string, ReadonlyMap<string, string>> | undefined;
+  #analysis: EmbeddedSchemaAnalysis | undefined;
 
-  constructor(schema: EmbeddedSchema) {
-    const { placements, storeSchema } = schema.analysis;
-    this.placements = placements;
-    this.tableNames = placements.replicatedTables;
-    this.indexes = new Map(
-      storeSchema.tables.map((table) => [
+  constructor(private readonly schema: EmbeddedSchema) {}
+
+  private get analysis(): EmbeddedSchemaAnalysis {
+    this.#analysis ??= this.schema.analysis;
+    return this.#analysis;
+  }
+
+  get placements(): EmbeddedSchemaPlacements {
+    return this.analysis.placements;
+  }
+
+  get tableNames(): string[] {
+    return this.placements.replicatedTables;
+  }
+
+  private get store(): StoreTables {
+    return this.analysis.storeSchema;
+  }
+
+  get indexes(): ReadonlyMap<string, ReadonlyMap<string, string[]>> {
+    this.#indexes ??= new Map(
+      this.store.tables.map((table) => [
         table.name,
         new Map(table.indexes.map((index) => [index.name, index.fields])),
       ]),
     );
-    this.mergeFields = new Map(
-      storeSchema.tables.flatMap((table) =>
+    return this.#indexes;
+  }
+
+  get mergeFields(): MergeFields {
+    this.#mergeFields ??= new Map(
+      this.store.tables.flatMap((table) =>
         table.mergeFields === undefined
           ? []
           : [[table.name, new Map(table.mergeFields.map((field) => [field.field, field]))]],
       ),
     );
-    this.kinds = new Map(
+    return this.#mergeFields;
+  }
+
+  get kinds(): ReadonlyMap<string, ReadonlyMap<string, Kind>> {
+    this.#kinds ??= new Map(
       [...this.mergeFields].map(([table, fields]) => [
         table,
         new Map([...fields].map(([field, definition]) => [field, Kinds.of(definition)])),
       ]),
     );
-    this.walks = new Map(
-      storeSchema.tables.map((table) => [table.name, Walk.compile(table.document)]),
+    return this.#kinds;
+  }
+
+  get walks(): ReadonlyMap<string, Walk> {
+    this.#walks ??= new Map(
+      this.store.tables.map((table) => [table.name, Walk.compile(table.document)]),
     );
-    this.idFields = [...this.mergeFields].flatMap(([table, fields]) =>
+    return this.#walks;
+  }
+
+  get idFields(): { table: string; field: string }[] {
+    this.#idFields ??= [...this.mergeFields].flatMap(([table, fields]) =>
       [...fields.keys()]
         .filter((field) => this.walks.get(table)?.declares(field))
         .map((field) => ({ table, field })),
     );
-    this.searched = SearchCopy.searched(storeSchema);
-    this.filters = SearchCopy.filters(storeSchema);
-    this.versioned = SearchCopy.indexes(storeSchema);
+    return this.#idFields;
+  }
+
+  get searched(): ReadonlyMap<string, ReadonlySet<string>> {
+    this.#searched ??= SearchCopy.searched(this.store);
+    return this.#searched;
+  }
+
+  get filters(): ReadonlyMap<string, ReadonlySet<string>> {
+    this.#filters ??= SearchCopy.filters(this.store);
+    return this.#filters;
+  }
+
+  get versioned(): ReadonlyMap<string, ReadonlyMap<string, string>> {
+    this.#versioned ??= SearchCopy.indexes(this.store);
+    return this.#versioned;
   }
 }
 

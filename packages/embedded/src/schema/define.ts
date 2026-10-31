@@ -33,7 +33,7 @@ import type {
   VId,
   VObject,
 } from "convex/values";
-import { Annotated, fieldMeta, validatorJson, type EmbeddedMergeValidator } from "./meta";
+import { Annotated, fieldMeta, type EmbeddedMergeValidator } from "./meta";
 import {
   convexValidator,
   tableMark,
@@ -140,7 +140,6 @@ export interface EmbeddedSchemaPlacements {
   /** The collaborative fields of each table, sorted. */
   merge: Record<string, string[]>;
   indexes: Record<string, EmbeddedIndexPlacements>;
-  validators: Record<string, Record<string, ValidatorJSON>>;
 }
 
 /**
@@ -246,20 +245,15 @@ function hostedTable<Schema extends GenericSchema, Name extends keyof Schema & s
 
 const schemaMark = /* @__PURE__ */ new Annotated<EmbeddedSchema>("convex-embedded:schema");
 
-/** What a schema derives from its declared tables, kept off its declared shape. */
-interface SchemaLayout {
-  hosted: GenericSchema;
-  placements: EmbeddedSchemaPlacements;
-  store: StoreTables;
-}
-
 /**
- * A schema's layout, derived the first time anything reads it: the bundler, the deployment and a
- * device's store read it, while a device's functions read their schema from the pack, so a device
- * evaluating its modules never derives it.
+ * A schema's layout, each part derived the first time anything reads it: the bundler, the
+ * deployment and a device's store read its placements and store, the deployment's export alone its
+ * hosted projection, while a device's functions read their schema from the pack, so a device
+ * evaluating its modules derives none of it.
  */
 class Layout {
-  #derived: SchemaLayout | undefined;
+  #placed: { placements: EmbeddedSchemaPlacements; store: StoreTables } | undefined;
+  #hosted: GenericSchema | undefined;
 
   constructor(
     private readonly tables: GenericSchema,
@@ -267,45 +261,40 @@ class Layout {
   ) {}
 
   get hosted(): GenericSchema {
-    return this.derived.hosted;
+    this.#hosted ??= host(this.tables, this.unmarked);
+    return this.#hosted;
   }
 
   get placements(): EmbeddedSchemaPlacements {
-    return this.derived.placements;
+    return this.placed.placements;
   }
 
   get store(): StoreTables {
-    return this.derived.store;
+    return this.placed.store;
   }
 
-  private get derived(): SchemaLayout {
-    this.#derived ??= derive(this.tables, this.unmarked);
-    return this.#derived;
+  private get placed(): { placements: EmbeddedSchemaPlacements; store: StoreTables } {
+    this.#placed ??= place(this.tables, this.unmarked);
+    return this.#placed;
   }
 }
 
-function derive(tables: GenericSchema, unmarked: "remote" | "replicated"): SchemaLayout {
+function place(
+  tables: GenericSchema,
+  unmarked: "remote" | "replicated",
+): { placements: EmbeddedSchemaPlacements; store: StoreTables } {
   const placements: EmbeddedSchemaPlacements = {
     indexes: {},
     localTables: [],
     merge: {},
     remoteTables: [],
     replicatedTables: [],
-    validators: {},
   };
-  const hosted: GenericSchema = {};
   const stored: TableDef[] = [];
   for (const [name, table] of Object.entries(tables)) {
-    const marked = tableMark.decode(table);
-    const placement = marked ?? unmarked;
+    const placement = tableMark.decode(table) ?? unmarked;
     placements[`${placement}Tables`].push(name);
     const merge = mergeFieldsForValidator(table.validator);
-    const validators: Record<string, ValidatorJSON> = {};
-    for (const [field, validator] of Object.entries(
-      placement === "remote" ? {} : (tryObjectFields(table) ?? {}),
-    )) {
-      validators[field] = validatorJson(validator);
-    }
     const exported = exportDefinition<ExportedTableDefinition>(table);
     const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
     // The device store evaluates database and search indexes; a staged or vector index is the
@@ -318,20 +307,7 @@ function derive(tables: GenericSchema, unmarked: "remote" | "replicated"): Schem
     }
     for (const list of Object.values(indexes)) list.sort();
     placements.merge[name] = merge.map(({ field }) => field).sort();
-    placements.validators[name] = validators;
     placements.indexes[name] = indexes;
-    if (placement !== "local") {
-      hosted[name] = marked === "replicated" ? projectTableForServer(name, table, exported) : table;
-    }
-    const versions = marked === "replicated" ? versionsTable(name, table, exported) : undefined;
-    if (versions !== undefined) {
-      const named = `embeddedSearch_${name}`;
-      if (Object.hasOwn(tables, named))
-        throw new EmbeddedDefinitionError(
-          `table ${named} is reserved for the search versions of ${name}'s collaborative text`,
-        );
-      hosted[named] = versions;
-    }
     if (placement === "remote") continue;
     stored.push(storeTable(name, placement, exported, indexes.remote, merge));
   }
@@ -342,14 +318,37 @@ function derive(tables: GenericSchema, unmarked: "remote" | "replicated"): Schem
   ]) {
     list.sort();
   }
-  return { hosted, placements, store: { tables: stored } };
+  return { placements, store: { tables: stored } };
+}
+
+function host(tables: GenericSchema, unmarked: "remote" | "replicated"): GenericSchema {
+  const hosted: GenericSchema = {};
+  for (const [name, table] of Object.entries(tables)) {
+    const marked = tableMark.decode(table);
+    if ((marked ?? unmarked) === "local") continue;
+    if (marked !== "replicated") {
+      hosted[name] = table;
+      continue;
+    }
+    const exported = exportDefinition<ExportedTableDefinition>(table);
+    hosted[name] = projectTableForServer(name, table, exported);
+    const versions = versionsTable(name, table, exported);
+    if (versions === undefined) continue;
+    const named = `embeddedSearch_${name}`;
+    if (Object.hasOwn(tables, named))
+      throw new EmbeddedDefinitionError(
+        `table ${named} is reserved for the search versions of ${name}'s collaborative text`,
+      );
+    hosted[named] = versions;
+  }
+  return hosted;
 }
 
 const layoutMark = /* @__PURE__ */ new Annotated<Layout>("convex-embedded:schema-layout");
 
 // A module function, not a private member: a private member would make every separately bundled
 // declaration of `EmbeddedSchema` refuse another's instances.
-function layout(schema: EmbeddedSchema): SchemaLayout {
+function layout(schema: EmbeddedSchema): Layout {
   const held = layoutMark.decode(schema);
   if (held === undefined) throw new EmbeddedInvariantError("an embedded schema has no layout");
   return held;

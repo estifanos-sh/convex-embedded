@@ -663,21 +663,8 @@ export class Page {
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
-    const { keyed, era } = await ctx.runQuery(rows.opening, {});
-    if (!keyed) {
-      // No registration is granted before the deployment has a key, which the hold this answer
-      // asks for makes: the read runs no page and answers each closed, and the replica opens it
-      // again once the hold is answered.
-      const named = request.kind === "open" ? request.opens.map(() => "") : [request.pageId];
-      return {
-        pages: named.map((pageId) => ({ pageId, closed: true as const })),
-        registration: { scope, groups: named.map((closed) => ({ closed })) },
-        opened: [],
-      };
-    }
     const groups: Unsigned[] = [];
     const pages: PageResult[] = [];
-    if (era !== request.era) return { kind: "era", era };
     const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
     const carried = new Map<string, Opened>();
     const take = (pieces: readonly Piece[]) => {
@@ -724,8 +711,10 @@ export class Page {
       }
     } else {
       const {
+        era,
         pages: [page],
       } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
+      if (era !== request.era) return { kind: "era", era };
       if (page === null || page === undefined) {
         groups.push({ closed: request.pageId });
         pages.push({ pageId: request.pageId, closed: true });
@@ -740,7 +729,19 @@ export class Page {
     const digests = groups.map((group, index) =>
       "closed" in group || "refused" in group ? "" : Page.digest(scope, index, group),
     );
-    const grants = (await ctx.runQuery(rows.sign, { ...scope, digests })) ?? [];
+    const { era, grants } = await ctx.runQuery(rows.sign, { ...scope, digests });
+    if (era !== request.era) return { kind: "era", era };
+    if (grants === null) {
+      // No registration is granted before the deployment has a key, which the hold this answer
+      // asks for makes: the read answers each page closed, and the replica opens it again once
+      // the hold is answered.
+      const named = request.kind === "open" ? request.opens.map(() => "") : [request.pageId];
+      return {
+        pages: named.map((pageId) => ({ pageId, closed: true as const })),
+        registration: { scope, groups: named.map((closed) => ({ closed })) },
+        opened: [],
+      };
+    }
     const sent = groups.map((group, index) =>
       "closed" in group || "refused" in group
         ? group

@@ -670,13 +670,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
       era: FunctionReference<"query", "internal", {}, number, Name>;
-      opening: FunctionReference<
-        "query",
-        "internal",
-        {},
-        { era: number; keyed: boolean },
-        Name
-      >;
       read: FunctionReference<
         "query",
         "internal",
@@ -777,7 +770,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           identity?: string;
           replicaId: string;
         },
-        Array<string> | null,
+        { era: number; grants: Array<string> | null },
         Name
       >;
       write: FunctionReference<

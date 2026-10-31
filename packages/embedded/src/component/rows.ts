@@ -64,15 +64,20 @@ export const write = mutation({
 });
 
 /**
- * The grant of each registration group's digest read under the scope, an empty one for an empty
- * digest, or `null` before the key exists.
+ * The deployment's era and the grant of each registration group's digest read under the scope, an
+ * empty one for an empty digest, or `null` before the key exists: what a read answers its
+ * registration with, in one call after its runs.
  */
 export const sign = query({
   args: { ...scopeValidator, digests: v.array(v.string()) },
-  returns: v.union(v.array(v.string()), v.null()),
+  returns: v.object({ era: v.number(), grants: v.union(v.array(v.string()), v.null()) }),
   handler: async (ctx, { digests, ...scope }) => {
     await new Stamp(ctx.db).ensure();
-    return await new Grants(ctx).sign(scope, digests);
+    const [era, grants] = await Promise.all([
+      new Pages(ctx).era(),
+      new Grants(ctx).sign(scope, digests),
+    ]);
+    return { era, grants };
   },
 });
 
@@ -84,19 +89,6 @@ export const era = query({
   args: {},
   returns: v.number(),
   handler: async (ctx) => await new Pages(ctx).era(),
-});
-
-/**
- * Whether the deployment has a key, before which no read's registration is granted, and the era
- * every page belongs to: what an open reads before it runs a page, in one call.
- */
-export const opening = query({
-  args: {},
-  returns: v.object({ keyed: v.boolean(), era: v.number() }),
-  handler: async (ctx) => {
-    const [keyed, era] = await Promise.all([new Grants(ctx).keyed(), new Pages(ctx).era()]);
-    return { keyed, era };
-  },
 });
 
 /**

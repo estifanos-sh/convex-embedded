@@ -348,15 +348,18 @@ type Ran =
  * that query's transport.
  */
 class QueryRun {
-  readonly #declared: Map<string, Set<string>>;
+  #declared: Map<string, Set<string>> | undefined;
 
   constructor(
     private readonly installation: Installation,
     private readonly handler: QueryHandler,
-  ) {
-    this.#declared = new Map(
-      [...installation.mergeFields].map(([table, fields]) => [table, new Set(fields.keys())]),
+  ) {}
+
+  get #fields(): Map<string, Set<string>> {
+    this.#declared ??= new Map(
+      [...this.installation.mergeFields].map(([table, fields]) => [table, new Set(fields.keys())]),
     );
+    return this.#declared;
   }
 
   hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {
@@ -452,7 +455,7 @@ class QueryRun {
       // there it reads again the same, so its one paginated read is the one `pages` holds.
       ({ value, disclosure } = await Disclosure.run(
         pass,
-        transport?.built === undefined ? this.#declared : built(transport.built),
+        transport?.built === undefined ? this.#fields : built(transport.built),
         undefined,
         transport?.page === true && transport.stack.length === 0
           ? built(transport.returned ?? [])
