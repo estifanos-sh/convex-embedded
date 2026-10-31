@@ -40,6 +40,22 @@ export type Menu =
 
 export type Drag = { id: BlockId; moved: boolean; after: BlockId | null | undefined };
 
+type Frame = {
+  readonly ids: readonly BlockId[];
+  at: number;
+  readonly parent: BlockId | null;
+  readonly depth: number;
+  number: number;
+};
+
+type Laid = {
+  readonly frames: Frame[];
+  readonly seen: Set<BlockId>;
+  readonly hidden: Set<BlockId>;
+  readonly skipped: Set<BlockId>;
+  walked: Entry[];
+};
+
 const PAGE = 64;
 const FILES = "/__convex_embedded/file/";
 
@@ -269,6 +285,7 @@ export class Body {
   >();
   #order: readonly BlockId[] | undefined;
   #read: readonly (readonly Row[])[] | undefined;
+  #laid: Laid | undefined;
   readonly #home = new Map<BlockId, number>();
   #index = new Map<string, number>();
   #uploads: Upload[] = [];
@@ -330,17 +347,21 @@ export class Body {
       return;
     }
     if (status === "LoadingFirstPage") return;
-    const grew = status === "Exhausted" && !this.whole.get();
     this.whole.write(status === "Exhausted");
     const before = this.#read;
     this.#read = pages;
-    if (grew || before === undefined || this.#order === undefined || pages.length !== before.length)
+    if (
+      before === undefined ||
+      this.#order === undefined ||
+      this.#made.size > 0 ||
+      pages.length < before.length
+    )
       return this.#whole();
     let placed = false;
-    for (const [at, page] of pages.entries()) {
-      const was = before[at];
+    for (const [at, was] of before.entries()) {
+      const page = pages[at];
       if (page === was) continue;
-      if (was === undefined || page.length !== was.length) return this.#whole();
+      if (page === undefined || page.length !== was.length) return this.#whole();
       for (const [index, row] of page.entries())
         if (row._id !== was[index]?._id) return this.#whole();
       for (const row of page) {
@@ -351,7 +372,25 @@ export class Body {
         block.read(row);
       }
     }
-    if (placed) this.#walk();
+    const laid = this.#laid;
+    if (this.#grow(pages, before.length) || placed || laid === undefined) this.#walk();
+    else this.#resume(laid);
+  }
+
+  #grow(pages: readonly (readonly Row[])[], from: number): boolean {
+    let landed = false;
+    for (let at = from; at < pages.length; at++)
+      for (const row of pages[at] ?? []) {
+        if (this.#home.has(row._id)) continue;
+        this.#home.set(row._id, at);
+        this.#blocks.set(row._id, new Block(row));
+        landed ||= this.#laid?.skipped.has(row._id) === true;
+        const resolve = this.#disclosed.get(row._id);
+        if (resolve === undefined) continue;
+        this.#disclosed.delete(row._id);
+        resolve();
+      }
+    return landed;
   }
 
   #whole(): void {
@@ -434,83 +473,126 @@ export class Body {
     const order = this.#order;
     if (order === undefined) return;
     const was = this.entries.get();
-    const whole = this.whole.get();
+    const keyed = new Map<string, Block>();
+    for (const block of this.#blocks.values()) keyed.set(block.key, block);
     let last: string | undefined;
-    for (let at = was.length - 1; at >= 0 && last === undefined; at--)
-      if (was[at]?.kind === "block") last = was[at]?.key;
-    let passed = last === undefined;
-    let ended = false;
-    let missing: number | undefined;
+    for (let at = was.length - 1; at >= 0 && last === undefined; at--) {
+      const entry = was[at];
+      if (entry?.kind === "block" && keyed.has(entry.key)) last = entry.key;
+    }
     const previous = new Map(was.map((entry) => [entry.key, entry]));
-    const walked: Entry[] = [];
-    const seen = new Set<BlockId>();
-    const hidden = new Set<BlockId>();
-    const folded = this.folded.get();
-    const uploads = (after: BlockId | null, depth: number) => {
-      for (const upload of this.#uploads) {
-        if (upload.after !== after) continue;
-        const key = upload.picked.token;
-        const kept = previous.get(key);
-        walked.push(
-          kept?.kind === "upload" && kept.depth === depth
-            ? kept
-            : { kind: "upload", id: key, key, depth, upload },
-        );
-      }
+    const laid: Laid = {
+      frames: [{ ids: order, at: 0, parent: null, depth: 0, number: 0 }],
+      seen: new Set(),
+      hidden: new Set(),
+      skipped: new Set(),
+      walked: [],
     };
-    const hide = (ids: readonly BlockId[]) => {
-      for (const id of ids) {
-        if (hidden.has(id)) continue;
-        hidden.add(id);
-        hide(this.#blocks.get(id)?.row.children.blocks ?? []);
-      }
-    };
-    const walk = (ids: readonly BlockId[], parent: BlockId | null, depth: number) => {
-      let number = 0;
-      for (const id of ids) {
-        if (ended) return;
-        const block = this.#blocks.get(id);
-        if (block === undefined && !whole) {
-          missing ??= walked.length;
-          ended = passed;
-          if (ended) return;
-        }
-        if (block === undefined || seen.has(id)) continue;
-        seen.add(id);
-        const { row, key } = block;
-        if (key === last) passed = true;
-        const start = row.props.start;
-        number =
-          row.type !== "numberedListItem"
-            ? 0
-            : number !== 0
-              ? number + 1
-              : typeof start === "number"
-                ? start
-                : 1;
-        const kept = previous.get(key);
-        walked.push(
-          kept?.kind === "block" &&
-            kept.id === id &&
-            kept.parent === parent &&
-            kept.depth === depth &&
-            kept.number === number
-            ? kept
-            : { kind: "block", id, key, parent, depth, number },
-        );
-        uploads(id, depth);
-        const children = row.children.blocks ?? [];
-        if (row.type === "toggleListItem" && folded.has(id)) hide(children);
-        else walk(children, id, depth + 1);
-      }
-    };
-    uploads(null, 0);
-    walk(order, null, 0);
-    if (!passed && missing !== undefined) walked.length = missing;
-    const next = this.#kept(was, walked, seen, hidden);
+    this.#pending(laid, null, 0, previous);
+    const cut = this.#lay(laid, last, previous);
+    if (cut !== undefined) laid.walked.length = cut;
+    const next = this.#kept(was, laid.walked, laid.seen, laid.hidden, keyed);
+    this.#laid = next === laid.walked && cut === undefined ? laid : undefined;
     if (next.length === was.length && next.every((entry, at) => entry === was[at])) return;
     this.#index = new Map(next.map((entry, at) => [entry.id, at]));
     this.entries.write(next);
+  }
+
+  #resume(laid: Laid): void {
+    const was = laid.walked;
+    laid.walked = was.slice();
+    this.#lay(laid, undefined);
+    if (laid.walked.length === was.length) {
+      laid.walked = was;
+      return;
+    }
+    for (let at = was.length; at < laid.walked.length; at++) {
+      const entry = laid.walked[at];
+      if (entry !== undefined) this.#index.set(entry.id, at);
+    }
+    this.entries.write(laid.walked);
+  }
+
+  /** Stops at a block no page holds once `last` is passed (`docs/spec/principles.yaml, Deterministic`), its frames left there to resume. */
+  #lay(
+    laid: Laid,
+    last: string | undefined,
+    previous?: ReadonlyMap<string, Entry>,
+  ): number | undefined {
+    const whole = this.whole.get();
+    const folded = this.folded.get();
+    const { frames, seen } = laid;
+    let passed = last === undefined;
+    let missing: number | undefined;
+    for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
+      const id = frame.ids[frame.at];
+      if (id === undefined) {
+        frames.pop();
+        continue;
+      }
+      const block = this.#blocks.get(id);
+      if (block === undefined) {
+        if (!whole) missing ??= laid.walked.length;
+        if (!whole && passed) return undefined;
+        laid.skipped.add(id);
+      }
+      frame.at++;
+      if (block === undefined || seen.has(id)) continue;
+      seen.add(id);
+      const { row, key } = block;
+      if (key === last) passed = true;
+      const start = row.props.start;
+      frame.number =
+        row.type !== "numberedListItem"
+          ? 0
+          : frame.number !== 0
+            ? frame.number + 1
+            : typeof start === "number"
+              ? start
+              : 1;
+      const { parent, depth, number } = frame;
+      const kept = previous?.get(key);
+      laid.walked.push(
+        kept?.kind === "block" &&
+          kept.id === id &&
+          kept.parent === parent &&
+          kept.depth === depth &&
+          kept.number === number
+          ? kept
+          : { kind: "block", id, key, parent, depth, number },
+      );
+      this.#pending(laid, id, depth, previous);
+      const children = row.children.blocks ?? [];
+      if (row.type === "toggleListItem" && folded.has(id)) this.#hide(laid, children);
+      else frames.push({ ids: children, at: 0, parent: id, depth: depth + 1, number: 0 });
+    }
+    return passed ? undefined : missing;
+  }
+
+  #pending(
+    laid: Laid,
+    after: BlockId | null,
+    depth: number,
+    previous: ReadonlyMap<string, Entry> | undefined,
+  ): void {
+    for (const upload of this.#uploads) {
+      if (upload.after !== after) continue;
+      const key = upload.picked.token;
+      const kept = previous?.get(key);
+      laid.walked.push(
+        kept?.kind === "upload" && kept.depth === depth
+          ? kept
+          : { kind: "upload", id: key, key, depth, upload },
+      );
+    }
+  }
+
+  #hide(laid: Laid, ids: readonly BlockId[]): void {
+    for (const id of ids) {
+      if (laid.hidden.has(id)) continue;
+      laid.hidden.add(id);
+      this.#hide(laid, this.#blocks.get(id)?.row.children.blocks ?? []);
+    }
   }
 
   #kept(
@@ -518,9 +600,8 @@ export class Body {
     next: Entry[],
     seen: ReadonlySet<BlockId>,
     hidden: ReadonlySet<BlockId>,
+    blocks: ReadonlyMap<string, Block>,
   ): Entry[] {
-    const blocks = new Map<string, Block>();
-    for (const block of this.#blocks.values()) blocks.set(block.key, block);
     const after = new Map<string | undefined, Entry[]>();
     let anchor: string | undefined;
     for (const entry of current) {
