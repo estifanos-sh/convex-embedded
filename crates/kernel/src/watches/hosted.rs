@@ -970,10 +970,18 @@ impl Watches {
     /// while it is an edit.
     fn own(&mut self, watch: Watch, reads: &Reads, lens: &Lens<'_>) -> Result<bool, StorageError> {
         let store = Arc::clone(&self.store);
+        let online = self.online();
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(false);
         };
         let view = &mut entry.view;
+        let held = view.retained.as_ref().is_some_and(|kept| {
+            view.described
+                .as_ref()
+                .and_then(|described| described.held.as_ref())
+                .is_some_and(|held| held.key() == kept.entry.key)
+                && (!online || self.hosts.scope.landed(&kept.entry.key))
+        });
         let moved = view.edits.refresh(&store, lens.partition)?;
         if let Some(reading) = view
             .retained
@@ -982,10 +990,7 @@ impl Watches {
         {
             reading.touch(&store, &moved)?;
         }
-        if !view
-            .edits
-            .read(&store, &reads.set.docs, view.retained.is_some())?
-        {
+        if !view.edits.read(&store, &reads.set.docs, held)? {
             return Ok(false);
         }
         if let Some(held) = view

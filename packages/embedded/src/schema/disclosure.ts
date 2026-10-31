@@ -345,7 +345,7 @@ export class Disclosure {
       const row = handed.rows[index];
       if (row === undefined || waiting.assigned?.has(row)) continue;
       const id = handed.ids[index] ?? "";
-      this.#markRow(table, id, root.names);
+      if (rows === undefined) this.#markRow(table, id, root.names);
       if (prebuilt && waiting.carried.has(index)) continue;
       if (waiting.asked && id !== reader) {
         unasked.add(index);
@@ -357,7 +357,7 @@ export class Disclosure {
     waiting.asked = true;
     const kept = handed.rows.length === 0 ? record(self) : undefined;
     if (typeof kept?._id === "string" && typeof kept._creationTime === "number") {
-      this.#markRow(table, kept._id, root.names);
+      if (rows === undefined) this.#markRow(table, kept._id, root.names);
       ids.push(kept._id);
       times.push(kept._creationTime);
     }
