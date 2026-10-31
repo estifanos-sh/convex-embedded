@@ -36,6 +36,15 @@ Complete:
     A store answer given before the deployment's copy arrived is not complete and pins nothing.
   from: [Pin, queries/watches.Online]
 
+Unpinned:
+  rule: >-
+    A page whose end has not pinned loads until the deployment's copy of it lands, even where it
+    reads this device's own write, as a Convex optimistic update leaves a loading query loading: the
+    store holds only the rows the pages before it landed, so its answer would end the list, done, at
+    the device's last row.
+  from: [Complete, queries/watches.OwnWrites, principles.Deterministic]
+  checked: [written]
+
 Sent:
   rule: >-
     The device sends its pin with the page's subscription, and the deployment's page ends there too.

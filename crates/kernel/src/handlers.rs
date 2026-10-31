@@ -118,6 +118,11 @@ impl Reads {
             misses: Vec::new(),
         }
     }
+
+    /// docs/spec/queries/pagination.yaml, Unpinned
+    pub(crate) fn unpinned(&self) -> bool {
+        self.pages.iter().any(|read| !read.pinned)
+    }
 }
 
 /// How a call ended.

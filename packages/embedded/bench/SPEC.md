@@ -280,7 +280,11 @@ the read goes before the close answers, the snapshot's `open` before the page's 
 the note's rows, read by a query asked once the body's read is on the wire, show after one round
 trip, their read waiting for neither the body's read nor its hold, counted off the wire order and
 timed;
-docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Snapshot, `bench/open.ts`), `kinds`
+docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Snapshot, `bench/open.ts`), `written`
+(a device loads a paginated list of `--scales` rows 40 a page over a hop 50 ms each way, and while
+its third page is on the wire inserts a row past the list's end, or removes one of its first page:
+every page still loads, 40 rows each, to the deployment's end, and the write lands,
+docs/spec/queries/pagination.yaml, Unpinned, `bench/written.ts`), `kinds`
 (`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
 `drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every
 kind at its boundary, docs/spec/fields/base.yaml, Batched), `files` (one device

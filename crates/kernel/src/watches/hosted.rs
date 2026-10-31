@@ -948,7 +948,7 @@ impl Watches {
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
         if scoped {
             self.scoping(watch, lens);
-            if !reads.waiting && self.own(watch, reads, lens)? {
+            if !reads.waiting && self.own(watch, reads, lens)? && !reads.unpinned() {
                 return Ok(Ok(Served {
                     cache: None,
                     complete: true,
@@ -1094,8 +1094,8 @@ impl Watches {
     /// What a run that threw answers by (docs/spec/queries/watches.yaml, Throws): online, the
     /// deployment's copy of what `watch` reads, read back once it landed; else whether its error
     /// answers, or the deployment's refusal. A watch of the device alone, one whose subscription
-    /// is not formed, one whose run read the device's own write, and one whose run read a file
-    /// whose bytes are pending have no copy to wait for.
+    /// is not formed, one whose pinned run read the device's own write, and one whose run read a
+    /// file whose bytes are pending have no copy to wait for.
     fn landed(
         &mut self,
         watch: Watch,
@@ -1109,7 +1109,7 @@ impl Watches {
         let Some(key) = self.scoping(watch, lens) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        if self.own(watch, reads, lens)? {
+        if self.own(watch, reads, lens)? && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }
         if let Some(refused) = self.refusal(watch) {

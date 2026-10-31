@@ -68,6 +68,7 @@ import { SessionCheck } from "./session";
 import { EditorCheck } from "./editor";
 import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
+import { WrittenCheck } from "./written";
 import { Verdict } from "./verdict";
 import type {
   Call,
@@ -426,6 +427,7 @@ const SPECS: Record<string, Spec> = {
   resumed: { devices: 1, notes: 0, into: one },
   priority: { devices: 1, notes: 0, into: one },
   open: { devices: 1, notes: 0, into: one },
+  written: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   gone: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
@@ -746,6 +748,8 @@ if (workload === "search") {
   await new PagedCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "open") {
   await new OpenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "written") {
+  await new WrittenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "large") {
