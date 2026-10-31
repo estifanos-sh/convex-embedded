@@ -1,6 +1,7 @@
 //! `typing <pack> [dir]`: what one keystroke into a row of a long list costs the core while every
-//! page of the list is watched, at `n` and `10n` rows, over the bench application's pack with a
-//! deployment that never answers. The list is `watch:paged`, a page of 64 rows of one run at a
+//! page of the list is watched, at `n` and `10n` rows, over the bench application's pack on a
+//! device offline, whose store answers every page (docs/spec/queries/pagination.yaml, Unpinned,
+//! keeps an unpinned page reading its own write loading online). The list is `watch:paged`, a page of 64 rows of one run at a
 //! time under the index's equality on `run`, each page watched from the cursor the one before it
 //! continued at, as a long note's blocks are watched a page at a time; a keystroke is one
 //! `watch:bump` of the first row, its body one character longer. A write reaches only the page
@@ -81,6 +82,7 @@ fn typed(
     keystrokes: u32,
 ) -> Result<Typed, String> {
     let mut driven = Driven::open(pack, dir)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
     driven.call(
         CallKind::Mutation,
         "watch:seed",
