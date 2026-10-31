@@ -17,7 +17,10 @@ Join:
     the caller's. Each flush hands the join every `B` its run holds that the join does not, read
     ahead or from the component, and a run reads a field's `B` from its join before the component,
     so a record's `B` is read from the component once however many nested calls read it, and a
-    nested call carries none of it.
+    nested call carries none of it. The run that compiles the record keeps each `B` it read whole
+    and hands only what a read renders of it (its value and whether its field started), never the
+    pages its compile reads, which the component holds; a nested call hands the `B` it read
+    whole, which only the join carries to that compile.
   from: [Staged, principles.Cost]
   checked: [nested, batched]
 

@@ -66,8 +66,11 @@ export class Bases implements Source {
     }
   }
 
-  /** Each `B` read that the run's join does not hold, which the join holds from here on. */
-  hand(): Read {
+  /**
+   * Each `B` read that the run's join does not hold, which the join holds from here on: only what
+   * a read renders of it when the run `compiles` its record ({@link Join}).
+   */
+  hand(compiles: boolean): Read {
     const out: Read = [];
     for (const held of this.#held.values()) {
       const fields = [...held.fields].filter(([field]) => !held.handed.has(field));
@@ -77,10 +80,26 @@ export class Bases implements Source {
         table: held.table,
         rowId: held.rowId,
         lineage: held.lineage,
-        fields: fields.map(([field, { ref, base }]) => ({ field, ref, base })),
+        fields: fields.map(([field, { ref, base }]) => ({
+          field,
+          ref,
+          base: compiles && base.token !== "" ? Bases.#shown(base) : base,
+        })),
       });
     }
     return out;
+  }
+
+  static #shown(this: void, based: Based): Based {
+    const { base, needs, token, text, marks, value } = based;
+    return {
+      base,
+      needs,
+      token,
+      ...(text === undefined ? {} : { text }),
+      ...(marks === undefined ? {} : { marks }),
+      ...(value === undefined ? {} : { value }),
+    };
   }
 
   #missing(table: string, wanted: ReadonlyMap<string, readonly string[]>): Rows {

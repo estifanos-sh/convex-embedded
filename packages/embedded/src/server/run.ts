@@ -274,7 +274,7 @@ export class Run {
     const id = this.#join;
     if (id === undefined) return;
     const { rows, values: written, stamp } = this.capture.ledger.flush();
-    const bases = this.source.hand();
+    const bases = this.source.hand(this.#owns);
     // A value goes as its edit of the `B` the run already holds, which every run of the join
     // reads alike; one whose `B` it has not read goes whole rather than reading it for this. An
     // edit no shorter than the value goes whole too: a device bounds what its join stores of a
