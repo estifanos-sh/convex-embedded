@@ -6,7 +6,8 @@ Accessors:
     A handler's row holds collaborative fields as accessors until first read, then data properties:
     a property read, spread, `JSON.stringify`, `structuredClone` or the returned row reads what it
     touches, the first read recording and building the field; the device runs the handler once, the
-    deployment as Again states.
+    deployment as Again states, and a page's run on the deployment leaves unread what its result
+    alone would read (Returned).
   from: [principles.Authorization]
 
 Keys:
@@ -24,23 +25,37 @@ Failed:
 Again:
   rule: >-
     On the deployment a first read of an unbuilt field ends the run, which reruns with it built,
-    reading up to there as the run before did, its one `paginate` included; on the device a run
+    reading up to there as the run before did, its one `paginate` included, as does a page's run
+    whose result holds unread a field it neither built nor disclosed (Returned); on the device a run
     reruns only where the store moved under a search's handed-out rows (search/consistency.yaml,
     Rerank).
   from: [Accessors, Lazy]
 
 Lazy:
   rule: >-
-    An unread field is never built and replicates as a lazy manifest, so its edits rerun nothing and
-    a page's work does not grow with it; no run counts a read field empty.
+    An unread field is never built and, unless the result returns it (Returned), replicates as a
+    lazy manifest, so its edits rerun nothing and a page's work does not grow with it; no run counts
+    a read field empty.
   from: [principles.Cost, principles.Deterministic]
 
 Capability:
   rule: >-
-    A page discloses `{seq, cap}` for each field its run reads (`cap(I, F, s)`, the deployment's
+    A page discloses `{seq, cap}` for each field its run reads or returns (Returned) (`cap(I, F, s)`, the deployment's
     keyed seal of identity, field and seq); a feed or snapshot answers only that field's capability
     at or past the log's floor.
   from: [principles.Authorization]
+
+Returned:
+  rule: >-
+    A page's run on the deployment whose result holds a row it was handed with a top-level field
+    the handler never read (no property read, spread or copy; a value the handler assigned is its
+    own) discloses that field as a read one, `{seq, cap}` and its snapshot, without rendering its
+    value: the result names it at that seq, as it names any field, `null` in its place only after
+    the handler returned, and the device renders it from the snapshot. Its page's next run discloses
+    it so before its handler runs; a field its span's runs read stays built. A nested query's result
+    is its caller's data, so its run reads what it returns.
+  from: [Accessors, Capability, principles.Cost, principles.Convex]
+  checked: [unread]
 
 Absent:
   rule: >-
@@ -63,7 +78,7 @@ Zero:
 
 Started:
   rule: >-
-    Once started, a page not reading it discloses it lazily, and the device lets go of what it held,
+    Once started, a page neither reading nor returning it discloses it lazily, and the device lets go of what it held,
     page-less, inserted or pre-reopen included, as of a field no page discloses, never
     reading it empty.
   from: [Zero, Lazy, fields/feeds.HeldFields]

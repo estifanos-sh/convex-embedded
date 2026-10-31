@@ -700,6 +700,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             query: string;
             replicaId: string;
             result?: string;
+            returned?: Array<string>;
             rows?: number;
           } | null>;
         },
@@ -794,6 +795,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               };
               query: string;
               result?: string;
+              returned?: Array<string>;
               rows?: number;
             }>;
             replaces?: string;
@@ -1521,6 +1523,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             writer: ArrayBuffer;
           };
           identity?: string;
+          returned?: Array<string>;
           rows: Array<{
             fields: Array<{ field: string; kind?: any; optional?: boolean }>;
             rowId: string;

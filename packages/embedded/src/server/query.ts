@@ -35,20 +35,21 @@ import { Value } from "../client/value";
 import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
-import { Capture } from "./capture";
+import { Capture, memberKey } from "./capture";
 import { Heads } from "./heads";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
-import { Disclosure } from "../schema/disclosure";
+import { Disclosure, type Unread } from "../schema/disclosure";
 import { Meter } from "../component/meter";
 import { placedValidator } from "../component/sequenced/snapshots";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
+import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
@@ -120,7 +121,16 @@ const transportValidator = v.object({
    * the handler reads, it builds then (`Disclosure`).
    */
   built: v.optional(v.array(v.string())),
+  /** {@link Returned} */
+  returned: v.optional(v.array(v.string())),
   carry: v.optional(v.bytes()),
+});
+
+const unreadValidator = v.object({
+  path: v.string(),
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
@@ -153,6 +163,8 @@ const transportResultValidator = v.union(
     result: v.any(),
     rows: v.array(trackedRowValidator),
     reads: v.array(readValidator),
+    unread: v.optional(v.array(unreadValidator)),
+    returned: v.optional(v.array(v.string())),
     start: v.optional(startValidator),
     measured: v.optional(measuredValidator),
     journaled: v.optional(v.literal(true)),
@@ -295,12 +307,21 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           ...(ran.capture?.journaled === true ? { journaled: true as const } : {}),
         };
       }
-      const { capture } = ran;
+      const { capture, disclosure } = ran;
+      const { returned: unread, read } = disclosure;
+      const returned = [
+        ...new Set(
+          unread.flatMap(({ table, field }) =>
+            read.get(table)?.has(field) === true ? [] : [memberKey(table, field)],
+          ),
+        ),
+      ].sort();
       return {
         embeddedResult: "eligible",
         result: ran.value,
         rows: capture.read(),
         reads: capture.reads?.list() ?? [],
+        ...(unread.length === 0 ? {} : { unread: [...unread], returned }),
         ...(capture.start === undefined ? {} : { start: capture.start }),
         ...(capture.measured === undefined ? {} : { measured: capture.measured }),
         ...(capture.journaled ? { journaled: true as const } : {}),
@@ -316,7 +337,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
 
 /** How one run of a replicated query ended: its handler's value, or what it threw. */
 type Ran =
-  | { kind: "returned"; value: unknown; capture: Capture }
+  | { kind: "returned"; value: unknown; capture: Capture; disclosure: Disclosure }
   | { kind: "thrown"; error: unknown; capture: Capture | undefined };
 
 /**
@@ -399,7 +420,9 @@ class QueryRun {
                       installation: transport.installation,
                       stack,
                       ...(transport.page === undefined ? {} : { page: transport.page }),
-                      ...(transport.built === undefined ? {} : { built: transport.built }),
+                      ...(transport.built === undefined
+                        ? {}
+                        : { built: [...transport.built, ...(transport.returned ?? [])] }),
                       ...(transport.carry === undefined ? {} : { carry: transport.carry }),
                     }),
                     options,
@@ -422,12 +445,17 @@ class QueryRun {
       return await this.handler(appCtx, await run.lineages.bind(authored));
     };
     let value: unknown;
+    let disclosure: Disclosure;
     try {
       // A run that reads a field it did not build goes again with it built: what it read up to
       // there it reads again the same, so its one paginated read is the one `pages` holds.
-      ({ value } = await Disclosure.run(
+      ({ value, disclosure } = await Disclosure.run(
         pass,
         transport?.built === undefined ? this.#declared : built(transport.built),
+        undefined,
+        transport?.page === true && transport.stack.length === 0
+          ? built(transport.returned ?? [])
+          : undefined,
       ));
       if (from !== undefined) QueryRun.#held(from, await meter.used(), heads.spent, paged);
     } catch (thrown) {
@@ -436,7 +464,7 @@ class QueryRun {
     }
     if (capture === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
-    return { kind: "returned", value, capture };
+    return { kind: "returned", value, capture, disclosure };
   }
 
   /**
@@ -506,10 +534,13 @@ export async function invokeQueryCapture(
   measure?: Boundary,
   fields?: readonly string[],
   carry?: ArrayBuffer,
+  returned?: readonly string[],
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
   reads: Read[];
+  unread?: Unread[];
+  returned?: string[];
   refused?: Refused;
   start?: Start;
   measured?: Measured;
@@ -527,6 +558,7 @@ export async function invokeQueryCapture(
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
         ...(fields === undefined ? {} : { built: [...fields] }),
+        ...(returned === undefined ? {} : { returned: [...returned] }),
         ...(carry === undefined ? {} : { carry }),
       }),
       { transactionLimits: limits },
@@ -548,6 +580,8 @@ export async function invokeQueryCapture(
     result: result.result,
     rows: result.rows,
     reads: result.reads,
+    ...(result.unread === undefined ? {} : { unread: result.unread }),
+    ...(result.returned === undefined ? {} : { returned: result.returned }),
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
     ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
@@ -897,8 +931,8 @@ export function completeQueryRows(
  * value it names, and their digest (`resultHash`), which never covers a row's body: a watch's
  * answer carries the part only when the digest differs from the one the device last took up.
  */
-export function resultPart(authored: unknown, rows: QueryRow[]) {
-  const part = matchResult(authored, rows);
+export function resultPart(authored: unknown, rows: QueryRow[], unread: readonly Unread[] = []) {
+  const part = matchResult(authored, rows, unread);
   return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
 }
 
@@ -955,9 +989,11 @@ function readValues(rows: readonly QueryRow[]): (value: unknown) => ResultField 
   };
 }
 
+/** {@link Returned} */
 function matchResult(
   authored: unknown,
   rows: QueryRow[],
+  unread: readonly Unread[],
 ): { result: unknown; resultRows: ResultRow[]; resultFields: (ResultField & { path: string })[] } {
   const byId = new Map<string, QueryRow>();
   for (const row of rows) {
@@ -971,7 +1007,23 @@ function matchResult(
     if (field !== undefined) resultFields.push({ path, ...field });
     return field !== undefined;
   };
+  const unreadAt = new Map(unread.map((entry) => [entry.path, entry]));
+  const without = (fields: Record<string, unknown>, path: string): Record<string, unknown> => {
+    const kept = Object.entries(fields).filter(
+      ([key]) => !unreadAt.has(`${path}/${pointerPart(key)}`),
+    );
+    return kept.length === Object.keys(fields).length ? fields : Object.fromEntries(kept);
+  };
   const encode = (value: unknown, path: string): unknown => {
+    const left = unreadAt.get(path);
+    if (left !== undefined) {
+      const { table, rowId, field } = left;
+      const seq = byId.get(rowId)?.sync?.fields.find((held) => held.field === field)?.seq;
+      if (seq === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", `A result holds ${table}.${field} undisclosed.`);
+      resultFields.push({ path, table, rowId, field, seq, at: "" });
+      return null;
+    }
     if (typeof value === "string") return named(value, path) ? null : value;
     if (Array.isArray(value)) {
       if (named(value, path)) return null;
@@ -981,7 +1033,12 @@ function matchResult(
     if (fields === undefined || value instanceof ArrayBuffer) return value;
     if (typeof fields._id === "string" && typeof fields._creationTime === "number") {
       const candidate = byId.get(fields._id);
-      if (candidate !== undefined && Value.equal(fields, candidate.fields)) {
+      const held = record(candidate?.fields);
+      if (
+        candidate !== undefined &&
+        held !== undefined &&
+        Value.equal(without(fields, path), without(held, path))
+      ) {
         resultRows.push({ path, table: candidate.table, rowId: fields._id });
         return null;
       }

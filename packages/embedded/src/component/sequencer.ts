@@ -97,7 +97,7 @@ import type {
 } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
-import type { Absent, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Absent, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -935,9 +935,9 @@ export const disclose = query({
 /**
  * The collaborative fields of `rows` as a hosted read renders them: each row's lineage, and each
  * field's `fieldRef` with, for each field `built` names, its head's seq, its value and the
- * capability for `identity` a page that reads it discloses ({@link Disclose}). A field it does
- * not build answers its seq only while it stands at 0, its kind's empty value, which discloses
- * nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A
+ * capability for `identity` a page that reads it discloses ({@link Disclose}), `returned` without
+ * its value ({@link Returned}). A field it does not build answers its seq only while it stands
+ * at 0, its kind's empty value, which discloses nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A
  * required field with no head yet stands at seq 0, and has a capability once the deployment holds a
  * secret, which the first field to start makes; an optional one no write has started is absent, and
  * left out ({@link Absent}). Each row reads its lineage and starts in one index range no
@@ -954,6 +954,7 @@ export const render = query({
   args: {
     rows: rowsValidator,
     built: v.array(v.string()),
+    returned: v.optional(v.array(v.string())),
     identity: v.optional(v.string()),
     carry: v.optional(v.object({ writer: v.bytes(), ids: idFieldsValidator })),
   },
@@ -975,13 +976,14 @@ export const render = query({
     ),
     short: v.optional(v.string()),
   }),
-  handler: async (ctx, { rows, built, identity, carry }) => {
+  handler: async (ctx, { rows, built, returned, identity, carry }) => {
     await new Stamp(ctx.db).ensure();
     const rendered = new Rendered(ctx.db);
     const heads = new Fields(ctx.db);
     const secret = await Secret.find(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const builds = new Set(built);
+    const shows = new Set([...built, ...(returned ?? [])]);
     const meter = new Meter(ctx);
     const opener =
       carry === undefined || capabilities === undefined
@@ -995,7 +997,7 @@ export const render = query({
     for (const [index, { table, rowId, fields }] of rows.entries()) {
       const before = Meter.usage(metrics);
       const texts = fields.filter(
-        ({ field, kind }) => builds.has(field) && Texts.of(kind) !== undefined,
+        ({ field, kind }) => shows.has(field) && Texts.of(kind) !== undefined,
       );
       const [held, found] = await Promise.all([
         rendered.row(table, rowId),
@@ -1007,24 +1009,27 @@ export const render = query({
         await Promise.all(
           fields.map(async ({ field, optional }) => {
             const started = held.started.get(field);
-            if (!builds.has(field) && started !== undefined)
+            if (!shows.has(field) && started !== undefined)
               return { entry: { field, ref: started } };
             const head = headed.get(field);
             const store =
               head === undefined || head === null
                 ? undefined
                 : new Store(ctx.db, head.field, "", head.seq);
-            const read = !builds.has(field)
-              ? undefined
-              : head === undefined
-                ? await rendered.shown(table, rowId, field)
-                : head === null || store === undefined
-                  ? undefined
-                  : await Texts.shown(ctx.db, head, store);
+            const read: { ref: string; seq: number; value?: Shown["value"] } | undefined =
+              !shows.has(field)
+                ? undefined
+                : head === undefined
+                  ? await rendered.shown(table, rowId, field)
+                  : head === null || store === undefined || head.roots === undefined
+                    ? undefined
+                    : builds.has(field)
+                      ? await Texts.shown(ctx.db, head, store)
+                      : { ref: head.field, seq: head.seq };
             if (
               optional === true &&
               started === undefined &&
-              (builds.has(field)
+              (shows.has(field)
                 ? read === undefined
                 : !(await new Fields(ctx.db).has(table, rowId, field)))
             )
@@ -1039,7 +1044,7 @@ export const render = query({
                 ...(capabilities === undefined
                   ? {}
                   : { cap: capabilities.cap(identity, ref, seq) }),
-                ...(read === undefined ? {} : { value: read.value }),
+                ...(read?.value === undefined || !builds.has(field) ? {} : { value: read.value }),
               },
               carry: read === undefined || seq === 0 ? undefined : { read, head, store },
             };
@@ -1106,7 +1111,7 @@ async function carried(
   ref: string,
   head: Doc<"heads"> | undefined,
   store: Store | undefined,
-  shown: Shown,
+  shown: { ref: string; seq: number; value?: Shown["value"] },
 ): Promise<Infer<typeof placedValidator> | undefined> {
   const { hex, ids, capabilities } = opener;
   const doc = head ?? (await new Fields(ctx.db).row(ref));
@@ -1114,7 +1119,16 @@ async function carried(
   const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array(), store);
   if (!page.done) return undefined;
   const capability = { seq: doc.seq, cap: capabilities.cap(identity, ref, doc.seq) };
-  return await opening(ctx.db, doc, page, [], capability, ids, shown);
+  const { value } = shown;
+  return await opening(
+    ctx.db,
+    doc,
+    page,
+    [],
+    capability,
+    ids,
+    value === undefined ? undefined : { ...shown, value },
+  );
 }
 
 const tailValidator = v.object({

@@ -346,6 +346,7 @@ export class Capture implements HostedWriter, Reader {
             missing,
             this.disclosure?.fields(table) ?? declared,
             partial,
+            this.disclosure?.returning(table),
           );
     const cut = missing.find((rowId) => !read.has(rowId));
     const taken =

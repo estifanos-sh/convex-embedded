@@ -1,5 +1,7 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
+import { pointerPart } from "./id";
+import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /** One collaborative field a table declares, as a row handed to a handler carries it. */
 export interface Declared {
@@ -41,6 +43,13 @@ interface Handed {
   readonly rows: Record<string, unknown>[];
   readonly ids: string[];
   readonly times: number[];
+}
+
+export interface Unread {
+  readonly path: string;
+  readonly table: string;
+  readonly rowId: string;
+  readonly field: string;
 }
 
 /** A key of one read's rows not yet read. */
@@ -91,10 +100,20 @@ export class Disclosure {
   #wrapped = false;
   #stale = false;
   readonly #handed: Handed[] = [];
+  readonly #getters = new WeakMap<object, Waiting>();
+  /** {@link Returned} */
+  readonly #returning: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  readonly #returned: Unread[] = [];
+  readonly #missed = new Map<string, Set<string>>();
 
-  constructor(built: ReadonlyMap<string, ReadonlySet<string>> = new Map(), rows?: Rows) {
+  constructor(
+    built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+    rows?: Rows,
+    returning?: ReadonlyMap<string, ReadonlySet<string>>,
+  ) {
     this.#built = built;
     this.#rows = rows;
+    this.#returning = returning;
   }
 
   /**
@@ -108,10 +127,12 @@ export class Disclosure {
     pass: (disclosure: Disclosure) => Promise<unknown>,
     built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
     rows?: Rows,
+    returning?: ReadonlyMap<string, ReadonlySet<string>>,
   ): Promise<{ value: unknown; disclosure: Disclosure }> {
     let building = built;
+    let disclosing = returning;
     for (;;) {
-      const disclosure = new Disclosure(building, rows);
+      const disclosure = new Disclosure(building, rows, disclosing);
       let value: unknown;
       try {
         const result = await pass(disclosure);
@@ -121,6 +142,7 @@ export class Disclosure {
       }
       if (!disclosure.#stale) return { value, disclosure };
       if (rows === undefined) building = Disclosure.#union(building, disclosure.#read);
+      if (disclosing !== undefined) disclosing = Disclosure.#union(disclosing, disclosure.#missed);
     }
   }
 
@@ -140,14 +162,24 @@ export class Disclosure {
     return [...(this.#built.get(table) ?? [])].sort();
   }
 
+  returning(table: string): string[] {
+    return [...(this.#returning?.get(table) ?? [])].sort();
+  }
+
   /** The collaborative fields the handler read, by table. */
   get read(): ReadonlyMap<string, ReadonlySet<string>> {
     return this.#read;
   }
 
+  get returned(): readonly Unread[] {
+    return this.#returned;
+  }
+
   /** The collaborative fields of `table` the handler read, sorted. */
   disclosed(table: string): string[] {
-    return [...(this.#read.get(table) ?? [])].sort();
+    const fields = new Set(this.#read.get(table));
+    for (const returned of this.#returned) if (returned.table === table) fields.add(returned.field);
+    return [...fields].sort();
   }
 
   /**
@@ -233,7 +265,7 @@ export class Disclosure {
     const take = (row: object): void => this.#take(waiting, row);
     const give = (row: object, value: unknown): void => this.#give(row, root.key, value);
     const waiting: Waiting = { handed, root, rows: [], carried: new Map(), assigned: undefined };
-    return {
+    const keyed: Keyed = {
       waiting,
       accessor: {
         get(this: object): unknown {
@@ -251,6 +283,9 @@ export class Disclosure {
         configurable: true,
       },
     };
+    const getter: unknown = Reflect.getOwnPropertyDescriptor(keyed.accessor, "get")?.value;
+    if (typeof getter === "function") this.#getters.set(getter, waiting);
+    return keyed;
   }
 
   /**
@@ -359,12 +394,12 @@ export class Disclosure {
    * The result as it leaves the handler: every field a row it returns carries read, so the
    * result is plain data to serialize, clone, or post.
    */
-  #settle(value: unknown): unknown {
+  #settle(value: unknown, path = ""): unknown {
     if (typeof value !== "object" || value === null) return value;
     if (Array.isArray(value)) {
       let copy: unknown[] | undefined;
       for (const [index, child] of value.entries()) {
-        const settled = this.#settle(child);
+        const settled = this.#settle(child, `${path}/${index}`);
         if (settled === child) continue;
         copy ??= [...value];
         copy[index] = settled;
@@ -375,14 +410,48 @@ export class Disclosure {
     const fields = record(value);
     if (fields === undefined || (prototype !== Object.prototype && prototype !== null))
       return value;
-    let copy: Record<string, unknown> | undefined;
-    for (const [key, child] of Object.entries(fields)) {
-      const settled = this.#settle(child);
-      if (settled === child) continue;
-      copy ??= { ...fields };
-      copy[key] = settled;
+    const keys = Object.keys(fields);
+    const settled: unknown[] = [];
+    let changed = false;
+    for (const key of keys) {
+      const at = `${path}/${pointerPart(key)}`;
+      if (this.#unread(fields, key, at)) {
+        settled.push(null);
+        changed = true;
+        continue;
+      }
+      const child = fields[key];
+      const next = this.#settle(child, at);
+      settled.push(next);
+      if (next !== child) changed = true;
     }
-    return copy === undefined ? value : Object.isFrozen(value) ? Object.freeze(copy) : copy;
+    if (!changed) return value;
+    const copy: Record<string, unknown> = {};
+    keys.forEach((key, index) => {
+      copy[key] = settled[index];
+    });
+    return Object.isFrozen(value) ? Object.freeze(copy) : copy;
+  }
+
+  #unread(row: Record<string, unknown>, key: string, path: string): boolean {
+    const returning = this.#returning;
+    if (returning === undefined) return false;
+    const get = Reflect.getOwnPropertyDescriptor(row, key)?.get;
+    const waiting = get === undefined ? undefined : this.#getters.get(get);
+    const rowId = row._id;
+    if (waiting === undefined || typeof rowId !== "string") return false;
+    const { table } = waiting.handed;
+    const { names } = waiting.root;
+    if (names.length !== 1 || names[0] !== key) return false;
+    if (this.#built.get(table)?.has(key) !== true && returning.get(table)?.has(key) !== true) {
+      const missed = this.#missed.get(table) ?? new Set<string>();
+      missed.add(key);
+      this.#missed.set(table, missed);
+      this.#stale = true;
+      return true;
+    }
+    this.#returned.push({ path, table, rowId, field: key });
+    return true;
   }
 }
 

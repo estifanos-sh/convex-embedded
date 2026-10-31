@@ -54,6 +54,7 @@ export interface Source {
     rowIds: readonly string[],
     built: readonly string[],
     partial?: boolean,
+    returned?: readonly string[],
   ): Promise<ReadonlyMap<string, Row>>;
 }
 
@@ -62,6 +63,7 @@ interface Ask {
   readonly table: string;
   readonly rowIds: readonly string[];
   readonly built: readonly string[];
+  readonly returned: readonly string[];
   /** Whether a prefix of the rows answers it, where the transaction could take no more. */
   readonly partial: boolean;
   readonly answer: PromiseWithResolvers<ReadonlyMap<string, Row>>;
@@ -112,9 +114,10 @@ export class Heads implements Source {
     rowIds: readonly string[],
     built: readonly string[],
     partial = false,
+    returned: readonly string[] = [],
   ): Promise<ReadonlyMap<string, Row>> {
     const answer = Promise.withResolvers<ReadonlyMap<string, Row>>();
-    this.#asks.push({ table, rowIds, built, partial, answer });
+    this.#asks.push({ table, rowIds, built, returned, partial, answer });
     if (!this.#flying) void this.#fly();
     return answer.promise;
   }
@@ -124,7 +127,7 @@ export class Heads implements Source {
     while (this.#asks.length > 0) {
       const groups = new Map<string, Ask[]>();
       for (const ask of this.#asks.splice(0)) {
-        const key = JSON.stringify([ask.table, ask.built, ask.partial]);
+        const key = JSON.stringify([ask.table, ask.built, ask.returned, ask.partial]);
         const group = groups.get(key);
         if (group === undefined) groups.set(key, [ask]);
         else group.push(ask);
@@ -134,7 +137,13 @@ export class Heads implements Source {
         if (first === undefined) continue;
         const rowIds = [...new Set(asks.flatMap(({ rowIds }) => rowIds))];
         try {
-          const out = await this.#render(first.table, rowIds, first.built, first.partial);
+          const out = await this.#render(
+            first.table,
+            rowIds,
+            first.built,
+            first.returned,
+            first.partial,
+          );
           for (const { answer } of asks) answer.resolve(out);
         } catch (error) {
           for (const { answer } of asks) answer.reject(error);
@@ -148,6 +157,7 @@ export class Heads implements Source {
     table: string,
     rowIds: readonly string[],
     built: readonly string[],
+    returned: readonly string[],
     partial: boolean,
   ): Promise<ReadonlyMap<string, Row>> {
     const out = new Map<string, Row>();
@@ -161,6 +171,7 @@ export class Heads implements Source {
       const answered = await this.ctx.runQuery(this.installation.component.sequencer.render, {
         rows: asked,
         built: [...built],
+        ...(returned.length === 0 ? {} : { returned: [...returned] }),
         ...(identity === undefined ? {} : { identity }),
         ...(this.carry === undefined
           ? {}

@@ -48,6 +48,8 @@ import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
 import { Lineages } from "./lineage";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Unread } from "../schema/disclosure";
 import type {
   Cut,
   Rows as RowsRule,
@@ -363,7 +365,17 @@ type Reader = GenericQueryCtx<GenericDataModel>;
 type HeldPage = { _id: string; members: Member[] } & PageInput;
 type SpanCovered = Pick<
   PageInput,
-  "query" | "args" | "cursor" | "endCursor" | "order" | "lo" | "hi" | "edge" | "boundary" | "built"
+  | "query"
+  | "args"
+  | "cursor"
+  | "endCursor"
+  | "order"
+  | "lo"
+  | "hi"
+  | "edge"
+  | "boundary"
+  | "built"
+  | "returned"
 >;
 type Scope = { identity?: string; replicaId: string; era: number };
 type Order = "asc" | "desc";
@@ -383,6 +395,7 @@ interface Span {
   boundary?: Boundary;
   /** The collaborative fields its last run read, which a run builds before its handler reads. */
   built?: readonly string[];
+  returned?: readonly string[];
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -395,6 +408,9 @@ interface Run {
   count: number;
   continueCursor: string | null;
   isDone: boolean;
+  /** {@link Returned} */
+  unread?: Unread[];
+  returned?: string[];
   /** The handler's error, when it threw. */
   refused?: Refused;
   /** Where the span's boundary resolved to, when the run resolved one. */
@@ -570,6 +586,7 @@ export class Page {
     }
     let near: ArrayBuffer | undefined;
     let order: Order | undefined;
+    let learned: Pick<Span, "built" | "returned"> = {};
     if (cursor !== null && request.after !== undefined) {
       const {
         pages: [before],
@@ -581,6 +598,11 @@ export class Page {
         near = before.edge ?? undefined;
         order = before.order;
       }
+      if (before?.query === request.functionName)
+        learned = {
+          ...(before.built === undefined ? {} : { built: before.built }),
+          ...(before.returned === undefined ? {} : { returned: before.returned }),
+        };
     }
     const boundary = cursor === null ? request.boundary : undefined;
     const span: Span = {
@@ -591,6 +613,7 @@ export class Page {
       near,
       end: undefined,
       ...(boundary === undefined ? {} : { boundary }),
+      ...learned,
     };
     const pin = typeof numItems === "number" ? request.end : undefined;
     // A page pinned at the range's end reads to it, whatever its count.
@@ -960,7 +983,7 @@ export class Page {
       const before = await meter.used();
       const { tiled, rest, run } = await this.step(ctx, next.span, next.rows, next.pin, carry);
       if (tiled !== undefined) {
-        const part = resultPart(tiled.run.result, tiled.run.rows);
+        const part = resultPart(tiled.run.result, tiled.run.rows, tiled.run.unread);
         const named = await this.named(ctx, tiled.run.rows);
         pieces.push({
           input: this.piece(tiled.span, tiled.run, tiled.endCursor, part, named),
@@ -1095,7 +1118,10 @@ export class Page {
    */
   private static learned(rest: Rest, run: Run): Rest {
     if (run.refused !== undefined || run.rows.length === 0) return rest;
-    return { ...rest, span: { ...rest.span, built: Page.built(run.rows) } };
+    return {
+      ...rest,
+      span: { ...rest.span, built: Page.built(run), returned: Page.returned(run) },
+    };
   }
 
   /** `span` in the order a run of it read, or the one it already holds. */
@@ -1257,6 +1283,7 @@ export class Page {
       cursor: page.cursor,
       ...(page.boundary === undefined ? {} : { boundary: page.boundary }),
       ...(page.built === undefined ? {} : { built: page.built }),
+      ...(page.returned === undefined ? {} : { returned: page.returned }),
       order: page.order,
       near: order === "asc" ? page.lo : page.hi,
       end:
@@ -1333,18 +1360,20 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const { rows, reads, refused, start, measured, journaled, ...ran } = await invokeQueryCapture(
-      ctx,
-      this.installation.component,
-      span.query,
-      args,
-      await new Meter(ctx).residual(Meter.CALL),
-      true,
-      span.boundary,
-      measure,
-      span.built,
-      carry,
-    );
+    const { rows, reads, refused, start, measured, journaled, unread, returned, ...ran } =
+      await invokeQueryCapture(
+        ctx,
+        this.installation.component,
+        span.query,
+        args,
+        await new Meter(ctx).residual(Meter.CALL),
+        true,
+        span.boundary,
+        measure,
+        span.built,
+        carry,
+        span.returned,
+      );
     const answered = record(ran.result);
     const continueCursor =
       typeof answered?.continueCursor === "string" ? answered.continueCursor : null;
@@ -1373,6 +1402,8 @@ export class Page {
       count,
       continueCursor,
       isDone,
+      ...(unread === undefined ? {} : { unread }),
+      ...(returned === undefined ? {} : { returned }),
       ...(refused === undefined ? {} : { refused }),
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
@@ -1405,7 +1436,8 @@ export class Page {
       })),
       base: 0,
       ...(run.refused === undefined ? { result: part.resultHash } : {}),
-      built: Page.built(run.rows),
+      built: Page.built(run),
+      returned: Page.returned(run),
       dirty: false,
     };
   }
@@ -1421,6 +1453,7 @@ export class Page {
       endCursor: span.end?.endCursor ?? null,
       ...this.bounds(span, order),
       ...(span.built === undefined ? {} : { built: [...span.built] }),
+      ...(span.returned === undefined ? {} : { returned: [...span.returned] }),
       ...(rows === undefined ? {} : { rows }),
       ...(pin === undefined ? {} : { pin }),
       members: [],
@@ -1554,11 +1587,18 @@ export class Page {
   }
 
   /** The collaborative fields a run read (`memberKey` of table and field), sorted. */
-  private static built(rows: readonly QueryRow[]): string[] {
+  private static built({ rows, returned, span }: Run): string[] {
     const read = new Set<string>();
     for (const row of rows)
       for (const field of row.disclosedFields ?? row.mergeFields)
         read.add(memberKey(row.table, field));
+    for (const key of returned ?? []) read.delete(key);
+    for (const key of span.built ?? []) read.add(key);
     return [...read].sort();
+  }
+
+  private static returned(run: Run): string[] {
+    const built = new Set(Page.built(run));
+    return (run.returned ?? []).filter((key) => !built.has(key));
   }
 }
