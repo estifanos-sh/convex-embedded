@@ -2667,10 +2667,10 @@ impl RowsLane {
             if let Some(query) = session.base.query_of(&path, &args) {
                 if self.detectors.contains_key(&query) {
                     self.fire(query);
-                    self.unsubscribe(session);
                     self.watched(session)?;
                 }
             }
+            self.unsubscribe(session);
             session.query_args(waiter, path, args)?;
             Asked::Read
         } else {
