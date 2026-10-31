@@ -1061,10 +1061,11 @@ pub(super) fn hashes<S: AsRef<str>>(labels: impl IntoIterator<Item = S>) -> Stri
     format!(r#"{{"$bytes":"{}"}}"#, base64(&packed))
 }
 
+const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 /// Whether the page answer `answer` packs `hex` among its changes' plain or member hashes; an
 /// ack that took up no body names none.
 fn carries(answer: &str, hex: &str) -> bool {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     if hex.is_empty() {
         return true;
     }
@@ -1097,7 +1098,6 @@ fn carries(answer: &str, hex: &str) -> bool {
 
 /// `bytes` in base64, as Convex's JSON spells bytes (`{"$bytes": ...}`) and timestamps.
 pub(super) fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
         let word = chunk.iter().enumerate().fold(0_u32, |word, (at, byte)| {

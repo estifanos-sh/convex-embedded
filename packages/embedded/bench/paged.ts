@@ -331,10 +331,8 @@ export class PagedCheck {
       };
       const unchanged = await reopen("unchanged");
       const warm = await reopen("warm");
-      const cold = await reopen("cold", true);
-      const reblocked = await reopen("blocks", false, noter, blocked);
-      const blocks = await reopen("blocks cold", true, noter, blocked);
       await noter.close();
+      const cold = await reopen("cold", true);
       const bodies = (report: Json) =>
         record(report) && record(report.counts) && typeof report.counts["row bodies"] === "number"
           ? report.counts["row bodies"]
@@ -343,8 +341,6 @@ export class PagedCheck {
         ["an unchanged", unchanged],
         ["a warm", warm],
         ["a cold", cold],
-        ["a blocks", reblocked],
-        ["a blocks cold", blocks],
       ] as const)
         if (bodies(report) > 0)
           failures.push(`${phase} reopen received ${bodies(report)} row bodies`);
@@ -381,6 +377,15 @@ export class PagedCheck {
             n: Math.floor((k * scale) / changed),
             body: `changed ${k}`,
           });
+      const reblocked = await reopen("blocks", false, noter, blocked);
+      const blocks = await reopen("blocks cold", true, noter, blocked);
+      await noter.close();
+      for (const [phase, report] of [
+        ["a blocks", reblocked],
+        ["a blocks cold", blocks],
+      ] as const)
+        if (bodies(report) > 0)
+          failures.push(`${phase} reopen received ${bodies(report)} row bodies`);
       const moved = await reopen("changed");
       stage = "field moved while closed";
       await bounded(
