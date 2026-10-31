@@ -23,10 +23,13 @@ page container).
 A text's head carries its version's pages, each as its row holds it (`carried`), while together they
 fit one stored page's budget (24 KiB, storage/component/trees.md, Budget), as a container lives in its entry while its
 pages fit it (storage/component/trees.md, Inline); a version past it carries none. The placement moving the head writes
-them from the pages it wrote and read and those its opened head carried. Every store opened at a
-head's version takes them before reading any row, the one path a page is read by: a row at a key is
-written once (storage/component/versions.md, Immutable), so its copy is the row. A head a hosted `B` hands through the
-application leaves them behind. So a text whose version fits the budget is read whole from its head.
+them from the pages it wrote and read and those its opened head carried, and reads none for a text
+whose scalars alone pass the budget, a view page holding a byte at least a scalar. Every store the
+component opens on a head it holds takes them before reading any row, the one path a page is read by:
+a row at a key is written once (storage/component/versions.md, Immutable), so its copy is the row; a
+store opened on a version's row (a branch's, a snapshot's later answer pages) reads its pages' rows.
+A head a hosted `B` hands through the application leaves them behind. So a text whose version fits
+the budget is read whole from its head.
 
 ## Tracks
 
@@ -77,5 +80,5 @@ A `B` reads its own writer's entries placed at or below its version.
 
 Only a placement moves a head and writes versions past seq 0: a sequencer batch, a hosted write in its
 own transaction, a push placing a write of a field its run starts, writing its field's head
-(records.md, Start), or a restore's write, the first writing its field's head (sync/reset.md,
+(storage/component/records.md, Start), or a restore's write, the first writing its field's head (sync/reset.md,
 Restored).

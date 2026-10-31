@@ -224,15 +224,17 @@ impl Edits {
         Ok(edited)
     }
 
-    /// Whether any row `docs` names is a local edit.
+    /// Whether any row `docs` names is a local edit, a row only an applied write holds counting
+    /// where `held` (docs/spec/queries/watches.yaml, `OwnWrites`).
     pub(super) fn read(
         &mut self,
         store: &EmbeddedStore,
         docs: &[ReadDocs],
+        held: bool,
     ) -> Result<bool, StorageError> {
         for read in docs {
             for id in &read.ids {
-                if self.edited(store, id, false)? {
+                if self.edited(store, id, false)? && (held || hold(store, id)? == Hold::Edit) {
                     return Ok(true);
                 }
             }
@@ -486,35 +488,53 @@ fn replicated(store: &EmbeddedStore, table: &str) -> bool {
         .is_ok_and(|def| def.placement == TablePlacement::Replicated)
 }
 
+/// How the device holds the row `id` against the deployment's copy of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    Free,
+    /// An applied write holds it until its row is released (docs/spec/sync/pages.yaml, Applied).
+    Applied,
+    Edit,
+}
+
 /// Whether the row `id` is a local edit worth showing over a retained result
 /// (docs/spec/queries/watches.yaml, Overlay). Each is a probe of the row's keys, never of its
 /// value.
 fn edited(store: &EmbeddedStore, id: &str) -> Result<bool, StorageError> {
+    Ok(hold(store, id)? != Hold::Free)
+}
+
+fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
     // A list item's or tree node's `_id` names no table, and so no row.
     let Some(row) = value::RowId::decode(id) else {
-        return Ok(false);
+        return Ok(Hold::Free);
     };
     let Some(table) = store.id().owner(row)? else {
-        return Ok(false);
+        return Ok(Hold::Free);
     };
     let table = table.as_str();
     // A row of the device's own tables is one the deployment never received, and no mapping
     // names it.
     if !replicated(store, table) {
-        return Ok(true);
+        return Ok(Hold::Edit);
     }
     // A hosted id no mapping names is a row the device does not hold, which it never wrote.
     match store.id().resolve(table, row)? {
-        Filing::Unbound { .. } => Ok(matches!(row, value::RowId::Minted { .. })),
-        Filing::Minted { hosted: None, .. } => Ok(true),
+        Filing::Unbound { .. } => Ok(if matches!(row, value::RowId::Minted { .. }) {
+            Hold::Edit
+        } else {
+            Hold::Free
+        }),
+        Filing::Minted { hosted: None, .. } => Ok(Hold::Edit),
         filing => {
             if store.remote().doc().changed(table, filing.id())? {
-                return Ok(true);
+                return Ok(Hold::Edit);
             }
-            // docs/spec/sync/pages.yaml, Applied
-            filing.hosted().map_or(Ok(false), |hosted| {
-                store.remote().settled().holds(table, &hosted)
-            })
+            let applied = match filing.hosted() {
+                Some(hosted) => store.remote().settled().holds(table, &hosted)?,
+                None => false,
+            };
+            Ok(if applied { Hold::Applied } else { Hold::Free })
         }
     }
 }

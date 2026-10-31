@@ -258,6 +258,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
 
   /** {@link Carried}: read before `flush`, which forgets the pages the version wrote. */
   async carry(roots: Roots): Promise<ArrayBuffer | undefined> {
+    if ((roots.view?.weight ?? 0) > BUDGET) return undefined;
     const carried: { readonly key: Key; readonly data: Uint8Array }[] = [];
     let bytes = 0;
     let level = Store.tops(roots);

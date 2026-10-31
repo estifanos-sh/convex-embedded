@@ -11,7 +11,7 @@ by field, writer and clock, deleted with the row), and its replica's admission r
 
 For a field its run starts, a push places its write as the field's first version, writing the head,
 that version and the record's row once, with no queue entry, and no version holding the field empty
-(versions.md, First); a field its run starts and writes nothing of starts empty at seq 0. It touches
+(storage/component/versions.md, First); a field its run starts and writes nothing of starts empty at seq 0. It touches
 only that field's rows; a push lacking the room a placement step keeps back is refused
 `limitExceeded`.
 

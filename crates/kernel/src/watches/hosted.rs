@@ -982,7 +982,10 @@ impl Watches {
         {
             reading.touch(&store, &moved)?;
         }
-        if !view.edits.read(&store, &reads.set.docs)? {
+        if !view
+            .edits
+            .read(&store, &reads.set.docs, view.retained.is_some())?
+        {
             return Ok(false);
         }
         if let Some(held) = view
