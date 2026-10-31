@@ -161,7 +161,7 @@ pub(super) struct Edits {
 
 #[derive(Clone, Copy)]
 struct Edit {
-    edited: bool,
+    hold: Hold,
     pass: u32,
     output: bool,
 }
@@ -188,13 +188,13 @@ impl Edits {
         Ok(moved)
     }
 
-    /// Whether the row `id` is a local edit, `output` when the run returned it.
-    fn edited(
+    /// How the device holds the row `id`, `output` when the run returned it.
+    fn held(
         &mut self,
         store: &EmbeddedStore,
         id: &str,
         output: bool,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Hold, StorageError> {
         let pass = self.pass;
         let known = self.rows.get_mut(id).map(|edit| {
             if edit.pass != pass {
@@ -202,26 +202,29 @@ impl Edits {
                 edit.output = false;
             }
             edit.output |= output;
-            edit.edited
+            edit.hold
         });
-        if known == Some(false) {
-            return Ok(false);
+        if known == Some(Hold::Free) {
+            return Ok(Hold::Free);
         }
-        let edited = edited(store, id)?;
+        let hold = hold(store, id)?;
         match self.rows.get_mut(id) {
-            Some(edit) => edit.edited = edited,
+            Some(edit) => edit.hold = hold,
             None => {
-                self.rows.insert(
-                    id.to_owned(),
-                    Edit {
-                        edited,
-                        pass,
-                        output,
-                    },
-                );
+                self.rows.insert(id.to_owned(), Edit { hold, pass, output });
             }
         }
-        Ok(edited)
+        Ok(hold)
+    }
+
+    /// Whether the row `id` is a local edit, `output` when the run returned it.
+    fn edited(
+        &mut self,
+        store: &EmbeddedStore,
+        id: &str,
+        output: bool,
+    ) -> Result<bool, StorageError> {
+        Ok(self.held(store, id, output)? != Hold::Free)
     }
 
     /// Whether any row `docs` names is a local edit, a row only an applied write holds counting
@@ -234,7 +237,8 @@ impl Edits {
     ) -> Result<bool, StorageError> {
         for read in docs {
             for id in &read.ids {
-                if self.edited(store, id, false)? && (held || hold(store, id)? == Hold::Edit) {
+                let how = self.held(store, id, false)?;
+                if how == Hold::Edit || (held && how == Hold::Applied) {
                     return Ok(true);
                 }
             }
@@ -276,9 +280,9 @@ impl Edits {
 
     /// Whether every row the run returned that `outside` holds is a local edit.
     fn every_returned(&self, outside: impl Fn(&str) -> bool) -> bool {
-        self.rows
-            .iter()
-            .all(|(id, edit)| edit.pass != self.pass || !edit.output || !outside(id) || edit.edited)
+        self.rows.iter().all(|(id, edit)| {
+            edit.pass != self.pass || !edit.output || !outside(id) || edit.hold != Hold::Free
+        })
     }
 
     /// Drops every row the run neither returned nor asked of.
@@ -500,10 +504,6 @@ enum Hold {
 /// Whether the row `id` is a local edit worth showing over a retained result
 /// (docs/spec/queries/watches.yaml, Overlay). Each is a probe of the row's keys, never of its
 /// value.
-fn edited(store: &EmbeddedStore, id: &str) -> Result<bool, StorageError> {
-    Ok(hold(store, id)? != Hold::Free)
-}
-
 fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
     // A list item's or tree node's `_id` names no table, and so no row.
     let Some(row) = value::RowId::decode(id) else {
