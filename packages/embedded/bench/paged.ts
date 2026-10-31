@@ -92,10 +92,13 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
  *   the report counts the `ack`s and their round trips.
  * - `resumed`: the device holds `paged`'s two lists and a 2,000-row list of texts, closes, and
  *   opens again as an application starts, loading each list page by page from the cursors it
- *   answers: unchanged, no row body crosses the wire ({@link CatchUp}) and every feed asks what
- *   one it held asked ({@link Joined}); with 1% of each list's rows rewritten meanwhile, only
- *   those. The first title of the texts list is typed into by the deployment after the unchanged
- *   reopen and again while the device is closed, and once more after the changed reopen: each
+ *   answers, twice, then once more after the deployment restarts, its query cache empty:
+ *   unchanged, no row body crosses the wire ({@link CatchUp}), each held page is watched once and
+ *   no feed or open is asked ({@link Parked}, {@link Joined}); with 1% of each list's rows
+ *   rewritten meanwhile, only those. Each reopen's span is in the report's `windows`, so the
+ *   backend's runs over it are counted apart. The first title of the texts list is typed into by
+ *   the deployment after the unchanged reopen and again while the device is closed, and once more
+ *   after the changed reopen: each
  *   edit shows on the device ({@link Parked}). It then signs in as a user of its own, whose partition reads them whole, closes,
  *   opens, signs out and signs in again as an application's login does: neither partition it
  *   held receives a row body ({@link Partition}). The report holds each phase's
@@ -202,6 +205,8 @@ export class PagedCheck {
       return answer?.value;
     };
     let phases: Json = {};
+    /** Each reopen's span, in epoch seconds, for what the backend ran over it. */
+    const windows: Record<string, [number, number]> = {};
     stage = "open";
     await device.open(true);
     /** Loads each list page by page as a mounted paginated list does, each page from the cursor the one before answered. */
@@ -283,22 +288,47 @@ export class PagedCheck {
     } else if (this.workload === "resumed") {
       await load("");
       const hold = wire.report();
-      const reopen = async (phase: string): Promise<Json> => {
+      const reopen = async (phase: string, cold = false): Promise<Json> => {
         wire.closed();
         await device.close();
+        if (cold) {
+          stage = `${phase} restart`;
+          await PagedCheck.restarted();
+        }
         wire.reset();
         stage = `${phase} reopen`;
+        const first = Date.now() / 1000;
         await device.open(true);
         await load(`${phase} `);
-        return wire.report();
+        await bounded(`${phase} settled`, device.idle());
+        windows[phase] = [first, Date.now() / 1000];
+        const report = wire.report();
+        const counts = record(report) && record(report.counts) ? report.counts : {};
+        const asked = (kind: string) => (typeof counts[kind] === "number" ? counts[kind] : 0);
+        if (phase !== "changed" && asked("add embedded:pull feed") + asked("opens") > 0)
+          failures.push(
+            `a ${phase} reopen asked ${asked("add embedded:pull feed")} feeds and ${asked("opens")} opens`,
+          );
+        if (asked("distinct watches") !== asked("add embedded:pull watch"))
+          failures.push(
+            `a ${phase} reopen watched ${asked("distinct watches")} pages in ${asked("add embedded:pull watch")} watches`,
+          );
+        return report;
       };
       const unchanged = await reopen("unchanged");
+      const warm = await reopen("warm");
+      const cold = await reopen("cold", true);
       const bodies = (report: Json) =>
         record(report) && record(report.counts) && typeof report.counts["row bodies"] === "number"
           ? report.counts["row bodies"]
           : 0;
-      if (bodies(unchanged) > 0)
-        failures.push(`an unchanged reopen received ${bodies(unchanged)} row bodies`);
+      for (const [phase, report] of [
+        ["an unchanged", unchanged],
+        ["a warm", warm],
+        ["a cold", cold],
+      ] as const)
+        if (bodies(report) > 0)
+          failures.push(`${phase} reopen received ${bodies(report)} row bodies`);
       const anew =
         record(unchanged) &&
         record(unchanged.counts) &&
@@ -418,7 +448,7 @@ export class PagedCheck {
       await bounded(stage, device.idle());
       const relogin = wire.report();
       wire.reset();
-      phases = { hold, unchanged, changed: moved, fresh, out, again, relogin };
+      phases = { hold, unchanged, warm, cold, changed: moved, fresh, out, again, relogin };
     } else if (this.workload === "priority") {
       const perChain = Math.ceil(scale / CHAINS);
       const rows = Math.min(HELD, Math.ceil(perChain / PAGES));
@@ -597,6 +627,7 @@ export class PagedCheck {
       workload: this.workload,
       ...wire.report(),
       phases,
+      windows,
       check: { pass: failures.length === 0, failures },
     };
     console.log(JSON.stringify(report));
@@ -614,6 +645,20 @@ export class PagedCheck {
    * watched from the `continueCursor` of the page before the moment that page answers. Counts the
    * page requests sent and the milliseconds from each page's watch to its answer, by page.
    */
+  /** Asks `run.ts`, which runs the backend, to restart it, so Convex's query cache is empty. */
+  private static async restarted(): Promise<void> {
+    const send = process.send?.bind(process);
+    if (send === undefined) throw new Error("resumed needs run.ts's channel to the backend");
+    await new Promise<void>((resolve, reject) => {
+      process.once("message", (answer: unknown) =>
+        record(answer) && answer.restarted === true
+          ? resolve()
+          : reject(new Error("the backend did not restart")),
+      );
+      send({ restart: true });
+    });
+  }
+
   private static async whole(
     device: Replica,
     wire: Wire,
@@ -726,6 +771,7 @@ class Wire {
   private readonly feeds = new Map<number, string>();
   /** The feeds the device held when it last closed, by request. */
   private held = new Set<string>();
+  private readonly watched = new Set<string>();
 
   /**
    * The page requests sent, by kind (a read's by its function): each one the lane's round trip.
@@ -776,6 +822,7 @@ class Wire {
 
   reset(): void {
     this.sequence.length = 0;
+    this.watched.clear();
     this.reads.clear();
     this.pages.clear();
     this.mutations.clear();
@@ -842,6 +889,11 @@ class Wire {
         if (!this.held.has(asked)) this.note("feed fields asked anew", fields);
       }
       this.note(`add ${String(change.udfPath)} ${kind}`.trim(), 1);
+      if (kind === "watch") {
+        const asked = JSON.stringify(Wire.request(change.args));
+        if (!this.watched.has(asked)) this.note("distinct watches", 1);
+        this.watched.add(asked);
+      }
       if (change.udfPath === "embedded:pull" && kind === "rerun") this.ask(`read ${kind}`);
       if (change.udfPath === "embedded:pull" && (kind === "snapshot" || kind === "feed"))
         this.count(kind === "feed" ? "feed" : "snapshot read");

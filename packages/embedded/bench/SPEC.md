@@ -266,8 +266,10 @@ as plain rows and as rows each holding a collaborative text whose snapshot the p
 docs/spec/sync/pages.yaml, Order, docs/spec/fields/feeds.yaml, Snapshot, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
 acknowledged in a round trip, while a mutation, a held and an unheld query and a new pagination
 session each answer within the settle bound), `resumed` (the `paged` lists of `--scales` rows held,
-then the store closed and opened again as an application starts and loads them: unchanged, it
-receives no row body, with 1% of the rows changed it receives only those, signed in as a new user
+then the store closed and opened again as an application starts and loads them, twice and once
+more after the backend restarts with its query cache empty: unchanged, it receives no row body,
+asks no feed or open and watches each held page once, the backend's runs over each reopen counted
+as a part of their own (`200 resumed warm`), with 1% of the rows changed it receives only those, signed in as a new user
 it reads that partition whole, and closed signed in, opened, signed out and signed in again it
 receives no row body in either partition, and the first text of the 2,000-row list, typed into by the
 deployment after an unchanged reopen, while the device is closed and after the changed reopen, shows each

@@ -791,6 +791,17 @@ const timed = (path: string, ran: [number, number]): [number, number] => {
   return Array.isArray(span) && span.length === 2 ? [Number(span[0]), Number(span[1])] : ran;
 };
 
+/** The spans a report names in `windows`, each a part of its workload's own. */
+const phased = (path: string, name: string): Window[] => {
+  const spans = load(path)?.windows;
+  if (!record(spans)) return [];
+  return Object.entries(spans).flatMap(([phase, span]) =>
+    Array.isArray(span) && span.length === 2
+      ? [{ name: `${name} ${phase}`, first: Number(span[0]), last: Number(span[1]) }]
+      : [],
+  );
+};
+
 /**
  * The replication workloads and product checks against a private local backend the bench's
  * application is deployed to, each in a Node or Bun (`runtime`) process of its own; then what the
@@ -869,7 +880,7 @@ const backendRace = async (
         ...demo?.env,
         ...foreign?.env,
       });
-      // The check `restart` asks for the backend's restart over its channel, and is answered
+      // The checks `restart` and `resumed` ask for the backend's restart over its channel, answered
       // once the backend answers again.
       const message = (sent: unknown, answer: (reply: Json) => void): void => {
         if (!record(sent) || sent.restart !== true) return;
@@ -910,14 +921,14 @@ const backendRace = async (
                   EMBEDDED_LINEAR_SCALES: String(scale),
                   EMBEDDED_LINEAR_PHASE: workload,
                 },
-                ...(native ? {} : { message }),
+                message,
               },
             );
             const name = native ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
             if (code !== 0 && !check) throw new Error(`the ${name} workload exited ${code}`);
             if (code !== 0) red.push(name);
             const [first, last] = timed(report, [started, Date.now() / 1000]);
-            windows.push({ name, first, last });
+            windows.push({ name, first, last }, ...phased(report, name));
             spans.push({ name, from, to: nanoseconds() });
             written.push(report);
           }
