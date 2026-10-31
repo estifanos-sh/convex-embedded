@@ -7,6 +7,7 @@ const CREATION_BYTES = 14 + 9;
 const UNITS = ["B", "KiB", "MiB", "GiB"] as const;
 
 const encoder = new TextEncoder();
+const ASCII = /^[\t\n\r -~]*$/;
 
 /**
  * A document's size as Convex measures it (convex-backend `crates/value/src/size.rs`, convex-js
@@ -110,10 +111,13 @@ export class DocumentSize {
   }
 
   /**
-   * The UTF-8 length of well-formed text, as the encoder writes it: a loop over its code units
-   * runs interpreted on Hermes, at about a hundred times the encoder's cost on long text.
+   * The UTF-8 length of well-formed text, as the encoder writes it: printable ASCII text's is its
+   * unit count, which a native regular expression finds at a fraction of the encoder's cost on
+   * Convex's runtime; a loop over its code units runs interpreted on Hermes, at about a hundred
+   * times the encoder's cost on long text.
    */
   utf8(text: string): number {
+    if (ASCII.test(text)) return text.length;
     if (this.#scratch.length < 3 * text.length) this.#scratch = new Uint8Array(3 * text.length);
     return encoder.encodeInto(text, this.#scratch).written;
   }

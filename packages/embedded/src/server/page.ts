@@ -777,6 +777,7 @@ export class Page {
     carried: ReadonlyMap<string, Opened>,
   ): Infer<typeof readValidator>["opened"] {
     const opened: Infer<typeof readValidator>["opened"] = [];
+    if (carried.size === 0) return opened;
     const seen = new Set<string>();
     let left = LIMITS.functionResultBytes - DocumentSize.value({ ...answer, opened: [] });
     for (const page of answer.pages) {
