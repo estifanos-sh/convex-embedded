@@ -18,6 +18,12 @@ map's members, a tree node's `children` after that.
 It is held as a tree of documents, leaves of at most 1,024 scalars at one depth under nodes of at most
 32 children with their scalar counts and JSON shapes, so no value is bounded by a document.
 
+## Root
+
+The tree's root node is held by the field's head (`rendered`), which every placement moving the field
+rewrites with it in its transaction, and only the nodes below it are `rendered` documents: so a value
+of one leaf is read from its head alone, and a read of the field's value reads its head first.
+
 ## Shapes
 
 A child's shape is, for each string state a scan enters it in, the state and depth it leaves in, its
@@ -45,14 +51,15 @@ reads them, so only their field's placements and hosted reads meet them.
 ## Hosted
 
 A hosted read (a query, a page run) reads a batch of rows a call, each row's lineage and starts in one
-range of `rendered`, and at its head only each field the run builds. A row whose every field the run
-shows is a text whose head was minted under the row's own id (`Lineage.ref`) reads no range: its
-heads answer its starts and its lineage is its id, and the transaction filing a start moves the head
+range of `rendered`, and the head of each field the run shows. A row whose every field the run shows
+has a head minted under the row's own id (`Lineage.ref`) reads no range: its heads answer its starts
+(a head past seq 0 is a started field, its `field` the `fieldRef`) and its lineage is its id, for every
+starter takes a field's ref from its row's lineage, and the transaction filing a start moves the head
 the read already holds.
 
 ## Built
 
-A built non-text field is one range of `rendered`; a text is one range of `heads` and its view pages by
+A built non-text field is its head and, past a root leaf, one range of `rendered` (Root); a text is one range of `heads` and its view pages by
 exact keys from its tops a level at a time, past those its head carries (storage/component/heads.md, Carried), a rich text's marks also reading each order page their
 ends stand in once.
 

@@ -3,6 +3,17 @@ import { v } from "convex/values";
 import { searchValidator } from "./search";
 import type { Author } from "../../../../../docs/spec/search/versions.yaml";
 import type { Carried as HeadPages } from "../../../../../docs/spec/storage/component/heads.md";
+import type { Root } from "../../../../../docs/spec/storage/component/rendered.md";
+
+/** {@link Root} */
+export const ropeValidator = v.object({
+  next: v.optional(v.number()),
+  json: v.optional(v.boolean()),
+  text: v.optional(v.string()),
+  parts: v.optional(v.array(v.number())),
+  counts: v.optional(v.array(v.number())),
+  shapes: v.optional(v.array(v.number())),
+});
 
 /**
  * A field's head row (`heads`), as `schema.ts` defines its table; `search` is {@link Author}'s,
@@ -51,7 +62,9 @@ export const headFields = {
   /** Beside them, its history containers' overrides and marks (`Field.lists`). */
   lists: v.optional(v.bytes()),
   carried: v.optional(v.bytes()),
-  /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
+  root: v.optional(v.bytes()),
+  rendered: v.optional(ropeValidator),
+  /** A field's row and its name there: a hosted read of a row reads its fields' heads. */
   table: v.optional(v.string()),
   rowId: v.optional(v.string()),
   name: v.optional(v.string()),

@@ -581,7 +581,7 @@ export class Kinds3 {
         value: field.value(),
         root: Bytes.hex(field.root(new Hashes())),
       }));
-      const rendered = await (await Rope.open(ctx.db, FIELD)).value();
+      const rendered = await Rope.open(ctx.db, doc).value();
       if (rendered !== head.json) throw new Error("the rendered copy is not the head's");
       if (!Values.equal(jsonToConvex(JSON.parse(rendered)), head.value))
         throw new Error("the rendered copy is not the head's value");

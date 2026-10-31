@@ -256,12 +256,20 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     return out;
   }
 
-  /** {@link Carried}: read before `flush`, which forgets the pages the version wrote. */
+  /** A text's {@link Carried}: read before `flush`, which forgets the pages the version wrote. */
   async carry(roots: Roots): Promise<ArrayBuffer | undefined> {
     if ((roots.view?.weight ?? 0) > BUDGET) return undefined;
+    return await this.walk(Store.tops(roots), (_, page) => Store.children(page));
+  }
+
+  /** {@link Carried}, each level's pages `below` the one above: read before `flush`. */
+  async walk(
+    tops: readonly Key[],
+    below: (key: Key, page: Page) => readonly Key[],
+  ): Promise<ArrayBuffer | undefined> {
     const carried: { readonly key: Key; readonly data: Uint8Array }[] = [];
     let bytes = 0;
-    let level = Store.tops(roots);
+    let level = tops;
     while (level.length > 0) {
       const next: Key[] = [];
       for (const key of level) {
@@ -270,7 +278,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
         bytes += data.length;
         if (bytes > BUDGET) return undefined;
         carried.push({ key, data });
-        next.push(...Store.children(page));
+        next.push(...below(key, page));
       }
       level = next;
     }

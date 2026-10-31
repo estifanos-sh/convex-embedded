@@ -75,6 +75,36 @@ export const split = replicated.mutation({
   },
 });
 
+/** A block of each text in a paper, as a note's blocks are inserted. */
+export const seed = replicated.mutation({
+  args: { paper: v.id("papers"), texts: v.array(v.string()) },
+  handler: async (ctx, { paper, texts }) => {
+    const ids = [];
+    for (const text of texts)
+      ids.push(
+        await ctx.db.insert("paragraphs", { paper, content: { text, marks: [] }, children: {} }),
+      );
+    return ids;
+  },
+});
+
+/** Bold over each block's first four scalars, as the notes demo's `blocks:edit` writes it. */
+export const bold = replicated.mutation({
+  args: { ids: v.array(v.id("paragraphs")) },
+  handler: async (ctx, { ids }) => {
+    for (const id of ids) {
+      const block = await ctx.db.get(id);
+      if (block === null) throw new ConvexError({ code: "NOT_FOUND", id });
+      const { text } = block.content;
+      await ctx.db.patch(
+        id,
+        rewritten(block.children, { text, marks: [{ from: 0, to: 4, key: "bold", value: true }] }),
+      );
+    }
+    return null;
+  },
+});
+
 /** The paper's body order, as the notes demo's `documents:outline`. */
 export const outline = replicated.query({
   args: { paper: v.id("papers") },

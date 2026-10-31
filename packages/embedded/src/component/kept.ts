@@ -350,12 +350,8 @@ export class Kept {
 
   /** The value `head` renders: a text's from its roots, any other kind's from its rendered copy. */
   async render(head: Doc<"heads">): Promise<Value | undefined> {
-    const { table, rowId, name } = head;
     const rich = Texts.of(head.kind);
-    if (rich === undefined)
-      return table === undefined || rowId === undefined || name === undefined
-        ? undefined
-        : (await new Rendered(this.ctx.db).shown(table, rowId, name))?.value;
+    if (rich === undefined) return (await new Rendered(this.ctx.db).shown(head))?.value;
     if (head.roots === undefined) return undefined;
     const roots = decodeRoots(Bytes.of(head.roots));
     return await Texts.value(

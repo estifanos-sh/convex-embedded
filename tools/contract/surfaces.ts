@@ -59,8 +59,10 @@ export const CRATES: Record<string, Crate[]> = {
     ["pack", false, undefined],
   ],
 };
+// The wire's roots hold the component's schema: its tables' layout is the contract's
+// (docs/spec/storage/component/tables.md, Contract).
 const DECLARATIONS: Record<string, string[]> = {
-  wire: ["src/sequence/op.ts"],
+  wire: ["src/sequence/op.ts", "src/component/schema.ts"],
   storage: [
     "src/storage/call.ts",
     "src/storage/native.ts",

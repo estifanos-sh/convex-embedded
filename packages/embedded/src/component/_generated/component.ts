@@ -101,6 +101,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 name?: string;
                 pages?: number;
                 prior: number;
+                rendered?: {
+                  counts?: Array<number>;
+                  json?: boolean;
+                  next?: number;
+                  parts?: Array<number>;
+                  shapes?: Array<number>;
+                  text?: string;
+                };
+                root?: ArrayBuffer;
                 roots?: ArrayBuffer;
                 rowId?: string;
                 search?: { field: string; id: string; table: string };
@@ -250,6 +259,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     name?: string;
                     pages?: number;
                     prior: number;
+                    rendered?: {
+                      counts?: Array<number>;
+                      json?: boolean;
+                      next?: number;
+                      parts?: Array<number>;
+                      shapes?: Array<number>;
+                      text?: string;
+                    };
+                    root?: ArrayBuffer;
                     roots?: ArrayBuffer;
                     rowId?: string;
                     search?: { field: string; id: string; table: string };
@@ -851,6 +869,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 name?: string;
                 pages?: number;
                 prior: number;
+                rendered?: {
+                  counts?: Array<number>;
+                  json?: boolean;
+                  next?: number;
+                  parts?: Array<number>;
+                  shapes?: Array<number>;
+                  text?: string;
+                };
+                root?: ArrayBuffer;
                 roots?: ArrayBuffer;
                 rowId?: string;
                 search?: { field: string; id: string; table: string };
@@ -1083,6 +1110,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 name?: string;
                 pages?: number;
                 prior: number;
+                rendered?: {
+                  counts?: Array<number>;
+                  json?: boolean;
+                  next?: number;
+                  parts?: Array<number>;
+                  shapes?: Array<number>;
+                  text?: string;
+                };
+                root?: ArrayBuffer;
                 roots?: ArrayBuffer;
                 rowId?: string;
                 search?: { field: string; id: string; table: string };
@@ -1215,6 +1251,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 name?: string;
                 pages?: number;
                 prior: number;
+                rendered?: {
+                  counts?: Array<number>;
+                  json?: boolean;
+                  next?: number;
+                  parts?: Array<number>;
+                  shapes?: Array<number>;
+                  text?: string;
+                };
+                root?: ArrayBuffer;
                 roots?: ArrayBuffer;
                 rowId?: string;
                 search?: { field: string; id: string; table: string };
@@ -1408,6 +1453,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     name?: string;
                     pages?: number;
                     prior: number;
+                    rendered?: {
+                      counts?: Array<number>;
+                      json?: boolean;
+                      next?: number;
+                      parts?: Array<number>;
+                      shapes?: Array<number>;
+                      text?: string;
+                    };
+                    root?: ArrayBuffer;
                     roots?: ArrayBuffer;
                     rowId?: string;
                     search?: { field: string; id: string; table: string };
@@ -1715,6 +1769,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 name?: string;
                 pages?: number;
                 prior: number;
+                rendered?: {
+                  counts?: Array<number>;
+                  json?: boolean;
+                  next?: number;
+                  parts?: Array<number>;
+                  shapes?: Array<number>;
+                  text?: string;
+                };
+                root?: ArrayBuffer;
                 roots?: ArrayBuffer;
                 rowId?: string;
                 search?: { field: string; id: string; table: string };

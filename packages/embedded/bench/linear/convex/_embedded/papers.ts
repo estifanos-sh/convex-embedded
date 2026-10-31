@@ -11,10 +11,12 @@ export const { replicated, revisions } = new Module({
   schema,
   manifest: {
     papers: {
+      bold: "mutation",
       create: "mutation",
       insert: "mutation",
       outline: "query",
       page: "query",
+      seed: "mutation",
       split: "mutation",
       type: "mutation",
     },

@@ -14,6 +14,7 @@ import { Store } from "./store";
 import { Texts, type Walked } from "./texts";
 import type { Directory } from "../../../../../docs/spec/storage/component/trees.md";
 import type { Immutable } from "../../../../../docs/spec/storage/component/versions.md";
+import type { Carried } from "../../../../../docs/spec/storage/component/heads.md";
 
 /**
  * A version of a field of any kind but text: its seq, its tops, the lists beside them
@@ -129,14 +130,17 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     version: Pick<Version, "seq" | "tops">,
     writer: string,
     after: Uint8Array,
+    store = new Store(db, field, "", version.seq),
   ): Promise<{ pages: Uint8Array[]; next: Uint8Array; done: boolean }> {
-    const store = new Store(db, field, "", version.seq);
-    const directory = Field.directory(version.tops);
-    const tops =
-      directory === undefined
-        ? Kinds.#walked(Field.roots(store, version.tops))
-        : [{ key: directory, aliases: Aliases.empty }];
+    const tops = Kinds.#tops(store, version.tops);
     return await Texts.snapshot(db, field, version.seq, tops, writer, after, Kinds.#below, store);
+  }
+
+  static #tops<D extends QueryCtx["db"]>(this: void, store: Store<D>, tops: Uint8Array): Walked[] {
+    const directory = Field.directory(tops);
+    return directory === undefined
+      ? Kinds.#walked(Field.roots(store, tops))
+      : [{ key: directory, aliases: Aliases.empty }];
   }
 
   /** Below a level-0 page of the directory, the containers its entries name; else its children. */
@@ -155,20 +159,17 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /** The root at `doc`'s head, as the batch that wrote its version took it. */
-  static async root(this: void, db: QueryCtx["db"], doc: Head): Promise<Uint8Array> {
-    const row = await db
-      .query("versions")
-      .withIndex("by_field_and_seq", (q) => q.eq("field", doc.field).eq("seq", doc.seq))
-      .unique();
-    if (row?.root === undefined)
+  static root(this: void, doc: Head): Uint8Array {
+    if (doc.root === undefined)
       throw new EmbeddedInvariantError(`sequencer: no root of ${doc.field} at ${doc.seq}`);
-    return Bytes.of(row.root);
+    return Bytes.of(doc.root);
   }
 
   /**
    * Write the field `reach` holds, opened from a version of `pages` pages, as the version at
    * `seq`: the pages it changed as rows at `seq`, the rows they replaced journaled, its order
-   * leaves filed in `ids`, and its `versions` row; and its root.
+   * leaves filed in `ids`, and its `versions` row; and its root and the pages its head carries
+   * ({@link Carried}).
    */
   static async write(
     this: void,
@@ -177,7 +178,11 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     reach: Reach<MutationCtx["db"]>,
     seq: number,
     pages: number,
-  ): Promise<{ readonly version: Version; readonly root: Uint8Array }> {
+  ): Promise<{
+    readonly version: Version;
+    readonly root: Uint8Array;
+    readonly carried: ArrayBuffer | undefined;
+  }> {
     const store = reach.store;
     store.stamp(seq);
     await reach.run((field) => field.stage(store, new Hashes()));
@@ -189,6 +194,10 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     // Apart from the persist: the containers `lists` restores are read a page at a time, and each
     // read would run the persist again.
     const lists = await reach.run((field) => field.lists());
+    const carried = await store.walk(
+      Kinds.#tops(store, tops).map(({ key }) => key),
+      (key, page) => Kinds.#below({ key, aliases: Aliases.empty }, page).map((below) => below.key),
+    );
     await store.flush();
     const version = { seq, tops, lists, pages: pages + store.rows };
     await db.insert("versions", {
@@ -199,6 +208,6 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       root: Bytes.buffer(root),
       pages: version.pages,
     });
-    return { version, root };
+    return { version, root, carried };
   }
 }

@@ -443,13 +443,11 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       }
       await head.run((field) => field.purge(floor));
     }
-    const { version: written, root } = await Kinds.write(
-      db,
-      doc.field,
-      head,
-      seq,
-      version?.pages ?? 0,
-    );
+    const {
+      version: written,
+      root,
+      carried,
+    } = await Kinds.write(db, doc.field, head, seq, version?.pages ?? 0);
     await db.insert("logPages", {
       field: doc.field,
       first: doc.seq + 1,
@@ -460,14 +458,17 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const rope =
       version === undefined
         ? Rope.fresh(db, Composite.#at(doc), doc.field, true)
-        : await Rope.open(db, doc.field);
+        : Rope.open(db, doc);
     await rope.render(await head.run((field) => field.edits()));
-    const shown = await rope.write(seq);
+    const { count: shown, root: rendered } = await rope.write();
     const stored = head.store.stored;
     await Writes.move(db, doc, {
       seq,
       tops: Bytes.buffer(written.tops),
       lists: Bytes.buffer(written.lists),
+      root: Bytes.buffer(root),
+      carried,
+      rendered,
       pages: written.pages,
       stored: Store.plus(Store.plus(doc.stored, stored), shown),
       shown: Store.plus(doc.shown, shown),

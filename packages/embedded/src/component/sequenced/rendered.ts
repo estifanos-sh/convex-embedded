@@ -3,7 +3,7 @@ import { type Infer, type JSONValue, jsonToConvex, v, type Value } from "convex/
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Fresh, Head } from "./fields";
-import { type Node, Rope } from "./rope";
+import { type Node, Rope, type Root } from "./rope";
 import type { Count } from "./store";
 import type { Copy, Rope as RopeLaw } from "../../../../../docs/spec/storage/component/rendered.md";
 
@@ -20,8 +20,6 @@ export interface Shown {
 
 type Db = QueryCtx["db"];
 type Writer = MutationCtx["db"];
-
-const missing = () => new EmbeddedInvariantError("sequencer: a field's rendered value");
 
 /**
  * Each replicated row's collaborative fields as a hosted read renders them
@@ -58,17 +56,25 @@ export class Rendered<D extends Db = Db> {
     return { lineage, started };
   }
 
-  /** One field of a row as its documents hold it, or nothing while it has none. */
-  async shown(table: string, rowId: string, field: string): Promise<Shown | undefined> {
-    const nodes = new Map<number, Node>();
-    for (const doc of await this.db
-      .query("rendered")
-      .withIndex("by_table_and_rowid_and_field_and_part", (q) =>
-        q.eq("table", table).eq("rowId", rowId).eq("field", field),
-      )
-      .collect())
-      if ("part" in doc) nodes.set(doc.part, doc);
-    return nodes.size === 0 ? undefined : Rendered.#shown(nodes);
+  /**
+   * The field `head` heads as its rendered copy holds it: its root from the head, the nodes below
+   * it in one range when it has any; nothing while the head holds no root.
+   */
+  async shown(head: Head): Promise<Shown | undefined> {
+    const root = head.rendered;
+    if (root === undefined) return undefined;
+    const nodes = new Map<number, Root | Node>([[0, root]]);
+    if (root.parts !== undefined)
+      for (const doc of await this.db
+        .query("rendered")
+        .withIndex("by_ref_and_part", (q) => q.eq("ref", head.field).gt("part", 0))
+        .collect())
+        if ("part" in doc) nodes.set(doc.part, doc);
+    const held = Rope.join((part) => {
+      const node = nodes.get(part);
+      return node === undefined ? undefined : Rope.body(node);
+    });
+    return { ref: head.field, seq: head.seq, value: Rendered.#value(held, root.json === true) };
   }
 
   /** File that the field `doc` heads has moved past seq 0, as the transaction moving it does. */
@@ -88,10 +94,15 @@ export class Rendered<D extends Db = Db> {
    * Start the field `ref` names at `place`, at seq 0, as its head starts: `json`, its value as its
    * rendered copy holds it (`Field.json`).
    */
-  async start(this: Rendered<Writer>, place: Place, ref: string, json: string): Promise<Count> {
+  async start(
+    this: Rendered<Writer>,
+    place: Place,
+    ref: string,
+    json: string,
+  ): Promise<{ readonly count: Count; readonly root: Root }> {
     const rope = Rope.fresh(this.db, place, ref, true);
     await rope.apply([{ at: 0, del: 0, text: json }]);
-    return await rope.write(0);
+    return await rope.write();
   }
 
   static #value(this: void, held: string, json: boolean): Value {
@@ -99,16 +110,5 @@ export class Rendered<D extends Db = Db> {
     // Without a reviver, `JSON.parse` yields nothing outside `JSONValue`.
     const parsed: JSONValue = JSON.parse(held);
     return jsonToConvex(parsed);
-  }
-
-  /** A field as its documents hold it. */
-  static #shown(this: void, nodes: ReadonlyMap<number, Node>): Shown {
-    const root = nodes.get(0);
-    if (root === undefined) throw missing();
-    const held = Rope.join((part) => {
-      const node = nodes.get(part);
-      return node === undefined ? undefined : Rope.body(node);
-    });
-    return { ref: root.ref, seq: root.seq ?? 0, value: Rendered.#value(held, root.json === true) };
   }
 }

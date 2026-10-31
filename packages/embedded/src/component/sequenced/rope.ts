@@ -1,9 +1,16 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { advance, scalars } from "../../sequence/text/delta";
 import type { Spliced } from "../../sequence/v2/field";
+import type { Infer } from "convex/values";
 import type { Doc, Id, MutationCtx } from "../server";
+import type { Fresh, Head } from "./fields";
+import type { ropeValidator } from "./head";
 import type { Place } from "./rendered";
 import { type Count, Store } from "./store";
+import type { Root as RootLaw } from "../../../../../docs/spec/storage/component/rendered.md";
+
+/** A field's rendered root node, as its head holds it ({@link RootLaw}). */
+export type Root = Infer<typeof ropeValidator>;
 
 /** One field's rendered document. */
 export type Node = Extract<Doc<"rendered">, { part: number }>;
@@ -186,8 +193,6 @@ export class Rope {
     readonly place: Place,
     readonly ref: string,
     readonly json: boolean,
-    /** The head's seq the root holds. */
-    readonly seq: number,
     root: Slot,
     next: number,
   ) {
@@ -217,25 +222,25 @@ export class Rope {
     return { rows, bytes: bytes + rows * (row + entry), queries: 1 + 2 * splices * levels };
   }
 
-  /** The field `ref` names, its root read. */
-  static async open(this: void, db: MutationCtx["db"], ref: string): Promise<Rope> {
-    const root = await Rope.#read(db, ref, 0);
-    const { table, rowId, field } = root;
+  /** The field `head` heads, its root from the head. */
+  static open(this: void, db: MutationCtx["db"], head: Head | Fresh): Rope {
+    const { table, rowId, name, rendered } = head;
+    if (table === undefined || rowId === undefined || name === undefined || rendered === undefined)
+      throw missing();
     return new Rope(
       db,
-      { table, rowId, field },
-      ref,
-      root.json === true,
-      root.seq ?? 0,
-      Rope.#stored(root),
-      root.next ?? 1,
+      { table, rowId, field: name },
+      head.field,
+      rendered.json === true,
+      { id: undefined, size: Store.size(rendered), body: Rope.body(rendered), dirty: false },
+      rendered.next ?? 1,
     );
   }
 
   /** A field no document holds yet, empty: a text, or a value written as its Convex JSON. */
   static fresh(this: void, db: MutationCtx["db"], place: Place, ref: string, json: boolean): Rope {
     const root = { id: undefined, size: 0, body: { text: "" }, dirty: true };
-    return new Rope(db, place, ref, json, 0, root, 1);
+    return new Rope(db, place, ref, json, root, 1);
   }
 
   /** The string the nodes of one field hold, from its root, each node by its part. */
@@ -251,7 +256,7 @@ export class Rope {
     return pieces.join("");
   }
 
-  static body(this: void, node: Node): Body {
+  static body(this: void, node: Node | Root): Body {
     if (node.parts === undefined) return { text: node.text ?? "" };
     if (node.counts === undefined || node.shapes === undefined) throw missing();
     return { parts: node.parts, counts: node.counts, shapes: node.shapes };
@@ -410,10 +415,10 @@ export class Rope {
   }
 
   /**
-   * Write the nodes the splices changed, the root at `seq`, and delete those they took out: what
-   * that adds to the nodes stored, less what it takes out.
+   * Write the nodes below the root the splices changed and delete those they took out: what that
+   * adds to the nodes stored, less what it takes out, and the root its head holds ({@link RootLaw}).
    */
-  async write(seq: number): Promise<Count> {
+  async write(): Promise<{ readonly count: Count; readonly root: Root }> {
     let rows = 0;
     let bytes = 0;
     const writes: Promise<unknown>[] = [...this.#gone.values()].map(({ id, size }) => {
@@ -421,27 +426,19 @@ export class Rope {
       bytes -= size;
       return this.db.delete(id);
     });
+    let root: Root = {};
     for (const [part, slot] of this.#slots) {
-      if (!slot.dirty && part !== 0) continue;
-      const doc = {
-        ...this.place,
-        part,
-        ref: this.ref,
-        ...(part === 0
-          ? {
-              seq,
-              ...(this.#next > 1 ? { next: this.#next } : {}),
-              ...(this.json ? { json: true } : {}),
-            }
-          : {}),
-        ...("text" in slot.body
-          ? { text: slot.body.text }
-          : {
-              parts: [...slot.body.parts],
-              counts: [...slot.body.counts],
-              shapes: [...slot.body.shapes],
-            }),
-      };
+      if (part === 0) {
+        root = {
+          ...(this.#next > 1 ? { next: this.#next } : {}),
+          ...(this.json ? { json: true } : {}),
+          ...Rope.#fields(slot.body),
+        };
+        bytes += Store.size(root) - slot.size;
+        continue;
+      }
+      if (!slot.dirty) continue;
+      const doc = { ...this.place, part, ref: this.ref, ...Rope.#fields(slot.body) };
       bytes += Store.size(doc) - slot.size;
       if (slot.id === undefined) rows += 1;
       writes.push(
@@ -449,7 +446,13 @@ export class Rope {
       );
     }
     await Promise.all(writes);
-    return { rows, bytes };
+    return { count: { rows, bytes }, root };
+  }
+
+  static #fields(this: void, body: Body): Root {
+    return "text" in body
+      ? { text: body.text }
+      : { parts: [...body.parts], counts: [...body.counts], shapes: [...body.shapes] };
   }
 
   /** `part` with `del` scalars at `at` replaced by `text`: the entries that stand for it now. */

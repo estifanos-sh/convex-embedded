@@ -21,4 +21,5 @@ or abandoned open pins collection no further than the newest.
 
 The component's state is one wire contract's: a rotation clears all of it but each row's lineage and
 each field's value, which it places again (sync/reset.md, Kept, Restored), so no other state one
-contract wrote is read by another's code.
+contract wrote is read by another's code. The wire contract's identity digests the component's
+tables as their schema declares them, so a change of their layout rotates it.

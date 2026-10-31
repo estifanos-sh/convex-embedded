@@ -4,7 +4,9 @@ A collaborative field's head row (`heads`) and the standing entries beside it.
 
 ## Head
 
-A head holds the field's kind and seq, the row and name it renders under, its version's tops, and
+A head holds the field's kind and seq, the row and name it renders under, its version's tops (any
+other kind's with its root, as the placement writing the version took it, and its rendered copy's root
+node, storage/component/rendered.md, Root), and
 `pages`, the stored pages a `B` at the head reads whole (a text's view pages; any other kind's every
 page its tops reach); and two counts of rows with their bytes as Convex counts them, kept by each
 placement from the rows it adds and takes out: `stored`, every row its version reaches (its pages,
@@ -20,11 +22,12 @@ page container).
 
 ## Carried
 
-A text's head carries its version's pages, each as its row holds it (`carried`), while together they
+A head of any kind carries its version's pages, each as its row holds it (`carried`), while together they
 fit one stored page's budget (24 KiB, storage/component/trees.md, Budget), as a container lives in its entry while its
 pages fit it (storage/component/trees.md, Inline); a version past it carries none. The placement moving the head writes
-them from the pages it wrote and read and those its opened head carried, and reads none for a text
-whose scalars alone pass the budget, a view page holding a byte at least a scalar. Every store the
+them from the pages it wrote and read and those its opened head carried, walking them as a snapshot
+does (a text's trees from its tops; any other kind's directory and the containers it names), and reads
+none for a text whose scalars alone pass the budget, a view page holding a byte at least a scalar. Every store the
 component opens on a head it holds takes them before reading any row, the one path a page is read by:
 a row at a key is written once (storage/component/versions.md, Immutable), so its copy is the row; a
 store opened on a version's row (a branch's, a snapshot's later answer pages) reads its pages' rows.

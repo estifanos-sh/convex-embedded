@@ -28,6 +28,10 @@ const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const standing = makeFunctionReference<"query">("sequencer:standing");
 const titled = makeFunctionReference<"query">("titles:paged");
 const titles = makeFunctionReference<"mutation">("titles:seedMany");
+const paper = makeFunctionReference<"mutation">("papers:create");
+const blocks = makeFunctionReference<"mutation">("papers:seed");
+const bold = makeFunctionReference<"mutation">("papers:bold");
+const paragraphs = makeFunctionReference<"query">("papers:page");
 
 /** What the far device's hop delays each frame by, each way. */
 const LAG = 150;
@@ -43,6 +47,11 @@ const WHOLE = 2000;
 const LINE = 120;
 const NOTE = 64;
 const TITLES = 100;
+const WORDS =
+  "the quick brown fox jumps over a lazy dog while notes sync offline and merge later".split(" ");
+/** Block `n` of the notes demo's 2,000-block note: ten words, bold over its first four on every third. */
+const block = (n: number) =>
+  `${n}: ${Array.from({ length: 10 }, (_, k) => WORDS[(n * 7 + k * 3) % WORDS.length]).join(" ")}`;
 /** The rows a page of `persisted`'s paginated list holds. */
 const LISTED = 40;
 /**
@@ -68,7 +77,8 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   carried rows (a replica's first open, made before it holds a grant, is answered closed),
  *   whether it carried a pinned `end`, and the bytes its answers carried. It then opens the
  *   queries a note's screen subscribes together and counts the page reads and holds they cost,
- *   and loads a note's 2,000 blocks a page at a time, plain and as texts ({@link Snapshot}),
+ *   and loads a note's 2,000 blocks a page at a time, plain, as texts ({@link Snapshot}) and as the
+ *   notes demo's blocks (a rich text and a children order each, every third bolded),
  *   counting each page's requests and time; the far device's texts are a note of its own, so no
  *   feed it runs is Convex's cached answer to the near device's.
  * - `persisted`: the device holds `scale` queries (`watch:gated`, each a row of its own and the
@@ -153,6 +163,17 @@ export class PagedCheck {
         for (let from = 0; from < WHOLE; from += TITLES)
           await hosted.mutation(titles, { run: into, n: TITLES, title, from });
     }
+    let note = "";
+    if (this.workload === "paged") {
+      note = String(await hosted.mutation(paper, { run: `${run}:note` }));
+      for (let from = 0; from < WHOLE; from += TITLES) {
+        const ids: string[] = await hosted.mutation(blocks, {
+          paper: note,
+          texts: Array.from({ length: TITLES }, (_, k) => block(from + k)),
+        });
+        await hosted.mutation(bold, { ids: ids.filter((_, k) => (from + k) % 3 === 0) });
+      }
+    }
     await hosted.mutation(seed, { run: `${run}:ctl`, count: 1, bytes: SMALL });
     const wire = new Wire();
     const device = new Replica(join(stores, `${this.workload}-${run}.db`), url, {
@@ -223,13 +244,27 @@ export class PagedCheck {
       await remote.open(true);
       const lagged = await PagedCheck.opened(remote, far, run, bounded);
       stage = "whole list";
-      const whole = await PagedCheck.whole(device, wire, paged, `${run}:whole`, bounded);
+      const whole = await PagedCheck.whole(device, wire, paged, { run: `${run}:whole` }, bounded);
       stage = "far whole list";
-      const farWhole = await PagedCheck.whole(remote, far, paged, `${run}:whole`, bounded);
+      const farWhole = await PagedCheck.whole(remote, far, paged, { run: `${run}:whole` }, bounded);
       stage = "fielded list";
-      const fielded = await PagedCheck.whole(device, wire, titled, `${run}:titles`, bounded);
+      const fielded = await PagedCheck.whole(
+        device,
+        wire,
+        titled,
+        { run: `${run}:titles` },
+        bounded,
+      );
       stage = "far fielded list";
-      const farFielded = await PagedCheck.whole(remote, far, titled, `${run}:fartitles`, bounded);
+      const farFielded = await PagedCheck.whole(
+        remote,
+        far,
+        titled,
+        { run: `${run}:fartitles` },
+        bounded,
+      );
+      stage = "block list";
+      const noted = await PagedCheck.whole(device, wire, paragraphs, { paper: note }, bounded);
       await remote.close();
       hop.close();
       phases = {
@@ -239,6 +274,7 @@ export class PagedCheck {
         [`whole list, ${LAG} ms each way`]: farWhole,
         "fielded list": fielded,
         [`fielded list, ${LAG} ms each way`]: farFielded,
+        "block list": noted,
       };
     } else if (this.workload === "resumed") {
       await load("");
@@ -543,7 +579,8 @@ export class PagedCheck {
   }
 
   /**
-   * Loads `WHOLE` rows of `run` as a note's body loads its blocks: `NOTE` a page, each later page
+   * Loads `WHOLE` rows of the list `query` reads at `list` as a note's body loads its blocks:
+   * `NOTE` a page, each later page
    * watched from the `continueCursor` of the page before the moment that page answers. Counts the
    * page requests sent and the milliseconds from each page's watch to its answer, by page.
    */
@@ -551,7 +588,7 @@ export class PagedCheck {
     device: Replica,
     wire: Wire,
     query: typeof paged,
-    run: string,
+    list: Record<string, Value>,
     bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
   ): Promise<Json> {
     await bounded("whole list idle", device.idle());
@@ -562,7 +599,7 @@ export class PagedCheck {
     for (;;) {
       const asked = wire.asked();
       const at = performance.now();
-      const args: Record<string, Value> = { run, paginationOpts: { numItems: NOTE, cursor } };
+      const args: Record<string, Value> = { ...list, paginationOpts: { numItems: NOTE, cursor } };
       device.watch(query, args, () => {});
       const answer: Page | undefined = await bounded(
         "whole list page",

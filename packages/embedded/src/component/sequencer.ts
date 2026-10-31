@@ -996,21 +996,19 @@ export const render = query({
     let metrics = await meter.metrics();
     for (const [index, { table, rowId, fields }] of rows.entries()) {
       const before = Meter.usage(metrics);
-      const texts = fields.filter(
-        ({ field, kind }) => shows.has(field) && Texts.of(kind) !== undefined,
-      );
-      const found = await Promise.all(texts.map(({ field }) => heads.at(table, rowId, field)));
+      const showing = fields.filter(({ field }) => shows.has(field));
+      const found = await Promise.all(showing.map(({ field }) => heads.at(table, rowId, field)));
       const own =
-        texts.length === fields.length &&
-        texts.every(({ field }, at) => found[at]?.field === Lineage.ref(table, rowId, field));
+        showing.length === fields.length &&
+        showing.every(({ field }, at) => found[at]?.field === Lineage.ref(table, rowId, field));
       const held = own
         ? { lineage: undefined, started: new Map<string, string>() }
         : await rendered.row(table, rowId);
-      const headed = new Map(texts.map(({ field }, at) => [field, found[at] ?? null]));
+      const headed = new Map(showing.map(({ field }, at) => [field, found[at] ?? null]));
       const lineage = held.lineage ?? rowId;
       const shown = (
         await Promise.all(
-          fields.map(async ({ field, optional }) => {
+          fields.map(async ({ field, kind, optional }) => {
             const started = held.started.get(field);
             if (!shows.has(field) && started !== undefined)
               return { entry: { field, ref: started } };
@@ -1019,16 +1017,18 @@ export const render = query({
               head === undefined || head === null
                 ? undefined
                 : new Store(ctx.db, head.field, "", head.seq, undefined, Store.carried(head));
+            const text = Texts.of(kind) !== undefined;
             const read: { ref: string; seq: number; value?: Shown["value"] } | undefined =
-              !shows.has(field)
+              head === undefined ||
+              head === null ||
+              store === undefined ||
+              (text ? head.roots === undefined : head.rendered === undefined)
                 ? undefined
-                : head === undefined
-                  ? await rendered.shown(table, rowId, field)
-                  : head === null || store === undefined || head.roots === undefined
-                    ? undefined
-                    : builds.has(field)
-                      ? await Texts.shown(ctx.db, head, store)
-                      : { ref: head.field, seq: head.seq };
+                : !builds.has(field)
+                  ? { ref: head.field, seq: head.seq }
+                  : text
+                    ? await Texts.shown(ctx.db, head, store)
+                    : await rendered.shown(head);
             if (
               optional === true &&
               started === undefined &&
@@ -1248,6 +1248,7 @@ async function snapshotPage(
       { seq: hold.seq, tops: Bytes.of(hold.tops) },
       hold.writer,
       after,
+      store,
     );
   else {
     if (hold.roots === undefined)
@@ -1294,7 +1295,7 @@ async function shownNamed(
   if (doc.roots !== undefined || table === undefined || rowId === undefined || name === undefined)
     return [];
   if (!Lineage.typed(ids, doc)) return [];
-  const shown = rendered ?? (await new Rendered(db).shown(table, rowId, name));
+  const shown = rendered ?? (await new Rendered(db).shown(doc));
   if (shown?.seq !== doc.seq)
     throw new EmbeddedInvariantError(
       `sequencer: ${doc.field} is at seq ${doc.seq}, its rendered value at ${shown?.seq}`,
@@ -1315,9 +1316,7 @@ async function opening(
   return {
     seq: doc.seq,
     root: Bytes.buffer(
-      roots === undefined
-        ? await Kinds.root(db, doc)
-        : Texts.root(roots, Texts.of(doc.kind) === "rich"),
+      roots === undefined ? Kinds.root(doc) : Texts.root(roots, Texts.of(doc.kind) === "rich"),
     ),
     tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
     count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
@@ -1672,9 +1671,7 @@ export const stats = query({
         )?.seq ?? null,
       dropped: doc.dropped,
       root: Bytes.buffer(
-        roots === undefined
-          ? await Kinds.root(ctx.db, doc)
-          : Texts.root(roots, Texts.of(doc.kind) === "rich"),
+        roots === undefined ? Kinds.root(doc) : Texts.root(roots, Texts.of(doc.kind) === "rich"),
       ),
     };
   },

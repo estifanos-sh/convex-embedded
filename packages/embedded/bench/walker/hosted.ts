@@ -66,9 +66,10 @@ export class HostedCost {
       await hosted.write(ctx, Base.empty(KIND), { list: items(0, n) }, start, true, undefined);
       await new Writes(ctx.db).ensure();
     });
-    const shown = await deployment.run("shown", (ctx: MutationCtx) =>
-      new Rendered(ctx.db).shown(PLACE.table, PLACE.rowId, PLACE.field),
-    );
+    const shown = await deployment.run("shown", async (ctx: MutationCtx) => {
+      const head = await new Fields(ctx.db).at(PLACE.table, PLACE.rowId, PLACE.field);
+      return head === null ? undefined : await new Rendered(ctx.db).shown(head);
+    });
     const list = Values.object(shown.result?.value)?.["list"];
     if (!Array.isArray(list) || list.length !== n) throw new Error("the seed rendered no list");
     const written = { list: [...list, ...items(n, APPEND)] };

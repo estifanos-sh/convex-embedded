@@ -46,8 +46,8 @@ export class Writes extends Fields {
       await Tops.write(this.db, field, 0, Writes.#roots, 0, Texts.of(kind) === "rich");
     } else {
       const empty = Kinds.empty(this.db, field, kind);
-      const { version } = await Kinds.write(this.db, field, empty, 0, 0);
-      const shown = await new Rendered(this.db).start(
+      const { version, root, carried } = await Kinds.write(this.db, field, empty, 0, 0);
+      const { count: shown, root: rendered } = await new Rendered(this.db).start(
         place,
         field,
         await empty.read((held) => held.json()),
@@ -56,6 +56,9 @@ export class Writes extends Fields {
         ...head,
         tops: Bytes.buffer(version.tops),
         lists: Bytes.buffer(version.lists),
+        root: Bytes.buffer(root),
+        ...(carried === undefined ? {} : { carried }),
+        rendered,
         pages: version.pages,
         stored: {
           rows: empty.store.stored.rows + shown.rows,
