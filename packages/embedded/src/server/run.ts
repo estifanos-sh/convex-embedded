@@ -12,8 +12,8 @@ import type { Record as SequencedRecord } from "../sequence/op";
 import { Allocations } from "./allocation";
 import type { Counters } from "../component/joins";
 import type { Carried } from "../component/uploads";
-import type { Rows } from "../component/sequenced/answers";
-import { Bases } from "./bases";
+import type { Read, Rows } from "../component/sequenced/answers";
+import { Bases, type Wanted } from "./bases";
 import { Deltas } from "./delta";
 import type { Join, Joined, Replay } from "./batch";
 import { Capture } from "./capture";
@@ -29,7 +29,6 @@ import { Transport } from "./transport";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Join as JoinLaw } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** Every counter a join holds, which a run hands it again once any moved. */
 const COUNTERS = [
@@ -116,15 +115,30 @@ export class Run {
       );
       return await ctx.runQuery(component.sequencer.ahead, { rows, from, heads });
     };
+    const joined = async (wanted: Wanted): Promise<Read> => {
+      const id = this.#join;
+      const out: Read = [];
+      for (let rest = wanted; id !== undefined && rest.length > 0;) {
+        const read = await ctx.runQuery(component.protocol.bases, { id, rows: rest });
+        const last = read.at(-1);
+        if (last === undefined) break;
+        out.push(...read);
+        rest = rest.slice(
+          rest.findIndex(({ table, rowId }) => table === last.table && rowId === last.rowId) + 1,
+        );
+      }
+      return out;
+    };
     this.source =
       replay !== undefined
-        ? new Bases(installation, fetch, replay.ahead)
+        ? new Bases(installation, fetch, replay.ahead, joined)
         : joining?.replay !== undefined
-          ? new Bases(installation, fetch, joining.ahead)
+          ? new Bases(installation, fetch, [], joined)
           : new Bases(
               installation,
               (rows) => ctx.runQuery(component.sequencer.hosted, { rows }),
-              joining?.ahead,
+              [],
+              joined,
             );
     this.capture = new Capture(
       ctx,
@@ -260,6 +274,7 @@ export class Run {
     const id = this.#join;
     if (id === undefined) return;
     const { rows, values: written, stamp } = this.capture.ledger.flush();
+    const bases = this.source.hand();
     // A value goes as its edit of the `B` the run already holds, which every run of the join
     // reads alike; one whose `B` it has not read goes whole rather than reading it for this. An
     // edit no shorter than the value goes whole too: a device bounds what its join stores of a
@@ -279,15 +294,15 @@ export class Run {
     ];
     const counters = this.counters;
     const moved = COUNTERS.some((counter) => counters[counter] !== this.#held[counter]);
-    if (rows.length > 0 || values.length > 0 || effects.length > 0 || moved) {
+    if (rows.length > 0 || values.length > 0 || bases.length > 0 || effects.length > 0 || moved) {
       const path = componentPath(this.installation.component.protocol.flush) ?? "protocol:flush";
       let first = true;
-      for (const batch of Run.#parts(path, id, { rows, stamp, effects, counters }, values)) {
+      for (const batch of Run.#parts(path, id, { rows, stamp, effects, counters }, values, bases)) {
         await this.ctx.runMutation(this.installation.component.protocol.flush, {
           id,
           flush: first
-            ? { rows, values: batch, stamp, effects, counters }
-            : { rows: [], values: batch, stamp, effects: [], counters },
+            ? { rows, ...batch, stamp, effects, counters }
+            : { rows: [], ...batch, stamp, effects: [], counters },
         });
         first = false;
       }
@@ -301,26 +316,42 @@ export class Run {
     id: string,
     first: { rows: unknown[]; stamp: number; effects: unknown[]; counters: Counters },
     values: readonly Value[],
-  ): Generator<Value[]> {
+    bases: Read,
+  ): Generator<{ values: Value[]; bases: Read }> {
     const frame = (rows: unknown[], effects: unknown[]) =>
       DocumentSize.value([
-        { id, flush: { rows, values: [], stamp: first.stamp, effects, counters: first.counters } },
+        {
+          id,
+          flush: {
+            rows,
+            values: [],
+            bases: [],
+            stamp: first.stamp,
+            effects,
+            counters: first.counters,
+          },
+        },
       ]);
     const rest = frame([], []);
     let used = frame(first.rows, first.effects);
     if (used > LIMITS.functionArgumentBytes)
       throw inadmissible("limitExceeded", Limit.arguments(path, used));
-    let batch: Value[] = [];
-    for (const value of values) {
-      const size = DocumentSize.value(value);
+    let batch: { values: Value[]; bases: Read } = { values: [], bases: [] };
+    const items = [
+      ...values.map((value) => ({ value, base: undefined })),
+      ...bases.map((base) => ({ value: undefined, base })),
+    ];
+    for (const { value, base } of items) {
+      const size = DocumentSize.value(value ?? base);
       if (used + size > LIMITS.functionArgumentBytes) {
         yield batch;
-        batch = [];
+        batch = { values: [], bases: [] };
         used = rest;
         if (used + size > LIMITS.functionArgumentBytes)
           throw inadmissible("limitExceeded", Limit.arguments(path, used + size));
       }
-      batch.push(value);
+      if (value !== undefined) batch.values.push(value);
+      if (base !== undefined) batch.bases.push(base);
       used += size;
     }
     yield batch;
@@ -419,22 +450,22 @@ export class Run {
   /**
    * A nested call of an application mutation, which the manifest places as replicated: Convex runs
    * it as a subtransaction, joined to this run, on a generator this run's next draw seeds, as the
-   * device runs it, from the `B` this run read while its arguments hold them ({@link JoinLaw},
-   * {@link Whole}).
+   * device runs it ({@link JoinLaw}).
    */
   async #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     const entropy = applicationName(reference) === undefined ? undefined : this.#stream?.word();
     assertReplicated(this.installation.manifest, reference, "mutation");
     this.#join ??= await this.#open();
     await this.#flush();
-    const join = { id: this.#join, ...(entropy === undefined ? {} : { entropy }) };
-    const carried = { ...args, [Transport.FIELD]: { join: { ...join, ahead: this.source.ahead } } };
     try {
       const { embeddedJoined, value, refused }: Joined = await this.ctx.runMutation(
         Transport.reference<"mutation">(getFunctionName(reference)),
-        DocumentSize.value([carried]) <= LIMITS.functionArgumentBytes
-          ? carried
-          : { ...args, [Transport.FIELD]: { join } },
+        {
+          ...args,
+          [Transport.FIELD]: {
+            join: { id: this.#join, ...(entropy === undefined ? {} : { entropy }) },
+          },
+        },
       );
       this.#hold(embeddedJoined);
       if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);

@@ -5,6 +5,7 @@ import {
   checkpointValidator,
   countersValidator,
   joinDrainValidator,
+  joinBasesValidator,
   joinFlushValidator,
   joinReplayValidator,
   joinHeadValidator,
@@ -155,6 +156,16 @@ export const values = query({
   args: { id: v.id("joins"), ids: v.array(v.id("joinValues")) },
   returns: v.array(v.any()),
   handler: (ctx, { id, ids }) => Joins.values(ctx.db, id, ids),
+});
+
+/** The `B` a joined run's join holds of `rows`' named fields, as many rows as its result holds. */
+export const bases = query({
+  args: {
+    id: v.id("joins"),
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+  },
+  returns: joinBasesValidator,
+  handler: (ctx, { id, rows }) => Joins.bases(ctx.db, id, rows),
 });
 
 /** The replay's revision checkpoint `ordinal`, or `null` past its last. */

@@ -73,6 +73,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     protocol: {
+      bases: FunctionReference<
+        "query",
+        "internal",
+        {
+          id: string;
+          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
+        },
+        Array<{
+          fields: Array<{ base: any; field: string; ref: string }>;
+          lineage: string;
+          rowId: string;
+          table: string;
+        }>,
+        Name
+      >;
       bind: FunctionReference<
         "mutation",
         "internal",
@@ -169,6 +184,56 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           flush: {
+            bases: Array<{
+              fields: Array<{
+                base: {
+                  base: number;
+                  fixes?: ArrayBuffer;
+                  folded?: number;
+                  frame?: ArrayBuffer;
+                  head?: {
+                    _creationTime: number;
+                    _id: string;
+                    count: number;
+                    dropped: number;
+                    droppedAt?: number;
+                    field: string;
+                    kind?: any;
+                    last?: { seq: number; writer: string };
+                    lists?: ArrayBuffer;
+                    name?: string;
+                    pages?: number;
+                    prior: number;
+                    roots?: ArrayBuffer;
+                    rowId?: string;
+                    search?: { field: string; id: string; table: string };
+                    seq: number;
+                    shown?: { bytes: number; rows: number };
+                    stored?: { bytes: number; rows: number };
+                    swept?: number;
+                    table?: string;
+                    tops?: ArrayBuffer;
+                  };
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  needs: number;
+                  pin?: number;
+                  state?: ArrayBuffer;
+                  text?: string;
+                  token: string;
+                  value?: any;
+                };
+                field: string;
+                ref: string;
+              }>;
+              lineage: string;
+              rowId: string;
+              table: string;
+            }>;
             counters: {
               checkpoint: number;
               files: number;

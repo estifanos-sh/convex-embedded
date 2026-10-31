@@ -499,8 +499,9 @@ export default defineSchema({
    * deleted before it ends, so no call from outside that transaction can join it. It holds how far
    * the run has gone and, for a device's record, what its nested calls read of the replay; the
    * rows below hold the replay's fields (each one's base and whether the record writes it) and
-   * checkpoints, and what the run and its nested calls wrote (a value's head, and its JSON in
-   * parts), each read by the call that reads it, and a `sweep` pass deletes them once it ended.
+   * checkpoints, what the run and its nested calls wrote (a value's head, and its JSON in parts)
+   * and the `B` they read (a row's, and its JSON in parts), each read by the call that reads it, and
+   * a `sweep` pass deletes them once it ended.
    */
   joins: defineTable({ counters: countersValidator, replay: v.optional(joinReplayValidator) }),
   joinFields: defineTable({
@@ -527,9 +528,15 @@ export default defineSchema({
     stamp: v.number(),
     edit: v.optional(v.literal(true)),
   }).index("by_join_and_field", ["join", "table", "rowId", "field"]),
+  joinBases: defineTable({
+    join: v.id("joins"),
+    table: v.string(),
+    rowId: v.string(),
+    lineage: v.string(),
+  }).index("by_join_and_row", ["join", "table", "rowId"]),
   joinParts: defineTable({
     join: v.id("joins"),
-    value: v.id("joinValues"),
+    value: v.union(v.id("joinValues"), v.id("joinBases")),
     part: v.number(),
     json: v.string(),
   }).index("by_join_and_value", ["join", "value", "part"]),

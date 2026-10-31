@@ -371,7 +371,7 @@ export class Verdicts {
     const calls = records(stats.phases).map((phase) => {
       const pushes = this.functions
         .within({ name: "", first: Number(phase.from), last: Number(phase.to) })
-        .filter((event) => event.identifier === "embedded:push" && !event.error)
+        .filter((event) => event.identifier === "embedded:push" && !event.error && !event.occInfo)
         .map((event) => (record(event.usageStats) ? event.usageStats : {}))
         .map((usage) => ({
           read: Number(usage.databaseReadDocuments ?? 0),

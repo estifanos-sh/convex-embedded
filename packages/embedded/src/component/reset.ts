@@ -101,6 +101,7 @@ const CLEARED = [
   "joinCheckpoints",
   "joinRows",
   "joinValues",
+  "joinBases",
   "joinParts",
   "joinEffects",
   "joins",

@@ -1,10 +1,18 @@
-import { convexToJson, type Infer, jsonToConvex, v } from "convex/values";
+import {
+  convexToJson,
+  type Infer,
+  type JSONValue,
+  jsonToConvex,
+  v,
+  type Value,
+} from "convex/values";
 
 import { revisionValidator } from "../contract/revision";
 import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { Meter } from "./meter";
+import { readValidator } from "./sequenced/answers";
 import { carriedValidator } from "./uploads";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
@@ -107,10 +115,24 @@ export const joinEffectValidator = v.object({
   checkpoint: v.optional(v.number()),
 });
 
-/** What a run hands its join before a nested call, or a nested call as it returns. */
+/** The `B` a join holds of rows, each field's `base` a `Based` as the run that handed it read it. */
+export const joinBasesValidator = v.array(
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    lineage: v.string(),
+    fields: v.array(v.object({ field: v.string(), ref: v.string(), base: v.any() })),
+  }),
+);
+
+/**
+ * What a run hands its join before a nested call, or a nested call as it returns: what it wrote,
+ * and each `B` it read that the join does not hold.
+ */
 export const joinFlushValidator = v.object({
   rows: v.array(joinRowValidator),
   values: v.array(joinValueValidator),
+  bases: readValidator,
   stamp: v.number(),
   effects: v.array(joinEffectValidator),
   counters: countersValidator,
@@ -136,12 +158,12 @@ type Writer = MutationCtx["db"];
 /**
  * A replicated mutation run's join ({@link Join}): what its nested calls
  * share, in rows only its transaction holds. The run writes its replay's bases and checkpoints
- * once, at its first nested call; it and each nested call write what they wrote since they last
- * wrote here before a nested call starts and as one returns, so a call carries and answers only
- * the join's id and counters, and reads only the rows it reads. A nested call that throws rolls
- * back what it wrote here with the rest of its writes. The run takes the whole ledger back once,
- * as its handler returns, and ends the join before its transaction commits; a pass deletes the
- * rest after it.
+ * once, at its first nested call; it and each nested call write what they wrote and the `B` they
+ * read since they last wrote here before a nested call starts and as one returns, so a call
+ * carries and answers only the join's id and counters, and reads only the rows it reads. A nested
+ * call that throws rolls back what it wrote here with the rest of its writes. The run takes the
+ * whole ledger back once, as its handler returns, and ends the join before its transaction
+ * commits; a pass deletes the rest after it.
  */
 export class Joins {
   constructor(private readonly db: Writer) {}
@@ -220,17 +242,66 @@ export class Joins {
     const out = [];
     let bytes = DocumentSize.value([]);
     for (const id of ids) {
-      let json = "";
-      for await (const { json: part } of db
-        .query("joinParts")
-        .withIndex("by_join_and_value", (q) => q.eq("join", join).eq("value", id)))
-        json += part;
-      const value = jsonToConvex(JSON.parse(json));
+      const value = await Joins.#read(db, join, id);
       bytes += DocumentSize.value(value);
       if (out.length > 0 && bytes > LIMITS.functionResultBytes) break;
       out.push(value);
     }
     return out;
+  }
+
+  /** The `B` the join holds of `rows`' named fields, as many rows as a result holds ({@link Whole}). */
+  static async bases(
+    this: void,
+    db: Reader,
+    join: Id<"joins">,
+    rows: readonly { table: string; rowId: string; fields: readonly string[] }[],
+  ): Promise<Infer<typeof joinBasesValidator>> {
+    await Joins.#live(db, join);
+    const out = [];
+    let bytes = DocumentSize.value([]);
+    for (const { table, rowId, fields } of rows) {
+      const wanted = new Set(fields);
+      let lineage: string | undefined;
+      const found = [];
+      for await (const held of db
+        .query("joinBases")
+        .withIndex("by_join_and_row", (q) =>
+          q.eq("join", join).eq("table", table).eq("rowId", rowId),
+        )) {
+        lineage = held.lineage;
+        const parsed = await Joins.#read(db, join, held._id);
+        if (!Array.isArray(parsed)) continue;
+        for (const entry of parsed) {
+          if (!Array.isArray(entry)) continue;
+          const [field, ref, base] = entry;
+          if (typeof field === "string" && typeof ref === "string" && wanted.has(field))
+            found.push({ field, ref, base });
+        }
+      }
+      if (lineage === undefined || found.length === 0) continue;
+      const row = { table, rowId, lineage, fields: found };
+      bytes += DocumentSize.value(row);
+      if (out.length > 0 && bytes > LIMITS.functionResultBytes) break;
+      out.push(row);
+    }
+    return out;
+  }
+
+  /** The value whose JSON the join holds in parts under `value`. */
+  static async #read(
+    this: void,
+    db: Reader,
+    join: Id<"joins">,
+    value: Id<"joinValues"> | Id<"joinBases">,
+  ): Promise<Value> {
+    let json = "";
+    for await (const { json: part } of db
+      .query("joinParts")
+      .withIndex("by_join_and_value", (q) => q.eq("join", join).eq("value", value)))
+      json += part;
+    const parsed: JSONValue = JSON.parse(json);
+    return jsonToConvex(parsed);
   }
 
   /** Every row, effect and value head of the join, which its run takes back as it returns. */
@@ -321,10 +392,8 @@ export class Joins {
           ...(held.insert === undefined && row.insert !== undefined ? { insert: row.insert } : {}),
         });
     }
-    const encoder = new TextEncoder();
     const { stamp } = flush;
     for (const { table, rowId, field, order, value, edit } of flush.values) {
-      const json = encoder.encode(JSON.stringify(convexToJson(value)));
       const head = await db
         .query("joinValues")
         .withIndex("by_join_and_field", (q) =>
@@ -354,18 +423,33 @@ export class Joins {
           edit,
         });
       }
-      // A part may end inside a code point, which the stream carries into the next part.
-      const decoder = new TextDecoder();
-      for (let at = 0, part = 0; at < json.length; at += PART, part++)
-        await db.insert("joinParts", {
-          join,
-          value: id,
-          part,
-          json: decoder.decode(json.subarray(at, at + PART), { stream: true }),
-        });
+      await this.#write(join, id, value);
     }
+    for (const { table, rowId, lineage, fields } of flush.bases)
+      await this.#write(
+        join,
+        await db.insert("joinBases", { join, table, rowId, lineage }),
+        fields.map(({ field, ref, base }) => [field, ref, base]),
+      );
     for (const effect of flush.effects) await db.insert("joinEffects", { join, ...effect });
     await db.patch(join, { counters: flush.counters });
+  }
+
+  async #write(
+    join: Id<"joins">,
+    value: Id<"joinValues"> | Id<"joinBases">,
+    held: Value,
+  ): Promise<void> {
+    const json = new TextEncoder().encode(JSON.stringify(convexToJson(held)));
+    // A part may end inside a code point, which the stream carries into the next part.
+    const decoder = new TextDecoder();
+    for (let at = 0, part = 0; at < json.length; at += PART, part++)
+      await this.db.insert("joinParts", {
+        join,
+        value,
+        part,
+        json: decoder.decode(json.subarray(at, at + PART), { stream: true }),
+      });
   }
 
   /**
@@ -383,6 +467,7 @@ export class Joins {
     const tables = [
       () => db.query("joinParts").withIndex("by_join_and_value", (q) => q.eq("join", join)),
       () => db.query("joinValues").withIndex("by_join_and_field", (q) => q.eq("join", join)),
+      () => db.query("joinBases").withIndex("by_join_and_row", (q) => q.eq("join", join)),
       () => db.query("joinRows").withIndex("by_join_and_row", (q) => q.eq("join", join)),
       () => db.query("joinEffects").withIndex("by_join_and_kind", (q) => q.eq("join", join)),
       () => db.query("joinCheckpoints").withIndex("by_join_and_ordinal", (q) => q.eq("join", join)),
