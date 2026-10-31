@@ -13,7 +13,7 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.yaml";
 import type { Partition } from "../../../docs/spec/sync/auth/partitions.yaml";
-import type { Joined, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
+import type { Joined, Parked, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -28,6 +28,8 @@ const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const standing = makeFunctionReference<"query">("sequencer:standing");
 const titled = makeFunctionReference<"query">("titles:paged");
 const titles = makeFunctionReference<"mutation">("titles:seedMany");
+const titleIds = makeFunctionReference<"query">("titles:ids");
+const retype = makeFunctionReference<"mutation">("titles:edit");
 const paper = makeFunctionReference<"mutation">("papers:create");
 const blocks = makeFunctionReference<"mutation">("papers:seed");
 const bold = makeFunctionReference<"mutation">("papers:bold");
@@ -63,7 +65,7 @@ const CHAINS = 24;
 const HELD = 25;
 const PAGES = 9;
 
-type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
+type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCursor: string };
 
 /**
  * The page-protocol counts: what a held paged query and a store holding many pages cost on the
@@ -92,7 +94,9 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   opens again as an application starts, loading each list page by page from the cursors it
  *   answers: unchanged, no row body crosses the wire ({@link CatchUp}) and every feed asks what
  *   one it held asked ({@link Joined}); with 1% of each list's rows rewritten meanwhile, only
- *   those. It then signs in as a user of its own, whose partition reads them whole, closes,
+ *   those. The first title of the texts list is typed into by the deployment after the unchanged
+ *   reopen and again while the device is closed, and once more after the changed reopen: each
+ *   edit shows on the device ({@link Parked}). It then signs in as a user of its own, whose partition reads them whole, closes,
  *   opens, signs out and signs in again as an application's login does: neither partition it
  *   held receives a row body ({@link Partition}). The report holds each phase's
  *   counts.
@@ -303,7 +307,23 @@ export class PagedCheck {
           : 0;
       if (anew > 0)
         failures.push(`an unchanged reopen asked ${anew} fields in feeds it never held`);
+      const first = { run: runs.titled, paginationOpts: { numItems: NOTE, cursor: null } };
+      const head = (await hosted.query(titleIds, { run: runs.titled }))[0];
+      const typed = async (text: string) => {
+        await hosted.mutation(retype, { id: head.id, pos: 0, remove: 0, text });
+        stage = `field shows ${text}`;
+        await bounded(
+          stage,
+          device.until<Page>(
+            titled,
+            first,
+            (page) => page.page[0]?.title?.startsWith(text) === true,
+          ),
+        );
+      };
+      await typed("live-");
       await device.close();
+      await hosted.mutation(retype, { id: head.id, pos: 0, remove: 0, text: "closed-" });
       const changed = Math.max(1, Math.floor(scale / 100));
       for (const name of ["paged", "wrapped"] as const)
         for (let k = 0; k < changed; k += 1)
@@ -313,9 +333,19 @@ export class PagedCheck {
             body: `changed ${k}`,
           });
       const moved = await reopen("changed");
-      if (bodies(moved) > 2 * changed)
+      stage = "field moved while closed";
+      await bounded(
+        stage,
+        device.until<Page>(
+          titled,
+          first,
+          (page) => page.page[0]?.title?.startsWith("closed-live-") === true,
+        ),
+      );
+      await typed("after-");
+      if (bodies(moved) > 2 * changed + 1)
         failures.push(
-          `a reopen after ${2 * changed} rows changed received ${bodies(moved)} row bodies`,
+          `a reopen after ${2 * changed + 1} rows changed received ${bodies(moved)} row bodies`,
         );
       // As an application that signs in on start: a partition of its own, then, reopened, the
       // signed-out partition the device held first and the signed-in one again.

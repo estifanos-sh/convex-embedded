@@ -1529,6 +1529,10 @@ impl Feeds {
             .map_or((None, Vec::new()), |(replica, answers)| {
                 (Some(replica), answers)
             });
+        let current = session
+            .store
+            .read(|store| Ok(ReplicaId::decode(store.replica().id()?)))?;
+        let own = replica.is_some() && current == replica;
         let mut answers = answers.into_iter();
         let mut kept = Vec::new();
         let mut marks = Vec::new();
@@ -1538,6 +1542,10 @@ impl Feeds {
             self.ridden.remove(&pin.field);
             self.pinning.insert(pin.field.clone());
             match answers.next() {
+                Some(Pinned::Taken) if !own => {
+                    self.unpark_field(&pin.field);
+                    marks.push((pin.field, false));
+                }
                 Some(Pinned::Taken) => {
                     if self.parking.contains_key(&pin.field) {
                         parked.push((pin.field.clone(), true));
@@ -1569,8 +1577,7 @@ impl Feeds {
             }
         }
         session.store.write(move |store| {
-            let current = ReplicaId::decode(store.replica().id()?);
-            if !kept.is_empty() && replica.is_some() && current == replica {
+            if !kept.is_empty() {
                 store.fields().pinned(&kept)?;
             }
             store.fields().unpin(&marks)?;

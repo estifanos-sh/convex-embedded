@@ -50,7 +50,7 @@ Held:
     none and its capability shows the field disclosed at a seq the field's floor has not passed,
     refuses the rest as a push's first pin is refused (`capabilityStale` for a passed floor), and
     answers each it took up in order, as many as the transaction holds while it stays short of the
-    line at which Convex warns of a limit, which the device takes as a push's answer; the push lane
+    line at which Convex warns of a limit, which the device takes as a push's answer, none once its replica has left; the push lane
     carries none of those pins while the hold is on the wire, and the rest once it answers.
   from: [Disclosed, Carried, Refused, sync/pages.Hold, principles.NoLoss, principles.Cost]
 
