@@ -1,5 +1,4 @@
 import SwiftUI
-import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
@@ -19,7 +18,8 @@ struct BlockEditor: UIViewControllerRepresentable {
 /// one intent of `blocks.ts`. Where a block's text or shape changes is decided there; a block here
 /// shows its row, except the one being typed into, which shows its keystrokes until they land.
 final class EditorController: UIViewController, UICollectionViewDelegate, UITextViewDelegate,
-  UICollectionViewDragDelegate, UICollectionViewDropDelegate, UIGestureRecognizerDelegate, PHPickerViewControllerDelegate
+  UICollectionViewDragDelegate, UICollectionViewDropDelegate, UIGestureRecognizerDelegate, UIImagePickerControllerDelegate,
+  UINavigationControllerDelegate
 {
   static let blocksType = "dev.convex.embedded.notes.blocks"
 
@@ -933,9 +933,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     textViewDidChange(input)
     if kind == .image {
       placing = (input.id, line(input.id)?.parent)
-      var configuration = PHPickerConfiguration()
-      configuration.filter = .images
-      let picker = PHPickerViewController(configuration: configuration)
+      let picker = UIImagePickerController()
+      picker.sourceType = .photoLibrary
+      picker.mediaTypes = [UTType.image.identifier]
       picker.delegate = self
       present(picker, animated: true)
     } else if kind.type == "divider", (input.text ?? "").isEmpty {
@@ -948,15 +948,18 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   // MARK: Images
 
-  func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+  /// The UIKit picker rather than PHPicker: linking PhotosUI adds about 260 system images to every launch.
+  func imagePickerController(
+    _ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+  ) {
     picker.dismiss(animated: true)
-    guard let (after, parent) = placing, let provider = results.first?.itemProvider else { return }
+    guard let (after, parent) = placing, let url = info[.imageURL] as? URL, let data = try? Data(contentsOf: url)
+    else { return }
     placing = nil
-    let kind = provider.registeredContentTypes.first { $0.conforms(to: .image) } ?? .image
-    let name = provider.suggestedName ?? "Image"
-    provider.loadDataRepresentation(for: kind) { data, _ in
-      guard let data, let picture = Picture(data, kind, name) else { return }
-      Task { @MainActor [weak self] in self?.place(picture, after: after, parent: parent) }
+    let kind = UTType(filenameExtension: url.pathExtension) ?? .image
+    Task.detached { [weak self] in
+      guard let picture = Picture(data, kind, "Image") else { return }
+      await self?.place(picture, after: after, parent: parent)
     }
   }
 
