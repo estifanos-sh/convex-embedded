@@ -70,13 +70,18 @@ impl Deployment {
         (0..=end).filter(|at| self.alive[*at]).collect()
     }
 
-    /// Where an open's page ends: at the note its pinned `end` names, else at the `size`th note
-    /// that stands.
+    /// Where an open's page ends: at the note its pinned `end` names, at the last standing note
+    /// when it pins the range's end, else at the `size`th note that stands.
     fn end(&self, open: &serde_json::Value) -> usize {
-        open["end"]["boundary"]["rowId"]
-            .as_str()
-            .and_then(|id| self.index.get(id).copied())
-            .unwrap_or_else(|| self.first())
+        match &open["end"] {
+            serde_json::Value::Null if open.get("end").is_some() => (0..self.alive.len())
+                .rfind(|at| self.alive[*at])
+                .unwrap_or(0),
+            end => end["rowId"]
+                .as_str()
+                .and_then(|id| self.index.get(id).copied())
+                .unwrap_or_else(|| self.first()),
+        }
     }
 
     /// Where an unpinned page ends: at the `size`th note that stands.
