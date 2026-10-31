@@ -30,6 +30,7 @@ import {
 
 import { mergeKindValidator, pullMergeValidator } from "../component/model";
 import { hashValue, omitFields } from "../lib/hash";
+import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
 import { currentRuntime } from "../contract/wire";
@@ -45,12 +46,12 @@ import type { Installation } from "./installation";
 import { Transport } from "./transport";
 import { Disclosure, type Unread } from "../schema/disclosure";
 import { Meter } from "../component/meter";
-import { placedValidator } from "../component/sequenced/shown";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
 import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Lean } from "../../../../docs/spec/sync/pages.yaml";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
@@ -155,7 +156,7 @@ const trackedRowValidator = v.object({
   disclosedFields: v.array(v.string()).optional(),
   /** The row's sync state on the deployment, from which its page answers. */
   sync: syncWireValidator.optional(),
-  opened: v.optional(v.array(v.object({ ref: v.string(), opened: placedValidator }))),
+  opened: v.optional(v.array(v.object({ ref: v.string(), seq: v.number(), opened: v.bytes() }))),
 });
 
 const transportResultValidator = v.union(
@@ -205,28 +206,26 @@ const pageFileValidator = v.object({
 });
 
 /**
- * A row a page's answer carries: its body, as a pull carries one, and for a row with collaborative
- * fields or files, its member hash (`hash`), which covers its body's hash, its merge manifest and
- * what the deployment holds of the files it names, and those files' ids (`files`). A row whose
- * member hash is its body's carries neither.
+ * A row a page's answer carries: its body, as a pull carries one, but for `_id`, which `rowId`
+ * names, and for a row with files, their ids (`files`). Its hashes are the page's ({@link Lean}).
  */
 const pageChangeValidator = v.object({
-  op: v.literal("put"),
   table: v.string(),
   rowId: v.string(),
   fields: v.any(),
-  plainHash: v.string(),
   lineage: v.optional(v.string()),
-  hash: v.optional(v.string()),
   files: v.optional(v.array(v.string())),
 });
 
 /**
  * The rows a page's answer carries, each with its merge manifests (`merge`) and the files they
- * name (`files`): what changed of the page's members, never the members it leaves alone.
+ * name (`files`): what changed of the page's members, never the members it leaves alone. `plain`
+ * packs each change's plain hash, `hash` its member hash where any differs ({@link Lean}).
  */
 export const pageRowsValidator = v.object({
   changes: v.array(pageChangeValidator),
+  plain: v.bytes(),
+  hash: v.optional(v.bytes()),
   merge: v.array(pullMergeValidator),
   files: v.array(pageFileValidator),
 });
@@ -234,7 +233,10 @@ export const pageRowsValidator = v.object({
 /** A page's part of its query's result (`resultPart`). */
 export const resultPartValidator = v.object({
   result: v.any(),
-  resultRows: v.array(v.object({ path: v.string(), table: v.string(), rowId: v.string() })),
+  /** {@link Lean} */
+  resultRows: v.optional(
+    v.array(v.object({ path: v.string(), table: v.string(), rowId: v.string() })),
+  ),
   resultFields: v.array(
     v.object({
       path: v.string(),
@@ -1083,20 +1085,40 @@ export interface SentRow {
 type Manifest = Infer<typeof pullMergeValidator>;
 
 function answerRows(sent: readonly SentRow[]) {
-  const changes = sent.map(({ row, plainHash, hash, files }) => {
+  const plain = new Uint8Array(sent.length * HASH_BYTES);
+  let member: Uint8Array<ArrayBuffer> | undefined;
+  const changes = sent.map(({ row, plainHash, hash, files }, index) => {
+    const at = index * HASH_BYTES;
+    const own = digest(plainHash);
+    plain.set(own, at);
+    if (hash !== plainHash) {
+      member ??= plain.slice();
+      member.set(digest(hash), at);
+    } else member?.set(own, at);
     const lineage = row.sync?.lineage;
     return {
-      op: "put" as const,
       table: row.table,
       rowId: row.rowId,
-      fields: omitFields(row.fields, row.mergeFields),
-      plainHash,
+      fields: omitFields(row.fields, [...row.mergeFields, "_id"]),
       ...(lineage === undefined || lineage === row.rowId ? {} : { lineage }),
-      ...(hash === plainHash ? {} : { hash }),
       ...(files.length === 0 ? {} : { files }),
     };
   });
-  return { changes, merge: sent.flatMap(({ merge }) => merge) };
+  return {
+    changes,
+    plain: plain.buffer,
+    ...(member === undefined ? {} : { hash: member.buffer }),
+    merge: sent.flatMap(({ merge }) => merge),
+  };
+}
+
+const HASH_BYTES = 32;
+
+function digest(hex: string): Uint8Array {
+  const bytes = Hex.decode(hex);
+  if (bytes?.length !== HASH_BYTES)
+    throw hostedError("EMBEDDED_INVARIANT", "A page's row hash is no 32-byte digest.");
+  return bytes;
 }
 
 /** Each collaborative field of `row` as a page names it: its merge manifest. */

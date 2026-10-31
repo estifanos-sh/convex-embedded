@@ -1039,6 +1039,49 @@ pub(super) fn timestamp(ts: u64) -> String {
     base64(&ts.to_le_bytes())
 }
 
+/// A page's packed hashes (docs/spec/sync/pages.yaml, Lean), each label zero-padded to 32 bytes.
+pub(super) fn hashes<S: AsRef<str>>(labels: impl IntoIterator<Item = S>) -> String {
+    let mut packed = Vec::new();
+    for label in labels {
+        let mut hash = [0_u8; 32];
+        for (to, from) in hash.iter_mut().zip(label.as_ref().bytes()) {
+            *to = from;
+        }
+        packed.extend_from_slice(&hash);
+    }
+    format!(r#"{{"$bytes":"{}"}}"#, base64(&packed))
+}
+
+/// Whether the page answer `answer` packs `hex` among its changes' plain or member hashes.
+fn carries(answer: &str, hex: &str) -> bool {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(answer) else {
+        return false;
+    };
+    ["plain", "hash"].iter().any(|name| {
+        let text = answer[name]["$bytes"].as_str().unwrap_or("");
+        let mut bytes = Vec::new();
+        let mut word = 0_u32;
+        let mut bits = 0;
+        for digit in text.bytes().filter(|&digit| digit != b'=') {
+            let Some(at) = DIGITS.iter().position(|&known| known == digit) else {
+                return false;
+            };
+            word = word << 6 | u32::try_from(at).unwrap_or(0);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push(u8::try_from(word >> bits & 0xff).unwrap_or(0));
+            }
+        }
+        bytes
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .any(|hash| value::Hex::encode(hash) == hex)
+    })
+}
+
 /// `bytes` in base64, as Convex's JSON spells bytes (`{"$bytes": ...}`) and timestamps.
 pub(super) fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1189,7 +1232,8 @@ impl Deployment {
             |id| format!(r#""pageId":"{id}","removed":[],"base":{BASE},"#),
         );
         format!(
-            r#"{{{named}"changes":[{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}","fields":{{"body":"{body}"}}}}],"merge":[],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#
+            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":"{body}"}}}}],"plain":{},"merge":[],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#,
+            hashes([hash])
         )
     }
 
@@ -1386,10 +1430,11 @@ impl Deployment {
                                 *base += 1;
                                 // The watch runs again over the moved base; an answer the ack did
                                 // not take up goes again, made against it.
-                                if let Some(answer) = self.latest.get(&id).filter(|(_, answer)| {
-                                    !answer.contains(&format!(r#""plainHash":"{hash}""#))
-                                        && !answer.contains(&format!(r#""hash":"{hash}""#))
-                                }) {
+                                if let Some(answer) = self
+                                    .latest
+                                    .get(&id)
+                                    .filter(|(_, answer)| !carries(answer, hash))
+                                {
                                     again.push(answer.clone());
                                 }
                             }
@@ -1473,11 +1518,7 @@ fn watch_answer(
     whole: bool,
 ) -> String {
     let puts = (0..changed)
-        .map(|at| {
-            format!(
-                r#"{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}{at}","hash":"m{hash}{at}","fields":{{"title":"{hash}"}}}}"#
-            )
-        })
+        .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}","fields":{{"title":"{hash}"}}}}"#))
         .collect::<Vec<_>>()
         .join(",");
     let merge = (0..merged)
@@ -1502,7 +1543,9 @@ fn watch_answer(
         String::new()
     };
     format!(
-        r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"merge":[{merge}],"files":[]{part}}}"#
+        r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"plain":{},"hash":{},"merge":[{merge}],"files":[]{part}}}"#,
+        hashes((0..changed).map(|at| format!("{hash}{at}"))),
+        hashes((0..changed).map(|at| format!("m{hash}{at}"))),
     )
 }
 

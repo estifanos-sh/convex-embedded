@@ -45,7 +45,6 @@ import {
 } from "./batch";
 import { Heads } from "./heads";
 import { Identities } from "./identities";
-import { Lineages } from "./lineage";
 import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
@@ -741,13 +740,7 @@ export class Push {
       ...(identity === undefined ? {} : { identity }),
       ...(await this.installation.search.handed()),
     });
-    return {
-      opened: opened.map((field) => {
-        if ("refused" in field) return field;
-        const { named, place, ...rest } = field;
-        return { ...rest, named: Lineages.named(this.installation, place, named) };
-      }),
-    };
+    return { opened };
   }
 
   /** Closes each snapshot once its device installed it. */

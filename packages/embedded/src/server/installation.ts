@@ -6,6 +6,7 @@ import type {
 } from "../schema/define";
 import type { DefineEmbeddedOptions, EmbeddedComponent, MergeFields } from "./define";
 import type { Placements } from "./query";
+import type { IdFields } from "../component/sequenced/lineage";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
@@ -20,7 +21,7 @@ class Derived {
   #kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>> | undefined;
   #indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> | undefined;
   #walks: ReadonlyMap<string, Walk> | undefined;
-  #idFields: { table: string; field: string }[] | undefined;
+  #idFields: IdFields | undefined;
   #searched: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   #filters: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   #versioned: ReadonlyMap<string, ReadonlyMap<string, string>> | undefined;
@@ -83,12 +84,13 @@ class Derived {
     return this.#walks;
   }
 
-  get idFields(): { table: string; field: string }[] {
-    this.#idFields ??= [...this.mergeFields].flatMap(([table, fields]) =>
-      [...fields.keys()]
-        .filter((field) => this.walks.get(table)?.declares(field))
-        .map((field) => ({ table, field })),
-    );
+  get idFields(): IdFields {
+    this.#idFields ??= [...this.mergeFields].flatMap(([table, fields]) => {
+      const walk = this.walks.get(table);
+      return [...fields.keys()]
+        .filter((field) => walk?.declares(field))
+        .map((field) => ({ table, field, tables: [...(walk?.tables(field) ?? [])].sort() }));
+    });
     return this.#idFields;
   }
 
@@ -169,7 +171,7 @@ export class Installation {
   }
 
   /** The collaborative fields whose validator types `v.id` anywhere in them. */
-  get idFields(): { table: string; field: string }[] {
+  get idFields(): IdFields {
     return this.derived.idFields;
   }
 

@@ -17,7 +17,6 @@ import {
 } from "../contract/wire";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
-import { Lineages } from "./lineage";
 import type { Installation } from "./installation";
 import {
   Page,
@@ -203,13 +202,7 @@ export class Pull {
         ids: this.installation.idFields,
         ...(identity === undefined ? {} : { identity }),
       });
-      return {
-        tails: tails.map((tail) => {
-          if (tail === null || "refused" in tail) return tail;
-          const { named, place, ...rest } = tail;
-          return { ...rest, named: Lineages.named(this.installation, place, named) };
-        }),
-      };
+      return { tails };
     }
     const snapshots = await ctx.runQuery(component.sequencer.read, {
       reads: args.reads,

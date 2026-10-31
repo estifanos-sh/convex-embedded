@@ -7,7 +7,7 @@ import type { IdReference } from "../schema/id";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
 import type { Lineage } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Behind, Named } from "../../../../docs/spec/storage/ids.md";
+import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
 
@@ -33,20 +33,6 @@ export class Lineages {
     private readonly ctx: Ctx,
     private readonly installation: Installation,
   ) {}
-
-  /**
-   * The pairs a feed answer or an opened snapshot of the field at `place` sends ({@link Named}):
-   * those naming a table the field's validator types `v.id` anywhere in it.
-   */
-  static named<T extends { table: string }>(
-    installation: Installation,
-    place: { table: string; field: string } | undefined,
-    pairs: readonly T[],
-  ): T[] {
-    if (place === undefined || pairs.length === 0) return [];
-    const tables = installation.walks.get(place.table)?.tables(place.field);
-    return tables === undefined ? [] : pairs.filter(({ table }) => tables.has(table));
-  }
 
   /** Names a row this replay inserted by the id its replica minted for it. */
   inserted(table: string, hosted: string, lineage: string): void {

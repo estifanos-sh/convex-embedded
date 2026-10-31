@@ -986,7 +986,7 @@ impl Played {
             let id = super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX));
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             changes.push(format!(
-                r#"{{"op":"put","table":"watch","rowId":"{id}","creationTime":{at},"plainHash":"h{at}","fields":{{"run":"r","n":{at},"body":"{at}:x"}}}}"#
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"r","n":{at},"body":"{at}:x"}}}}"#
             ));
             if self.covered {
                 skeleton.push("null".to_owned());
@@ -1000,9 +1000,10 @@ impl Played {
             }
         }
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"merge":[],"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
+            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"merge":[],"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
             members.join(","),
             changes.join(","),
+            super::driver::hashes((0..self.rows).map(|at| format!("h{at}"))),
             skeleton.join(","),
             spliced.join(",")
         )

@@ -20,56 +20,64 @@ pub struct PullChange {
 }
 
 impl PullChange {
-    fn decode(value: Value) -> RemoteResult<Self> {
+    /// docs/spec/sync/pages.yaml, Lean
+    fn decode(value: Value, plain_hash: String, hash: Option<String>) -> RemoteResult<Self> {
         let mut wire = Fields::open(value, "pull change")?;
-        let op = wire.string("op")?;
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
-        let plain_hash = wire.string("plainHash")?;
-        Ok(match op.as_str() {
-            "put" => {
-                let Value::Object(mut fields) = wire.required("fields")? else {
-                    return Err(wire.invalid("fields", "an object"));
-                };
-                fields.insert("_id".to_owned(), Value::String(row_id.clone()));
-                if let Some(value) = wire.optional("creationTime") {
-                    fields.insert("_creationTime".to_owned(), value);
-                }
-                Self {
-                    row: RowChange {
-                        op: RowChangeOp::Write,
-                        table,
-                        id: row_id,
-                        row: Some(Value::Object(fields)),
-                    },
-                    plain_hash,
-                    hash: wire.optional_string("hash")?,
-                    files: match wire.optional("files") {
-                        None => Vec::new(),
-                        Some(Value::Array(files)) => each(files, |file| match file {
-                            Value::String(file) => Ok(file),
-                            _ => Err(RemoteError::protocol("a row's files must be strings")),
-                        })?,
-                        Some(_) => return Err(wire.invalid("files", "an array")),
-                    },
-                    lineage: wire.optional_string("lineage")?,
-                }
-            }
-            "del" => Self {
-                row: RowChange {
-                    op: RowChangeOp::Delete,
-                    table,
-                    id: row_id,
-                    row: None,
-                },
-                plain_hash,
-                hash: None,
-                files: Vec::new(),
-                lineage: None,
+        let Value::Object(mut fields) = wire.required("fields")? else {
+            return Err(wire.invalid("fields", "an object"));
+        };
+        fields.insert("_id".to_owned(), Value::String(row_id.clone()));
+        let hash = hash.filter(|hash| *hash != plain_hash);
+        Ok(Self {
+            row: RowChange {
+                op: RowChangeOp::Write,
+                table,
+                id: row_id,
+                row: Some(Value::Object(fields)),
             },
-            _ => return Err(RemoteError::protocol("pull change names an unknown op")),
+            plain_hash,
+            hash,
+            files: match wire.optional("files") {
+                None => Vec::new(),
+                Some(Value::Array(files)) => each(files, |file| match file {
+                    Value::String(file) => Ok(file),
+                    _ => Err(RemoteError::protocol("a row's files must be strings")),
+                })?,
+                Some(_) => return Err(wire.invalid("files", "an array")),
+            },
+            lineage: wire.optional_string("lineage")?,
         })
     }
+}
+
+/// docs/spec/sync/pages.yaml, Lean
+pub(crate) fn hashes(
+    plain: &[u8],
+    member: Option<&[u8]>,
+    count: usize,
+) -> RemoteResult<Vec<(String, Option<String>)>> {
+    const WIDTH: usize = 32;
+    if plain.len() != count * WIDTH || member.is_some_and(|member| member.len() != plain.len()) {
+        return Err(RemoteError::protocol(
+            "a page's hashes are 32 bytes for each change",
+        ));
+    }
+    Ok(plain
+        .as_chunks::<WIDTH>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(at, plain)| {
+            (
+                value::Hex::encode(plain),
+                member
+                    .and_then(|member| member.get(at * WIDTH..(at + 1) * WIDTH))
+                    .map(value::Hex::encode),
+            )
+        })
+        .collect())
 }
 
 /// One collaborative field as a page carries it (docs/spec/fields/feeds.yaml, Disclose): where it is, its kind,
@@ -237,6 +245,19 @@ pub struct PullResultRow {
 }
 
 impl PullResultRow {
+    /// docs/spec/sync/pages.yaml, Lean
+    fn paged(members: &[PullMember]) -> Vec<Self> {
+        members
+            .iter()
+            .enumerate()
+            .map(|(at, member)| Self {
+                path: format!("/page/{at}"),
+                table: member.table.clone(),
+                row_id: member.id.clone(),
+            })
+            .collect()
+    }
+
     /// Every address a wire array names.
     pub(crate) fn decode_all(value: Value) -> RemoteResult<Vec<Self>> {
         let Value::Array(items) = value else {
@@ -325,12 +346,15 @@ impl PullPage {
     }
 
     /// The page the result fields `fields` hold beside its `members`, none of them past a page's
-    /// own. Only a watch's answer (`members` changed) may leave its part standing.
-    pub(crate) fn fields(mut fields: Fields, members: PullMembers) -> RemoteResult<Self> {
+    /// own; `None` for an open's or re-run's members its changes name, in order. Only a watch's
+    /// answer (`members` changed) may leave its part standing (docs/spec/sync/pages.yaml, Lean).
+    pub(crate) fn fields(mut fields: Fields, members: Option<PullMembers>) -> RemoteResult<Self> {
         let base = fields.integer("base")?;
         let seam = fields.optional("seam");
         fields.only(&[
             "changes",
+            "plain",
+            "hash",
             "merge",
             "files",
             "result",
@@ -338,13 +362,44 @@ impl PullPage {
             "resultFields",
             "resultHash",
         ])?;
-        let changes = each(fields.array("changes")?, PullChange::decode)?;
+        let changes = fields.array("changes")?;
+        let plain = fields.bytes("plain")?;
+        let member = match fields.optional("hash") {
+            None => None,
+            Some(Value::Bytes(member)) => Some(member),
+            Some(_) => return Err(fields.invalid("hash", "bytes")),
+        };
+        let hashes = hashes(&plain, member.as_deref(), changes.len())?;
+        let changes = changes
+            .into_iter()
+            .zip(hashes)
+            .map(|(change, (plain, hash))| PullChange::decode(change, plain, hash))
+            .collect::<RemoteResult<Vec<_>>>()?;
+        let members = members.unwrap_or_else(|| {
+            PullMembers::Whole(
+                changes
+                    .iter()
+                    .map(|change| PullMember {
+                        table: change.row.table.clone(),
+                        id: change.row.id.clone(),
+                    })
+                    .collect(),
+            )
+        });
         let merge = each(fields.array("merge")?, PullMerge::decode)?;
         let files = each(fields.array("files")?, PullFile::decode)?;
         let result = match fields.present("result") {
             Some(skeleton) => PullPart::Whole(PullResult {
                 skeleton,
-                rows: PullResultRow::decode_all(fields.required("resultRows")?)?,
+                rows: match (fields.present("resultRows"), &members) {
+                    (Some(rows), _) => PullResultRow::decode_all(rows)?,
+                    (None, PullMembers::Whole(members)) => PullResultRow::paged(members),
+                    (None, PullMembers::Changed { .. }) => {
+                        return Err(RemoteError::protocol(
+                            "a watch's result part names no result rows",
+                        ))
+                    }
+                },
                 fields: result_fields(fields.required("resultFields")?)?,
                 hash: Some(fields.string("resultHash")?),
             }),

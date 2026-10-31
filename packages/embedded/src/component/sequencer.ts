@@ -3,6 +3,7 @@ import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
+import { Writer as Codec } from "../lib/writer";
 import { Writer } from "../sequence/id";
 import { encodeHead, recordCommands } from "../sequence/op";
 import { decodeRoots, encodeRoots } from "../sequence/v2/roots";
@@ -57,9 +58,8 @@ import { Search, settlementValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { versionFields } from "./sequenced/head";
 import {
-  type Place,
-  placedValidator,
   placeValidator,
+  shownValidator,
   runValidator,
   snapshotPageValidator,
 } from "./sequenced/shown";
@@ -985,7 +985,8 @@ export const render = query({
             seq: v.optional(v.number()),
             cap: v.optional(v.string()),
             value: v.optional(v.any()),
-            opened: v.optional(placedValidator),
+            /** {@link Carried} */
+            opened: v.optional(v.bytes()),
           }),
         ),
       }),
@@ -1131,7 +1132,7 @@ async function carried(
   head: Doc<"heads"> | undefined,
   store: Store | undefined,
   shown: { ref: string; seq: number; value?: Shown["value"] },
-): Promise<Infer<typeof placedValidator> | undefined> {
+): Promise<ArrayBuffer | undefined> {
   const { hex, ids, capabilities } = opener;
   const doc = head ?? (await new Fields(ctx.db).row(ref));
   if (doc === null) return undefined;
@@ -1139,7 +1140,7 @@ async function carried(
   if (!page.done) return undefined;
   const capability = { seq: doc.seq, cap: capabilities.cap(identity, ref, doc.seq) };
   const { value } = shown;
-  return await opening(
+  const snapshot = await opening(
     ctx.db,
     doc,
     page,
@@ -1148,6 +1149,7 @@ async function carried(
     ids,
     value === undefined ? undefined : { ...shown, value },
   );
+  return Bytes.buffer(Codec.encode((out) => out.value(snapshot), 256));
 }
 
 const tailValidator = v.object({
@@ -1157,7 +1159,6 @@ const tailValidator = v.object({
   capability: capabilityValidator,
   kept: v.number(),
   named: v.array(namedValidator),
-  place: v.optional(placeValidator),
 });
 
 /**
@@ -1200,8 +1201,12 @@ export const feed = query({
               new Meter(ctx),
               async (page) =>
                 page.length > 0 && Lineage.typed(ids, doc)
-                  ? await lineage.pairs(
-                      page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))),
+                  ? Lineage.named(
+                      ids,
+                      doc,
+                      await lineage.pairs(
+                        page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))),
+                      ),
                     )
                   : [],
             );
@@ -1234,7 +1239,6 @@ export const feed = query({
         capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
         kept: doc === null ? 0 : await Retention.kept(ctx.db, doc, floor),
         named,
-        ...placed(doc),
       };
     });
   },
@@ -1288,14 +1292,6 @@ async function snapshotPage(
   };
 }
 
-/** Where the field `doc` heads sits, which the deployment's walk of its table reads. */
-function placed(doc: Doc<"heads"> | null): { place?: Place } {
-  const { table, rowId, name } = doc ?? {};
-  return table === undefined || rowId === undefined || name === undefined
-    ? {}
-    : { place: { table, rowId, field: name } };
-}
-
 /**
  * The pairs the field's value at its head names: the snapshot an open pins is that value. A field
  * that writes a rope (every kind but a text) has one at its head's seq; its value is read only for
@@ -1316,7 +1312,7 @@ async function shownNamed(
     throw new EmbeddedInvariantError(
       `sequencer: ${doc.field} at seq ${doc.seq} has no rendered value`,
     );
-  return await new Lineage(db).pairs([shown.value]);
+  return Lineage.named(ids, doc, await new Lineage(db).pairs([shown.value]));
 }
 
 async function opening(
@@ -1327,7 +1323,7 @@ async function opening(
   capability: Infer<typeof capabilityValidator>,
   ids: IdFields,
   rendered?: Shown,
-): Promise<Infer<typeof placedValidator>> {
+): Promise<Infer<typeof shownValidator>> {
   const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
   return {
     seq: doc.seq,
@@ -1340,15 +1336,14 @@ async function opening(
     capability,
     page,
     named: await shownNamed(db, doc, ids, rendered),
-    ...placed(doc),
   };
 }
 
-const openedValidator = v.object({ hold: v.optional(v.string()), ...placedValidator.fields });
+const openedValidator = v.object({ hold: v.optional(v.string()), ...shownValidator.fields });
 
 const openingValidator = v.array(
   v.union(
-    v.object({ answer: placedValidator, version: v.object(versionFields) }),
+    v.object({ answer: shownValidator, version: v.object(versionFields) }),
     Fieldwise.refusedValidator,
   ),
 );

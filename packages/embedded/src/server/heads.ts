@@ -1,10 +1,9 @@
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
-import { ConvexError, type Infer, type Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
 import { Meter } from "../component/meter";
 import type { Based } from "../component/sequenced/answers";
-import type { placedValidator } from "../component/sequenced/shown";
 import { hostedError } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -17,7 +16,8 @@ import type { Answers, Hosted } from "../../../../docs/spec/storage/component/re
 import type { Span } from "../../../../docs/spec/sync/pages.yaml";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 
-export type Opened = Infer<typeof placedValidator>;
+/** {@link Carried} */
+export type Opened = ArrayBuffer;
 
 /** One collaborative field of a row as a read answers it. */
 export interface Held {

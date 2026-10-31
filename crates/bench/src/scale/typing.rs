@@ -124,7 +124,7 @@ impl Deployment {
             let id = Self::id(at32(at));
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             changes.push(format!(
-                r#"{{"op":"put","table":"watch","rowId":"{id}","creationTime":{at},"plainHash":"h{at}","fields":{{"run":"{RUN}","n":{at},"body":"{at}:{}"}}}}"#,
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:{}"}}}}"#,
                 "x".repeat(60)
             ));
             skeleton.push("null");
@@ -133,9 +133,10 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"merge":[],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
+            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"merge":[],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
             members.join(","),
             changes.join(","),
+            super::driver::hashes((start..=end).map(|at| format!("h{at}"))),
             skeleton.join(","),
             start + items > u64::from(self.count),
             Self::cursor(at32(end)),

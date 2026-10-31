@@ -425,8 +425,8 @@ export class Capture implements HostedWriter, Reader {
   }
 
   static #opened(read: Row | undefined) {
-    const opened = (read?.fields ?? []).flatMap(({ ref, opened }) =>
-      opened === undefined ? [] : [{ ref, opened }],
+    const opened = (read?.fields ?? []).flatMap(({ ref, seq, opened }) =>
+      opened === undefined || seq === undefined ? [] : [{ ref, seq, opened }],
     );
     return opened.length === 0 ? {} : { opened };
   }

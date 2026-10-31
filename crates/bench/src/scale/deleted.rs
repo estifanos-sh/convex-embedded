@@ -139,7 +139,8 @@ impl Deployment {
     fn note(at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"op":"put","table":"notes","rowId":"{id}","creationTime":{at},"plainHash":"h{at}","fields":{{"run":"{RUN}"}}}}],"merge":[{}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}}}}],"plain":{},"merge":[{}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
+            super::driver::hashes([format!("h{at}")]),
             Self::disclosed(at, "plain")
         )
     }
@@ -155,15 +156,16 @@ impl Deployment {
             .iter()
             .map(|at| {
                 format!(
-                    r#"{{"op":"put","table":"notes","rowId":"{}","creationTime":{at},"plainHash":"h{at}","fields":{{"run":"{RUN}"}}}}"#,
+                    r#"{{"table":"notes","rowId":"{}","fields":{{"_creationTime":{at},"run":"{RUN}"}}}}"#,
                     Self::id(*at)
                 )
             })
             .collect::<Vec<_>>();
         format!(
-            r#"{{"base":{base},"members":[{}],"changes":[{}],"merge":[{}],"files":[],{}}}"#,
+            r#"{{"base":{base},"members":[{}],"changes":[{}],"plain":{},"merge":[{}],"files":[],{}}}"#,
             members.join(","),
             changes.join(","),
+            super::driver::hashes(rows.iter().map(|at| format!("h{at}"))),
             rows.iter()
                 .map(|at| Self::disclosed(*at, "body"))
                 .collect::<Vec<_>>()

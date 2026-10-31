@@ -192,7 +192,7 @@ export class DemandCheck {
     }
   }
 
-  /** Each row body a frame carries: a `put` change's fields, wherever the frame nests it. */
+  /** Each row body a frame carries: a `put` change's fields, or each change of a page's rows. */
   private static bodies(value: unknown, found: (fields: Json) => void): void {
     if (Array.isArray(value)) {
       for (const item of value) DemandCheck.bodies(item, found);
@@ -201,6 +201,11 @@ export class DemandCheck {
     if (!record(value)) return;
     if (value.op === "put" && typeof value.plainHash === "string") {
       found(record(value.fields) ? value.fields : {});
+      return;
+    }
+    if (Array.isArray(value.changes) && value.plain !== undefined) {
+      for (const change of value.changes)
+        found(record(change) && record(change.fields) ? change.fields : {});
       return;
     }
     for (const item of Object.values(value)) DemandCheck.bodies(item, found);

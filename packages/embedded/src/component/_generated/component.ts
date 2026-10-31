@@ -1186,7 +1186,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             seq: number;
           }>;
           identity?: string;
-          ids: Array<{ field: string; table: string }>;
+          ids: Array<{ field: string; table: string; tables: Array<string> }>;
         },
         Array<
           | null
@@ -1196,7 +1196,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               heads: Array<{ own: ArrayBuffer; seq: number }>;
               kept: number;
               named: Array<{ id: string; lineage: string; table: string }>;
-              place?: { field: string; rowId: string; table: string };
               seq: number;
             }
           | { refused: { data: any; message: string } }
@@ -1336,7 +1335,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
           };
           identity?: string;
-          ids: Array<{ field: string; table: string }>;
+          ids: Array<{ field: string; table: string; tables: Array<string> }>;
           writer: ArrayBuffer;
         },
         Array<
@@ -1351,7 +1350,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 next: ArrayBuffer;
                 pages: Array<ArrayBuffer>;
               };
-              place?: { field: string; rowId: string; table: string };
               root: ArrayBuffer;
               seq: number;
               tops: ArrayBuffer;
@@ -1591,7 +1589,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           built: Array<string>;
           carry?: {
-            ids: Array<{ field: string; table: string }>;
+            ids: Array<{ field: string; table: string; tables: Array<string> }>;
             writer: ArrayBuffer;
           };
           identity?: string;
@@ -1607,21 +1605,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             fields: Array<{
               cap?: string;
               field: string;
-              opened?: {
-                capability: { cap: string; seq: number };
-                count: number;
-                held: Array<{ high: number; low: number }>;
-                named: Array<{ id: string; lineage: string; table: string }>;
-                page: {
-                  done: boolean;
-                  next: ArrayBuffer;
-                  pages: Array<ArrayBuffer>;
-                };
-                place?: { field: string; rowId: string; table: string };
-                root: ArrayBuffer;
-                seq: number;
-                tops: ArrayBuffer;
-              };
+              opened?: ArrayBuffer;
               ref: string;
               seq?: number;
               value?: any;

@@ -277,7 +277,7 @@ impl Played {
 
     fn page() -> String {
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"op":"put","table":"notes","rowId":"{ROW}","plainHash":"h","fields":{{}}}}],"merge":[{{"table":"notes","rowId":"{ROW}","field":"body","kind":"text","ref":"{HELD}","seq":1,"cap":"{CAP}"}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}}}}],"plain":{{"$bytes":"aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"merge":[{{"table":"notes","rowId":"{ROW}","field":"body","kind":"text","ref":"{HELD}","seq":1,"cap":"{CAP}"}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
         )
     }
 

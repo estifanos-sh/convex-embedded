@@ -262,7 +262,10 @@ impl PageRead {
             .into_iter()
             .map(|carried| {
                 let mut carried = Fields::exact(carried, "carried snapshot", &["field", "opened"])?;
-                Ok((carried.string("field")?, carried.required("opened")?))
+                let field = carried.string("field")?;
+                let opened = Value::decode(&carried.bytes("opened")?)
+                    .map_err(|_| RemoteError::protocol("a carried snapshot is no value"))?;
+                Ok((field, opened))
             })
             .collect::<RemoteResult<_>>()?;
         fields.only(&[])?;
@@ -409,8 +412,7 @@ impl PageRead {
     }
 
     /// The registration with each page's members, which the read leaves out: rebuilt from the
-    /// page's answer, each row its `members` names, with the `plainHash` of the body the answer
-    /// carried for it, if any. The registration names a closed or refused group's one answer and
+    /// page's answer, each member with the hash of the body the answer carried for it, if any. The registration names a closed or refused group's one answer and
     /// each other group's pages in the order the read answered them.
     fn registered(&self) -> RemoteResult<Value> {
         let mut registration = self.registration.clone();
@@ -590,49 +592,53 @@ fn registration_groups(registration: &mut Value) -> Option<&mut Value> {
     }
 }
 
-/// A registered page's members as its answer names them: each row of its `members`, with the
-/// member hash of a row a `changes` entry carried (its `hash`, else its body's `plainHash`); none
-/// for an answer holding no rows.
+/// A registered page's members as its answer names them: each row of its `members`, or of its
+/// changes in order where it names none, with the member hash of a row a change carried (its
+/// `hash`, else its `plain`, docs/spec/sync/pages.yaml, Lean); none for an answer holding no rows.
 fn members(answer: &Value) -> RemoteResult<Value> {
-    let Some(Value::Array(rows)) = answer.get("members") else {
+    let Some(Value::Array(changes)) = answer.get("changes") else {
         return Ok(Value::Array(Vec::new()));
     };
+    let bytes = |name| match answer.get(name) {
+        Some(Value::Bytes(bytes)) => Some(bytes.as_slice()),
+        _ => None,
+    };
+    let hashes = crate::pull::hashes(
+        bytes("plain").unwrap_or_default(),
+        bytes("hash"),
+        changes.len(),
+    )?;
     let mut carried = BTreeMap::new();
-    if let Some(Value::Array(changes)) = answer.get("changes") {
-        for change in changes {
-            if let (
-                Some(Value::String(table)),
-                Some(Value::String(row_id)),
-                Some(hash @ Value::String(_)),
-            ) = (
-                change.get("table"),
-                change.get("rowId"),
-                change.get("hash").or_else(|| change.get("plainHash")),
-            ) {
-                carried.insert((table.as_str(), row_id.as_str()), hash);
-            }
-        }
+    for (change, (plain, hash)) in changes.iter().zip(hashes) {
+        let (table, row_id) = named_row(change)?;
+        carried.insert((table.as_str(), row_id.as_str()), hash.unwrap_or(plain));
     }
-    rows.iter()
-        .map(|row| {
-            let (Some(table @ Value::String(name)), Some(id @ Value::String(row_id))) =
-                (row.get("table"), row.get("rowId"))
-            else {
-                return Err(RemoteError::protocol(
-                    "embedded:pull page member names no row",
-                ));
-            };
-            let member = Object::default()
-                .value("table", table.clone())
-                .value("id", id.clone());
-            Ok(match carried.get(&(name.as_str(), row_id.as_str())) {
-                Some(&hash) => member.value("hash", hash.clone()),
+    let listed = match answer.get("members") {
+        Some(Value::Array(rows)) => rows,
+        _ => changes,
+    };
+    listed
+        .iter()
+        .map(|listed| {
+            let (table, row_id) = named_row(listed)?;
+            let member = Object::default().text("table", table).text("id", row_id);
+            Ok(match carried.get(&(table.as_str(), row_id.as_str())) {
+                Some(hash) => member.text("hash", hash),
                 None => member,
             }
             .finish())
         })
         .collect::<RemoteResult<Vec<_>>>()
         .map(Value::Array)
+}
+
+fn named_row(row: &Value) -> RemoteResult<(&String, &String)> {
+    match (row.get("table"), row.get("rowId")) {
+        (Some(Value::String(table)), Some(Value::String(row_id))) => Ok((table, row_id)),
+        _ => Err(RemoteError::protocol(
+            "embedded:pull page member names no row",
+        )),
+    }
 }
 
 /// A replica's watch of one page it holds: an `embedded:pull` subscription the deployment keeps
@@ -861,9 +867,8 @@ impl PageAnswer {
     }
 
     /// One page's answer: a `watch`'s names the rows it changed and `removed` against the members
-    /// the device last acknowledged, an open's or a re-run's every member. Its `continueCursor`
-    /// is the deployment's to keep: the device reads a page's rows from its members and its own
-    /// cursor.
+    /// the device last acknowledged, an open's or a re-run's every member. The device reads a
+    /// page's rows from its members and its own cursor.
     fn decode_one(value: Value, watch: bool) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "embedded:page answer")?;
         let page_id = fields.string("pageId")?;
@@ -900,13 +905,16 @@ impl PageAnswer {
                 data,
             });
         }
-        fields.present("continueCursor");
         let members = if watch {
-            PullMembers::Changed {
+            Some(PullMembers::Changed {
                 removed: removed.map_or_else(|| Ok(Vec::new()), PullMember::decode_all)?,
-            }
+            })
         } else {
-            PullMembers::Whole(PullMember::decode_all(fields.required("members")?)?)
+            fields
+                .present("members")
+                .map(PullMember::decode_all)
+                .transpose()?
+                .map(PullMembers::Whole)
         };
         let page = PullPage::fields(fields, members)?;
         Ok(Self::Rows { page_id, page })

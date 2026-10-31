@@ -11,7 +11,6 @@ import {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import { shownValidator } from "../component/sequenced/shown";
 import { type PinAnswer, pinAnswerValidator, pinValidator } from "../component/sequenced/answers";
 import type { Usage } from "../lib/limit";
 import { ReplicaId } from "../component/replicas";
@@ -47,12 +46,12 @@ import {
 } from "./query";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
-import { Lineages } from "./lineage";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Unread } from "../schema/disclosure";
 import type {
   Cut,
+  Lean,
   Rows as RowsRule,
   Span as SpanRule,
   Together,
@@ -109,10 +108,10 @@ const { members: _members, ...registeredFields } = pageInputValidator.fields;
 
 /**
  * A page a read registers, as `embedded:page` `hold` names it: its record but for its members,
- * which the replica rebuilds from the page's answer, each row its `members` names and, for a row
- * whose body the answer carried, that body's `plainHash`. A row the answer left out is held at the
- * hash the page it replaces holds it at. The read's answer carries no `members`, so each fact goes
- * down once, in the answer, and up once, in the hold.
+ * which the replica rebuilds from the page's answer, each member and, for a row whose body the
+ * answer carried, its member hash ({@link Lean}). A row the answer left out is held at the hash the
+ * page it replaces holds it at. The registration carries no `members`, so each fact goes down once,
+ * in the answer, and up once, in the hold.
  */
 const registeredValidator = v.object({
   ...registeredFields,
@@ -216,10 +215,10 @@ export const pageResultValidator = v.union(
     pageId: v.string(),
     /** The base the page's record is written at. */
     base: v.number(),
-    members: v.array(rowValidator),
+    /** {@link Lean} */
+    members: v.optional(v.array(rowValidator)),
     ...pageRowsValidator.fields,
     ...resultPartValidator.fields,
-    continueCursor: v.union(v.string(), v.null()),
   }),
   closedValidator,
   refusedValidator,
@@ -238,7 +237,6 @@ const watchedRows = {
   base: v.number(),
   ...pageRowsValidator.fields,
   removed: v.array(rowValidator),
-  continueCursor: v.union(v.string(), v.null()),
 };
 
 /**
@@ -362,7 +360,7 @@ export const readValidator = v.object({
   pages: v.array(pageResultValidator),
   registration: registrationValidator,
   /** {@link Carried} */
-  opened: v.array(v.object({ field: v.string(), opened: shownValidator })),
+  opened: v.array(v.object({ field: v.string(), opened: v.bytes() })),
 });
 
 type Held = Infer<typeof heldValidator>;
@@ -655,16 +653,39 @@ export class Page {
           ? { pageId, pending: true }
           : piece.run.refused !== undefined
             ? { pageId, ...Page.refused(piece.run.refused), removed: left }
-            : {
-                pageId,
-                base: piece.input.base,
-                members: piece.run.rows.map(({ table, rowId }) => ({ table, rowId })),
-                ...(await this.answer(ctx, runtime, piece, prior)),
-                ...piece.part,
-              },
+            : await this.paged(ctx, runtime, pageId, piece, prior),
       );
     }
     return results;
+  }
+
+  /** {@link Lean} */
+  private async paged(
+    ctx: Reader,
+    runtime: PageRequest["runtime"],
+    pageId: string,
+    piece: { input: PageInput; run: Run; named: Named; part: Part },
+    prior: ReadonlyMap<string, Member>,
+  ): Promise<PageResult> {
+    const { rows } = piece.run;
+    const answer = await this.answer(ctx, runtime, piece, prior);
+    const { resultRows, ...part } = piece.part;
+    const derived =
+      resultRows.length === rows.length &&
+      resultRows.every(
+        ({ path, table, rowId }, at) =>
+          path === `/page/${at}` && rows[at]?.table === table && rows[at]?.rowId === rowId,
+      );
+    return {
+      pageId,
+      base: piece.input.base,
+      ...(answer.changes.length === rows.length
+        ? {}
+        : { members: rows.map(({ table, rowId }) => ({ table, rowId })) }),
+      ...answer,
+      ...part,
+      ...(derived ? {} : { resultRows }),
+    };
   }
 
   /**
@@ -679,11 +700,11 @@ export class Page {
     const groups: Unsigned[] = [];
     const pages: PageResult[] = [];
     const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
-    const carried = new Map<string, Opened>();
+    const carried = new Map<string, { seq: number; opened: Opened }>();
     const take = (pieces: readonly Piece[]) => {
       for (const { run } of pieces)
         for (const row of run?.rows ?? [])
-          for (const { ref, opened } of row.opened ?? []) carried.set(ref, opened);
+          for (const { ref, seq, opened } of row.opened ?? []) carried.set(ref, { seq, opened });
     };
     if (request.kind === "open") {
       // The opens a read leaves past its transaction's limits, or past the one Convex `paginate`
@@ -774,7 +795,7 @@ export class Page {
   /** {@link Carried} */
   private whole(
     answer: Omit<Infer<typeof readValidator>, "opened">,
-    carried: ReadonlyMap<string, Opened>,
+    carried: ReadonlyMap<string, { seq: number; opened: Opened }>,
   ): Infer<typeof readValidator>["opened"] {
     const opened: Infer<typeof readValidator>["opened"] = [];
     if (carried.size === 0) return opened;
@@ -787,11 +808,7 @@ export class Page {
         if (seq === undefined || seq === 0 || cap === undefined || found === undefined) continue;
         if (seen.has(ref) || found.seq !== seq) continue;
         seen.add(ref);
-        const { named, place, ...rest } = found;
-        const field = {
-          field: ref,
-          opened: { ...rest, named: Lineages.named(this.installation, place, named) },
-        };
+        const field = { field: ref, opened: found.opened };
         left -= DocumentSize.value(field);
         if (left < 0) return opened;
         opened.push(field);
@@ -827,20 +844,17 @@ export class Page {
    * from the piece's answer (`registeredValidator`), and no holder.
    */
   private static registered(pieces: ReadonlyArray<Piece>, answered: PageResult[]): Registered[] {
-    return pieces.map(({ input }, index) => {
+    return pieces.map((piece, index) => {
       const answer = answered[index];
-      const { members: _read, ...page } = input;
-      if (answer === undefined || !("members" in answer)) return { ...page, members: [] };
-      const carried = new Map(
-        answer.changes.map((change) => [
-          memberKey(change.table, change.rowId),
-          change.hash ?? change.plainHash,
-        ]),
-      );
+      const { members: _read, ...page } = piece.input;
+      if (piece.run === undefined || answer === undefined || !("changes" in answer))
+        return { ...page, members: [] };
+      const { run, named } = piece;
+      const carried = new Set(answer.changes.map(({ table, rowId }) => memberKey(table, rowId)));
       return {
         ...page,
-        members: answer.members.map(({ table, rowId }) => {
-          const hash = carried.get(memberKey(table, rowId));
+        members: run.rows.map(({ table, rowId }, at) => {
+          const hash = carried.has(memberKey(table, rowId)) ? named.rows[at]?.hash : undefined;
           return hash === undefined ? { table, id: rowId } : { table, id: rowId, hash };
         }),
       };
@@ -1529,7 +1543,6 @@ export class Page {
     return {
       ...completeQueryRows(runtime, sent),
       files: await this.files(ctx, sent, named.stored),
-      continueCursor: run.continueCursor,
     };
   }
 
