@@ -230,6 +230,12 @@ impl Fields<'_> {
         self.store.lock().fields_disclosed(name)
     }
 
+    /// The first page, by the order pages were first held, that discloses the field
+    /// (docs/spec/fields/feeds.yaml, Joined).
+    pub fn discloser(&self, name: &str) -> Result<Option<u64>, StorageError> {
+        self.store.lock().fields_discloser(name)
+    }
+
     pub fn disclosers(&self, name: &str) -> Result<Vec<String>, StorageError> {
         self.store.lock().fields_disclosers(name)
     }

@@ -165,6 +165,25 @@ impl Keys<'_> {
         self.held(&self.keyed(Table::FieldDisclosers, identity, &[name])?)
     }
 
+    pub(crate) fn field_discloser(
+        &self,
+        identity: &str,
+        name: &str,
+    ) -> Result<Option<u64>, StorageError> {
+        let mut page = None;
+        self.range(
+            self.keyed(Table::FieldDisclosers, identity, &[name])?,
+            None,
+            lsm::Order::Asc,
+            1,
+            &mut |mut fields, _| {
+                page = Some(fields.ordinal()?);
+                Ok(false)
+            },
+        )?;
+        Ok(page)
+    }
+
     /// Scans every held page's subscription: a refusal's path, never a page write's.
     pub(crate) fn field_disclosers(
         &self,

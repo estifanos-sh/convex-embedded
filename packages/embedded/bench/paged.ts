@@ -13,7 +13,7 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.yaml";
 import type { Partition } from "../../../docs/spec/sync/auth/partitions.yaml";
-import type { Snapshot } from "../../../docs/spec/fields/feeds.yaml";
+import type { Joined, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -78,9 +78,10 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   holds no page of and a new pagination session of the list each answer within the settle
  *   bound (Principle 4: a query never waits behind the pages' catch-up but for its own data), and
  *   the report counts the `ack`s and their round trips.
- * - `resumed`: the device holds `paged`'s two lists, closes, and opens again as an application
- *   starts, loading each list page by page from the cursors it answers: unchanged, no row body
- *   crosses the wire ({@link CatchUp}); with 1% of each list's rows rewritten meanwhile, only
+ * - `resumed`: the device holds `paged`'s two lists and a 2,000-row list of texts, closes, and
+ *   opens again as an application starts, loading each list page by page from the cursors it
+ *   answers: unchanged, no row body crosses the wire ({@link CatchUp}) and every feed asks what
+ *   one it held asked ({@link Joined}); with 1% of each list's rows rewritten meanwhile, only
  *   those. It then signs in as a user of its own, whose partition reads them whole, closes,
  *   opens, signs out and signs in again as an application's login does: neither partition it
  *   held receives a row body ({@link Partition}). The report holds each phase's
@@ -133,13 +134,18 @@ export class PagedCheck {
       }
     };
     // Each paged query reads rows of its own, so neither finds the other's on the device.
-    const runs = { paged: run, wrapped: `${run}:wrapped` };
+    const runs = { paged: run, wrapped: `${run}:wrapped`, titled: `${run}:titled` };
     const chains = Array.from({ length: CHAINS }, (_, k) => `${run}:chain${k}`);
     if (this.workload === "priority") {
       for (const chain of chains) await seeded(chain, Math.ceil(scale / CHAINS));
       await seeded(run, 2);
     } else await seeded(run, scale);
     if (this.workload === "paged" || this.workload === "resumed") await seeded(runs.wrapped, scale);
+    if (this.workload === "resumed") {
+      const title = "x".repeat(LINE);
+      for (let from = 0; from < WHOLE; from += TITLES)
+        await hosted.mutation(titles, { run: runs.titled, n: TITLES, title, from });
+    }
     if (this.workload === "paged") {
       await seeded(`${run}:whole`, WHOLE, 0, LINE);
       const title = "x".repeat(LINE);
@@ -173,18 +179,19 @@ export class PagedCheck {
     let phases: Json = {};
     stage = "open";
     await device.open(true);
-    /** Loads both lists page by page as a mounted paginated list does, each page from the cursor the one before answered. */
+    /** Loads each list page by page as a mounted paginated list does, each page from the cursor the one before answered. */
     const load = async (phase: string) => {
-      for (const [name, query] of [
-        ["paged", paged],
-        ["wrapped", wrapped],
+      for (const [name, query, numItems] of [
+        ["paged", paged, PAGE],
+        ["wrapped", wrapped, PAGE],
+        ...(this.workload === "resumed" ? ([["titled", titled, NOTE]] as const) : []),
       ] as const) {
         let cursor: string | null = null;
         for (let k = 0; ; k += 1) {
           stage = `${phase}${name} page ${k}`;
           const args: Record<string, Value> = {
             run: runs[name],
-            paginationOpts: { numItems: PAGE, cursor },
+            paginationOpts: { numItems, cursor },
           };
           device.watch(query, args, () => {});
           const answer: Page | undefined = await bounded(
@@ -237,6 +244,7 @@ export class PagedCheck {
       await load("");
       const hold = wire.report();
       const reopen = async (phase: string): Promise<Json> => {
+        wire.closed();
         await device.close();
         wire.reset();
         stage = `${phase} reopen`;
@@ -251,6 +259,14 @@ export class PagedCheck {
           : 0;
       if (bodies(unchanged) > 0)
         failures.push(`an unchanged reopen received ${bodies(unchanged)} row bodies`);
+      const anew =
+        record(unchanged) &&
+        record(unchanged.counts) &&
+        typeof unchanged.counts["feed fields asked anew"] === "number"
+          ? unchanged.counts["feed fields asked anew"]
+          : 0;
+      if (anew > 0)
+        failures.push(`an unchanged reopen asked ${anew} fields in feeds it never held`);
       await device.close();
       const changed = Math.max(1, Math.floor(scale / 100));
       for (const name of ["paged", "wrapped"] as const)
@@ -639,6 +655,10 @@ class Wire {
   private readonly waiting: (() => void)[] = [];
   /** The first frames since the last reset, each cut short, for reading a run by hand. */
   private readonly sequence: string[] = [];
+  /** Each feed subscribed on the connection, by query id: its request, as sent. */
+  private readonly feeds = new Map<number, string>();
+  /** The feeds the device held when it last closed, by request. */
+  private held = new Set<string>();
 
   /**
    * The page requests sent, by kind (a read's by its function): each one the lane's round trip.
@@ -682,6 +702,11 @@ class Wire {
     return (at === -1 ? this.log.length : at) - from;
   }
 
+  /** The device closed: the feeds it held are what its reopen may ask again. */
+  closed(): void {
+    this.held = new Set(this.feeds.values());
+  }
+
   reset(): void {
     this.sequence.length = 0;
     this.reads.clear();
@@ -718,7 +743,10 @@ class Wire {
     if (!record(frame)) return;
     this.note(`sent ${String(frame.type)}`, 1);
     this.note("sent bytes", text.length);
-    if (frame.type === "Connect") this.reads.clear();
+    if (frame.type === "Connect") {
+      this.reads.clear();
+      this.feeds.clear();
+    }
     if (frame.type === "Mutation" && typeof frame.requestId === "number") {
       const kind = Wire.kind(frame.args);
       if (frame.udfPath === "embedded:page") this.ask(kind);
@@ -734,8 +762,18 @@ class Wire {
     }
     if (frame.type !== "ModifyQuerySet" || !Array.isArray(frame.modifications)) return;
     for (const change of frame.modifications) {
+      if (record(change) && change.type === "Remove" && typeof change.queryId === "number")
+        this.feeds.delete(change.queryId);
       if (!record(change) || change.type !== "Add" || typeof change.queryId !== "number") continue;
       const kind = Wire.kind(change.args);
+      if (change.udfPath === "embedded:pull" && kind === "feed") {
+        const request = Wire.request(change.args);
+        const fields = record(request) && Array.isArray(request.fields) ? request.fields.length : 0;
+        const asked = JSON.stringify(request);
+        this.feeds.set(change.queryId, asked);
+        this.note("feed fields", fields);
+        if (!this.held.has(asked)) this.note("feed fields asked anew", fields);
+      }
       this.note(`add ${String(change.udfPath)} ${kind}`.trim(), 1);
       if (change.udfPath === "embedded:pull" && kind === "rerun") this.ask(`read ${kind}`);
       if (change.udfPath === "embedded:pull" && (kind === "snapshot" || kind === "feed"))

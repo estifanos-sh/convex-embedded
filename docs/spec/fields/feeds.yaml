@@ -50,9 +50,14 @@ Feed:
 
 Joined:
   rule: >-
-    The fields that begin following in one turn of the device share one feed, cut only at Convex's
-    argument limits, so the fields a page discloses cost its load one run, not one each.
-  from: [Feed, principles.Cost, principles.OnePath]
+    The fields one page's write begins following share one feed, cut only at Convex's argument
+    limits, so the fields a page discloses cost its load one run, not one each. A reopened store
+    begins the fields it follows in one feed per held page, each field under the first page held
+    that discloses it, so a feed no field of which moved asks exactly what it asked before the
+    store closed, which the deployment answers from its query cache: an unchanged reopen reads
+    nothing for its fields, and a moved field costs its own page's feed.
+  from: [Feed, Durable, principles.Cost, principles.OnePath]
+  checked: [resumed]
 
 Quiet:
   rule: >-

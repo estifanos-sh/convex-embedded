@@ -90,7 +90,8 @@ pub(crate) struct Feeds {
     tails: BTreeMap<u64, Tails>,
     queries: BTreeMap<QueryId, u64>,
     numbered: u64,
-    joining: BTreeSet<String>,
+    /// docs/spec/fields/feeds.yaml, Joined
+    joining: Vec<BTreeSet<String>>,
     /// docs/spec/fields/feeds.yaml, Split
     ending: BTreeMap<u64, Option<usize>>,
     /// The newest result stamp the lane has looked through.
@@ -318,16 +319,33 @@ impl Feeds {
         self.shed(session, &mut tick, draining)?;
         let dropped = session.store.read(|store| Ok(store.fields().dropped()?))?;
         self.shed(session, &mut tick, dropped)?;
-        let (followed, pinning) = session
-            .store
-            .read(|store| Ok((store.fields().followed()?, store.fields().pinning()?)))?;
-        for field in followed {
+        let (followed, pinning) = session.store.read(|store| {
+            let fields = store.fields();
+            let mut followed = Vec::new();
+            for field in fields.followed()? {
+                let page = fields.discloser(&String::from_utf8_lossy(&field.name))?;
+                followed.push((page, field));
+            }
+            Ok((followed, fields.pinning()?))
+        })?;
+        let mut pages = BTreeMap::<u64, BTreeSet<String>>::new();
+        for (page, field) in followed {
             let reference = self.adopted(field);
-            self.disclosed(&reference);
+            pages
+                .entry(page.unwrap_or(u64::MAX))
+                .or_default()
+                .insert(reference);
         }
         for field in pinning {
             self.adopted(field);
         }
+        for page in pages.into_values() {
+            self.group();
+            for reference in page {
+                self.disclosed(&reference);
+            }
+        }
+        self.group();
         Ok(tick)
     }
 
@@ -451,10 +469,12 @@ impl Feeds {
             }
             self.held_again(reference, feed);
         }
+        self.group();
         for reference in carried.into_iter().flat_map(|(_, references)| references) {
             self.draining.remove(&reference);
             self.disclosed(&reference);
         }
+        self.group();
         Ok(tick)
     }
 
@@ -792,9 +812,12 @@ impl Feeds {
             Some(number) => {
                 self.ending.entry(number).or_insert(None);
             }
-            None => {
-                self.joining.insert(reference.to_owned());
-            }
+            None => match self.joining.last_mut() {
+                Some(group) => {
+                    group.insert(reference.to_owned());
+                }
+                None => self.joining.push(BTreeSet::from([reference.to_owned()])),
+            },
         }
     }
 
@@ -805,7 +828,15 @@ impl Feeds {
                 self.ending.entry(number).or_insert(None);
             }
         }
-        self.joining.remove(reference);
+        for group in &mut self.joining {
+            group.remove(reference);
+        }
+    }
+
+    fn group(&mut self) {
+        if self.joining.last().is_none_or(|group| !group.is_empty()) {
+            self.joining.push(BTreeSet::new());
+        }
     }
 
     /// docs/spec/fields/feeds.yaml, Split
@@ -836,16 +867,18 @@ impl Feeds {
                 begun.push(rest.by_ref().take(size).collect());
             }
         }
-        begun.push(
-            std::mem::take(&mut self.joining)
-                .into_iter()
-                .filter(|reference| {
-                    self.held
-                        .get(reference.as_str())
-                        .is_some_and(|feed| feed.follows && feed.tails.is_none())
-                })
-                .collect(),
-        );
+        for group in std::mem::take(&mut self.joining) {
+            begun.push(
+                group
+                    .into_iter()
+                    .filter(|reference| {
+                        self.held
+                            .get(reference.as_str())
+                            .is_some_and(|feed| feed.follows && feed.tails.is_none())
+                    })
+                    .collect(),
+            );
+        }
         for fields in begun {
             self.begin(session, fields)?;
         }
@@ -856,7 +889,10 @@ impl Feeds {
         let entries = fields
             .into_iter()
             .filter_map(|reference| {
-                let feed = self.held.get(reference.as_str())?;
+                let feed = self
+                    .held
+                    .get(reference.as_str())
+                    .filter(|feed| feed.tails.is_none())?;
                 let capability = feed.capability.as_ref()?;
                 let field = FeedPage::field(&reference, feed.seq, capability);
                 Some((field, reference))
@@ -1020,11 +1056,11 @@ impl Feeds {
             .write(move |store| Ok(store.id().name(&named)?))?;
         let reaches = page.capability.seq;
         let capability = page.capability.bytes().map(|cap| (reaches, cap));
-        if feed
+        let raised = feed
             .capability
             .as_ref()
-            .is_none_or(|held| page.capability.seq > held.seq)
-        {
+            .is_none_or(|held| page.capability.seq > held.seq);
+        if raised {
             feed.capability = Some(page.capability);
         }
         if page.kept > feed.kept {
@@ -1040,6 +1076,13 @@ impl Feeds {
             return Ok(());
         }
         if page.seq <= feed.seq {
+            // docs/spec/fields/feeds.yaml, Durable
+            if let (true, Some((seq, cap))) = (raised, capability) {
+                let place = feed.place.clone();
+                session.store.write(move |store| {
+                    Ok(store.fields().hold(&place.field(), seq, Some(cap))?)
+                })?;
+            }
             return Ok(());
         }
         let place = feed.place.clone();
