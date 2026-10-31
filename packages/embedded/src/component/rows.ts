@@ -7,15 +7,18 @@ import { api } from "./_generated/api";
 import { Meter } from "./meter";
 import { Collection } from "./collection";
 import { Grants } from "./grants";
-import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
+import { type PageInput, Pages, pageValidator, registeredValidator, scopeValidator } from "./pages";
 import { Joins } from "./joins";
 import { Pass } from "./pass";
+import { pinAnswerValidator, pinValidator } from "./sequenced/answers";
 import { Owed } from "./sequenced/owed";
+import { Pins } from "./sequenced/pins";
 import { Retired } from "./sequenced/retired";
 import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
 import { type Id, internalMutation, mutation, query } from "./server";
 import type { Retired as RetiredLaw } from "../../../../docs/spec/fields/pins.yaml";
+import type { Hold, Signed } from "../../../../docs/spec/sync/pages.yaml";
 
 /** A re-run mutation reads and writes at most this many pages. */
 const MAX_PAGES = 6;
@@ -42,29 +45,65 @@ export const read = query({
   },
 });
 
-/** The pages of each registration group a hold writes, in order: each group's page ids. */
-export const write = mutation({
+/** {@link Hold}, {@link Signed}, {@link RetiredLaw}: each group's pages, and each pin's answer. */
+export const hold = mutation({
   args: {
     ...scopeValidator,
     groups: v.array(
       v.object({
-        replaces: v.optional(v.id("pages")),
-        pages: v.array(pageInputValidator),
-        /** The granted registration group these pages are. */
-        grant: v.optional(v.string()),
+        digest: v.string(),
+        grant: v.string(),
+        replaces: v.optional(v.string()),
+        pages: v.array(registeredValidator),
       }),
     ),
+    pins: v.array(pinValidator),
   },
-  returns: v.array(v.array(v.id("pages"))),
-  handler: async (ctx, { groups, ...scope }) => {
+  returns: v.object({
+    era: v.number(),
+    groups: v.array(v.union(v.array(v.id("pages")), v.literal("closed"), v.literal("refused"))),
+    pinned: v.array(pinAnswerValidator),
+  }),
+  handler: async (ctx, { groups, pins, ...scope }) => {
     await Stamp.admit(ctx);
-    if (await new Retired(ctx.db).has(Writer.replica(scope.replicaId).hex))
-      return groups.map(() => []);
     const pages = new Pages(ctx);
-    const written: Id<"pages">[][] = [];
-    for (const { replaces, pages: inputs, grant } of groups)
-      written.push(await pages.write(scope, replaces, inputs, grant));
-    return written;
+    const era = await pages.era();
+    if (era !== scope.era) return { era, groups: [], pinned: [] };
+    const writer = Writer.replica(scope.replicaId).hex;
+    if (await new Retired(ctx.db).has(writer))
+      return { era, groups: groups.map(() => "closed" as const), pinned: [] };
+    const { granted, secret } = await new Grants(ctx).redeem(scope, groups);
+    const held: (Id<"pages">[] | "closed" | "refused")[] = [];
+    const writes: { at: number; replaces?: Id<"pages">; pages: PageInput[]; grant: string }[] = [];
+    for (const [index, { digest, grant, replaces: named, pages: registered }] of groups.entries()) {
+      const replaces = named === undefined ? undefined : ctx.db.normalizeId("pages", named);
+      if (granted[index] !== true) {
+        if (grant !== "") held.push("refused");
+        else {
+          if (replaces !== undefined && replaces !== null) await pages.delete(scope, replaces);
+          held.push("closed");
+        }
+        continue;
+      }
+      const inputs =
+        replaces === null ? undefined : await pages.registered(scope, replaces, registered);
+      if (inputs === undefined || replaces === null) {
+        held.push("closed");
+        continue;
+      }
+      writes.push({
+        at: held.length,
+        ...(replaces === undefined ? {} : { replaces }),
+        pages: inputs,
+        grant: digest,
+      });
+      held.push([]);
+    }
+    for (const { at, replaces, pages: inputs, grant } of writes)
+      held[at] = await pages.write(scope, replaces, inputs, grant);
+    const pinned =
+      pins.length === 0 ? [] : await Pins.held(ctx, secret, writer, scope.identity, pins);
+    return { era, groups: held, pinned };
   },
 });
 
@@ -94,31 +133,6 @@ export const era = query({
   args: {},
   returns: v.number(),
   handler: async (ctx) => await new Pages(ctx).era(),
-});
-
-/**
- * Whether each `grant` is the deployment's grant of its `digest` under the scope; a hold that
- * finds no key makes it, so the registrations read after it are granted. A scope of another era
- * than the deployment's is answered the era, and one of a retired replica that it is
- * ({@link RetiredLaw}): nothing is granted or written.
- */
-export const redeem = mutation({
-  args: {
-    ...scopeValidator,
-    digests: v.array(v.object({ digest: v.string(), grant: v.string() })),
-  },
-  returns: v.object({ era: v.number(), granted: v.array(v.boolean()), retired: v.boolean() }),
-  handler: async (ctx, { digests, ...scope }) => {
-    await Stamp.admit(ctx);
-    const era = await new Pages(ctx).era();
-    if (era !== scope.era) return { era, granted: [], retired: false };
-    if (await new Retired(ctx.db).has(Writer.replica(scope.replicaId).hex))
-      return { era, granted: [], retired: true };
-    const grants = new Grants(ctx);
-    const granted = await grants.verify(scope, digests);
-    await grants.open();
-    return { era, granted, retired: false };
-  },
 });
 
 /**

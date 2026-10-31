@@ -28,13 +28,14 @@ export class Grants<Ctx extends QueryCtx = QueryCtx> {
     return digests.map((digest) => (digest === "" ? "" : Grants.#seal(key.secret, scope, digest)));
   }
 
-  /** Whether each `grant` is the deployment's grant of its `digest` under `scope`. */
-  async verify(
+  /** Whether each `grant` signs its `digest` under `scope`, and the key, which the first hold makes. */
+  async redeem(
+    this: Grants<MutationCtx>,
     scope: Scope,
     digests: ReadonlyArray<{ digest: string; grant: string }>,
-  ): Promise<boolean[]> {
+  ): Promise<{ granted: boolean[]; secret: Uint8Array }> {
     const key = await this.ctx.db.query("keys").first();
-    return digests.map(({ digest, grant }) => {
+    const granted = digests.map(({ digest, grant }) => {
       if (key === null || digest === "") return false;
       const expected = Grants.#seal(key.secret, scope, digest);
       // Compared in constant time: how far a forged grant matches says nothing.
@@ -43,13 +44,10 @@ export class Grants<Ctx extends QueryCtx = QueryCtx> {
         difference |= expected.charCodeAt(at) ^ grant.charCodeAt(at);
       return difference === 0;
     });
-  }
-
-  /** Makes the deployment's key, once: the first registration read before it is granted again. */
-  async open(this: Grants<MutationCtx>): Promise<void> {
-    if ((await this.ctx.db.query("keys").first()) !== null) return;
+    if (key !== null) return { granted, secret: new Uint8Array(key.secret) };
     const secret = crypto.getRandomValues(new Uint8Array(KEY_BYTES));
     await this.ctx.db.insert("keys", { secret: secret.slice().buffer });
+    return { granted, secret };
   }
 
   static #seal(this: void, secret: ArrayBuffer, scope: Scope, digest: string): string {

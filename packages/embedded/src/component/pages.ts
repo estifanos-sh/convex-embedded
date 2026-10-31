@@ -5,6 +5,7 @@ import type { Meter } from "./meter";
 import { Pass } from "./pass";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { WIRE_PAGE_ROWS } from "../contract/generated";
+import type { Lean } from "../../../../docs/spec/sync/pages.yaml";
 
 const orderValidator = v.union(v.literal("asc"), v.literal("desc"));
 
@@ -107,6 +108,22 @@ export const pageInputValidator = v.object({
   members: v.array(memberValidator),
 });
 
+const { members: _members, ...registeredFields } = pageInputValidator.fields;
+
+/**
+ * A page a read registers, as `embedded:page` `hold` names it: its record but for its members,
+ * which the replica rebuilds from the page's answer, each member and, for a row whose body the
+ * answer carried, its member hash ({@link Lean}). A row the answer left out is held at the hash the
+ * page it replaces holds it at. The registration carries no `members`, so each fact goes down once,
+ * in the answer, and up once, in the hold.
+ */
+export const registeredValidator = v.object({
+  ...registeredFields,
+  members: v.optional(
+    v.array(v.object({ table: v.string(), id: v.string(), hash: v.optional(v.string()) })),
+  ),
+});
+
 export const scopeValidator = {
   identity: v.optional(v.string()),
   replicaId: v.string(),
@@ -114,6 +131,7 @@ export const scopeValidator = {
 };
 
 export type PageInput = Infer<typeof pageInputValidator>;
+export type Registered = Infer<typeof registeredValidator>;
 type Scope = { identity?: string; replicaId: string; era: number };
 type Member = Infer<typeof memberValidator>;
 type Page = Doc<"pages"> & { members: Member[] };
@@ -224,6 +242,34 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       page.era === scope.era
       ? page
       : null;
+  }
+
+  /** A granted group's pages, each member hashed ({@link Lean}); none once `replaces` moved. */
+  async registered(
+    scope: Scope,
+    replaces: Id<"pages"> | undefined,
+    pages: readonly Registered[],
+  ): Promise<PageInput[] | undefined> {
+    const prior = new Map<string, Member>();
+    if (replaces !== undefined) {
+      const [replaced] = await this.read(scope, [replaces]);
+      if (replaced === null || replaced === undefined || replaced.base + 2 !== pages[0]?.base)
+        return undefined;
+      for (const member of replaced.members) prior.set(`${member.table}\u0000${member.id}`, member);
+    }
+    return pages.map(({ members: registered, ...page }) => ({
+      ...page,
+      members: (registered ?? []).map(({ table, id, hash }) => {
+        const held = hash ?? prior.get(`${table}\u0000${id}`)?.hash;
+        if (held === undefined) {
+          throw hostedError(
+            "EMBEDDED_INVALID_ARGUMENT",
+            "An embedded page registration names a member with no hash.",
+          );
+        }
+        return { table, id, hash: held };
+      }),
+    }));
   }
 
   /**

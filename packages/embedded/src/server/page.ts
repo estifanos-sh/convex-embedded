@@ -11,10 +11,21 @@ import {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import { type PinAnswer, pinAnswerValidator, pinValidator } from "../component/sequenced/answers";
+import {
+  type Pin,
+  type PinAnswer,
+  pinAnswerValidator,
+  pinValidator,
+} from "../component/sequenced/answers";
 import type { Usage } from "../lib/limit";
 import { ReplicaId } from "../component/replicas";
-import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
+import {
+  boundaryValidator,
+  pageInputValidator,
+  type PageInput,
+  type Registered,
+  registeredValidator,
+} from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument, hashValue } from "../lib/hash";
@@ -51,6 +62,7 @@ import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Unread } from "../schema/disclosure";
 import type {
   Cut,
+  Hold,
   Lean,
   Rows as RowsRule,
   Span as SpanRule,
@@ -102,22 +114,6 @@ export const rerunValidator = v.object({
    * ones its store holds.
    */
   base: v.union(v.number(), v.null()),
-});
-
-const { members: _members, ...registeredFields } = pageInputValidator.fields;
-
-/**
- * A page a read registers, as `embedded:page` `hold` names it: its record but for its members,
- * which the replica rebuilds from the page's answer, each member and, for a row whose body the
- * answer carried, its member hash ({@link Lean}). A row the answer left out is held at the hash the
- * page it replaces holds it at. The registration carries no `members`, so each fact goes down once,
- * in the answer, and up once, in the hold.
- */
-const registeredValidator = v.object({
-  ...registeredFields,
-  members: v.optional(
-    v.array(v.object({ table: v.string(), id: v.string(), hash: v.optional(v.string()) })),
-  ),
 });
 
 const registrationValidator = v.object({
@@ -330,7 +326,6 @@ type OpenRequest = Infer<typeof openValidator>;
 type Opening = Infer<typeof openingValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
 type Registration = Infer<typeof registrationValidator>;
-type Registered = Infer<typeof registeredValidator>;
 /** A registration group before the read signs it. */
 type Unsigned =
   | { closed: string }
@@ -545,17 +540,7 @@ export class Page {
       if (era !== request.era) return { kind: "era", era };
       return { acknowledged };
     }
-    const held = await this.hold(ctx, scope, request.registration);
-    if ("era" in held) return { kind: "era", era: held.era };
-    const pinned =
-      request.pins.length === 0
-        ? []
-        : await ctx.runMutation(this.installation.component.sequencer.pin, {
-            writer: Writer.replica(scope.replicaId).bytes.slice().buffer,
-            ...(scope.identity === undefined ? {} : { identity: scope.identity }),
-            pins: request.pins,
-          });
-    return { held, pinned };
+    return await this.hold(ctx, scope, request.registration, request.pins);
   }
 
   /**
@@ -861,16 +846,13 @@ export class Page {
     });
   }
 
-  /**
-   * Writes the page records a read tiled, holder-less: it reads only the pages it replaces, never
-   * a row the read did, so it never races a writer. Answers each piece's page, or that it closed;
-   * or, under a scope of another era than the deployment's, that era.
-   */
+  /** {@link Hold} */
   private async hold(
     ctx: Ctx,
     scope: Scope,
     registration: Registration,
-  ): Promise<Held[] | { era: number }> {
+    pins: Pin[],
+  ): Promise<Answered> {
     const read = registration.scope;
     if (
       read.replicaId !== scope.replicaId ||
@@ -882,22 +864,26 @@ export class Page {
         "An embedded page registration belongs to another replica.",
       );
     }
-    const { rows } = this.installation.component;
-    const held: Held[] = [];
-    const digests = registration.groups.map((group, index) => {
-      if ("closed" in group || "refused" in group) return { digest: "", grant: "" };
-      const { grant, ...unsigned } = group;
-      return { digest: Page.digest(read, index, unsigned), grant };
-    });
-    // A hold that finds no key makes it, so the reads after it are granted.
-    const { era, granted, retired } = await ctx.runMutation(rows.redeem, { ...scope, digests });
-    if (era !== scope.era) return { era };
-    /** The granted groups, written in one call, each with where its pages' answers go. */
-    const writes: {
-      at: number;
-      group: { replaces?: string; pages: PageInput[]; grant: string };
-    }[] = [];
+    const groups = [];
     for (const [index, group] of registration.groups.entries()) {
+      if ("closed" in group || "refused" in group) continue;
+      const { grant, ...unsigned } = group;
+      groups.push({
+        digest: Page.digest(read, index, unsigned),
+        grant,
+        ...(unsigned.replaces === undefined ? {} : { replaces: unsigned.replaces }),
+        pages: unsigned.pages,
+      });
+    }
+    const answered = await ctx.runMutation(this.installation.component.rows.hold, {
+      ...scope,
+      groups,
+      pins,
+    });
+    if (answered.era !== scope.era) return { kind: "era", era: answered.era };
+    const held: Held[] = [];
+    let at = 0;
+    for (const group of registration.groups) {
       if ("closed" in group) {
         held.push({ pageId: group.closed, closed: true });
         continue;
@@ -911,80 +897,23 @@ export class Page {
         });
         continue;
       }
-      const digest = digests[index]?.digest ?? "";
-      if (granted[index] !== true) {
-        // An ungranted group writes nothing and answers closed, a page it re-ran closed too, so the
-        // replica opens it again granted. The key a grant was signed with is never removed, so a
-        // granted group that fails it is not the one the read answered: that group alone is
-        // refused, as Convex fails one query of many alone. A retired replica's groups all close
-        // (docs/spec/fields/pins.yaml, Retired).
-        if (group.grant === "" || retired) {
-          if (group.replaces !== undefined && !retired)
-            await ctx.runMutation(rows.close, { ...scope, pageIds: [group.replaces] });
-          for (const _ of group.pages) held.push({ pageId: group.replaces ?? "", closed: true });
-        } else {
-          const refused = "An embedded page registration does not match its grant.";
-          for (const _ of group.pages)
-            held.push({ pageId: group.replaces ?? "", refused, code: "EMBEDDED_INVALID_ARGUMENT" });
-        }
-        continue;
-      }
-      let prior = new Map<string, Member>();
-      if (group.replaces !== undefined) {
-        const {
-          pages: [replaced],
-        } = await ctx.runQuery(rows.read, { ...scope, pageIds: [group.replaces] });
-        // The read left out the bodies of rows the page held at its base, which it wrote two past;
-        // a page that moved since holds them at hashes the read never saw.
-        if (
-          replaced === null ||
-          replaced === undefined ||
-          replaced.base + 2 !== group.pages[0]?.base
-        ) {
-          for (const _ of group.pages) held.push({ pageId: group.replaces, closed: true });
-          continue;
-        }
-        prior = new Map(
-          replaced.members.map((member) => [memberKey(member.table, member.id), member]),
+      const answer = answered.groups[at];
+      at += 1;
+      const pageId = group.replaces ?? "";
+      for (const [offset] of group.pages.entries())
+        held.push(
+          answer === "refused"
+            ? {
+                pageId,
+                refused: "An embedded page registration does not match its grant.",
+                code: "EMBEDDED_INVALID_ARGUMENT",
+              }
+            : answer === "closed" || answer?.[offset] === undefined
+              ? { pageId, closed: true }
+              : { pageId: answer[offset] },
         );
-      }
-      writes.push({
-        at: held.length,
-        group: {
-          ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
-          pages: group.pages.map((page) => Page.hashed(page, prior)),
-          grant: digest,
-        },
-      });
-      for (const _ of group.pages) held.push({ pageId: "" });
     }
-    if (writes.length === 0) return held;
-    const written = await ctx.runMutation(rows.write, {
-      ...scope,
-      groups: writes.map(({ group }) => group),
-    });
-    for (const [index, { at, group }] of writes.entries())
-      for (const offset of group.pages.keys()) {
-        const pageId = written[index]?.[offset];
-        held[at + offset] =
-          pageId === undefined ? { pageId: group.replaces ?? "", closed: true } : { pageId };
-      }
-    return held;
-  }
-
-  /** A registered page with each member's hash, from `prior` where its answer carried no body. */
-  private static hashed(page: Registered, prior: ReadonlyMap<string, Member>): PageInput {
-    const members = (page.members ?? []).map(({ table, id, hash }) => {
-      const held = hash ?? prior.get(memberKey(table, id))?.hash;
-      if (held === undefined) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "An embedded page registration names a member with no hash.",
-        );
-      }
-      return { table, id, hash: held };
-    });
-    return { ...page, members };
+    return { held, pinned: answered.pinned };
   }
 
   /**

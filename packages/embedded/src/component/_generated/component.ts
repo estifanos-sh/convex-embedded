@@ -670,6 +670,66 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
       era: FunctionReference<"query", "internal", {}, number, Name>;
+      hold: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          era: number;
+          groups: Array<{
+            digest: string;
+            grant: string;
+            pages: Array<{
+              args: any;
+              base: number;
+              boundary?: {
+                rowId: string;
+                values: Array<
+                  | { field: string; value: any }
+                  | { field: string; missing: true }
+                >;
+              };
+              built?: Array<string>;
+              cursor: string | null;
+              dirty: boolean;
+              edge?: ArrayBuffer | null;
+              endCursor: string | null;
+              hi?: ArrayBuffer;
+              lo?: ArrayBuffer;
+              members?: Array<{ hash?: string; id: string; table: string }>;
+              order?: "asc" | "desc";
+              pin?: {
+                rowId: string;
+                values: Array<
+                  | { field: string; value: any }
+                  | { field: string; missing: true }
+                >;
+              };
+              query: string;
+              result?: string;
+              returned?: Array<string>;
+              rows?: number;
+            }>;
+            replaces?: string;
+          }>;
+          identity?: string;
+          pins: Array<{
+            capability?: { cap: string; seq: number };
+            field: string;
+            seq?: number;
+          }>;
+          replicaId: string;
+        },
+        {
+          era: number;
+          groups: Array<Array<string> | "closed" | "refused">;
+          pinned: Array<null | {
+            code: "EMBEDDED_INVALID_ARGUMENT";
+            refusal:
+              "capabilityMissing" | "capabilityForeign" | "capabilityStale";
+          }>;
+        },
+        Name
+      >;
       read: FunctionReference<
         "query",
         "internal",
@@ -719,18 +779,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      redeem: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          digests: Array<{ digest: string; grant: string }>;
-          era: number;
-          identity?: string;
-          replicaId: string;
-        },
-        { era: number; granted: Array<boolean>; retired: boolean },
-        Name
-      >;
       remove: FunctionReference<
         "mutation",
         "internal",
@@ -771,52 +819,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           replicaId: string;
         },
         { era: number; grants: Array<string> | null },
-        Name
-      >;
-      write: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          era: number;
-          groups: Array<{
-            grant?: string;
-            pages: Array<{
-              args: any;
-              base: number;
-              boundary?: {
-                rowId: string;
-                values: Array<
-                  | { field: string; value: any }
-                  | { field: string; missing: true }
-                >;
-              };
-              built?: Array<string>;
-              cursor: string | null;
-              dirty: boolean;
-              edge?: ArrayBuffer | null;
-              endCursor: string | null;
-              hi?: ArrayBuffer;
-              lo?: ArrayBuffer;
-              members: Array<{ hash: string; id: string; table: string }>;
-              order?: "asc" | "desc";
-              pin?: {
-                rowId: string;
-                values: Array<
-                  | { field: string; value: any }
-                  | { field: string; missing: true }
-                >;
-              };
-              query: string;
-              result?: string;
-              returned?: Array<string>;
-              rows?: number;
-            }>;
-            replaces?: string;
-          }>;
-          identity?: string;
-          replicaId: string;
-        },
-        Array<Array<string>>,
         Name
       >;
     };
@@ -1355,25 +1357,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }
           | { refused: { data: any; message: string } }
         >,
-        Name
-      >;
-      pin: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          identity?: string;
-          pins: Array<{
-            capability?: { cap: string; seq: number };
-            field: string;
-            seq?: number;
-          }>;
-          writer: ArrayBuffer;
-        },
-        Array<null | {
-          code: "EMBEDDED_INVALID_ARGUMENT";
-          refusal:
-            "capabilityMissing" | "capabilityForeign" | "capabilityStale";
-        }>,
         Name
       >;
       prepare: FunctionReference<
