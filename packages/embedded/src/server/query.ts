@@ -33,6 +33,7 @@ import { hashValue, omitFields } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
 import { currentRuntime } from "../contract/wire";
+import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
 import { Capture, memberKey } from "./capture";
@@ -1014,6 +1015,16 @@ function matchResult(
     );
     return kept.length === Object.keys(fields).length ? fields : Object.fromEntries(kept);
   };
+  const spliced = (row: QueryRow, held: Record<string, unknown>, path: string): boolean => {
+    const disclosed = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
+    return (row.sync?.fields ?? []).every(
+      ({ field, seq }) =>
+        seq === undefined ||
+        (seq > 0 && disclosed !== undefined && !disclosed.has(field)) ||
+        fieldValue(held, field) !== undefined ||
+        unreadAt.has(`${path}/${pointerPart(field)}`),
+    );
+  };
   const encode = (value: unknown, path: string): unknown => {
     const left = unreadAt.get(path);
     if (left !== undefined) {
@@ -1037,7 +1048,8 @@ function matchResult(
       if (
         candidate !== undefined &&
         held !== undefined &&
-        Value.equal(without(fields, path), without(held, path))
+        Value.equal(without(fields, path), without(held, path)) &&
+        spliced(candidate, held, path)
       ) {
         resultRows.push({ path, table: candidate.table, rowId: fields._id });
         return null;

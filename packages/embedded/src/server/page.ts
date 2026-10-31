@@ -396,6 +396,8 @@ interface Span {
   /** The collaborative fields its last run read, which a run builds before its handler reads. */
   built?: readonly string[];
   returned?: readonly string[];
+  /** {@link Returned} */
+  predicted?: true;
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -586,7 +588,7 @@ export class Page {
     }
     let near: ArrayBuffer | undefined;
     let order: Order | undefined;
-    let learned: Pick<Span, "built" | "returned"> = {};
+    let learned: Pick<Span, "built" | "returned" | "predicted"> = {};
     if (cursor !== null && request.after !== undefined) {
       const {
         pages: [before],
@@ -602,6 +604,7 @@ export class Page {
         learned = {
           ...(before.built === undefined ? {} : { built: before.built }),
           ...(before.returned === undefined ? {} : { returned: before.returned }),
+          predicted: true,
         };
     }
     const boundary = cursor === null ? request.boundary : undefined;
@@ -1118,10 +1121,8 @@ export class Page {
    */
   private static learned(rest: Rest, run: Run): Rest {
     if (run.refused !== undefined || run.rows.length === 0) return rest;
-    return {
-      ...rest,
-      span: { ...rest.span, built: Page.built(run), returned: Page.returned(run) },
-    };
+    const { predicted: _predicted, ...span } = rest.span;
+    return { ...rest, span: { ...span, built: Page.built(run), returned: Page.returned(run) } };
   }
 
   /** `span` in the order a run of it read, or the one it already holds. */
@@ -1593,7 +1594,7 @@ export class Page {
       for (const field of row.disclosedFields ?? row.mergeFields)
         read.add(memberKey(row.table, field));
     for (const key of returned ?? []) read.delete(key);
-    for (const key of span.built ?? []) read.add(key);
+    if (span.predicted === undefined) for (const key of span.built ?? []) read.add(key);
     return [...read].sort();
   }
 

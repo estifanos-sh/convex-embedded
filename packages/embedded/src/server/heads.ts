@@ -12,7 +12,7 @@ import { emptyMergeValue } from "../schema/field";
 import type { Kind } from "../sequence/schema";
 import { Identities } from "./identities";
 import type { Installation } from "./installation";
-import type { Capability, Started } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Capability, Started, Zero } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Span } from "../../../../docs/spec/sync/pages.yaml";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
@@ -244,7 +244,7 @@ export class Heads implements Source {
     return base.value;
   }
 
-  /** The value a field with no head row reads as: its kind's empty value. */
+  /** {@link Zero} */
   static empty(this: void, installation: Installation, table: string, field: string): Value {
     const definition = installation.mergeFields.get(table)?.get(field);
     if (definition === undefined) return null;

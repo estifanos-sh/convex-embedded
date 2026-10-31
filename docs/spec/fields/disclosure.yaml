@@ -51,9 +51,11 @@ Returned:
     the handler never read (no property read, spread or copy; a value the handler assigned is its
     own) discloses that field as a read one, `{seq, cap}` and its snapshot, without rendering its
     value: the result names it at that seq, as it names any field, `null` in its place only after
-    the handler returned, and the device renders it from the snapshot. Its page's next run discloses
-    it so before its handler runs; a field its span's runs read stays built. A nested query's result
-    is its caller's data, so its run reads what it returns.
+    the handler returned, and the device renders it from the snapshot; a result's row is named as
+    the row only where the device's copy of it renders no field the result lacks. Its page's next
+    run discloses it so before its handler runs, and a page opened after another runs on what that
+    one learned, keeping only what its own runs read or return; a field its span's runs read stays
+    built. A nested query's result is its caller's data, so its run reads what it returns.
   from: [Accessors, Capability, principles.Cost, principles.Convex]
   checked: [unread]
 
