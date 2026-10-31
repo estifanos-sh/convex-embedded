@@ -18,8 +18,20 @@ Nested:
 Watch:
   rule: >-
     Each held page's watch (`embedded:pull` `watch`) answers whole the rows whose member hash
-    differs and the rows it no longer returns, or `split`.
+    differs and the rows it no longer returns, or `split`; a detected page is watched only once its
+    open answers anew.
   from: [principles.Deterministic, principles.Cost]
+
+Detected:
+  rule: >-
+    An open stays subscribed once it answers and watches the pages it answered with rows, one
+    subscription a read as a paginated query is one in Convex: a page it stands for is not watched
+    and stands at every transition until the open's result changes or fails, when each of its pages
+    is watched, which answers against the members its hold recorded, and the open is unsubscribed
+    once. A pending, refused or closed page is watched as any other; an open no page of which
+    answered rows, a page released, re-run or refused by the store, a rebase and a close let go of
+    it; an open asked again with the same arguments first lets go of the one it would share.
+  from: [Watch, Staged, Applied, principles.Convex, principles.Cost, principles.Events]
 
 Span:
   rule: >-
@@ -91,7 +103,8 @@ Staged:
   rule: >-
     An open's pages land when its read answers, each record keeping the grant it carries; the page
     is watched, acknowledged, re-run or closed only once its hold names its id, and has not answered for
-    Applied until then, after which it has answered at its read's time. A store reopened before the
+    Applied until then, after which it has answered at its read's time, or stands as Detected
+    states. A store reopened before the
     hold answered sends it again, which the grant's redemption answers alike.
   from:
     [Hold, Signed, Applied, queries/watches.Settled, principles.Deterministic, principles.NoLoss]
@@ -111,7 +124,9 @@ Order:
     go one at a time. A query's read goes on the wire in the turn the query arrives, beside them
     and beside every such read already on the wire, whose answer or hold it never waits for
     (what a read left entries behind waits for, `Cut`): a later page whose predecessor is not yet held opens past its cursor's row, unless a pending page
-    of its query may yet hold that row. So a query asked while another opens costs its own round
+    of its query may yet hold that row. A later page's open names the bounds its predecessor's
+    registration holds, reading no record a hold or an `ack` writes, so an edit to one page never
+    runs the next page's open again. So a query asked while another opens costs its own round
     trips alone, and a list loaded a page at a time costs one round trip a page. The read's hold
     follows the mutations already sent, as Convex runs a client's mutations in order.
   from: [principles.Events]

@@ -935,6 +935,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         era: 3,
                         result_key: "result".to_owned(),
                         base: full.then_some(3),
+                        seam: full.then(value),
                     },
                 )?;
             }

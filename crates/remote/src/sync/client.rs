@@ -195,6 +195,10 @@ impl SyncClient {
         subscriber
     }
 
+    pub(crate) fn query_of(&self, path: &UdfPath, args: &SerializedArgs) -> Option<QueryId> {
+        self.keys.get(&(path.canonical(), args.clone())).copied()
+    }
+
     /// Drop one subscriber, removing its query from the set with the last one. An unknown
     /// subscriber is already gone.
     pub fn unsubscribe(&mut self, subscriber: SubscriberId) {

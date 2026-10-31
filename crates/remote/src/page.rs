@@ -46,7 +46,8 @@ impl<T> Answered<T> {
 pub struct Open {
     pub function: String,
     pub args: Value,
-    pub after: Option<String>,
+    /// docs/spec/sync/pages.yaml, Order
+    pub after: Option<Value>,
     /// The row a local cursor stands after, for a later page no held page continues.
     pub boundary: Option<Value>,
     /// Where the device pinned the page's end: past a row, or at the end of the range.
@@ -61,7 +62,7 @@ impl Open {
             .text("functionName", &self.function)
             .value("args", self.args.clone());
         if let Some(after) = &self.after {
-            open = open.text("after", after);
+            open = open.value("after", after.clone());
         }
         if let Some(boundary) = &self.boundary {
             open = open.value("boundary", boundary.clone());
@@ -387,13 +388,14 @@ impl PageRead {
                     "embedded:pull registration group names no pages",
                 ));
             };
-            for _ in named {
+            for registered in named {
                 let Some((index, Value::Object(mut answer))) = pages.next() else {
                     return Err(RemoteError::protocol(
                         "embedded:pull registration does not name the pages read",
                     ));
                 };
                 answer.insert("pageId".to_owned(), Value::String(Self::slot(token, index)));
+                seam(&mut answer, registered);
                 answers.push(PageAnswer::decode_one(Value::Object(answer), false)?);
             }
         }
@@ -439,6 +441,19 @@ impl PageRead {
         Ok(registration)
     }
 
+    fn registered_pages(registration: &Value) -> Vec<Option<&Value>> {
+        let Some(Value::Array(groups)) = registration.get("groups") else {
+            return Vec::new();
+        };
+        groups
+            .iter()
+            .flat_map(|group| match group.get("pages") {
+                Some(Value::Array(pages)) => pages.iter().map(Some).collect::<Vec<_>>(),
+                _ => vec![None],
+            })
+            .collect()
+    }
+
     /// Each page this read answered, named by the registration `held` answered.
     pub fn answers(self, held: Value) -> RemoteResult<Answered<Vec<PageAnswer>>> {
         let mut fields = Fields::open(held, "embedded:page registration")?;
@@ -451,10 +466,12 @@ impl PageRead {
                 "embedded:page registration does not name the pages read",
             ));
         }
+        let registered = Self::registered_pages(&self.registration);
         slots
             .into_iter()
             .zip(self.pages)
-            .map(|(slot, page)| match (page, slot) {
+            .zip(registered)
+            .map(|((slot, page), registered)| match (page, slot) {
                 (_, Value::Object(slot)) if slot.contains_key("refused") => {
                     PageAnswer::withheld(Value::Object(slot))
                 }
@@ -465,6 +482,9 @@ impl PageRead {
                         "pageId".to_owned(),
                         slot.get("pageId").cloned().unwrap_or(Value::Null),
                     );
+                    if let Some(registered) = registered {
+                        seam(&mut answer, registered);
+                    }
                     PageAnswer::decode_one(Value::Object(answer), false)
                 }
                 (_, slot) => PageAnswer::decode_one(slot, false),
@@ -536,6 +556,20 @@ impl Named {
             .collect::<RemoteResult<_>>()
             .map(Answered::Pages)
     }
+}
+
+fn seam(answer: &mut ::value::Object, registered: &Value) {
+    let Value::Object(page) = registered else {
+        return;
+    };
+    if !page.contains_key("order") {
+        return;
+    }
+    let seam = ["edge", "order", "built", "returned"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_owned(), page.get(name)?.clone())))
+        .collect();
+    answer.insert("seam".to_owned(), Value::Object(seam));
 }
 
 fn registration_groups(registration: &mut Value) -> Option<&mut Value> {

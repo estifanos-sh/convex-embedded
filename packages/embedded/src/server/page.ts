@@ -65,8 +65,14 @@ const scope = { replicaId: v.string(), era: v.number(), runtime: runtimeRequestV
 const openingValidator = v.object({
   functionName: v.string(),
   args: v.any(),
-  /** The page this one continues, when its pagination cursor is not the first. */
-  after: v.optional(v.string()),
+  after: v.optional(
+    v.object({
+      edge: pageInputValidator.fields.edge,
+      order: pageInputValidator.fields.order,
+      built: pageInputValidator.fields.built,
+      returned: pageInputValidator.fields.returned,
+    }),
+  ),
   /** Where a page past the first starts when its cursor was minted on a device, not here. */
   boundary: v.optional(boundaryValidator),
   /**
@@ -573,7 +579,7 @@ export class Page {
   }
 
   /** The pieces an open tiles its page into, read at `ctx`'s snapshot. */
-  private async opened(ctx: Reader, scope: Scope, request: Opening, carry: ArrayBuffer) {
+  private async opened(ctx: Reader, request: Opening, carry: ArrayBuffer) {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -589,23 +595,15 @@ export class Page {
     let near: ArrayBuffer | undefined;
     let order: Order | undefined;
     let learned: Pick<Span, "built" | "returned" | "predicted"> = {};
-    if (cursor !== null && request.after !== undefined) {
-      const {
-        pages: [before],
-      } = await ctx.runQuery(this.installation.component.rows.read, {
-        ...scope,
-        pageIds: [request.after],
-      });
-      if (before?.endCursor === cursor && typeof before.edge === "object") {
-        near = before.edge ?? undefined;
-        order = before.order;
-      }
-      if (before?.query === request.functionName)
-        learned = {
-          ...(before.built === undefined ? {} : { built: before.built }),
-          ...(before.returned === undefined ? {} : { returned: before.returned }),
-          predicted: true,
-        };
+    const before = cursor === null ? undefined : request.after;
+    if (before !== undefined) {
+      near = before.edge ?? undefined;
+      order = before.order;
+      learned = {
+        ...(before.built === undefined ? {} : { built: before.built }),
+        ...(before.returned === undefined ? {} : { returned: before.returned }),
+        predicted: true,
+      };
     }
     const boundary = cursor === null ? request.boundary : undefined;
     const span: Span = {
@@ -687,7 +685,7 @@ export class Page {
         let pieces: Piece[];
         let answered: PageResult[];
         try {
-          pieces = await this.opened(ctx, scope, opening, carry);
+          pieces = await this.opened(ctx, opening, carry);
           answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
         } catch (error) {
           const why = Page.failed(error);

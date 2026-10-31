@@ -23,7 +23,7 @@ use crate::{
     },
     protocol, pull,
     push::ReplicaId,
-    sync::{ConvexError, FunctionResult, QueryId, SubscriberId, Timestamp, Value},
+    sync::{ConvexError, FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
     QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
@@ -115,6 +115,13 @@ impl From<RemoteMutationCause> for Refused {
     }
 }
 
+/// docs/spec/sync/pages.yaml, Detected
+struct Detector {
+    subscriber_id: SubscriberId,
+    lifted: u64,
+    pages: BTreeSet<Arc<str>>,
+}
+
 /// A held page's watch subscription, and the answer the lane last took up from it.
 struct PageWatch {
     subscriber_id: SubscriberId,
@@ -151,6 +158,7 @@ pub(crate) struct HeldPage {
     /// The page's newest result while the store's record of the page is older: boxed, since a
     /// page holds one only until its write lands and every held page carries the field.
     fresh: Option<Box<Fresh>>,
+    seam: Option<Value>,
 }
 
 /// Where a later page can continue a held one: its continue cursor while it is not done, and the
@@ -248,6 +256,7 @@ impl HeldPage {
             end: None,
             base: None,
             fresh: None,
+            seam: self.seam.clone(),
         }
     }
 
@@ -276,6 +285,9 @@ impl HeldPage {
     /// deployment holds once the store holds them and their `ack` is answered.
     fn take(&mut self, page: &mut pull::PullPage) {
         let base = page.acknowledged();
+        if matches!(page.members, pull::PullMembers::Whole(_)) {
+            self.seam = page.seam.take();
+        }
         match page.result.take() {
             Some(pull::PullPart::Stands) => self.stand(),
             Some(pull::PullPart::Whole(result)) => self.answer(Some(result)),
@@ -324,7 +336,7 @@ impl HeldPage {
 enum Start {
     First,
     After {
-        page_id: Arc<str>,
+        seam: Option<Value>,
         args: Value,
     },
     Lone {
@@ -662,6 +674,11 @@ pub(crate) struct RowsLane {
     /// watch's query answers for.
     watches: BTreeMap<Arc<str>, PageWatch>,
     watching: BTreeMap<QueryId, Arc<str>>,
+    /// docs/spec/sync/pages.yaml, Detected
+    detectors: BTreeMap<QueryId, Detector>,
+    detected: BTreeMap<Arc<str>, QueryId>,
+    kept: BTreeMap<Option<u64>, (SubscriberId, u64)>,
+    dropped: Vec<SubscriberId>,
     /// Held pages not yet watched, and watched pages no longer held: what the next subscribe
     /// changes, so it costs the pages that came and went, never every page held.
     unwatched: BTreeSet<Arc<str>>,
@@ -787,7 +804,10 @@ impl RowsLane {
             }
         }
         // docs/spec/sync/pages.yaml, Staged
-        if !self.watches.contains_key(&page_id) && !PageRead::staged(&page_id) {
+        if !self.watches.contains_key(&page_id)
+            && !PageRead::staged(&page_id)
+            && !self.detected.contains_key(&page_id)
+        {
             self.unwatched.insert(Arc::clone(&page_id));
         }
         self.unheld.remove(&page_id);
@@ -830,6 +850,7 @@ impl RowsLane {
 
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> bool {
+        self.undetect(page_id);
         self.untold(page_id);
         self.landed.remove(page_id);
         self.unlanded.remove(page_id);
@@ -870,6 +891,163 @@ impl RowsLane {
             self.opening.insert(held.scope);
         }
         true
+    }
+
+    fn undetect(&mut self, page_id: &str) {
+        let Some((page_id, query)) = self.detected.remove_entry(page_id) else {
+            return;
+        };
+        if let Some(detector) = self.detectors.get_mut(&query) {
+            detector.pages.remove(&page_id);
+            if detector.pages.is_empty() {
+                if let Some(detector) = self.detectors.remove(&query) {
+                    self.dropped.push(detector.subscriber_id);
+                }
+            }
+        }
+        self.unstand(&page_id);
+        if self.pages.contains_key(&page_id)
+            && !PageRead::staged(&page_id)
+            && !self.watches.contains_key(&page_id)
+        {
+            self.unwatched.insert(page_id);
+        }
+    }
+
+    fn undetect_all(&mut self) {
+        for (_, detector) in std::mem::take(&mut self.detectors) {
+            self.dropped.push(detector.subscriber_id);
+            for page_id in detector.pages {
+                self.detected.remove(&page_id);
+                self.unstand(&page_id);
+                if self.pages.contains_key(&page_id)
+                    && !PageRead::staged(&page_id)
+                    && !self.watches.contains_key(&page_id)
+                {
+                    self.unwatched.insert(page_id);
+                }
+            }
+        }
+    }
+
+    fn fire(&mut self, query: QueryId) {
+        let Some(pages) = self
+            .detectors
+            .get(&query)
+            .map(|detector| detector.pages.clone())
+        else {
+            return;
+        };
+        for page_id in pages {
+            self.undetect(&page_id);
+        }
+    }
+
+    fn unsubscribe(&mut self, session: &mut Session) {
+        for subscriber_id in std::mem::take(&mut self.dropped) {
+            session.base.unsubscribe(subscriber_id);
+        }
+    }
+
+    fn stand(&mut self, page_id: &Arc<str>) {
+        if self.current.insert(Arc::clone(page_id)) {
+            if let Some(at) = self.answered.get(page_id) {
+                self.answered_order.remove(&(*at, Arc::clone(page_id)));
+            }
+        }
+    }
+
+    fn unstand(&mut self, page_id: &Arc<str>) {
+        if self.current.remove(page_id) {
+            if let Some(at) = self.answered.get(page_id) {
+                self.answered_order.insert((*at, Arc::clone(page_id)));
+            }
+        }
+    }
+
+    fn detect(&mut self, session: &mut Session) -> RemoteResult<()> {
+        let results = session.base.latest_results();
+        let fired = results
+            .since(self.seen)
+            .filter(|query| {
+                self.detectors.get(query).is_some_and(|detector| {
+                    results.stamp(&detector.subscriber_id) != Some(detector.lifted)
+                })
+            })
+            .collect::<Vec<_>>();
+        if fired.is_empty() {
+            return Ok(());
+        }
+        for query in fired {
+            self.fire(query);
+        }
+        self.unsubscribe(session);
+        self.watched(session)?;
+        Ok(())
+    }
+
+    pub(crate) fn detects(&self, front: Option<u64>) -> bool {
+        let asking = match front {
+            Some(open) => self.ahead.get(&open),
+            None => self.asking.as_ref(),
+        };
+        matches!(
+            asking,
+            Some(Asking {
+                then: Then::Open { .. },
+                step: Asked::Read,
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn keep(
+        &mut self,
+        session: &mut Session,
+        subscriber_id: SubscriberId,
+        front: Option<u64>,
+    ) -> Option<FunctionResult> {
+        let stamp = session.base.latest_results().stamp(&subscriber_id)?;
+        let result = session.base.lift(subscriber_id)?;
+        if let Some((before, _)) = self.kept.insert(front, (subscriber_id, stamp)) {
+            self.dropped.push(before);
+        }
+        Some(result)
+    }
+
+    fn unkeep(&mut self, front: Option<u64>) {
+        if let Some((subscriber_id, _)) = self.kept.remove(&front) {
+            self.dropped.push(subscriber_id);
+        }
+    }
+
+    fn kept(&mut self, owned: &[(PageAnswer, HeldPage)], front: Option<u64>) {
+        let Some((subscriber_id, lifted)) = self.kept.remove(&front) else {
+            return;
+        };
+        let pages = owned
+            .iter()
+            .filter_map(|(answer, _)| match answer {
+                PageAnswer::Rows { page_id, .. } => Some(self.page_key(page_id)),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        if pages.is_empty() {
+            self.dropped.push(subscriber_id);
+            return;
+        }
+        let query = subscriber_id.query();
+        for page_id in &pages {
+            self.detected.insert(Arc::clone(page_id), query);
+        }
+        self.detectors.insert(
+            query,
+            Detector {
+                subscriber_id,
+                lifted,
+                pages,
+            },
+        );
     }
 
     /// The scope's own key for the entry `key`, which every set of entries shares.
@@ -1078,14 +1256,14 @@ impl RowsLane {
                 .get(&**page_id)
                 .filter(|_| !PageRead::staged(page_id))
                 .filter(|page| page.asks(function, &subscription.pull_args))
-                .and_then(|page| Some((Arc::clone(page_id), page.end()?.0)))
+                .and_then(|page| Some((page.seam.clone(), page.end()?.0)))
         };
         if let Some(cursor) = &subscription.cursor {
             let Some(row) = cursor.boundary.get("rowId").and_then(Value::as_str) else {
                 return Start::Orphan;
             };
             let key = format!("{function}\0{row}");
-            let Some((page_id, hosted)) = Self::marked(&self.lasts, &key).find_map(asked) else {
+            let Some((seam, hosted)) = Self::marked(&self.lasts, &key).find_map(asked) else {
                 return Start::Lone {
                     args: subscription.pull_args.clone(),
                     boundary: Some(cursor.boundary.clone()),
@@ -1097,7 +1275,7 @@ impl RowsLane {
                 return Start::Orphan;
             };
             *slot = Value::String(hosted.to_owned());
-            return Start::After { page_id, args };
+            return Start::After { seam, args };
         }
         let Some(hosted) = subscription
             .pull_args
@@ -1109,8 +1287,8 @@ impl RowsLane {
         let key = format!("{function}\0{hosted}");
         let found = Self::marked(&self.ends, &key).find_map(asked);
         match found {
-            Some((page_id, _)) => Start::After {
-                page_id,
+            Some((seam, _)) => Start::After {
+                seam,
                 args: subscription.pull_args.clone(),
             },
             None => Start::Lone {
@@ -1235,6 +1413,7 @@ impl RowsLane {
                 }),
                 base: page.base,
                 fresh: None,
+                seam: page.seam,
             };
             self.hold(page_id, held);
         }
@@ -1314,6 +1493,7 @@ impl RowsLane {
         error: RemoteError,
     ) -> RemoteResult<()> {
         let page_id = &self.current(page_id);
+        self.undetect(page_id);
         let Some(held) = self.pages.get(page_id) else {
             return Ok(());
         };
@@ -1496,6 +1676,14 @@ impl RowsLane {
         if let Some(base) = self.refusing.remove(staged) {
             self.refusing.insert(Arc::clone(&id), base);
         }
+        let detected = self.detected.remove(staged);
+        if let Some(query) = detected {
+            if let Some(detector) = self.detectors.get_mut(&query) {
+                detector.pages.remove(staged);
+                detector.pages.insert(Arc::clone(&id));
+            }
+            self.detected.insert(Arc::clone(&id), query);
+        }
         let closing = self.closing.remove(staged);
         let rerun = self.unlanded.remove(staged)
             || pulls
@@ -1503,6 +1691,9 @@ impl RowsLane {
                 .get(&page.scope)
                 .is_some_and(|entry| entry.result_cache_key != page.result_key());
         self.hold(Arc::clone(&id), page);
+        if detected.is_some() {
+            self.stand(&id);
+        }
         if closing {
             self.closing.insert(Arc::clone(&id));
         }
@@ -1727,9 +1918,12 @@ impl RowsLane {
         let results = session.base.latest_results();
         !self.backlog.is_empty()
             || !self.acks.is_empty()
-            || results
-                .since(self.seen)
-                .any(|query| self.watching.contains_key(&query))
+            || results.since(self.seen).any(|query| {
+                self.watching.contains_key(&query)
+                    || self.detectors.get(&query).is_some_and(|detector| {
+                        results.stamp(&detector.subscriber_id) != Some(detector.lifted)
+                    })
+            })
             || !self.parked.is_empty()
             || !self.fenced.is_empty()
             || self.untaken.iter().any(|page_id| {
@@ -1745,6 +1939,11 @@ impl RowsLane {
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
         }
+        self.undetect_all();
+        for (_, (subscriber_id, _)) in std::mem::take(&mut self.kept) {
+            self.dropped.push(subscriber_id);
+        }
+        self.unsubscribe(session);
         for page_id in std::mem::take(&mut self.current) {
             if let Some(at) = self.answered.get(&page_id) {
                 self.answered_order.insert((*at, page_id));
@@ -1977,6 +2176,7 @@ impl RowsLane {
     fn drive(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         loop {
+            self.unsubscribe(session);
             // A pass owed begins first: it takes up the store and the replica the opens go under.
             if !(matches!(self.pass, Pass::Idle) && self.owed) {
                 self.front(session, pulls)?;
@@ -2275,7 +2475,7 @@ impl RowsLane {
         let pin = Self::pin(subscription);
         let (after, own_args, boundary) = match start {
             Start::First | Start::Orphan => (None, None, None),
-            Start::After { page_id, args } => (Some(page_id), Some(args), None),
+            Start::After { seam, args } => (seam, Some(args), None),
             Start::Lone { args, boundary, .. } => (None, Some(args), boundary),
         };
         let held = HeldPage {
@@ -2287,11 +2487,12 @@ impl RowsLane {
             end: None,
             base: None,
             fresh: None,
+            seam: None,
         };
         let open = Open {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
-            after: after.as_deref().map(str::to_owned),
+            after,
             boundary,
             end: subscription.end.clone(),
         }
@@ -2308,6 +2509,7 @@ impl RowsLane {
         pulls: &mut PullLane,
         tick: &mut RemoteTick,
     ) -> RemoteResult<Option<Work>> {
+        self.detect(session)?;
         if pulls.writes.holds(PAGE_KEY) {
             return Ok(None);
         }
@@ -2459,7 +2661,17 @@ impl RowsLane {
         let args = request.args(&session.config.runtime, replica.as_str(), self.era)?;
         let waiter = Self::waiter(front);
         let step = if request.reads() {
-            session.query(waiter, protocol::pull_function()?, args)?;
+            let path = protocol::pull_function()?.into_udf_path();
+            let args = SyncClient::serialize(args);
+            // docs/spec/sync/pages.yaml, Detected
+            if let Some(query) = session.base.query_of(&path, &args) {
+                if self.detectors.contains_key(&query) {
+                    self.fire(query);
+                    self.unsubscribe(session);
+                    self.watched(session)?;
+                }
+            }
+            session.query_args(waiter, path, args)?;
             Asked::Read
         } else {
             session.mutation(waiter, protocol::page_function()?, args)?;
@@ -2531,6 +2743,7 @@ impl RowsLane {
             step,
         }) = self.unslot(front)
         else {
+            self.unkeep(front);
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(tick);
         };
@@ -2544,6 +2757,7 @@ impl RowsLane {
         // The other slot's answer moved the lane to another era since this request went: what it
         // answers holds nothing there (docs/spec/sync/pages.yaml, Order).
         if era != self.era && !matches!(then, Then::Remove { .. }) {
+            self.unkeep(front);
             self.left(pulls, then, ahead);
             return Ok(tick);
         }
@@ -2552,6 +2766,7 @@ impl RowsLane {
                 // A query answers as of the newest transition, which nothing has moved since.
                 let snapshot = session.results_ts;
                 let FunctionResult::Value(value) = result else {
+                    self.unkeep(front);
                     return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &result));
                 };
                 let asking = Asking {
@@ -2641,7 +2856,11 @@ impl RowsLane {
         snapshot: Option<f64>,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
-        let mut read = match PageRead::decode(read)? {
+        let read = PageRead::decode(read);
+        if !matches!(&read, Ok(Answered::Pages(read)) if read.granted()) {
+            self.unkeep(front);
+        }
+        let mut read = match read? {
             Answered::Pages(read) => read,
             Answered::Rebase(era) => {
                 self.rebase(session, era);
@@ -2746,6 +2965,7 @@ impl RowsLane {
             .map(|answer| answer.at(snapshot))
             .collect();
         let owned = self.opened(opens, &groups, answers, front.is_some())?;
+        self.kept(&owned, front);
         let tick = self.apply(session, pulls, owned, None)?;
         pulls.feeds.decided(self.reads);
         Ok(tick)
@@ -3054,6 +3274,7 @@ impl RowsLane {
         page_id: &str,
         answers: Vec<PageAnswer>,
     ) -> RemoteResult<RemoteTick> {
+        self.undetect(page_id);
         let mut held = self.pages.get(page_id).map(HeldPage::asked);
         if let Some(page) = &mut held {
             if let Some(entry) = pulls.scope.get(&page.scope) {
@@ -3764,6 +3985,7 @@ impl RowsLane {
             files: Vec::new(),
             result: None,
             read_at: None,
+            seam: None,
         }
     }
 
@@ -3883,6 +4105,7 @@ impl RowsLane {
             era: self.era,
             result_key: held.result_key().to_owned(),
             base: held.base,
+            seam: held.seam.clone(),
         }
     }
 

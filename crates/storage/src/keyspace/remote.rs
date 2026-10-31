@@ -364,7 +364,8 @@ impl Keys<'_> {
             .opt_text(page.last.as_deref())
             .int(page.era)
             .text(&page.result_key)
-            .opt_int(page.base);
+            .opt_int(page.base)
+            .opt_value(page.seam.as_ref());
         self.write(key, record.into_bytes());
         Ok(())
     }
@@ -428,6 +429,7 @@ impl Keys<'_> {
             era: values.int()?,
             result_key: values.text()?,
             base: values.opt_int()?,
+            seam: values.opt_value()?,
         })
     }
 

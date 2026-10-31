@@ -1063,6 +1063,11 @@ impl RemoteDriver {
                 let result = results.get(&subscriber).cloned();
                 self.session.ops.park(subscriber, Waiter::Epoch, stamp);
                 result
+            } else if matches!(waiter, Waiter::Page | Waiter::Open { .. })
+                && self.rows.detects(waiter.front())
+            {
+                self.rows
+                    .keep(&mut self.session, subscriber, waiter.front())
             } else {
                 self.session.base.take(subscriber)
             };

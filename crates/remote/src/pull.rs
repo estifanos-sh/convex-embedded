@@ -300,6 +300,7 @@ pub struct PullPage {
     /// The deployment's snapshot these rows were read at, in server milliseconds: the transition
     /// or mutation response that carried them, never one the turn reached afterwards.
     pub read_at: Option<f64>,
+    pub seam: Option<Value>,
 }
 
 impl PullPage {
@@ -327,6 +328,7 @@ impl PullPage {
     /// own. Only a watch's answer (`members` changed) may leave its part standing.
     pub(crate) fn fields(mut fields: Fields, members: PullMembers) -> RemoteResult<Self> {
         let base = fields.integer("base")?;
+        let seam = fields.optional("seam");
         fields.only(&[
             "changes",
             "merge",
@@ -361,6 +363,7 @@ impl PullPage {
             files,
             result: Some(result),
             read_at: None,
+            seam,
         })
     }
 }

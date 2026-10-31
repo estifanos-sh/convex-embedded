@@ -18,7 +18,8 @@ use crate::{
     store::Store,
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
-        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Value,
+        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, UdfPath,
+        Value,
     },
     ConvexArgs, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
@@ -583,7 +584,16 @@ impl Session {
         path: RemoteFunction,
         args: ConvexArgs,
     ) -> RemoteResult<SubscriberId> {
-        let subscriber = self.base.subscribe(path.into_udf_path(), args);
+        self.query_args(waiter, path.into_udf_path(), SyncClient::serialize(args))
+    }
+
+    pub(crate) fn query_args(
+        &mut self,
+        waiter: Waiter,
+        path: UdfPath,
+        args: SerializedArgs,
+    ) -> RemoteResult<SubscriberId> {
+        let subscriber = self.base.subscribe_serialized(path, args);
         self.ops.query(subscriber, waiter);
         self.need()?;
         Ok(subscriber)

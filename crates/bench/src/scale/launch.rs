@@ -34,6 +34,7 @@ fn held(
         era: 0,
         result_key: "notes:list".to_owned(),
         base: None,
+        seam: None,
     };
     store
         .remote()

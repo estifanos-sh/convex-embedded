@@ -467,6 +467,7 @@ pub struct RemoteHeldPage {
     /// The page's base once this write's answer is acknowledged (docs/spec/sync/pages.yaml, Base);
     /// None while no answer the deployment holds a base for stands.
     pub base: Option<i64>,
+    pub seam: Option<value::Value>,
 }
 
 /// A staged read's hold, kept until its answer names the pages the read staged: the registration
