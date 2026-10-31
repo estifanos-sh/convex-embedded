@@ -93,7 +93,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
                 Deployment::page(Some(id), at, "c", "changed")
             } else {
                 format!(
-                    r#"{{"pageId":"{id}","removed":[],"base":{},"changes":[],"merge":[],"files":[]}}"#,
+                    r#"{{"pageId":"{id}","removed":[],"base":{},"changes":[],"plain":{{"$bytes":""}},"merge":[],"files":[]}}"#,
                     super::driver::BASE
                 )
             };
@@ -169,7 +169,7 @@ fn repacked(dir: &Path) -> Result<(bool, usize), String> {
             (
                 *query,
                 format!(
-                    r#"{{"pageId":"{id}","removed":[],"base":{},"changes":[],"merge":[],"files":[]}}"#,
+                    r#"{{"pageId":"{id}","removed":[],"base":{},"changes":[],"plain":{{"$bytes":""}},"merge":[],"files":[]}}"#,
                     super::driver::BASE
                 ),
             )

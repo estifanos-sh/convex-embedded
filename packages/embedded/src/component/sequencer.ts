@@ -1331,7 +1331,6 @@ async function opening(
       roots === undefined ? Kinds.root(doc) : Texts.root(roots, Texts.of(doc.kind) === "rich"),
     ),
     tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
-    count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
     held,
     capability,
     page,

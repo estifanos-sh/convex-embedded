@@ -85,7 +85,7 @@ impl Played {
         };
         let reference = String::from_utf8_lossy(REFERENCE);
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}}}}],"plain":{{"$bytes":"aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"merge":[{{"table":"notes","rowId":"{ROW}","field":"body","kind":"text","ref":"{reference}",{disclosed}}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"{function}"}}"#
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}}}}],"plain":{{"$bytes":"aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"merge":[{{"table":"notes","rowId":"{ROW}","field":"body","ref":"{reference}",{disclosed}}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"{function}"}}"#
         )
     }
 
@@ -145,7 +145,7 @@ impl Played {
                     if add["type"] == "Add" && request["kind"] == "watch" {
                         let id = request["pageId"].as_str().unwrap_or("");
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"merge":[],"files":[]}},"logLines":[]}}"#
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"merge":[],"files":[]}},"logLines":[]}}"#
                         ));
                     }
                     if add["type"] != "Add" || request["kind"] != "open" {
@@ -190,7 +190,7 @@ impl Played {
                         let zero = "A".repeat(43);
                         let seq = self.seq;
                         format!(
-                            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{zero}="}},"tops":{{"$bytes":""}},"count":0,"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#
+                            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{zero}="}},"tops":{{"$bytes":""}},"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#
                         )
                     }
                     Some("close") if request.get("holds").is_some() => {
@@ -206,7 +206,7 @@ impl Played {
                                 format!(r#"{{"pageId":"pg{}"}}"#, self.pages)
                             })
                             .collect::<Vec<_>>();
-                        format!(r#"{{"held":[{}]}}"#, held.join(","))
+                        super::driver::holding(&held.join(","), request)
                     }
                     Some("close") => {
                         let closed = request["pageIds"]

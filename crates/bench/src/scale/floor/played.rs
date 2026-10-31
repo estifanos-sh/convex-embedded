@@ -300,7 +300,7 @@ impl Played {
                                         held.base
                                     });
                             format!(
-                                r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[],"merge":[],"files":[]}}"#
+                                r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[],"plain":{{"$bytes":""}},"merge":[],"files":[]}}"#
                             )
                         }
                         Some("open") => {
@@ -390,7 +390,7 @@ impl Played {
             .map(|held| format!(r#"{{"pageId":"{}"}}"#, held.id))
             .collect();
         self.held.extend(held);
-        format!(r#"{{"held":[{}]}}"#, named.join(","))
+        super::super::driver::holding(&named.join(","), request)
     }
 
     /// Each record of a push applied, its inserts given the deployment's ids.
@@ -597,9 +597,9 @@ impl Page {
         ));
         self.hashes
             .push(format!("d{}-{}", doc.created, doc.updated));
-        for (field, kind) in [("title", "text"), ("body", "doc")] {
+        for field in ["title", "body"] {
             self.merge.push(format!(
-                r#"{{"table":"documents","rowId":"{id}","field":"{field}","kind":"{kind}","ref":"{field}-{}","seq":0}}"#,
+                r#"{{"table":"documents","rowId":"{id}","field":"{field}","ref":"{field}-{}","seq":0}}"#,
                 doc.created
             ));
         }
@@ -613,9 +613,9 @@ impl Page {
             doc.id
         ));
         self.hashes.push(format!("b{created}"));
-        for (field, kind) in [("content", "text"), ("children", "doc")] {
+        for field in ["content", "children"] {
             self.merge.push(format!(
-                r#"{{"table":"blocks","rowId":"{id}","field":"{field}","kind":"{kind}","ref":"{field}-{created}","seq":0}}"#
+                r#"{{"table":"blocks","rowId":"{id}","field":"{field}","ref":"{field}-{created}","seq":0}}"#
             ));
         }
     }
@@ -636,9 +636,9 @@ impl Page {
             doc.created, doc.id
         ));
         self.hashes.push(format!("m{}", doc.created));
-        for (field, kind) in [("likes", "count"), ("tags", "set")] {
+        for field in ["likes", "tags"] {
             self.merge.push(format!(
-                r#"{{"table":"meta","rowId":"{id}","field":"{field}","kind":"{kind}","ref":"{field}-{}","seq":0}}"#,
+                r#"{{"table":"meta","rowId":"{id}","field":"{field}","ref":"{field}-{}","seq":0}}"#,
                 doc.created
             ));
         }

@@ -170,7 +170,7 @@ impl Deployment {
                             )
                         }
                         Some("watch") => format!(
-                            r#"{{"pageId":"{}","removed":[],"base":0,"changes":[],"merge":[],"files":[]}}"#,
+                            r#"{{"pageId":"{}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"merge":[],"files":[]}}"#,
                             request["pageId"].as_str().unwrap_or("")
                         ),
                         _ => continue,
@@ -204,7 +204,7 @@ impl Deployment {
                                 format!(r#"{{"pageId":"pg{}"}}"#, self.holds)
                             })
                             .collect::<Vec<_>>();
-                        format!(r#"{{"held":[{}]}}"#, held.join(","))
+                        super::driver::holding(&held.join(","), request)
                     }
                     Some("batch") => {
                         let pins = request["pins"].as_array().map_or(0, Vec::len);

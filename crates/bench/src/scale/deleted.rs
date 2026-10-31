@@ -118,16 +118,16 @@ impl Deployment {
     /// holds it, the others only as manifests.
     fn disclosed(at: usize, ready: &str) -> String {
         let id = Self::id(at);
-        [("body", "text"), ("plain", "text"), ("doc", "doc")]
+        ["body", "plain", "doc"]
             .iter()
-            .map(|(field, kind)| {
+            .map(|field| {
                 let disclosed = if *field == ready {
                     r#""seq":0,"cap":"00112233445566778899aabbccddeeff""#
                 } else {
                     r#""lazy":true"#
                 };
                 format!(
-                    r#"{{"table":"notes","rowId":"{id}","field":"{field}","kind":"{kind}","ref":"{id}-{field}",{disclosed}}}"#
+                    r#"{{"table":"notes","rowId":"{id}","field":"{field}","ref":"{id}-{field}",{disclosed}}}"#
                 )
             })
             .collect::<Vec<_>>()
@@ -193,10 +193,10 @@ impl Deployment {
             format!(",{}", Self::result(&held.function, &rows, held.end))
         };
         format!(
-            r#"{{"pageId":"{page_id}","base":{},"changes":[],"removed":[{}],"merge":[],"files":[],"continueCursor":"{}"{result}}}"#,
+            r#"{{"pageId":"{page_id}","base":{},"changes":[],"plain":{},"removed":[{}],"merge":[],"files":[]{result}}}"#,
             held.base,
-            removed.join(","),
-            Self::cursor(held.end)
+            super::driver::hashes(std::iter::empty::<&str>()),
+            removed.join(",")
         )
     }
 
@@ -363,7 +363,7 @@ impl Deployment {
             );
             held.push(format!(r#"{{"pageId":"{page_id}"}}"#));
         }
-        format!(r#"{{"held":[{}]}}"#, held.join(","))
+        super::driver::holding(&held.join(","), request)
     }
 }
 

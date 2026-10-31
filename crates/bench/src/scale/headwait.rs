@@ -277,7 +277,7 @@ impl Played {
 
     fn page() -> String {
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}}}}],"plain":{{"$bytes":"aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"merge":[{{"table":"notes","rowId":"{ROW}","field":"body","kind":"text","ref":"{HELD}","seq":1,"cap":"{CAP}"}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}}}}],"plain":{{"$bytes":"aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"merge":[{{"table":"notes","rowId":"{ROW}","field":"body","ref":"{HELD}","seq":1,"cap":"{CAP}"}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
         )
     }
 
@@ -310,7 +310,7 @@ impl Played {
                         Some("watch") => {
                             let id = request["pageId"].as_str().unwrap_or("");
                             updates.push(format!(
-                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"merge":[],"files":[]}},"logLines":[]}}"#
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"merge":[],"files":[]}},"logLines":[]}}"#
                             ));
                         }
                         Some("open") => {
@@ -369,7 +369,7 @@ impl Played {
                                 format!(r#"{{"pageId":"pg{}"}}"#, self.pages)
                             })
                             .collect::<Vec<_>>();
-                        format!(r#"{{"held":[{}]}}"#, held.join(","))
+                        super::driver::holding(&held.join(","), request)
                     }
                     Some("remove") => r#"{"pages":[]}"#.to_owned(),
                     Some("close") => {
@@ -450,10 +450,9 @@ impl Played {
             .map(|page| format!(r#"{{"$bytes":"{}"}}"#, base64(page)))
             .collect::<Vec<_>>();
         let opened = format!(
-            r#"{{"opened":[{{"hold":"h1","seq":1,"root":{{"$bytes":"{}"}},"tops":{{"$bytes":"{}"}},"count":{},"held":[{{"low":{counter},"high":{counter}}}],"capability":{{"seq":1,"cap":"{CAP}"}},"page":{{"pages":[{}],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#,
+            r#"{{"opened":[{{"hold":"h1","seq":1,"root":{{"$bytes":"{}"}},"tops":{{"$bytes":"{}"}},"held":[{{"low":{counter},"high":{counter}}}],"capability":{{"seq":1,"cap":"{CAP}"}},"page":{{"pages":[{}],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#,
             base64(&root),
             base64(&tops),
-            pages.len(),
             pages.join(",")
         );
         self.feed(&format!(

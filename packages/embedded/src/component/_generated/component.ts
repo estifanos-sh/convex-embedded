@@ -1341,7 +1341,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<
           | {
               capability: { cap: string; seq: number };
-              count: number;
               held: Array<{ high: number; low: number }>;
               hold?: string;
               named: Array<{ id: string; lineage: string; table: string }>;

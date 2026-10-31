@@ -163,7 +163,6 @@ impl Opened {
                 "seq",
                 "root",
                 "tops",
-                "count",
                 "held",
                 "capability",
                 "page",
@@ -181,7 +180,6 @@ impl Opened {
                 run.peek().is_some_and(|&&(low, _)| low <= counter)
             })
             .collect();
-        fields.count("count")?;
         let opened = Self {
             hold: fields.present_string("hold")?,
             seq: fields.count("seq")?,

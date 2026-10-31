@@ -1075,8 +1075,11 @@ impl Played {
             Some("Mutation") if frame["args"][0]["request"]["kind"] == "hold" => {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 Ok(Some(format!(
-                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"held":[{}]}}}}"#,
-                    super::scheduled::held(&frame["args"][0]["request"])
+                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{}}}"#,
+                    super::driver::holding(
+                        &super::scheduled::held(&frame["args"][0]["request"]),
+                        &frame["args"][0]["request"]
+                    )
                 )))
             }
             _ => Ok(None),

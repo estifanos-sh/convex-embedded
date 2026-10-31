@@ -28,7 +28,7 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
-import { mergeKindValidator, pullMergeValidator } from "../component/model";
+import { pullMergeValidator } from "../component/model";
 import { hashValue, omitFields } from "../lib/hash";
 import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -146,11 +146,9 @@ const trackedRowValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   mergeFields: v.array(v.string()),
-  /** The kind of each `mergeFields` entry, in order. */
-  mergeKinds: v.array(mergeKindValidator),
   /**
    * The merge fields the query's handler read, when narrower than `mergeFields`. A field outside
-   * it is replicated as a manifest only: its kind travels, its history and its live
+   * it is replicated as a manifest only: its ref travels, its history and its live
    * cursor do not, so a keystroke in it never re-executes this query.
    */
   disclosedFields: v.array(v.string()).optional(),
@@ -866,7 +864,6 @@ async function disclosedRevisions(
           rowId: String(disclosed.id),
           fields: disclosed.fields,
           mergeFields: [],
-          mergeKinds: [],
         },
       ]);
     }
@@ -1125,11 +1122,10 @@ function digest(hex: string): Uint8Array {
 export function rowManifest(row: QueryRow): Manifest[] {
   const synced = new Map(row.sync?.fields.map((entry) => [entry.field, entry]));
   const disclosed = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
-  return row.mergeFields.flatMap((field, index): Manifest[] => {
+  return row.mergeFields.flatMap((field): Manifest[] => {
     const held = synced.get(field);
-    const kind = row.mergeKinds[index];
-    if (held === undefined || kind === undefined) return [];
-    const address = { table: row.table, rowId: row.rowId, field, kind, ref: held.ref };
+    if (held === undefined) return [];
+    const address = { table: row.table, rowId: row.rowId, field, ref: held.ref };
     // A field at seq 0 holds its kind's empty value, which discloses nothing the schema does
     // not: every page holding its row discloses it, so a mutation reading the row builds it.
     if (

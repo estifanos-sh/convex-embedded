@@ -1034,6 +1034,15 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// A hold's result: `held` answered, and a null for each pin it carried.
+pub(super) fn holding(held: &str, request: &serde_json::Value) -> String {
+    let pins = request["pins"].as_array().map_or(0, Vec::len);
+    format!(
+        r#"{{"held":[{held}],"pinned":[{}]}}"#,
+        vec!["null"; pins].join(",")
+    )
+}
+
 /// A sync timestamp as the endpoint spells it: its eight little-endian bytes in base64.
 pub(super) fn timestamp(ts: u64) -> String {
     base64(&ts.to_le_bytes())
@@ -1052,10 +1061,14 @@ pub(super) fn hashes<S: AsRef<str>>(labels: impl IntoIterator<Item = S>) -> Stri
     format!(r#"{{"$bytes":"{}"}}"#, base64(&packed))
 }
 
-/// Whether the page answer `answer` packs `hex` among its changes' plain or member hashes.
+/// Whether the page answer `answer` packs `hex` among its changes' plain or member hashes; an
+/// ack that took up no body names none.
 fn carries(answer: &str, hex: &str) -> bool {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let Ok(answer) = serde_json::from_str::<serde_json::Value>(answer) else {
+    if hex.is_empty() {
+        return true;
+    }
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(&answer.replace(BASE, "0")) else {
         return false;
     };
     ["plain", "hash"].iter().any(|name| {
@@ -1332,7 +1345,7 @@ impl Deployment {
                 format!(r#"{{"pageId":"{id}"}}"#)
             })
             .collect::<Vec<_>>();
-        format!(r#"{{"held":[{}]}}"#, held.join(","))
+        holding(&held.join(","), request)
     }
 
     /// A re-run counted, and its page whole when re-runs are answered.
@@ -1524,7 +1537,7 @@ fn watch_answer(
     let merge = (0..merged)
         .map(|at| {
             format!(
-                r#"{{"table":"notes","rowId":"r{at}","field":"body","kind":"text","ref":"notes-r{at}-body","seq":0}}"#
+                r#"{{"table":"notes","rowId":"r{at}","field":"body","ref":"notes-r{at}-body","seq":0}}"#
             )
         })
         .collect::<Vec<_>>()
@@ -2228,6 +2241,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     page.insert("pageId", Value::String("page".to_owned()));
     page.insert("removed", Value::Array(removed));
     page.insert("changes", Value::Array(Vec::new()));
+    page.insert("plain", Value::Bytes(Vec::new()));
     page.insert("merge", Value::Array(Vec::new()));
     page.insert("files", Value::Array(Vec::new()));
     page.insert("base", Value::Float64(0.0));

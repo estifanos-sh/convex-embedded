@@ -80,7 +80,7 @@ pub(crate) fn hashes(
         .collect())
 }
 
-/// One collaborative field as a page carries it (docs/spec/fields/feeds.yaml, Disclose): where it is, its kind,
+/// One collaborative field as a page carries it (docs/spec/fields/feeds.yaml, Disclose): where it is,
 /// and its `fieldRef`, which names it for its life and every record and entry of it; and what the
 /// page discloses of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,14 +158,11 @@ impl PullMerge {
         let mut wire = Fields::exact(
             value,
             "pull merge",
-            &[
-                "table", "rowId", "field", "kind", "ref", "lazy", "seq", "cap",
-            ],
+            &["table", "rowId", "field", "ref", "lazy", "seq", "cap"],
         )?;
         let table = wire.string("table")?;
         let id = wire.string("rowId")?;
         let field = wire.string("field")?;
-        wire.string("kind")?;
         let reference = wire.string("ref")?;
         let lazy = wire.optional_boolean("lazy")?.unwrap_or(false);
         let seq = wire.optional_count("seq")?;

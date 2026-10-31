@@ -384,12 +384,6 @@ export class Capture implements HostedWriter, Reader {
           rowId: row._id,
           fields: materialized,
           mergeFields: declared,
-          mergeKinds: declared.map((field) => {
-            const definition = merge.get(field);
-            if (definition === undefined)
-              throw hostedError("EMBEDDED_INVARIANT", `Unknown merge field ${table}.${field}.`);
-            return definition.kind;
-          }),
           ...Capture.#sync(this.#syncs.get(key)),
           ...Capture.#opened(this.#syncs.get(key)),
         });

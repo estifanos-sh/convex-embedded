@@ -23,14 +23,8 @@ export const shownValidator = v.object({
   seq: v.number(),
   root: v.bytes(),
   tops: v.bytes(),
-  count: v.number(),
   held: v.array(runValidator),
   capability: capabilityValidator,
   page: snapshotPageValidator,
   named: v.array(namedValidator),
-});
-
-export const placedValidator = v.object({
-  ...shownValidator.fields,
-  place: v.optional(placeValidator),
 });

@@ -155,7 +155,7 @@ impl Played {
         }
         let request = &frame["args"][0]["request"];
         let page = match request["kind"].as_str() {
-            Some("hold") => Some(format!(r#"{{"held":[{}]}}"#, held(request))),
+            Some("hold") => Some(super::driver::holding(&held(request), request)),
             Some("close") => Some(format!(
                 r#"{{"pages":[{}]}}"#,
                 request["pageIds"]
