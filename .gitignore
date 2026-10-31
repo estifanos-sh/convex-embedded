@@ -37,6 +37,8 @@ dist-ssr
 /packages/kotlin/plugin/.gradle/
 /packages/kotlin/plugin/.kotlin/
 /packages/kotlin/plugin/build/
+/demos/notes/android/.gradle/
+/demos/notes/android/build/
 # SwiftPM and Xcode build and user state beside the Swift package and its demo.
 /packages/swift/.build/
 /packages/swift/.swiftpm/
