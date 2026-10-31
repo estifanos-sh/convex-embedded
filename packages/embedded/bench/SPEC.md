@@ -269,12 +269,12 @@ session each answer within the settle bound), `resumed` (the `paged` lists of `-
 then the store closed and opened again as an application starts and loads them, twice and once
 more after the backend restarts with its query cache empty: unchanged, it receives no row body,
 asks no feed or open and watches each held page once, as do a second device's two reopens, the second cold, of `paged`'s 2,000-block note, the backend's runs over each reopen counted
-as a part of their own (`200 resumed warm`), with 1% of the rows changed it receives only those, signed in as a new user
+as a part of their own (`200 resumed warm`), with 1% of the rows changed it receives only those, holding the note too and signed in as a new user
 it reads that partition whole, and closed signed in, opened, signed out and signed in again it
 receives no row body in either partition, and the first text of the 2,000-row list, typed into by the
 deployment after an unchanged reopen, while the device is closed and after the changed reopen, shows each
 edit; docs/spec/fields/feeds.yaml, Parked, docs/spec/sync/pages.yaml, CatchUp, docs/spec/sync/auth/partitions.yaml,
-Partition, `bench/paged.ts`), `priority` (`--scales` rows held as 24 paginated lists paging at once
+Partition, docs/spec/queries/pagination.yaml, Complete, `bench/paged.ts`), `priority` (`--scales` rows held as 24 paginated lists paging at once
 while the deployment rewrites held rows; a replicated query's first page, a replicated and a plain
 mutation and a plain query issued meanwhile each answer with no page request of the hold sent
 ahead of a first page's read, counted on the wire and timed; docs/spec/sync/pages.yaml, Order,

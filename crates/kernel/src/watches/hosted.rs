@@ -204,11 +204,13 @@ struct Moving {
 }
 
 /// What a run answers before a deployment's copy decides it: the run's own value or the retained
-/// result read back, whether the answer is complete, and whether it read the copy.
+/// result read back, whether the answer is complete, whether it read the copy, and whether an
+/// incomplete answer may pin (docs/spec/queries/pagination.yaml, Complete).
 struct Served {
     cache: Option<Value>,
     complete: bool,
     local: bool,
+    pins: bool,
 }
 
 impl Served {
@@ -217,6 +219,7 @@ impl Served {
             cache: None,
             complete,
             local: false,
+            pins: true,
         }
     }
 }
@@ -922,6 +925,7 @@ impl Watches {
                             cache: Some(value),
                             complete: true,
                             local: false,
+                            pins: true,
                         },
                     ),
                     Ok(Ok(Landed::Run(landed))) => {
@@ -953,6 +957,7 @@ impl Watches {
                     cache: None,
                     complete: true,
                     local: true,
+                    pins: true,
                 }));
             }
             if let Some(refused) = self.refusal(watch) {
@@ -1188,6 +1193,7 @@ impl Watches {
                 cache: None,
                 complete: true,
                 local: true,
+                pins: true,
             });
         }
         let key = self.scoping(watch, lens);
@@ -1198,8 +1204,12 @@ impl Watches {
         let Some(key) = key else {
             return Ok(Served::run(entry.view.described.is_some()));
         };
-        if !current || !retained(&self.store, &mut entry.view, &key)? {
-            return Ok(Served::run(false));
+        let kept = retained(&self.store, &mut entry.view, &key)?;
+        if !current || !kept {
+            return Ok(Served {
+                pins: kept,
+                ..Served::run(false)
+            });
         }
         // A field the run read that holds the device's own record ahead of the deployment is an
         // optimistic edit, as a changed plain field is: the device shows its own write.
@@ -1261,6 +1271,7 @@ impl Watches {
                 cache: Some(value),
                 complete: true,
                 local: false,
+                pins: true,
             },
         })
     }
@@ -1425,7 +1436,7 @@ impl Watches {
             let (done, continued) = answered
                 .clone()
                 .unwrap_or_else(|| (read.is_done, read.continue_cursor.clone()));
-            if !done || served.complete {
+            if served.complete || (!done && served.pins) {
                 ends.insert(read.key.clone(), continued);
             }
         }

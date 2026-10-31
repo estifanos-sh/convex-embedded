@@ -100,7 +100,7 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
  *   backend's runs over it are counted apart. The first title of the texts list is typed into by
  *   the deployment after the unchanged reopen and again while the device is closed, and once more
  *   after the changed reopen: each
- *   edit shows on the device ({@link Parked}). It then signs in as a user of its own, whose partition reads them whole, closes,
+ *   edit shows on the device ({@link Parked}). It then loads `paged`'s 2,000-block note too and signs in as a user of its own, whose partition reads them whole, closes,
  *   opens, signs out and signs in again as an application's login does: neither partition it
  *   held receives a row body ({@link Partition}). The report holds each phase's
  *   counts.
@@ -403,6 +403,7 @@ export class PagedCheck {
         );
       // As an application that signs in on start: a partition of its own, then, reopened, the
       // signed-out partition the device held first and the signed-in one again.
+      await load("", device, true);
       const signIn = new SignIn(`resumed-${run}`);
       const signedIn = () =>
         new Promise<boolean>((admitted) =>
@@ -415,6 +416,7 @@ export class PagedCheck {
       stage = "signin";
       if (!(await signedIn())) failures.push("signin: the deployment did not admit the token");
       await load("signed in ");
+      await load("signed in ", device, true);
       const fresh = wire.report();
       await device.close();
       wire.reset();
@@ -422,12 +424,14 @@ export class PagedCheck {
       await device.open(true);
       device.signOut();
       await load("signed out ");
+      await load("signed out ", device, true);
       const out = wire.report();
       wire.reset();
       stage = "signin again";
       if (!(await signedIn()))
         failures.push("signin again: the deployment did not admit the token");
       await load("signed in again ");
+      await load("signed in again ", device, true);
       const again = wire.report();
       // The user who leaves stores a file in a row the next user's list also reads.
       stage = "stored";
