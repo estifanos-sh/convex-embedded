@@ -4,8 +4,10 @@ import { Capabilities } from "./capabilities";
 import { Detached } from "./detached";
 import type { Head } from "./fields";
 import { Retention } from "./retention";
+import { Retired } from "./retired";
 import type { Handles } from "./handles";
 import type { Install } from "../../../../../docs/spec/fields/feeds.yaml";
+import type { Retired as RetiredLaw } from "../../../../../docs/spec/fields/pins.yaml";
 
 /** A version of a field's head a snapshot reads: a hold's fields, written or not. */
 export type Version = Omit<Doc<"snapshots">, "_id" | "_creationTime">;
@@ -46,9 +48,10 @@ export class Snapshots {
   /**
    * Holds `version` for its writer while its snapshot has pages left to read (`more`), in place of
    * the hold its earlier open of the field left; a snapshot its open answered whole holds nothing
-   * ({@link Install}). It writes only holds, never the head row, so the opens of many replicas meet
-   * nothing. Answers the hold, if one is taken, and whether an earlier hold went with none in its
-   * place, which moves what collection waits on.
+   * ({@link Install}), nor one of a retired writer ({@link RetiredLaw}). It writes only holds,
+   * never the head row, so the opens of many replicas meet nothing. Answers the hold, if one is
+   * taken, and whether an earlier hold went with none in its place, which moves what collection
+   * waits on.
    */
   static async open(
     this: void,
@@ -63,7 +66,8 @@ export class Snapshots {
       )
       .unique();
     if (earlier !== null) await db.delete(earlier._id);
-    if (!more) return { hold: undefined, released: earlier !== null };
+    if (!more || (await new Retired(db).has(version.writer)))
+      return { hold: undefined, released: earlier !== null };
     return { hold: await db.insert("snapshots", version), released: false };
   }
 

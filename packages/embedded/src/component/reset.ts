@@ -77,6 +77,7 @@ const CLEARED = [
   "owed",
   "snapshots",
   "pins",
+  "retired",
   "queueNames",
   "queue",
   "records",

@@ -728,7 +728,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           identity?: string;
           replicaId: string;
         },
-        { era: number; granted: Array<boolean> },
+        { era: number; granted: Array<boolean>; retired: boolean },
         Name
       >;
       remove: FunctionReference<

@@ -2,6 +2,7 @@ import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import type { Usage } from "../lib/limit";
+import { Writer } from "../sequence/id";
 import { api } from "./_generated/api";
 import { Meter } from "./meter";
 import { Collection } from "./collection";
@@ -10,9 +11,11 @@ import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./page
 import { Joins } from "./joins";
 import { Pass } from "./pass";
 import { Owed } from "./sequenced/owed";
+import { Retired } from "./sequenced/retired";
 import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
 import { type Id, internalMutation, mutation, query } from "./server";
+import type { Retired as RetiredLaw } from "../../../../docs/spec/fields/pins.yaml";
 
 /** A re-run mutation reads and writes at most this many pages. */
 const MAX_PAGES = 6;
@@ -55,6 +58,8 @@ export const write = mutation({
   returns: v.array(v.array(v.id("pages"))),
   handler: async (ctx, { groups, ...scope }) => {
     await Stamp.admit(ctx);
+    if (await new Retired(ctx.db).has(Writer.replica(scope.replicaId).hex))
+      return groups.map(() => []);
     const pages = new Pages(ctx);
     const written: Id<"pages">[][] = [];
     for (const { replaces, pages: inputs, grant } of groups)
@@ -94,22 +99,25 @@ export const era = query({
 /**
  * Whether each `grant` is the deployment's grant of its `digest` under the scope; a hold that
  * finds no key makes it, so the registrations read after it are granted. A scope of another era
- * than the deployment's is answered the era, and nothing is granted or written.
+ * than the deployment's is answered the era, and one of a retired replica that it is
+ * ({@link RetiredLaw}): nothing is granted or written.
  */
 export const redeem = mutation({
   args: {
     ...scopeValidator,
     digests: v.array(v.object({ digest: v.string(), grant: v.string() })),
   },
-  returns: v.object({ era: v.number(), granted: v.array(v.boolean()) }),
+  returns: v.object({ era: v.number(), granted: v.array(v.boolean()), retired: v.boolean() }),
   handler: async (ctx, { digests, ...scope }) => {
     await Stamp.admit(ctx);
     const era = await new Pages(ctx).era();
-    if (era !== scope.era) return { era, granted: [] };
+    if (era !== scope.era) return { era, granted: [], retired: false };
+    if (await new Retired(ctx.db).has(Writer.replica(scope.replicaId).hex))
+      return { era, granted: [], retired: true };
     const grants = new Grants(ctx);
     const granted = await grants.verify(scope, digests);
     await grants.open();
-    return { era, granted };
+    return { era, granted, retired: false };
   },
 });
 
@@ -216,7 +224,8 @@ export const rotate = mutation({
 /**
  * Removes a replica a cleared store left: its pages, and its pins and snapshot holds
  * (`sequencer.unpin`), in slices. It never pushes again, so nothing else would release a pin or a
- * hold that keeps a field's floor.
+ * hold that keeps a field's floor; its mark refuses what a hold or push of it commits after
+ * ({@link RetiredLaw}).
  */
 export const remove = mutation({
   args: {
@@ -228,6 +237,7 @@ export const remove = mutation({
   handler: async (ctx, { handles, ...selection }) => {
     await Stamp.admit(ctx);
     await new Owed(ctx, handles).check();
+    await Retired.write(ctx.db, Writer.replica(selection.replicaId).hex);
     await new Pass(ctx).start({ pass: "release", selection });
     await ctx.scheduler.runAfter(0, api.sequencer.unpin, {
       replicaId: selection.replicaId,

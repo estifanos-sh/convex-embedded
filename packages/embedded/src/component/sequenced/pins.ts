@@ -5,8 +5,13 @@ import { Capabilities, type CapabilityCode } from "./capabilities";
 import { Detached } from "./detached";
 import { Floors } from "./floors";
 import { Retention } from "./retention";
+import { Retired } from "./retired";
 import type { Handles } from "./handles";
-import type { Carried, Held } from "../../../../../docs/spec/fields/pins.yaml";
+import type {
+  Carried,
+  Held,
+  Retired as RetiredLaw,
+} from "../../../../../docs/spec/fields/pins.yaml";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /** What one pin spends before its floor's walk: its own row read and written. */
@@ -45,7 +50,7 @@ export class Pins {
    * holds no pin of it: the fields a merged or Head'ed record writes, which its answer's `follow`
    * names, and those its run queued a Head entry in, which its `heads` names, so a field its run
    * detached keeps the record's entry until its device reads it ({@link Follow}). The device takes
-   * the pin up with the answer.
+   * the pin up with the answer. A retired writer pins nothing ({@link RetiredLaw}).
    */
   static async follow(
     this: void,
@@ -53,6 +58,7 @@ export class Pins {
     writer: string,
     follows: readonly { field: string; seq: number }[],
   ): Promise<void> {
+    if (await new Retired(db).has(writer)) return;
     for (const { field, seq } of follows) {
       const held = await db
         .query("pins")
@@ -62,7 +68,7 @@ export class Pins {
     }
   }
 
-  /** {@link Held} */
+  /** {@link Held}, {@link RetiredLaw} */
   static async held(
     this: void,
     ctx: MutationCtx,
@@ -72,6 +78,7 @@ export class Pins {
     pins: readonly Pin[],
   ): Promise<PinAnswer[]> {
     const db = ctx.db;
+    if (await new Retired(db).has(writer)) return [];
     const meter = new Meter(ctx);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const floors = new Floors(db);
@@ -107,7 +114,8 @@ export class Pins {
    * rest again, so no call reads past what it holds. A pin raises the writer's own, releases it,
    * or, for a field the writer holds no pin of, starts one once its capability is this
    * deployment's for `identity`: a replica pins only a field a page disclosed to it. A first pin
-   * the capability does not prove pins nothing and is answered with its refusal.
+   * the capability does not prove pins nothing and is answered with its refusal. A retired writer
+   * takes none ({@link RetiredLaw}).
    */
   static async apply(
     this: void,
@@ -119,6 +127,7 @@ export class Pins {
     handles: Handles | undefined,
   ): Promise<PinAnswer[]> {
     const db = ctx.db;
+    if (await new Retired(db).has(writer)) return [];
     const meter = new Meter(ctx);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const floors = new Floors(db);

@@ -875,7 +875,7 @@ export class Page {
       return { digest: Page.digest(read, index, unsigned), grant };
     });
     // A hold that finds no key makes it, so the reads after it are granted.
-    const { era, granted } = await ctx.runMutation(rows.redeem, { ...scope, digests });
+    const { era, granted, retired } = await ctx.runMutation(rows.redeem, { ...scope, digests });
     if (era !== scope.era) return { era };
     /** The granted groups, written in one call, each with where its pages' answers go. */
     const writes: {
@@ -901,9 +901,10 @@ export class Page {
         // An ungranted group writes nothing and answers closed, a page it re-ran closed too, so the
         // replica opens it again granted. The key a grant was signed with is never removed, so a
         // granted group that fails it is not the one the read answered: that group alone is
-        // refused, as Convex fails one query of many alone.
-        if (group.grant === "") {
-          if (group.replaces !== undefined)
+        // refused, as Convex fails one query of many alone. A retired replica's groups all close
+        // (docs/spec/fields/pins.yaml, Retired).
+        if (group.grant === "" || retired) {
+          if (group.replaces !== undefined && !retired)
             await ctx.runMutation(rows.close, { ...scope, pageIds: [group.replaces] });
           for (const _ of group.pages) held.push({ pageId: group.replaces ?? "", closed: true });
         } else {
@@ -947,9 +948,12 @@ export class Page {
       ...scope,
       groups: writes.map(({ group }) => group),
     });
-    for (const [index, { at }] of writes.entries())
-      for (const [offset, pageId] of (written[index] ?? []).entries())
-        held[at + offset] = { pageId };
+    for (const [index, { at, group }] of writes.entries())
+      for (const offset of group.pages.keys()) {
+        const pageId = written[index]?.[offset];
+        held[at + offset] =
+          pageId === undefined ? { pageId: group.replaces ?? "", closed: true } : { pageId };
+      }
     return held;
   }
 

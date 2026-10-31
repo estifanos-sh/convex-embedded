@@ -435,6 +435,8 @@ export default defineSchema({
   })
     .index("by_writer_and_field", ["writer", "field"])
     .index("by_field_and_seq", ["field", "seq"]),
+  /** Each retired replica's writer, in hex (`sequenced/retired.ts`). Never deleted. */
+  retired: defineTable({ writer: v.string() }).index("by_writer", ["writer"]),
   /**
    * The writers a replica's root has pushed as, each beside the one it succeeded (`prior`): a
    * reclaim gives the replica a fresh writer under the same root, which takes every run and

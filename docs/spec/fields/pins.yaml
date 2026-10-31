@@ -31,8 +31,10 @@ Retired:
   rule: >-
     A replica that will never push again loses every pin: one answered `reclaimed` or `acked`, and
     one its device retired (a cleared store), which the store keeps telling the deployment until
+    taken. The deployment marks a retired replica for good, so a hold or push of it committing
+    after takes no pin, snapshot hold, grant key or page, and answers each page closed and no pin
     taken.
-  from: [Up, principles.NoLoss]
+  from: [Up, principles.NoLoss, principles.Cost]
   checked: [pins]
 
 Disclosed:
