@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { handedValidator, Reset } from "./reset";
 import { declaredValidator } from "./schema";
 import { Owed } from "./sequenced/owed";
-import { handlesValidator } from "./sequenced/search";
+import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 

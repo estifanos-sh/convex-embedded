@@ -4,7 +4,7 @@ import { ConvexError, type Infer, type Value } from "convex/values";
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
 import { Meter } from "../component/meter";
 import type { Based } from "../component/sequenced/answers";
-import type { placedValidator } from "../component/sequenced/snapshots";
+import type { placedValidator } from "../component/sequenced/shown";
 import { hostedError } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";

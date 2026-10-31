@@ -8,11 +8,15 @@ import {
 
 import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
-import { type Answered, type Read, type Refused, stood } from "../component/sequenced/answers";
+import {
+  type Answered,
+  type PinAnswer,
+  type Read,
+  type Refused,
+  stood,
+} from "../component/sequenced/answers";
 import { Fieldwise } from "../component/sequenced/fieldwise";
-import { runValidator } from "../component/sequenced/held";
-import { shownValidator } from "../component/sequenced/snapshots";
-import type { PinAnswer } from "../component/sequenced/pins";
+import { runValidator, shownValidator } from "../component/sequenced/shown";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import {
   CURRENT_WIRE_CONTRACT_ID,

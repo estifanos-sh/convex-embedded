@@ -1,12 +1,9 @@
-import { ConvexError, type Infer, v } from "convex/values";
+import { ConvexError } from "convex/values";
 
 import type { QueryCtx } from "../server";
 import { Replicas } from "./replicas";
+import type { Run } from "./shown";
 import type { Snapshot } from "../../../../../docs/spec/fields/feeds.yaml";
-
-/** A run of consecutive counters, `low` through `high`. */
-export const runValidator = v.object({ low: v.number(), high: v.number() });
-export type Run = Infer<typeof runValidator>;
 
 /**
  * Which of a replica's pending records of a field a snapshot at the head holds

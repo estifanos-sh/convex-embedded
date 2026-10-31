@@ -8,7 +8,7 @@ import type { Value as ConvexValue } from "convex/values";
 
 import type { StoreTables } from "../schema/define";
 import { root } from "../schema/disclosure";
-import type { Handles } from "../component/sequenced/search";
+import type { Handles } from "../component/sequenced/handles";
 import type { Installation } from "./installation";
 import type { Written } from "./writes";
 import type { Kept } from "../../../../docs/spec/search/handles.yaml";

@@ -6,7 +6,8 @@ import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Hosted } from "./hosted";
 import { Lineage } from "./lineage";
 import { Owed } from "./owed";
-import { type Handles, Search, type Searched, searchValidator } from "./search";
+import { type Handles, type Searched, searchValidator } from "./handles";
+import { Search } from "./search";
 import type { Collected } from "../../../../../docs/spec/mutations/delete.yaml";
 import type { Order } from "../../../../../docs/spec/fields/detached.yaml";
 

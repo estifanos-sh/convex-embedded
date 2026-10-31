@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { searchValidator } from "./search";
+import { searchValidator } from "./handles";
 import type { Author } from "../../../../../docs/spec/search/versions.yaml";
 import type { Carried as HeadPages } from "../../../../../docs/spec/storage/component/heads.md";
 import type { Root } from "../../../../../docs/spec/storage/component/rendered.md";

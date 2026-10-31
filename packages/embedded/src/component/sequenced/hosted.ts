@@ -16,7 +16,7 @@ import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
 import { Branch } from "./branch";
 import type { Fresh, Head, Placing } from "./fields";
-import type { Handles } from "./search";
+import type { Handles } from "./handles";
 import { Ids } from "./ids";
 import { Store } from "./store";
 import { Standing } from "./standing";

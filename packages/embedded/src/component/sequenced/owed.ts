@@ -4,7 +4,8 @@ import { Meter } from "../meter";
 import type { Id, MutationCtx } from "../server";
 import { Detached } from "./detached";
 import { Driver } from "./driver";
-import { type Handles, Search } from "./search";
+import type { Handles } from "./handles";
+import { Search } from "./search";
 import type { Revive } from "../../../../../docs/spec/search/handles.yaml";
 
 /**

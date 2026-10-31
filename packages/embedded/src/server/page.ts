@@ -11,7 +11,7 @@ import {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import { shownValidator } from "../component/sequenced/snapshots";
+import { shownValidator } from "../component/sequenced/shown";
 import type { Usage } from "../lib/limit";
 import { ReplicaId } from "../component/replicas";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";

@@ -10,7 +10,7 @@ import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./page
 import { Joins } from "./joins";
 import { Pass } from "./pass";
 import { Owed } from "./sequenced/owed";
-import { handlesValidator } from "./sequenced/search";
+import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
 import { type Id, internalMutation, mutation, query } from "./server";
 

@@ -10,7 +10,7 @@ import { v } from "convex/values";
 
 import type { Installation } from "./installation";
 import { SearchCopy } from "./search";
-import { retireArgs, versionArgs } from "../component/sequenced/search";
+import { retireArgs, versionArgs } from "../component/sequenced/handles";
 import type { Exported } from "../../../../docs/spec/search/versions.yaml";
 
 const hitsArgs = {

@@ -11,7 +11,7 @@ import {
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { headFields, versionFields } from "./sequenced/head";
-import { handlesValidator, searchValidator } from "./sequenced/search";
+import { handlesValidator, searchValidator } from "./sequenced/handles";
 import { memberBucketValidator, storedPageValidator } from "./pages";
 import {
   revisionCodeValidator,
@@ -608,7 +608,7 @@ export default defineSchema({
     /** The header's: the clock the field's hosted writer had reached, past which its restore mints. */
     clock: v.optional(v.number()),
     /**
-     * The header's: the restore that refused it (`Kept.attempt`), for a value no write places;
+     * The header's: the restore that refused it (`State.attempt`), for a value no write places;
      * empty while none has.
      */
     tried: v.optional(v.string()),

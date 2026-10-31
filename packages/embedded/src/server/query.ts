@@ -45,7 +45,7 @@ import type { Installation } from "./installation";
 import { Transport } from "./transport";
 import { Disclosure, type Unread } from "../schema/disclosure";
 import { Meter } from "../component/meter";
-import { placedValidator } from "../component/sequenced/snapshots";
+import { placedValidator } from "../component/sequenced/shown";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";

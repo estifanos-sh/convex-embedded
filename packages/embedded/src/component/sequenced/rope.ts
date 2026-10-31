@@ -5,7 +5,7 @@ import type { Infer } from "convex/values";
 import type { Doc, Id, MutationCtx } from "../server";
 import type { Fresh, Head } from "./fields";
 import type { ropeValidator } from "./head";
-import type { Place } from "./rendered";
+import type { Place } from "./shown";
 import { type Count, Store } from "./store";
 import type { Root as RootLaw } from "../../../../../docs/spec/storage/component/rendered.md";
 

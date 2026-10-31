@@ -15,7 +15,7 @@ import { Composite } from "./composite";
 import { Place } from "./place";
 import { Texts } from "./texts";
 import { Release } from "./release";
-import type { Handles } from "./search";
+import type { Handles } from "./handles";
 import { Writes } from "./writes";
 import type { Seeded } from "../../../../../docs/spec/fields/base.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";

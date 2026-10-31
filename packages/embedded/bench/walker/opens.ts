@@ -14,7 +14,7 @@ import { Writer } from "../../src/sequence/id";
 import { Base } from "../../src/component/sequenced/base";
 import { Capabilities } from "../../src/component/sequenced/capabilities";
 import { Hosted } from "../../src/component/sequenced/hosted";
-import { Insertions } from "../../src/component/sequenced/lineage";
+import { Insertions } from "../../src/component/sequenced/insertions";
 import { Writes } from "../../src/component/sequenced/writes";
 import { open } from "../../src/component/sequencer";
 import type { MutationCtx } from "../../src/component/server";

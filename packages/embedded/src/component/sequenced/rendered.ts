@@ -1,15 +1,12 @@
-import { type Infer, type JSONValue, jsonToConvex, v, type Value } from "convex/values";
+import { type JSONValue, jsonToConvex, type Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Fresh, Head } from "./fields";
 import { type Node, Rope, type Root } from "./rope";
+import type { Place } from "./shown";
 import type { Count } from "./store";
 import type { Copy, Rope as RopeLaw } from "../../../../../docs/spec/storage/component/rendered.md";
-
-/** The row a field belongs to and the field's name in it: where its rendered value is filed. */
-export const placeValidator = v.object({ table: v.string(), rowId: v.string(), field: v.string() });
-export type Place = Infer<typeof placeValidator>;
 
 /** One field as its rendered documents hold it: its `fieldRef`, its head's seq and its value. */
 export interface Shown {

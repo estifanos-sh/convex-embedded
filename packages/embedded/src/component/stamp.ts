@@ -2,7 +2,7 @@ import { ConvexError } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
 import { type Declared, Reset } from "./reset";
-import type { Handles } from "./sequenced/search";
+import type { Handles } from "./sequenced/handles";
 import type { MutationCtx, QueryCtx } from "./server";
 import type { Adopted, Epoch, Stamp as StampLaw } from "../../../../docs/spec/sync/reset.md";
 

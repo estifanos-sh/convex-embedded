@@ -96,6 +96,15 @@ Device:
     which no device calls.
   from: [principles.Cost]
 
+Deployment:
+  rule: >-
+    An application's deployment modules load only what their functions run, since Convex evaluates
+    a module's graph for every call no reused context serves: the replicated builders and the
+    deployment's run of a record or a page, never the merge engine or the sequencer's store; a
+    validator they share with the component lives in a file of validators (`sequenced/shown.ts`,
+    `answers.ts`, `handles.ts`).
+  from: [principles.Cost]
+
 Pack:
   rule: >-
     The device pack bundles an application as Convex's CLI bundles it for its runtime, beside the

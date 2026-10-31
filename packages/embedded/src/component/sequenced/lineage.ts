@@ -2,32 +2,12 @@ import { type Infer, v } from "convex/values";
 
 import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
-import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Minted } from "../../lib/minted";
-import type { Doc, MutationCtx, QueryCtx } from "../server";
-import { Rendered } from "./rendered";
+import type { Doc, QueryCtx } from "../server";
 import { decodeEntry } from "../../sequence/op";
 import type { Row } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md";
-
-/**
- * A minted id's parts (`Minted`): its table, random prefix and counter, or `undefined` for text no
- * replica mints. A `mints` page files its counter as a number, so a counter past what one holds
- * exactly names no minted id.
- */
-function minted(lineage: string) {
-  const split = Minted.split(lineage);
-  if (split < 0) return undefined;
-  const table = lineage.slice(0, split);
-  const random = lineage.slice(split + 1, split + 17);
-  const counter = Number.parseInt(lineage.slice(split + 17, split + 33), 16);
-  return Number.isSafeInteger(counter)
-    ? { table, random, prefix: `${table}|${random}`, counter }
-    : undefined;
-}
-
-const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
 /**
  * Rows' lineage ({@link Row}) and the fields they name: a
@@ -39,6 +19,22 @@ const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT
  */
 export class Lineage {
   constructor(protected readonly db: QueryCtx["db"]) {}
+
+  /**
+   * A minted id's parts (`Minted`): its table, random prefix and counter, or `undefined` for text no
+   * replica mints. A `mints` page files its counter as a number, so a counter past what one holds
+   * exactly names no minted id.
+   */
+  protected static minted(this: void, lineage: string) {
+    const split = Minted.split(lineage);
+    if (split < 0) return undefined;
+    const table = lineage.slice(0, split);
+    const random = lineage.slice(split + 1, split + 17);
+    const counter = Number.parseInt(lineage.slice(split + 17, split + 33), 16);
+    return Number.isSafeInteger(counter)
+      ? { table, random, prefix: `${table}|${random}`, counter }
+      : undefined;
+  }
 
   /** `fieldRef`: `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(lineage) ‖ lp(field)))`, in hex. */
   static ref(this: void, table: string, lineage: string, field: string): string {
@@ -79,7 +75,7 @@ export class Lineage {
     const found = new Map<string, string>();
     const prefixes = new Map<string, { table: string; prefix: string; pages: Set<number> }>();
     for (const { table, lineage } of rows) {
-      const parts = minted(lineage);
+      const parts = Lineage.minted(lineage);
       if (parts === undefined) continue;
       const key = `${table}\u0000${parts.prefix}`;
       const held = prefixes.get(key) ?? { table, prefix: parts.prefix, pages: new Set<number>() };
@@ -118,14 +114,14 @@ export class Lineage {
       }),
     );
     const key = ({ table, lineage }: { table: string; lineage: string }) => {
-      const parts = minted(lineage);
+      const parts = Lineage.minted(lineage);
       return parts === undefined
         ? `${table}\u0000${lineage}`
         : `${table}\u0000${parts.prefix}\u0000${parts.counter}`;
     };
     await Promise.all(
       rows
-        .filter((row) => minted(row.lineage) === undefined && !found.has(key(row)))
+        .filter((row) => Lineage.minted(row.lineage) === undefined && !found.has(key(row)))
         .map(async (row) => {
           const insertion = await this.db
             .query("insertions")
@@ -192,80 +188,3 @@ export type Named = Infer<typeof namedValidator>;
 /** The collaborative fields whose validator types `v.id` anywhere in them: where pairs are looked up. */
 export const idFieldsValidator = v.array(v.object({ table: v.string(), field: v.string() }));
 export type IdFields = Infer<typeof idFieldsValidator>;
-
-/** Row lineage as a replay's inserts write it. */
-export class Insertions extends Lineage {
-  constructor(protected override readonly db: MutationCtx["db"]) {
-    super(db);
-  }
-
-  /**
-   * File the rows a record's replay inserted, each under the id its replica minted: each id must be
-   * one minted for its row's table and name no other row. Each `(table, lineage)` and each
-   * `(table, prefix, counter)` names one row, and each prefix belongs to `owner`, the root of the
-   * replica that first inserted under it. A lineage id is its table, prefix and counter, so the
-   * `mints` page of its counter alone says whether a row holds it; a row the replay inserted is new
-   * to this transaction, so no filing names it yet. Each page and prefix the rows share is read and
-   * written once.
-   */
-  async insert(
-    rows: readonly { table: string; id: string; ordinal: number; lineage: string }[],
-    counter: number,
-    owner: string,
-  ): Promise<void> {
-    const pages = new Map<
-      string,
-      { table: string; prefix: string; page: number; entries: { counter: number; rowId: string }[] }
-    >();
-    const randoms = new Set<string>();
-    for (const row of rows) {
-      const parts = minted(row.lineage);
-      if (parts?.table !== row.table)
-        throw claimRefused(
-          `A replay's insert into ${row.table} claims ${row.lineage}, no id minted for it.`,
-        );
-      randoms.add(parts.random);
-      const page = Math.floor(parts.counter / LIMITS.mintPage);
-      const key = `${row.table}\u0000${parts.prefix}\u0000${page}`;
-      const held = pages.get(key) ?? { table: row.table, prefix: parts.prefix, page, entries: [] };
-      held.entries.push({ counter: parts.counter, rowId: row.id });
-      pages.set(key, held);
-    }
-    await Promise.all(
-      [...randoms].map(async (random) => {
-        const binding = await this.db
-          .query("minters")
-          .withIndex("by_prefix", (q) => q.eq("prefix", random))
-          .unique();
-        if (binding === null) await this.db.insert("minters", { prefix: random, owner });
-        else if (binding.owner !== owner)
-          throw claimRefused(`A replay claims an id under ${random}, minted by another replica.`);
-      }),
-    );
-    await Promise.all(
-      [...pages.values()].map(async ({ table, prefix, page, entries }) => {
-        const held = await this.db
-          .query("mints")
-          .withIndex("by_table_and_prefix_and_page", (q) =>
-            q.eq("table", table).eq("prefix", prefix).eq("page", page),
-          )
-          .unique();
-        const taken = new Set(held?.rows.map((entry) => entry.counter));
-        for (const entry of entries) {
-          if (taken.has(entry.counter))
-            throw claimRefused(
-              `A replay claims counter ${entry.counter} under ${prefix}, which names another row.`,
-            );
-          taken.add(entry.counter);
-        }
-        if (held === null) await this.db.insert("mints", { table, prefix, page, rows: entries });
-        else await this.db.patch("mints", held._id, { rows: [...held.rows, ...entries] });
-      }),
-    );
-    const rendered = new Rendered(this.db);
-    for (const { table, id, ordinal, lineage } of rows) {
-      await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
-      await rendered.mint(table, id, lineage);
-    }
-  }
-}

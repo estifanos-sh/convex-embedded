@@ -4,7 +4,8 @@ import { ConvexError } from "convex/values";
 import { LIMITS } from "../../lib/limits";
 import { internal } from "../_generated/api";
 import type { DataModel, Id, MutationCtx, QueryCtx } from "../server";
-import { type Handles, Search } from "./search";
+import type { Handles } from "./handles";
+import { Search } from "./search";
 import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Reject, Row, Wake } from "../../../../../docs/spec/fields/sequencer.yaml";
 
