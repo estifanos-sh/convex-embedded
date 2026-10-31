@@ -33,7 +33,9 @@ Retired:
     one its device retired (a cleared store), which the store keeps telling the deployment until
     taken. The deployment marks a retired replica for good, so a hold or push of it committing
     after takes no pin, snapshot hold, grant key or page, and answers each page closed and no pin
-    taken.
+    taken. A replica answered `reclaimed` or `acked` is not marked by the answer, for it pushes
+    on under its old writer until its store rotates and retires it (sync/reclaim.yaml, Rotate); a
+    record of a marked replica is still admitted (principles.NoLoss).
   from: [Up, principles.NoLoss, principles.Cost]
   checked: [pins]
 

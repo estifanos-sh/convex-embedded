@@ -12,13 +12,14 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Refused } from "../../../docs/spec/fields/pins.yaml";
+import type { Refused, Retired } from "../../../docs/spec/fields/pins.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const text = makeFunctionReference<"query">("notes:text");
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
+const page = makeFunctionReference<"mutation">("embedded:page");
 const stats = makeFunctionReference<"query">("sequencer:stats");
 const disclose = makeFunctionReference<"query">("sequencer:disclose");
 
@@ -46,6 +47,10 @@ type Answer = null | { code: string; refusal: string };
  *    holds the floor through rewrites), clears its store and comes back: the replica it retired
  *    sends no push again, and its removal releases its pins, so rewrites move the floor past
  *    where it pinned.
+ *
+ * 3. `retired`: {@link Retired}: a replica holding a pin is removed (`embedded:page` `remove`, as
+ *    its device sends for a retired replica), which releases the pin; a first pin it then pushes
+ *    under a disclosed capability is answered none taken and holds nothing.
  *
  * The device's own side of a refused pin (it holds none, and pins again once a page discloses
  * the field under another capability) needs a capability the deployment refuses for a page it
@@ -150,6 +155,27 @@ export class PinsCheck {
       `the floor to pass a released pin at ${disclosed.seq}`,
       async () => ((await read())?.floor ?? 0) > disclosed.seq,
     );
+
+    stage = "retired";
+    const live = (await hosted.query(disclose, { field })) as { seq: number; cap: string };
+    const lasting = await pin([{ field, seq: live.seq, capability: live }]);
+    if (lasting.length !== 1 || lasting[0] !== null)
+      failures.push(`a first pin before the removal was answered ${JSON.stringify(lasting)}`);
+    if ((await read())?.pin !== live.seq) failures.push("the replica to remove holds no pin");
+    await hosted.mutation(page, {
+      request: {
+        kind: "remove",
+        replicaId,
+        era: 0,
+        runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
+      },
+    });
+    await wait("a removed replica's pin to release", async () => (await read())?.pin === null);
+    const late = (await hosted.query(disclose, { field })) as { seq: number; cap: string };
+    const refused = await pin([{ field, seq: late.seq, capability: late }]);
+    if (refused.length !== 0)
+      failures.push(`a removed replica's late first pin was answered ${JSON.stringify(refused)}`);
+    if ((await read())?.pin !== null) failures.push("a removed replica's late pin holds the field");
 
     stage = "cleared";
     const device = new Replica(join(stores, `pins-${run}`, "store.db"), url);
