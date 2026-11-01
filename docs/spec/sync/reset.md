@@ -172,7 +172,9 @@ past them and what it adds to a composite's rendered copy, as its plan counts th
 every `BUDGET` bytes of that and a row more in each tree and each level of its ids, in each tree a
 row for each level the keys its leaves take reach (`Digest.level`) and a row for each level past the
 first a key takes, the nodes each of
-its splices adds to the rendered copy and reads on its path, its admission, floor and ancestry,
+its splices adds to the rendered copy and reads on its path, and each node it rewrites or takes out
+read again, which no count says before the write, so at most the rendered copy its head counts
+(`shown`) once more, its admission, floor and ancestry,
 its head and version each at most its head and what its leaves add (a field its first write starts reads no row of
 its own, and writes its head and rendered root once each, at most a page beside its header's names and what its leaves add), its log row, rendered start, its plan's
 row, read again as it goes, and its retirement entries, and for a searched text a nested call's load (`Meter.CALL`) with the

@@ -169,11 +169,13 @@ export class Kept {
     const splices = write.rendered > 0 ? write.edits : 0;
     const place = { table, rowId, field: name };
     const rope = Rope.grown(place, header.ref, write.rendered, splices, head?.shown?.rows ?? 0);
+    const rewritten = splices > 0 ? (head?.shown ?? stored) : Kept.#none;
     const read = {
-      databaseQueries: Segments.LEVELS * stored.rows + rope.queries + 4,
-      documentsRead: stored.rows + Math.ceil(changes / BUDGET) + rope.queries,
+      databaseQueries: Segments.LEVELS * stored.rows + rope.queries + rewritten.rows + 4,
+      documentsRead: stored.rows + Math.ceil(changes / BUDGET) + rope.queries + rewritten.rows,
       bytesRead:
         stored.bytes +
+        rewritten.bytes +
         changes +
         Store.size({ field: header.ref, floor: 0 }) +
         Kept.#ancestry(writer),
