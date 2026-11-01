@@ -741,6 +741,12 @@ impl Core {
         drop(self.store.panicked(&"the reopen gate ended the instance"));
     }
 
+    /// Ends the store instance under the core as the engine's finding its bytes corrupt does.
+    #[cfg(feature = "bench")]
+    pub fn corrupted(&self) {
+        self.store.corrupted();
+    }
+
     /// Frees a core whose host asked no `Close`, or never saw it answered: the client ends with
     /// it, its effects never performed, and the store closes here to its end, in the units a
     /// `Close` takes. A core whose `Close` was answered is already closed.
@@ -1625,11 +1631,16 @@ impl Core {
     }
 
     /// Whether the store instance ended under the core just now: from then on the core stops it
-    /// and reopens the path.
+    /// and reopens the path, emptied when the engine found its bytes corrupt, its calls carried
+    /// as a reset's are (docs/spec/storage/end.md, Corrupt).
     pub(crate) fn notice(&mut self) -> bool {
         let ended = self.phase == Phase::Open && self.store.ended();
         if ended {
-            self.end_instance();
+            if self.store.corrupt() {
+                self.reset_under();
+            } else {
+                self.end_instance();
+            }
         }
         ended
     }

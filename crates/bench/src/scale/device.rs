@@ -39,7 +39,7 @@
 //!   opens the watch on the deployment's copy once it is routed.
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
-//! - `R1`..`R5` (`reopen.rs`): the core's reopen of a store instance that ended under it.
+//! - `R1`..`R6` (`reopen.rs`): the core's reopen of a store instance that ended under it.
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -18,16 +18,21 @@ with no step of its own; the reopened store decides whether the commit landed.
 
 A checksum or structure failure the engine raises at any time (a segment block a read or a merge
 meets, an arena record, a log frame at open) ends the instance as an unreadable store does at open:
-that call answers `EMBEDDED_STORE_INCOMPATIBLE`, later calls `EMBEDDED_STORE_ENDED`, and the core's
-reopen deletes the store's files first, its outbox kept and replayed (storage/outbox.md, Recovery).
+that call answers `EMBEDDED_STORE_INCOMPATIBLE`, and the core's reopen deletes the store's files
+first, its outbox kept and replayed (storage/outbox.md, Recovery). The calls in flight and those
+taken after are carried to the reopened instance as an emptying reset carries them (sync/reset.md,
+Carried), a scheduled job's run excepted.
 Once: damage met again in an instance whose open emptied the store refuses the next open
-`EMBEDDED_STORE_INCOMPATIBLE`.
+`EMBEDDED_STORE_INCOMPATIBLE`. The refusal lasts as long as the path is held: a launch that meets
+damage again empties once more, since a refusal kept across launches would need an event to end it
+and would leave a device with one bad write unusable.
 
 ## Torn
 
 Each log frame records the first frame no completed sync had covered when it was written. A frame
 that fails where the next one records a sync that covered it is corrupt (Corrupt); any other failed
-frame is a torn tail, cut with what follows.
+frame is a torn tail, cut with what follows. A garbled length field leaves no next frame to find,
+so it reads as a torn tail.
 
 ## Watches
 

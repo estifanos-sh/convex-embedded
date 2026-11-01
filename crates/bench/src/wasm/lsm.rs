@@ -111,6 +111,7 @@ fn code(error: &Error) -> i32 {
         Error::Indeterminate => -3,
         Error::Ended | Error::Closing => -4,
         Error::Withdrawn => -6,
+        Error::Limit { .. } => -7,
     }
 }
 

@@ -6,6 +6,12 @@ pub enum Error {
     Io { file: String, detail: String },
     #[error("{what} is corrupt: {detail}")]
     Corrupt { what: &'static str, detail: String },
+    /// A bound of the engine's format crossed: nothing was written.
+    #[error("{what} exceeds {bound}")]
+    Limit {
+        what: &'static str,
+        bound: &'static str,
+    },
     /// A durable sync failed: what it covered may or may not be durable.
     #[error("a durable sync failed; what it covered is indeterminate")]
     Indeterminate,

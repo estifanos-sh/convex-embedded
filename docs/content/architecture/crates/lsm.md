@@ -82,7 +82,7 @@ Why the device store is this engine at all, and not the SQLite-based store it re
 | `Io`, `File`                 | the file interface: `read`, `write`, `sync`, `order` (a barrier that defaults to `sync`), `truncate`                    |
 | `FsIo`, `PoolIo`, `MemoryIo` | native files; named files over a fixed set of slots; memory                                                             |
 | `STEP`                       | the most one maintenance step writes: 256 KiB                                                                           |
-| `Error`                      | `Io`, `Corrupt`, `Indeterminate`, `Withdrawn`, `Ended`, `Closing`                                                       |
+| `Error`                      | `Io`, `Corrupt`, `Limit`, `Indeterminate`, `Withdrawn`, `Ended`, `Closing`                                              |
 
 ## How it works
 

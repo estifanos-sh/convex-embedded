@@ -284,6 +284,23 @@ impl EmbeddedStore {
         self.driver.ended()
     }
 
+    /// Whether the instance ended because the engine found its bytes corrupt (docs/spec/storage/end.md,
+    /// Corrupt).
+    #[must_use]
+    pub fn corrupt(&self) -> bool {
+        self.driver.corrupt()
+    }
+
+    /// Ends the instance as the engine's finding its bytes corrupt does, which the corrupt gates
+    /// drive the core's reopen with.
+    #[cfg(feature = "bench")]
+    pub fn corrupted(&self) {
+        drop(self.driver.failed(lsm::Error::Corrupt {
+            what: "segment block",
+            detail: "the corrupt gate flipped it".to_owned(),
+        }));
+    }
+
     pub fn job(&self, work: &mut dyn FnMut(&Self)) -> Result<(), StorageError> {
         if self.driver.ended() {
             return Err(StorageError::Ended);

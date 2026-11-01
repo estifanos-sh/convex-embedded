@@ -99,25 +99,23 @@ impl Txn<'_> {
         active_generation: i64,
         target_json: &[u8],
     ) -> Result<Option<i64>, StorageError> {
-        let resume = self
+        let resume = match self
             .bootstrap_i64_read(CANDIDATE_GENERATION_KEY)?
             .zip(self.bootstrap_i64_read(CANDIDATE_SOURCE_KEY)?)
             .filter(|(_, source)| *source == active_generation)
-            .filter(|_| {
-                self.bootstrap_read(CANDIDATE_CONTRACT_KEY)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(target_json)
-            })
-            .filter(|_| {
-                self.bootstrap_read(CANDIDATE_DELETE_STATE_KEY)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    .and_then(DeleteState::decode)
-                    != Some(DeleteState::Authorized)
-            });
+        {
+            Some(candidate)
+                if self.bootstrap_read(CANDIDATE_CONTRACT_KEY)?.as_deref() == Some(target_json)
+                    && self
+                        .bootstrap_read(CANDIDATE_DELETE_STATE_KEY)?
+                        .as_deref()
+                        .and_then(DeleteState::decode)
+                        != Some(DeleteState::Authorized) =>
+            {
+                Some(candidate)
+            }
+            _ => None,
+        };
         let Some((candidate_generation, _)) = resume else {
             return Ok(None);
         };

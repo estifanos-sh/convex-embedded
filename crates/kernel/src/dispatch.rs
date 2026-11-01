@@ -92,16 +92,26 @@ impl Core {
         if self.installing() {
             return;
         }
+        self.notice();
         if !self.is_open() && self.carrying() {
             return self.carry_calls();
         }
         let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
-        for ready in self.calls.serve(refused.as_ref(), &mut self.outbox) {
+        let mut served = self
+            .calls
+            .serve(refused.as_ref(), &mut self.outbox)
+            .into_iter();
+        while let Some(ready) = served.next() {
             if ready.request.kind == CallKind::Mutation && self.calls.loading() {
                 self.calls.load(ready.call, ready.request, ready.arrival);
                 continue;
             }
             self.run_call(now, ready);
+            if self.notice() && self.carrying() {
+                for rest in served.by_ref() {
+                    self.carry_call(rest.call, rest.request);
+                }
+            }
         }
     }
 

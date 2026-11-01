@@ -12,6 +12,9 @@
 //!   id, so each is indeterminate.
 //! - `settlement order`: a commit that reached `n` watches as the instance ended settles after each
 //!   restored watch has published (`Settle` leaves behind the publications of what it changed).
+//! - `calls carried across a corrupt end`: `n` mutations in flight when the engine finds the store
+//!   corrupt are answered by the reopened, emptied core and none is refused
+//!   (docs/spec/storage/end.md, Corrupt).
 //! - `turns while stopping`: the turns from the end until the restored watch publishes, while an
 //!   action sleeps `n` ms: the stopping core idles until the action's wake, its suspended watch
 //!   owing no turn.
@@ -320,6 +323,30 @@ fn stopping(pack: &str, dir: &Path, ms: u32) -> Result<u64, String> {
     Err("the restored watch never published".to_owned())
 }
 
+/// The `n` mutations in flight when the engine finds the store corrupt that the reopened core did
+/// not run to an answer.
+fn corrupted(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("corrupted-{n}")))?;
+    driven.core.corrupted();
+    let mut ids = Vec::new();
+    let mut inputs = Vec::new();
+    for at in 0..n {
+        let call = driven.next_call();
+        let args = watch_args(&format!("r{at}"), &[("count", 1.0), ("bytes", 8.0)]);
+        ids.push(call);
+        inputs.push(CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "watch:seed", &args),
+        });
+    }
+    driven.drive(inputs)?;
+    Ok(count(
+        ids.into_iter()
+            .filter(|call| !matches!(driven.settled(*call), Some(CoreAnswer::Returned { .. })))
+            .count(),
+    ))
+}
+
 fn count(counted: usize) -> u64 {
     u64::try_from(counted).unwrap_or(u64::MAX)
 }
@@ -369,6 +396,15 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
         "turns while stopping",
         "turns from an instance's end to its restored watch's publication, an action asleep n ms",
         u64::from(ms),
+        small,
+        large,
+    );
+    let (small, large) = (corrupted(pack, dir, n)?, corrupted(pack, dir, 10 * n)?);
+    pass &= super::none(
+        "R6",
+        "calls carried across a corrupt end",
+        "mutations in flight when the store is found corrupt that the reopened core did not answer",
+        u64::from(n),
         small,
         large,
     );

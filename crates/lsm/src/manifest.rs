@@ -68,10 +68,10 @@ impl Slots {
     pub(crate) fn publish(&self, manifest: &Manifest) -> Result<(), Error> {
         let bytes = manifest.encode();
         if bytes.len() as u64 > SLOT {
-            return Err(Error::corrupt(
-                "manifest",
-                "more segments than a slot holds",
-            ));
+            return Err(Error::Limit {
+                what: "the manifest's segments",
+                bound: "a slot",
+            });
         }
         self.file.write((manifest.version % 2) * SLOT, &bytes)?;
         self.file.order().map_err(|_| Error::Indeterminate)
