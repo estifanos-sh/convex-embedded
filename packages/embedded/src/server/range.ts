@@ -37,9 +37,4 @@ export class Range {
     }
     return new Range(equal, lower, upper);
   }
-
-  asked(index: string): Record<string, unknown> {
-    const equal = this.equal.map((value) => (value === undefined ? { $undefined: null } : value));
-    return { index, equal, lower: this.lower, upper: this.upper };
-  }
 }

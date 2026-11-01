@@ -37,6 +37,7 @@ import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
 import { Asked } from "./asked";
+import { Shared } from "./shared";
 import { Capture, memberKey } from "./capture";
 import { Lineages } from "./lineage";
 import { Heads } from "./heads";
@@ -406,6 +407,7 @@ class QueryRun {
       const appCtx = {
         ...ctx,
         db: run,
+        storage: Shared.storage(run, ctx.storage),
         runQuery: replicatedRunQuery(
           installation,
           run.lineages,

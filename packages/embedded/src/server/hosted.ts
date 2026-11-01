@@ -26,7 +26,7 @@ import type { Boundary, Measured } from "./query";
 import { Position } from "./position";
 import { Range } from "./range";
 import { Seek, type RangeCallback } from "./seek";
-import { SearchBuilder } from "../runtime/context/expression";
+import { Watch } from "./watch";
 import type { Again } from "../../../../docs/spec/fields/disclosure.yaml";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
@@ -114,14 +114,16 @@ export class ProjectedQuery implements HostedQuery {
 
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
-    const recorded = Range.record(args[1]);
-    const range = this.capture.reads === undefined ? this.source.range : recorded;
+    const range = this.capture.reads === undefined ? this.source.range : Range.record(args[1]);
     const make = this.make;
-    return this.next(
-      (query) => query.withIndex(...args),
-      { index: args[0], range, steps: [...this.source.steps, recorded.asked(args[0])] },
+    const log: unknown[] = [];
+    const callback = Watch.callback(args[1], log);
+    const next = this.next(
+      (query) => query.withIndex(args[0], callback),
+      { index: args[0], range },
       (bound) => make().withIndex(args[0], bound) as HostedQuery,
     );
+    return this.stepped(next, Watch.step("withIndex", args[0], log));
   }
 
   withSearchIndex(
@@ -129,12 +131,15 @@ export class ProjectedQuery implements HostedQuery {
   ): OrderedQuery<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
     const versioned = this.capture.versioned(this.table, args[0], args[1]);
-    const built: unknown = Reflect.apply(args[1], undefined, [new SearchBuilder()]);
-    const filters = built instanceof SearchBuilder ? built.export() : null;
-    const steps = [...this.source.steps, { search: args[0], filters }];
-    if (versioned === undefined)
-      return this.next((query) => query.withSearchIndex(...args), { steps }, null);
-    return this.next(() => versioned.again(), { steps }, null);
+    if (versioned !== undefined)
+      return this.stepped(
+        this.next(() => versioned.again(), {}, null),
+        Watch.step("search", args[0], [versioned.key]),
+      );
+    const log: unknown[] = [];
+    const callback = Watch.callback(args[1], log);
+    const next = this.next((query) => query.withSearchIndex(args[0], callback), {}, null);
+    return this.stepped(next, Watch.step("search", args[0], log));
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
@@ -372,6 +377,11 @@ export class ProjectedQuery implements HostedQuery {
     if (numItems === 0) return "Must request at least 1 document while paginating";
     if (numItems > LIMITS.documentsRead) return `Requested too many items: ${numItems}`;
     return undefined;
+  }
+
+  private stepped(query: ProjectedQuery, step: unknown): ProjectedQuery {
+    query.source.steps = [...this.source.steps, step];
+    return query;
   }
 
   /** {@link Again} */

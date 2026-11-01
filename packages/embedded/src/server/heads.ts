@@ -217,9 +217,9 @@ export class Heads implements Source {
     const out = new Map<string, Row>();
     for (const rowId of rowIds) {
       const held = this.#rendered.get(memberKey(table, rowId));
-      if (held === undefined) continue;
+      if (held === undefined) break;
       const each = fields.map((field) => held.fields.get(field)?.[shown(field)]);
-      if (each.some((entry) => entry === undefined)) continue;
+      if (each.some((entry) => entry === undefined)) break;
       const answer = each.filter((entry): entry is Held => entry !== undefined && entry !== null);
       out.set(rowId, { lineage: held.lineage, fields: answer });
     }

@@ -29,6 +29,7 @@ export class Lineages {
    */
   readonly #read = new Map<string, string>();
   readonly #found = new Map<string, string | null>();
+  readonly #lineaged = new Map<string, string>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -132,7 +133,9 @@ export class Lineages {
         references
           .filter(
             ({ table: owner, id }) =>
-              !this.#inserted.has(`${owner}\u0000${id}`) && !this.#read.has(`${owner}\u0000${id}`),
+              !this.#inserted.has(`${owner}\u0000${id}`) &&
+              !this.#read.has(`${owner}\u0000${id}`) &&
+              !this.#lineaged.has(`${owner}\u0000${id}`),
           )
           .map(({ table: owner, id }) => [`${owner}\u0000${id}`, { table: owner, id }]),
       ).values(),
@@ -143,12 +146,12 @@ export class Lineages {
         : await this.ctx.runQuery(this.installation.component.sequencer.lineages, {
             rows: pending.map(({ table: owner, id }) => ({ table: owner, id })),
           });
-    const answered = new Map(
-      pending.map(({ table: owner, id }, index) => [`${owner}\u0000${id}`, found[index] ?? id]),
+    pending.forEach(({ table: owner, id }, index) =>
+      this.#lineaged.set(`${owner}\u0000${id}`, found[index] ?? id),
     );
     return ({ table: owner, id }) => {
       const key = `${owner}\u0000${id}`;
-      return this.#inserted.get(key) ?? this.#read.get(key) ?? answered.get(key) ?? id;
+      return this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
     };
   }
 
@@ -179,6 +182,7 @@ export class Lineages {
 
   clear(): void {
     this.#found.clear();
+    this.#lineaged.clear();
   }
 
   async #look(

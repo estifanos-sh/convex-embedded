@@ -24,6 +24,7 @@ import { Numbers } from "./numbers";
 import type { Row, Source } from "./heads";
 import { Lineages } from "./lineage";
 import { Asked } from "./asked";
+import { Shared } from "./shared";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
@@ -77,6 +78,7 @@ export class Capture implements HostedWriter, Reader {
    */
   asked: Asked;
   readonly #asks = new Map<string, number>();
+  #system: HostedReader["system"] | undefined;
   /** What a captured query's reads depend on, for the pages that hold it. */
   readonly reads: Reads | undefined;
   /**
@@ -131,7 +133,8 @@ export class Capture implements HostedWriter, Reader {
   }
 
   get system(): HostedReader["system"] {
-    return this.real.system;
+    this.#system ??= Shared.system(this, this.real.system);
+    return this.#system;
   }
 
   get vars(): HostedWriter["vars"] {
@@ -268,20 +271,33 @@ export class Capture implements HostedWriter, Reader {
     key: string,
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
-    if (this.writes === undefined) this.page();
+    if (this.writes !== undefined) return await read();
+    this.page();
     return await this.asked.page(this.#nth(key), read);
   }
 
   async documents(key: string, read: () => Promise<GenericDocument[]>): Promise<GenericDocument[]> {
+    if (this.writes !== undefined) return await read();
     return await this.asked.documents(this.#nth(key), read);
   }
 
   stream(key: string, open: () => AsyncIterator<GenericDocument>): AsyncGenerator<GenericDocument> {
-    return this.asked.stream(this.#nth(key), open);
+    if (this.writes !== undefined) return Capture.#walk(open());
+    return this.asked.stream(this.#nth(key), open, () => this.#live());
   }
 
   async call(key: string, read: () => Promise<unknown>): Promise<unknown> {
+    if (this.writes !== undefined) return await read();
     return await this.asked.call(this.#nth(key), read);
+  }
+
+  static async *#walk(this: void, source: AsyncIterator<GenericDocument>) {
+    try {
+      for (let next = await source.next(); next.done !== true; next = await source.next())
+        yield next.value;
+    } finally {
+      await source.return?.();
+    }
   }
 
   #nth(key: string): string {

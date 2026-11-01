@@ -22,7 +22,7 @@ export class Asked {
   constructor(readonly lineages: Lineages) {}
 
   async documents(key: string, read: () => Promise<GenericDocument[]>): Promise<GenericDocument[]> {
-    return Value.clone(await Asked.#once(this.#documents, key, read));
+    return (await Asked.#once(this.#documents, key, read)).map(Asked.#hand);
   }
 
   async page(
@@ -30,7 +30,7 @@ export class Asked {
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     const page = await Asked.#once(this.#pages, key, read);
-    return { ...page, page: Value.clone(page.page) };
+    return { ...page, page: page.page.map(Asked.#hand) };
   }
 
   async call(key: string, read: () => Promise<unknown>): Promise<unknown> {
@@ -40,6 +40,7 @@ export class Asked {
   async *stream(
     key: string,
     open: () => AsyncIterator<GenericDocument>,
+    live: () => void,
   ): AsyncGenerator<GenericDocument> {
     let stream = this.#streams.get(key);
     if (stream === undefined) {
@@ -49,11 +50,12 @@ export class Asked {
     for (let at = 0; ; at += 1) {
       while (at >= stream.rows.length) {
         if (stream.done) return;
+        live();
         stream.pull ??= Asked.#pull(stream, open);
         await stream.pull;
       }
       const row = stream.rows[at];
-      if (row !== undefined) yield Value.clone(row);
+      if (row !== undefined) yield Asked.#hand(row);
     }
   }
 
@@ -72,6 +74,13 @@ export class Asked {
     if (next.done === true) stream.done = true;
     else stream.rows.push(next.value);
     stream.pull = undefined;
+  }
+
+  /** A row's own fields stay shared, for the caller to copy; the values nested in it are copied. */
+  static #hand(this: void, row: GenericDocument): GenericDocument {
+    return Object.values(row).some((value) => typeof value === "object" && value !== null)
+      ? Value.clone(row)
+      : row;
   }
 
   static #once<T>(this: void, held: Map<string, Promise<T>>, key: string, read: () => Promise<T>) {

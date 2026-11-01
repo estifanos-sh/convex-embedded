@@ -89,6 +89,14 @@ export class Versioned implements OrderedQuery<GenericTableInfo> {
     );
   }
 
+  get key(): unknown {
+    const { query, filters } = this.#asked;
+    return {
+      query,
+      filters: filters.map(({ field, value }) => [field, value ?? { $undefined: null }]),
+    };
+  }
+
   /** The table holding the versions of `table`'s searched texts. */
   get #versions(): string {
     return SearchCopy.table(this.table);
