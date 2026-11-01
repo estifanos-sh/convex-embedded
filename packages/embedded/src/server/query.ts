@@ -46,14 +46,15 @@ import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
-import { Disclosure, type Unread } from "../schema/disclosure";
+import { Disclosure, root, type Unread } from "../schema/disclosure";
+import type { MergeFields } from "./define";
 import { Meter } from "../component/meter";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
 import type { Again, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Lean } from "../../../../docs/spec/sync/pages.yaml";
+import type { Lean, Predicted } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
@@ -270,7 +271,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   }
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
-  const run = new QueryRun(installation, definition.handler as QueryHandler);
+  const run = new QueryRun(installation, definition.handler as QueryHandler, definition.returns);
   const registered = base({
     args,
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
@@ -351,10 +352,46 @@ type Ran =
  * that query's transport.
  */
 class QueryRun {
+  #declared: readonly string[] | undefined;
+
   constructor(
     private readonly installation: Installation,
     private readonly handler: QueryHandler,
+    private readonly returns: QueryDefinition<unknown>["returns"],
   ) {}
+
+  /** {@link Predicted} */
+  get declared(): readonly string[] {
+    this.#declared ??=
+      this.returns === undefined
+        ? []
+        : [
+            ...QueryRun.#declare(
+              asObjectValidator(this.returns),
+              this.installation.mergeFields,
+              new Set(),
+            ),
+          ];
+    return this.#declared;
+  }
+
+  static #declare(
+    validator: GenericValidator,
+    fields: MergeFields,
+    into: Set<string>,
+  ): Set<string> {
+    if (validator.kind === "array") QueryRun.#declare(validator.element, fields, into);
+    if (validator.kind === "record") QueryRun.#declare(validator.value, fields, into);
+    if (validator.kind === "union")
+      for (const member of validator.members) QueryRun.#declare(member, fields, into);
+    if (validator.kind !== "object") return into;
+    const id = validator.fields._id;
+    if (id?.kind === "id")
+      for (const field of fields.get(id.tableName)?.keys() ?? [])
+        if (Object.hasOwn(validator.fields, root(field))) into.add(memberKey(id.tableName, field));
+    for (const field of Object.values(validator.fields)) QueryRun.#declare(field, fields, into);
+    return into;
+  }
 
   hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {
     return this.#run(ctx, authored, undefined, []);
@@ -382,6 +419,8 @@ class QueryRun {
     const heads = new Heads(ctx, installation, transport?.carry);
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
+    const returned = new Set(transport?.returned);
+    const predicted = this.declared.filter((key) => !returned.has(key));
     const pass = async (disclosure: Disclosure): Promise<unknown> => {
       const run = new Capture(
         ctx,
@@ -458,7 +497,7 @@ class QueryRun {
     try {
       ({ value, disclosure } = await Disclosure.run(
         pass,
-        built(transport?.built ?? []),
+        built([...(transport?.built ?? []), ...predicted]),
         undefined,
         transport?.page === true && transport.stack.length === 0
           ? built(transport.returned ?? [])

@@ -153,12 +153,15 @@ Predicted:
   rule: >-
     A first page, or one opened past a boundary row with no predecessor held, names the fields a
     page the device holds of the same query and arguments read and returned, else those of the
-    page of the same query the deployment last answered the device, else none; its run builds
-    them before its handler reads and keeps only what it reads or returns, so a prediction never
+    page of the same query the deployment last answered the device, else none. Every run on the
+    deployment also predicts each collaborative field its query's declared `returns` holds beside
+    `_id: v.id` of the field's table, but one the device predicts returned, so a run whose result
+    holds a field renders once though nothing was learned yet. Its run builds what is predicted
+    before its handler reads and keeps only what it reads or returns, so a prediction never
     discloses a field nor persists one, a pending rest included, and a run renders a predicted
-    field it does not read only because a run of the same query read it (fields/disclosure.yaml,
-    Lazy, Returned). The device keeps one prediction a query, nothing on the deployment, so the
-    open reads no record a hold writes.
+    field it does not read only because a run of the same query read it or its result's type holds
+    it (fields/disclosure.yaml, Lazy, Returned). The device keeps one prediction a query, nothing
+    on the deployment, so the open reads no record a hold writes.
   from: [Order, principles.Cost, principles.Authorization]
 
 Together:
