@@ -11,9 +11,11 @@ Deployment:
   rule: >-
     The deployment rebuilds the device's `B` for every kind: the newest version at or below S, its
     batch's entries through S (the writer's own as placed, others applied) under the writer's
-    overrides, then the writer's records since `since` that canonical(S) lacks, folded once each in
-    counter order at its own floor: merged as authored, Head'ed as its Head entry, `none` or rejected
-    not at all; `B` stands at least on the newest base of what it folds.
+    overrides, then the writer's records that canonical(S) lacks, folded once each in counter order
+    at its own floor: merged as authored, Head'ed as its Head entry, `none` or rejected not at all;
+    `B` stands at least on the newest base of what it folds. They are those since `since` and any
+    before it that its device let go at its answer while still queued: the write of a field it holds
+    no meta for, which its run made (disclosure.yaml, Forwarded).
   from: [Device, fields/merge.Merged]
 
 Flat:

@@ -80,6 +80,8 @@ export class Reads {
 
   async #field(ref: string, kind: Kind | undefined): Promise<Based> {
     let base = this.bases.get(ref);
+    const span: Span | undefined =
+      base === undefined && this.span !== undefined ? { ...this.span, head: true } : this.span;
     if (base === undefined) {
       let head = this.heads?.get(ref);
       if (head === undefined) {
@@ -98,7 +100,7 @@ export class Reads {
         this.writer.bytes,
         base,
         this.batch,
-        this.span,
+        span,
         this.writes.has(ref),
       ),
     );

@@ -15,13 +15,18 @@ import { Ids } from "./ids";
 import { Tops } from "./tops";
 import { Tracks } from "./tracks";
 import { Standing } from "./standing";
+import type { Deployment } from "../../../../../docs/spec/fields/base.yaml";
 import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.yaml";
 import type { Floored, RecordFloor } from "../../../../../docs/spec/fields/pins.yaml";
 
-/** A record's place among its writer's: the oldest it may fold (`since`) and its own counter. */
+/**
+ * A record's place among its writer's: the oldest it may fold (`since`) and its own counter; at a
+ * field its device did not name (`head`), every earlier one canonical lacks ({@link Deployment}).
+ */
 export interface Span {
   readonly since: number;
   readonly counter: number;
+  readonly head?: true;
 }
 
 /**
@@ -88,10 +93,27 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     span: Span | undefined,
     mates: readonly Folded[],
   ): Promise<Resumed<D>> {
-    const resumed = await this.#resume(writer, base, span, mates);
+    const from =
+      span?.head === true
+        ? { since: await this.#since(writer, span.since, base), counter: span.counter }
+        : span;
+    const resumed = await this.#resume(writer, base, from, mates);
     const newest = Math.max(resumed.stand ?? base, ...resumed.folds.map((held) => held.base));
     if (newest <= (resumed.stand ?? base)) return resumed;
-    return await this.#resume(writer, await this.#standing(newest), span, mates);
+    return await this.#resume(writer, await this.#standing(newest), from, mates);
+  }
+
+  /** The first of the writer's records `B` at `base` folds ({@link Deployment}). */
+  async #since(writer: Writer, since: number, base: number): Promise<number> {
+    const prior = await this.db
+      .query("records")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        q.eq("field", this.field).eq("hex", writer.hex).lt("counter", since),
+      )
+      .order("desc")
+      .first();
+    if (prior === null || !(await this.#lacked(writer, prior, base))) return since;
+    return await this.#lacking(writer, 0, since, base);
   }
 
   /**
@@ -213,16 +235,20 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         high = middle;
         continue;
       }
-      const queued = await this.db
-        .query("queue")
-        .withIndex("by_record", (q) => q.eq("record", record._id))
-        .first();
-      // A record neither queued nor placed was placed below the floor, its placement swept.
-      const lacked = queued !== null || ((await this.#placed(writer, record.counter)) ?? 0) > stand;
-      if (lacked) high = middle;
+      if (await this.#lacked(writer, record, stand)) high = middle;
       else low = record.counter + 1;
     }
     return low;
+  }
+
+  /** Whether canonical(`stand`) lacks the writer's `record`: queued, or placed past `stand`. */
+  async #lacked(writer: Writer, record: Doc<"records">, stand: number): Promise<boolean> {
+    const queued = await this.db
+      .query("queue")
+      .withIndex("by_record", (q) => q.eq("record", record._id))
+      .first();
+    // A record neither queued nor placed was placed below the floor, its placement swept.
+    return queued !== null || ((await this.#placed(writer, record.counter)) ?? 0) > stand;
   }
 
   /**
