@@ -106,8 +106,9 @@ struct Played {
 
 impl Played {
     /// A driver over a fresh store under `dir/name`, connected to a deployment holding the note's
-    /// page. The device holds the field from its start (seq 0, read), so its feed is followed
-    /// once the page lands.
+    /// page. The device holds the field from its start (seq 0, read), so the page's disclosure at
+    /// seq 1 installs the field's snapshot there (docs/spec/fields/feeds.yaml, Snapshot), which
+    /// holds an empty text; its feed is followed from seq 1.
     fn open(dir: &Path, name: &str, refusing: bool) -> Result<Self, String> {
         let path = dir.join(name);
         std::fs::remove_dir_all(&path).ok();
@@ -197,6 +198,9 @@ impl Played {
             refusing,
         };
         played.drain()?;
+        if !played.opens.is_empty() {
+            played.install(&[], 1)?;
+        }
         Ok(played)
     }
 
@@ -437,22 +441,27 @@ impl Played {
         self.drain()
     }
 
-    /// The snapshot open on the wire answered with the head of the deployment's field, holding
-    /// `writer`'s record `counter`; whether one was on the wire.
-    fn install(&mut self, writer: Writer, counter: u64) -> Result<bool, String> {
+    /// The snapshot open on the wire answered with the deployment's field at `seq`, holding the
+    /// replica's records `counters`; whether one was on the wire.
+    fn install(&mut self, counters: &[u64], seq: u64) -> Result<bool, String> {
         let Some((id, _)) = self.opens.pop() else {
             return Ok(false);
         };
         let (_, pages, tops, root, _) =
-            crate::fixture::deployment::Deployment::new().snapshot(writer);
+            crate::fixture::deployment::Deployment::new().snapshot(Writer([0; 17]));
+        let held = counters
+            .iter()
+            .map(|counter| format!(r#"{{"low":{counter},"high":{counter}}}"#))
+            .collect::<Vec<_>>();
         let pages = pages
             .iter()
             .map(|page| format!(r#"{{"$bytes":"{}"}}"#, base64(page)))
             .collect::<Vec<_>>();
         let opened = format!(
-            r#"{{"opened":[{{"hold":"h1","seq":1,"root":{{"$bytes":"{}"}},"tops":{{"$bytes":"{}"}},"held":[{{"low":{counter},"high":{counter}}}],"capability":{{"seq":1,"cap":"{CAP}"}},"page":{{"pages":[{}],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#,
+            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{}"}},"tops":{{"$bytes":"{}"}},"held":[{}],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[{}],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#,
             base64(&root),
             base64(&tops),
+            held.join(","),
             pages.join(",")
         );
         self.feed(&format!(
@@ -467,19 +476,20 @@ impl Played {
         self.fed(
             &format!(r#"{{"$bytes":"{}"}}"#, base64(&entry.encode())),
             entry.seq,
+            1,
         )
     }
 
     /// The held field's feed answered with `entries`, reaching `seq`, under the capability of
-    /// seq 1.
-    fn fed(&mut self, entries: &str, seq: u64) -> Result<(), String> {
+    /// `cap`.
+    fn fed(&mut self, entries: &str, seq: u64, cap: u64) -> Result<(), String> {
         let (query, at) = *self
             .feeds
             .get(HELD)
             .ok_or("the field's feed was never asked for")?;
         let mut tails = vec!["null".to_owned(); at];
         tails.push(format!(
-            r#"{{"entries":[{entries}],"heads":[],"seq":{seq},"capability":{{"seq":1,"cap":"{CAP}"}},"kept":0,"named":[]}}"#
+            r#"{{"entries":[{entries}],"heads":[],"seq":{seq},"capability":{{"seq":{cap},"cap":"{CAP}"}},"kept":0,"named":[]}}"#
         ));
         let value = format!(r#"{{"tails":[{}]}}"#, tails.join(","));
         let query_set = self.version.0;
@@ -541,7 +551,7 @@ impl Played {
     }
 }
 
-/// The entry Head'ed for `writer`'s record `counter` at seq 1 of an empty text: its run inserted
+/// The entry Head'ed for `writer`'s record `counter` at seq 2 of an empty text: its run inserted
 /// `WRITTEN`, under the record's Head writer, with the root it leaves.
 fn headed(writer: Writer, counter: u64) -> Result<Entry, String> {
     let author = Writer::head(writer, counter);
@@ -570,9 +580,9 @@ fn headed(writer: Writer, counter: u64) -> Result<Entry, String> {
     .map_err(|error| error.to_string())?;
     let placing = Placing {
         writer,
-        base: 0,
+        base: 1,
         pin: 0,
-        seq: 1,
+        seq: 2,
         own: true,
         names: true,
     };
@@ -591,7 +601,7 @@ fn headed(writer: Writer, counter: u64) -> Result<Entry, String> {
         .root(&mut Hashes::default())
         .map_err(|error| error.to_string())?;
     Ok(Entry {
-        seq: 1,
+        seq: 2,
         writer: author,
         counter: 0,
         head_of: Some((writer, counter)),
@@ -692,10 +702,10 @@ fn unheld(dir: &Path) -> Result<bool, String> {
 
 fn snapshot(dir: &Path) -> Result<bool, String> {
     let mut played = Played::open(dir, "headwait-snapshot", false)?;
-    let (writer, counter) = played.queue()?;
+    let (_, counter) = played.queue()?;
     // A feed answer that names no entry though its capability reaches past the seq the device
     // holds: the field owes a snapshot.
-    played.fed("", 0)?;
+    played.fed("", 1, 2)?;
     let mut held = report(
         "P3",
         "head wait: a snapshot owed while a push is unanswered",
@@ -721,7 +731,7 @@ fn snapshot(dir: &Path) -> Result<bool, String> {
         i64::from(named),
         1,
     );
-    if !played.install(writer, counter)? {
+    if !played.install(&[counter], 2)? {
         return Ok(false);
     }
     held &= report(
@@ -846,7 +856,7 @@ fn reclaimed(dir: &Path) -> Result<bool, String> {
         ));
     };
     let (first, second) = (*first, *second);
-    played.fed("", 0)?;
+    played.fed("", 1, 2)?;
     played.answered(&[
         Played::headed(first, &[HELD]),
         format!(r#"{{"outcome":"reclaimed","seq":0,"readyThrough":{second},"rows":[]}}"#),
@@ -859,14 +869,7 @@ fn reclaimed(dir: &Path) -> Result<bool, String> {
         count(played.opens.len()),
         1,
     );
-    let writer = played
-        .store
-        .fields()
-        .replica()
-        .map_err(|error| error.to_string())?
-        .writer
-        .ok_or("the replica holds no writer")?;
-    let installed = played.install(writer, first)?;
+    let installed = played.install(&[first], 2)?;
     held &= report(
         "P7",
         "head wait: reclaimed, the snapshot holding the record",
