@@ -385,7 +385,17 @@ impl Txn<'_> {
                 local_inserts.contains(document_id.as_str()),
             )?;
         }
-        self.fields_bases_hold(&push.mutation_id, &push.bases)?;
+        let caps = self.driver.keys(&mut |keys| {
+            push.bases
+                .iter()
+                .map(|base| {
+                    Ok(keys
+                        .field_base_read(generation, &record.identity_key, base, &push.mutation_id)?
+                        .flatten())
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        self.fields_bases_hold(&push.mutation_id, &push.bases, &caps)?;
         self.watermark_write_for_identity(
             &record.identity_key,
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{}", push.mutation_id),

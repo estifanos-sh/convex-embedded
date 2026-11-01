@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 
 import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
@@ -32,6 +32,7 @@ export type CapabilityRefusal = {
 
 /** A capability as an answer hands it: the seq it names, and its seal. */
 export const capabilityValidator = v.object({ seq: v.number(), cap: v.string() });
+export type Shown = Infer<typeof capabilityValidator>;
 
 /** Bytes a capability or a handle keeps of its seal. */
 const SEAL = 16;
@@ -116,32 +117,31 @@ export class Capabilities {
     if (refusal !== undefined) throw new ConvexError(Capabilities.#refused(refusal, seq, floor));
   }
 
-  /** {@link Based}: why a record's write of `field` at `base` may not run, or nothing. */
+  /** {@link Based}: why a record's write or read of `field` at `base` may not run, or nothing. */
   based(
     identity: string | undefined,
     field: string,
     base: number,
     named: number | undefined,
-    sealed: Sealed | undefined,
+    shown: Shown | undefined,
   ): CapabilityRefusal | undefined {
     if (named !== undefined && named !== base)
       return Capabilities.#data(
         "capabilityForeign",
         `the push names base ${named} for a field its record writes at ${base}`,
       );
-    if (sealed !== undefined && sealed.seq > base)
+    if (shown !== undefined && shown.seq > base)
       return Capabilities.#data(
         "capabilityForeign",
-        `the capability's seq ${sealed.seq} is past the write's base ${base}`,
+        `the capability's seq ${shown.seq} is past the base ${base}`,
       );
-    const seq = sealed?.seq ?? base;
-    const refusal = this.refusal(
-      identity,
-      field,
-      seq,
-      sealed === undefined ? undefined : Hex.encode(sealed.seal),
-    );
+    const seq = shown?.seq ?? base;
+    const refusal = this.refusal(identity, field, seq, shown?.cap);
     return refusal === undefined ? undefined : Capabilities.#refused(refusal, seq, 0);
+  }
+
+  static shown(this: void, sealed: Sealed | undefined): Shown | undefined {
+    return sealed === undefined ? undefined : { seq: sealed.seq, cap: Hex.encode(sealed.seal) };
   }
 
   /** The refusal of a feed or open of `field` at `seq`, collected with its row ({@link Gone}). */

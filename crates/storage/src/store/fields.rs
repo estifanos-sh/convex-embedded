@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use sequence::v2::rope::Rope;
-use sequence::{Answer, Edits, Entry, Failure, Kind, Own, Record, Write, Writer};
+use sequence::{Answer, Capability, Edits, Entry, Failure, Kind, Own, Record, Write, Writer};
 use value::{Limits, Value};
 
 use super::Txn;
@@ -186,6 +186,15 @@ impl Residents {
 
 /// A field's table, row and field, owned.
 pub(crate) type Owned = (String, String, String);
+
+/// A field the device holds, as a push names its base.
+pub(crate) struct Standing {
+    pub(crate) name: Vec<u8>,
+    pub(crate) ready: bool,
+    pub(crate) seq: u64,
+    pub(crate) pin: u64,
+    pub(crate) cap: Option<Capability>,
+}
 
 #[cold]
 #[inline(never)]
@@ -805,15 +814,12 @@ impl Txn<'_> {
         self.fields_run(&mut |txn, keys, touched| {
             Ok(txn
                 .standing(keys, touched, &identity, place)?
-                .map(|(_, _, pin)| pin))
+                .map(|standing| standing.pin))
         })
     }
 
-    /// Each field of `places` the device holds: its name, the seq it stands at and its pin.
-    pub(crate) fn fields_standing(
-        &self,
-        places: &[Owned],
-    ) -> Result<Vec<(Vec<u8>, u64, u64)>, StorageError> {
+    /// Each field of `places` the device holds.
+    pub(crate) fn fields_standing(&self, places: &[Owned]) -> Result<Vec<Standing>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let mut out = Vec::with_capacity(places.len());
@@ -824,15 +830,15 @@ impl Txn<'_> {
         })
     }
 
-    /// The field at `place`'s name, the seq it stands at and its pin, when the device holds it:
-    /// a field not resident is read from its meta and its records, never opened.
+    /// The field at `place`, when the device holds it: a field not resident is read from its meta
+    /// and its records, never opened.
     fn standing(
         &self,
         keys: &Keys<'_>,
         touched: &mut Touched,
         identity: &Arc<str>,
         place: (&str, &str, &str),
-    ) -> Result<Option<(Vec<u8>, u64, u64)>, StorageError> {
+    ) -> Result<Option<Standing>, StorageError> {
         let prefix = Self::prefix(keys, identity, place)?;
         let key = Self::resident(identity, place);
         if touched.held(&key).is_none() && !self.store().fields.lock().holds(&key) {
@@ -840,12 +846,23 @@ impl Txn<'_> {
                 return Ok(None);
             };
             let meta = stored(&bytes)?;
-            let pin = Held::pin_stored(&meta);
-            return Ok(Some((meta.name, meta.seq, pin)));
+            return Ok(Some(Standing {
+                pin: Held::pin_stored(&meta),
+                cap: meta.capability(),
+                ready: meta.ready,
+                seq: meta.seq,
+                name: meta.name,
+            }));
         }
         Ok(self
             .take(keys, touched, identity, place, &prefix)?
-            .map(|held| (held.meta().name.clone(), held.meta().seq, held.pin())))
+            .map(|held| Standing {
+                name: held.meta().name.clone(),
+                ready: held.meta().ready,
+                seq: held.meta().seq,
+                pin: held.pin(),
+                cap: held.meta().capability(),
+            }))
     }
 
     /// Whether any field `places` names holds a record of this replica its feed has not brought
@@ -1104,9 +1121,27 @@ impl Txn<'_> {
         &self,
         mutation: &str,
         bases: &[crate::types::push::Base],
+        caps: &[Option<Capability>],
     ) -> Result<(), StorageError> {
         let identity = self.identity();
-        self.fields_run(&mut |_, keys, _| keys.field_bases_write(&identity, mutation, bases))
+        self.fields_run(&mut |_, keys, _| keys.field_bases_write(&identity, mutation, bases, caps))
+    }
+
+    pub(crate) fn fields_based(
+        &self,
+        mutation: &str,
+        bases: &[crate::types::push::Base],
+    ) -> Result<Vec<Option<Capability>>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            bases
+                .iter()
+                .map(|base| {
+                    keys.field_base_read(keys.generation, &identity, base, mutation)?
+                        .ok_or_else(|| broken("a queued mutation's held base"))
+                })
+                .collect()
+        })
     }
 
     /// Queued mutation `mutation` was answered: the floors its reads folded hold nothing.

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sequence::{Kind, Writer};
+use sequence::{Capability, Kind, Writer};
 use value::{Domain, Hasher, Hex, Value};
 
 use super::{FieldAt, Txn};
@@ -110,44 +110,61 @@ impl Txn<'_> {
         reads: &[crate::push::Read],
         fresh: &[RowKey],
         writes: &[FieldWrite],
-    ) -> Result<Vec<crate::push::Base>, StorageError> {
-        let mut places = BTreeSet::new();
-        for read in reads {
-            for field in &self.store().def(&read.table)?.merge_fields {
-                places.insert((read.table.clone(), read.row_id.clone(), field.field.clone()));
-            }
-        }
-        places.extend(writes.iter().map(|write| {
-            (
-                write.row.table.clone(),
-                write.row.document_id.clone(),
-                write.field.clone(),
-            )
-        }));
+    ) -> Result<(Vec<crate::push::Base>, Vec<Option<Capability>>), StorageError> {
         let fresh: super::FxHashSet<(&str, &str)> = fresh
             .iter()
             .map(|fresh| (fresh.table.as_str(), fresh.document_id.as_str()))
             .collect();
-        places.retain(|(table, row, _)| !fresh.contains(&(table.as_str(), row.as_str())));
-        let places: Vec<_> = places.into_iter().collect();
-        let mut bases = BTreeMap::new();
-        for (name, seq, pin) in self.fields_standing(&places)? {
-            bases.insert(
-                String::from_utf8_lossy(&name).into_owned(),
+        let written = writes
+            .iter()
+            .map(|write| {
                 (
-                    i64::try_from(seq).unwrap_or(i64::MAX),
-                    i64::try_from(pin).unwrap_or(i64::MAX),
-                ),
+                    write.row.table.clone(),
+                    write.row.document_id.clone(),
+                    write.field.clone(),
+                )
+            })
+            .filter(|(table, row, _)| !fresh.contains(&(table.as_str(), row.as_str())))
+            .collect::<BTreeSet<_>>();
+        let mut read = BTreeSet::new();
+        for row in reads {
+            if fresh.contains(&(row.table.as_str(), row.row_id.as_str())) {
+                continue;
+            }
+            for field in &self.store().def(&row.table)?.merge_fields {
+                let place = (row.table.clone(), row.row_id.clone(), field.field.clone());
+                if !written.contains(&place) {
+                    read.insert(place);
+                }
+            }
+        }
+        let read: Vec<_> = read.into_iter().collect();
+        let written: Vec<_> = written.into_iter().collect();
+        let mut bases = BTreeMap::new();
+        for standing in self
+            .fields_standing(&read)?
+            .into_iter()
+            .filter(|held| held.ready)
+            .chain(self.fields_standing(&written)?)
+        {
+            bases.insert(
+                String::from_utf8_lossy(&standing.name).into_owned(),
+                standing,
             );
         }
         Ok(bases
             .into_iter()
-            .map(|(reference, (seq, floor))| crate::push::Base {
-                r#ref: reference,
-                seq,
-                floor,
+            .map(|(reference, standing)| {
+                (
+                    crate::push::Base {
+                        r#ref: reference,
+                        seq: i64::try_from(standing.seq).unwrap_or(i64::MAX),
+                        floor: i64::try_from(standing.pin).unwrap_or(i64::MAX),
+                    },
+                    standing.cap,
+                )
             })
-            .collect())
+            .unzip())
     }
 
     /// Whether the device holds the field at all: a row's optional collaborative field it holds

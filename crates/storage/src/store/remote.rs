@@ -283,6 +283,7 @@ impl Txn<'_> {
         &self,
         push: crate::types::CommitPush,
         result: &CommitResult,
+        caps: &[Option<sequence::Capability>],
     ) -> Result<(), StorageError> {
         let crate::types::CommitPush {
             mutation_id,
@@ -303,7 +304,7 @@ impl Txn<'_> {
         {
             self.driver.outbox_stage(self.carried(&record)?)?;
         }
-        self.fields_bases_hold(mutation_id, &record.bases)?;
+        self.fields_bases_hold(mutation_id, &record.bases, caps)?;
         self.queued_hold(&mut record)?;
         record.mutation_id.clear();
         let encoded = push_encode(&record);

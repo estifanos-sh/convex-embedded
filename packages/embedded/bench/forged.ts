@@ -91,6 +91,7 @@ export class ForgedCheck {
       functionName: string;
       args: unknown;
       write?: { ref: string; base: number; cap?: Sealed };
+      read?: { id: string; ref: string; base: number; cap?: { seq: number; cap: string } };
     }
     const partition = async (client: ConvexHttpClient) =>
       (
@@ -105,7 +106,7 @@ export class ForgedCheck {
       entries: Entry[],
       named?: string,
     ): Promise<Answer[]> => {
-      const records = entries.map(({ counter, functionName, args, write }) => {
+      const records = entries.map(({ counter, functionName, args, write, read }) => {
         const record = encodeRecord({
           counter,
           clock: 0,
@@ -134,8 +135,19 @@ export class ForgedCheck {
           uploads: [],
           files: [],
           revisionCheckpoints: [],
-          reads: [],
-          bases: write === undefined ? [] : [{ ref: write.ref, base: write.base }],
+          reads: read === undefined ? [] : [{ table: "notes", rowId: read.id }],
+          bases: [
+            ...(write === undefined ? [] : [{ ref: write.ref, base: write.base }]),
+            ...(read === undefined
+              ? []
+              : [
+                  {
+                    ref: read.ref,
+                    base: read.base,
+                    ...(read.cap === undefined ? {} : { cap: read.cap }),
+                  },
+                ]),
+          ],
         };
       });
       const answered = (await client.mutation(push, {
@@ -174,7 +186,7 @@ export class ForgedCheck {
           named,
         )
       )[0];
-    const counts = { bound: 0, based: 0, refused: 0, unbound: 0 };
+    const counts = { bound: 0, based: 0, read: 0, refused: 0, unbound: 0 };
     const refused = (answer: Answer | undefined, code: string, refusal?: string) => {
       const held =
         answer?.outcome === "rejected" &&
@@ -266,11 +278,13 @@ export class ForgedCheck {
     const ref = Lineage.ref("notes", id, "plain");
     const read = async () =>
       ((await hosted.query(text, { id, plain: true })) as string | null) ?? "";
+    let early: { seq: number; cap: string } | undefined;
     for (let at = 0; at < REWRITES; at += 1) {
       const before = Array.from(await read());
       const next = String.fromCodePoint(0x61 + at).repeat(8);
       await hosted.mutation(edit, { id, pos: 0, remove: before.length, text: next, plain: true });
       await wait("a rewrite to land", async () => (await read()) === next);
+      if (at === 0) early = (await hosted.query(disclose, { field: ref })) as typeof early;
     }
     const shown = await read();
     const disclosed = (await hosted.query(disclose, { field: ref })) as {
@@ -340,6 +354,54 @@ export class ForgedCheck {
     if (!(await raised("s0")) || !(await raised("s2")))
       failures.push("based: the records beside a forged one wrote no row");
 
+    stage = "read";
+    const reader = replica();
+    const reads: [string, { seq: number; cap: string } | undefined, string][] = [
+      ["an old read-only base under no capability", undefined, "capabilityMissing"],
+      [
+        "an old read-only base under the head's capability",
+        { seq: disclosed.seq, cap: disclosed.cap },
+        "capabilityForeign",
+      ],
+      [
+        "an old read-only base under a forged seal",
+        { seq: old, cap: Hex.encode(new Uint8Array(16)) },
+        "capabilityForeign",
+      ],
+    ];
+    for (const [what, cap, refusal] of reads) {
+      const mark = `r${counts.read}`;
+      const answer = (
+        await batch(hosted, reader, reader, [
+          {
+            counter: counts.read,
+            functionName: "notes:flag",
+            args: { run: `${run}-${mark}` },
+            read: { id, ref, base: old, ...(cap === undefined ? {} : { cap }) },
+          },
+        ])
+      )[0];
+      counts.read += 1;
+      if (!refused(answer, "EMBEDDED_INVALID_ARGUMENT", refusal))
+        failures.push(`read: ${what} was answered ${JSON.stringify(answer)}`);
+      if (await raised(mark)) failures.push(`read: ${what} ran its handler`);
+    }
+    const twice = (
+      await batch(hosted, reader, reader, [
+        {
+          counter: counts.read,
+          functionName: "notes:flag",
+          args: { run: `${run}-honest` },
+          ...(early === undefined ? {} : { read: { id, ref, base: early.seq, cap: early } }),
+        },
+      ])
+    )[0];
+    if (early === undefined || early.seq >= disclosed.seq || twice?.outcome === "rejected")
+      failures.push(
+        `read: a read at ${early?.seq} under its own capability, the head since at ${disclosed.seq}, was answered ${JSON.stringify(twice)}`,
+      );
+    await wait("the honest read's record to run", () => raised("honest"));
+
     stage = "refused";
     const device = await this.refused(run, url, stores, settleMs, raised, failures);
     const ended = performance.now();
@@ -350,7 +412,7 @@ export class ForgedCheck {
       subject: "embedded",
       workload: "forged",
       phase: "once",
-      ops: counts.bound + counts.based + 7 + 3 * WRITES,
+      ops: counts.bound + counts.based + counts.read + 8 + 3 * WRITES,
       ms: ended - started,
       io: undefined,
       memory: { process: Footprint.read() },
@@ -364,7 +426,7 @@ export class ForgedCheck {
         failures,
         root: "not exposed by the product",
         lost: 0,
-        intended: { heads: 0, rejected: counts.bound + counts.based },
+        intended: { heads: 0, rejected: counts.bound + counts.based + counts.read },
         happened: { heads: 0, rejected: counts.refused + counts.unbound },
         device,
         cascade: { count: 0, records: 0, fraction: 0 },

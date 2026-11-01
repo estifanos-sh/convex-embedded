@@ -1014,6 +1014,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 seq: 2,
                 floor: 1,
             }],
+            &[Some(sequence::Capability {
+                seq: 2,
+                seal: [1; 16],
+            })],
         )?,
         Table::FileHoldersByFile
         | Table::DocumentCounts

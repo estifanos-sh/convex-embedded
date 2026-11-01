@@ -48,8 +48,11 @@ Based:
     push names for the field being the write's own, or, carrying none, writes at base 0 a field that
     still holds its empty version at 0; else it settles `rejected` with `EMBEDDED_INVALID_ARGUMENT`
     (`capabilityMissing` or `capabilityForeign`) before its run, so a field it writes is read at no
-    version its identity was not disclosed. A field its run reads without writing carries no
-    capability, and its base is not checked.
+    version its identity was not disclosed. Each base its push names for a field the record does
+    not write is held to the same: it carries the newest capability its device held of the field
+    at that base when the mutation committed, kept beside the queued mutation in the store (never
+    in the outbox), so a disclosure arriving before the send never leaves it none; a field its run
+    could not yet read is named by no base.
   from: [Verdict, fields/disclosure.Capability, principles.Authorization, principles.Typed]
 
 Counter:

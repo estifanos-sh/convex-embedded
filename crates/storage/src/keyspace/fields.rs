@@ -22,6 +22,8 @@
 
 use std::ops::ControlFlow;
 
+use sequence::Capability;
+
 use super::documents::id_field;
 use super::key::Key;
 use super::names::Kind;
@@ -340,12 +342,13 @@ impl Keys<'_> {
 
     fn field_base_key(
         &self,
+        generation: i64,
         identity: &str,
         base: &Base,
         mutation: &str,
     ) -> Result<Vec<u8>, StorageError> {
-        Ok(self
-            .scoped(Table::FieldBases, identity)?
+        Ok(Self::table_at(Table::FieldBases, generation)
+            .ordinal(self.ordinal(Kind::Identity, identity)?)
             .bytes(base.r#ref.as_bytes())
             .fixed(&u64::try_from(base.floor).unwrap_or(0).to_be_bytes())
             .text(mutation)
@@ -358,12 +361,47 @@ impl Keys<'_> {
         identity: &str,
         mutation: &str,
         bases: &[Base],
+        caps: &[Option<Capability>],
     ) -> Result<(), StorageError> {
-        for base in bases {
-            let key = self.field_base_key(identity, base, mutation)?;
-            self.write(key, Vec::new());
+        for (at, base) in bases.iter().enumerate() {
+            let key = self.field_base_key(self.generation, identity, base, mutation)?;
+            let mut out = value::Writer::new();
+            out.option(caps.get(at).copied().flatten().as_ref(), &mut |out, cap| {
+                out.u64(cap.seq);
+                out.raw(&cap.seal);
+            });
+            self.write(key, out.finish());
         }
         Ok(())
+    }
+
+    /// docs/spec/mutations/admission.yaml, Based
+    #[expect(
+        clippy::option_option,
+        reason = "held or not, with the capability it was held with or none"
+    )]
+    pub(crate) fn field_base_read(
+        &self,
+        generation: i64,
+        identity: &str,
+        base: &Base,
+        mutation: &str,
+    ) -> Result<Option<Option<Capability>>, StorageError> {
+        let Some(bytes) = self.read(&self.field_base_key(generation, identity, base, mutation)?)?
+        else {
+            return Ok(None);
+        };
+        let mut reader = value::Reader::new(&bytes);
+        let cap = reader
+            .option(&mut |reader| {
+                Ok(Capability {
+                    seq: reader.u64()?,
+                    seal: reader.array::<16>()?,
+                })
+            })
+            .and_then(|cap| reader.finish().map(|()| cap))
+            .map_err(|refusal| corrupt("a held base's capability", &refusal))?;
+        Ok(Some(cap))
     }
 
     /// Queued mutation `mutation` was answered: its reads hold no field any longer.
@@ -374,7 +412,7 @@ impl Keys<'_> {
         bases: &[Base],
     ) -> Result<(), StorageError> {
         for base in bases {
-            let key = self.field_base_key(identity, base, mutation)?;
+            let key = self.field_base_key(self.generation, identity, base, mutation)?;
             self.delete(key);
         }
         Ok(())

@@ -634,7 +634,8 @@ impl Txn<'_> {
         let mut result = self.commit(batch, &options)?;
         if let Some(mut push) = options.push.take() {
             let mutation = push.mutation_id.clone();
-            push.record.bases = self.fields_bases(&push.record.reads, &fresh, &writes)?;
+            let (bases, caps) = self.fields_bases(&push.record.reads, &fresh, &writes)?;
+            push.record.bases = bases;
             let wrote = self.fields_commit(&mutation, &fresh, writes)?;
             let mut placed: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
             for (table, row, field) in &wrote {
@@ -657,7 +658,7 @@ impl Txn<'_> {
                         .unwrap_or_default();
                 }
             }
-            self.write_push_envelope(push, &result)?;
+            self.write_push_envelope(push, &result, &caps)?;
         } else if !writes.is_empty() {
             return Err(StorageError::Invariant(
                 "a collaborative write outside a pushed mutation".to_owned(),

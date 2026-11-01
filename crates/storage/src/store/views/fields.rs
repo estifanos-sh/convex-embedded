@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use sequence::{Answer, Entry, Kind, Own, Record, Writer};
+use sequence::{Answer, Capability, Entry, Kind, Own, Record, Writer};
 use value::Value;
 
 use super::scoped;
@@ -198,6 +198,15 @@ impl Fields<'_> {
     /// [`Self::send`] marks what the replica sends.
     pub fn batch(&self, from: u64, limit: usize) -> Result<Vec<Authored>, StorageError> {
         self.store.lock().fields_batch(from, limit)
+    }
+
+    /// docs/spec/mutations/admission.yaml, Based
+    pub fn based(
+        &self,
+        mutation: &str,
+        bases: &[crate::types::push::Base],
+    ) -> Result<Vec<Option<Capability>>, StorageError> {
+        self.store.lock().fields_based(mutation, bases)
     }
 
     /// The replica sends `sent`, records [`Self::batch`] answered, each kept as it went and

@@ -3,7 +3,12 @@ import { type Infer, v } from "convex/values";
 import { capabilityValidator } from "./capabilities";
 import { headValidator } from "./head";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
-import type { Bound, Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Based,
+  Bound,
+  Resend,
+  Verdict,
+} from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /**
@@ -166,8 +171,15 @@ export const rowsValidator = v.array(
 );
 export type Rows = Infer<typeof rowsValidator>;
 
-/** The seq each field a device's run read stands on, by `fieldRef`. */
-export const basesValidator = v.array(v.object({ ref: v.string(), base: v.number() }));
+/** The seq each field a device's run read stands on, by `fieldRef` ({@link Based}). */
+export const basesValidator = v.array(
+  v.object({
+    ref: v.string(),
+    base: v.number(),
+    cap: v.optional(capabilityValidator),
+  }),
+);
+export type Bases = Infer<typeof basesValidator>;
 
 /** Each row's lineage and its fields' `B`, as a record's handler reads them. */
 export const readValidator = v.array(

@@ -374,7 +374,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             uploads: number;
           };
           replay?: {
-            bases: Array<{ base: number; ref: string }>;
+            bases: Array<{
+              base: number;
+              cap?: { cap: string; seq: number };
+              ref: string;
+            }>;
             checkpoints: Array<
               | {
                   operation: "create" | "retain";
@@ -829,7 +833,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           from:
             | {
-                bases: Array<{ base: number; ref: string }>;
+                bases: Array<{
+                  base: number;
+                  cap?: { cap: string; seq: number };
+                  ref: string;
+                }>;
                 counter: number;
                 since: number;
                 writer: ArrayBuffer;
@@ -1366,7 +1374,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           identity?: string;
           records: Array<{
-            bases: Array<{ base: number; ref: string }>;
+            bases: Array<{
+              base: number;
+              cap?: { cap: string; seq: number };
+              ref: string;
+            }>;
             push: {
               args: any;
               deployment: string;

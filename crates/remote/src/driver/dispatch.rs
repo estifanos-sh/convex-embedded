@@ -1018,7 +1018,7 @@ impl PushLane {
         let mut from = 0;
         let mut queued = Some(front);
         while let Some(item) = queued.take() {
-            let mut envelope = PushEnvelope::decode(item)?;
+            let mut envelope = PushEnvelope::decode(&fields, item)?;
             if envelope.runtime.contract_id != runtime.contract_id {
                 return Err(RemoteError::foreign(format!(
                     "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",

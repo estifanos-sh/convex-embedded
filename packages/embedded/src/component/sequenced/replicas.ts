@@ -6,10 +6,10 @@ import { Value } from "../../client/value";
 import { Writer } from "../../sequence/id";
 import { decodeRecord, type Record, recordMinted } from "../../sequence/op";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
-import type { Answered, Effects, Headed, Receipt, Refused, Settled } from "./answers";
+import type { Answered, Bases, Effects, Headed, Receipt, Refused, Settled } from "./answers";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
-import { Capabilities } from "./capabilities";
+import { Capabilities, type CapabilityRefusal } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type { Base } from "./base";
@@ -150,12 +150,14 @@ export class Replicas {
     base: Base,
     identity: string | undefined,
     record: Record,
-    bases: readonly { readonly ref: string; readonly base: number }[],
+    bases: Bases,
   ): Promise<Refused | undefined> {
     const named = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
     const decoder = new TextDecoder();
+    const written = new Set<string>();
     for (const write of record.fields) {
       const field = decoder.decode(write.field);
+      written.add(field);
       if (
         write.cap === undefined &&
         write.base === 0 &&
@@ -163,10 +165,27 @@ export class Replicas {
         ((await base.tops(field).version(0))?.seq ?? 0) === 0
       )
         continue;
-      const data = capabilities.based(identity, field, write.base, named.get(field), write.cap);
-      if (data !== undefined) return { code: "EMBEDDED_REJECTED", reason: data.message, data };
+      const data = capabilities.based(
+        identity,
+        field,
+        write.base,
+        named.get(field),
+        Capabilities.shown(write.cap),
+      );
+      if (data !== undefined) return Replicas.#refused(data);
+    }
+    for (const { ref, base: seq, cap } of bases) {
+      if (written.has(ref)) continue;
+      if (cap === undefined && seq === 0 && ((await base.tops(ref).version(0))?.seq ?? 0) === 0)
+        continue;
+      const data = capabilities.based(identity, ref, seq, seq, cap);
+      if (data !== undefined) return Replicas.#refused(data);
     }
     return undefined;
+  }
+
+  static #refused(this: void, data: CapabilityRefusal): Refused {
+    return { code: "EMBEDDED_REJECTED", reason: data.message, data };
   }
 
   /** The receipt of `hex`'s record `counter`, while its device has not acknowledged it. */

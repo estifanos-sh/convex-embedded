@@ -74,7 +74,7 @@ pub struct PushEnvelope {
     pub reads: Vec<(String, String)>,
     /// The seq each collaborative field of a row its run read, and each field it wrote, stood
     /// on, by `fieldRef`, as its commit found them.
-    pub bases: Vec<(String, u64)>,
+    pub bases: Vec<(String, u64, Option<Capability>)>,
     pub uploads: usize,
     /// Each file its run stored, by ordinal: the id the device minted, which binding to the
     /// hosted id its upload answered rewrites.
@@ -88,8 +88,9 @@ pub struct PushEnvelope {
 }
 
 impl PushEnvelope {
-    pub fn decode(queued: QueuedPush) -> RemoteResult<Self> {
+    pub fn decode(fields: &storage::Fields<'_>, queued: QueuedPush) -> RemoteResult<Self> {
         let push = queued.push;
+        let caps = fields.based(&push.mutation_id, &push.bases)?;
         if push.logical_fingerprint.is_empty() {
             return Err(RemoteError::protocol(
                 "push envelope names no logical fingerprint",
@@ -114,7 +115,17 @@ impl PushEnvelope {
             bases: push
                 .bases
                 .into_iter()
-                .map(|base| (base.r#ref, u64::try_from(base.seq).unwrap_or(0)))
+                .zip(caps)
+                .map(|(base, cap)| {
+                    (
+                        base.r#ref,
+                        u64::try_from(base.seq).unwrap_or(0),
+                        cap.map(|cap| Capability {
+                            seq: cap.seq,
+                            cap: value::Hex::encode(&cap.seal),
+                        }),
+                    )
+                })
                 .collect(),
             reads: push
                 .reads
@@ -170,21 +181,34 @@ impl PushEnvelope {
                     .map(|(table, row_id)| (table.as_str(), row_id.as_str())),
             )
             .collect::<Vec<_>>();
-        let mut named: std::collections::BTreeMap<String, u64> =
-            self.bases.iter().cloned().collect();
-        for write in &record.fields {
-            named.insert(
-                String::from_utf8_lossy(&write.field).into_owned(),
-                write.base,
-            );
+        let mut named: std::collections::BTreeMap<&str, (u64, Option<&Capability>)> = self
+            .bases
+            .iter()
+            .map(|(reference, base, cap)| (reference.as_str(), (*base, cap.as_ref())))
+            .collect();
+        let written = record
+            .fields
+            .iter()
+            .map(|write| (String::from_utf8_lossy(&write.field), write.base))
+            .collect::<Vec<_>>();
+        for (field, base) in &written {
+            named.insert(field, (*base, None));
         }
         let bases = named
             .into_iter()
-            .map(|(reference, base)| {
-                Json::Object(vec![
-                    ("base", Json::Owned(count(base))),
-                    ("ref", Json::Owned(Value::String(reference))),
-                ])
+            .map(|(reference, (base, cap))| {
+                let mut entry = vec![("base", Json::Owned(count(base)))];
+                if let Some(cap) = cap {
+                    entry.push((
+                        "cap",
+                        Json::Object(vec![
+                            ("cap", Json::Text(&cap.cap)),
+                            ("seq", Json::Owned(count(cap.seq))),
+                        ]),
+                    ));
+                }
+                entry.push(("ref", Json::Owned(Value::String(reference.to_owned()))));
+                Json::Object(entry)
             })
             .collect();
         Json::Object(vec![
