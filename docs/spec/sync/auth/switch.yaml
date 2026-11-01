@@ -40,3 +40,11 @@ Stale:
     An `AuthError` of a version the session moved past, or one the token update did not cause while a
     token awaits confirmation, refuses nothing and restarts no socket.
   from: [principles.Convex]
+
+Refused:
+  rule: >-
+    Once the deployment refuses its tokens past Convex's confirmation attempts, the session runs
+    signed out as Convex's client does: the deployment's own calls go on unauthenticated, but the
+    push and upload lanes hold, sending nothing and withholding what a socket still owes, until
+    the session authenticates again or its store leaves the partition.
+  from: [Paused, Ends, mutations/admission.Partitioned, principles.Convex, principles.Events]

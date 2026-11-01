@@ -300,12 +300,15 @@ refused for its capability holds nothing, one taken holds the field's floor unti
 device that clears its store releases its retired replica's pins, `bench/pins.ts`), `forged` (a
 client forging a device's push: a second identity pushing a signed-in replica's next counter, a
 signed-out push of it, a fresh replica naming its root and a bound writer naming another root are
-each answered `rejected` `EMBEDDED_INVALID_ARGUMENT`, writing no row and spending no counter,
-docs/spec/mutations/admission.yaml, Bound; and a record writing a note's text at an old base under
-the head's capability, a forged seal or none is refused `capabilityForeign` or `capabilityMissing`
-before its run, the text unchanged, while the head's base under its capability runs, and a forged
-record between two others in one call is refused while both run, docs/spec/mutations/admission.yaml, Based,
-`bench/forged.ts`), `collect` (a
+each answered `unbound`, writing no row and spending no counter, docs/spec/mutations/admission.yaml,
+Bound; a signed-out push naming a signed-in partition is answered `unbound` and binds no root,
+Partitioned; a record writing a note's text at an old base under the head's capability, a forged
+seal or none is refused `capabilityForeign` or `capabilityMissing` before its run, the text
+unchanged, while the head's base under its capability runs, and a forged record between two others
+in one call is refused while both run, Based; and a signed-in device whose token expires and whose
+fresh tokens the deployment refuses until it runs signed out sends no push while refused, and once
+signed in again every write lands with no record answered `unbound`, rejected or out of order,
+docs/spec/sync/auth/switch.yaml, Refused, `bench/forged.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
 `bench/collect.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the

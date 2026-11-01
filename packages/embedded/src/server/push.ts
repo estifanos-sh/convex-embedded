@@ -21,6 +21,7 @@ import { WIRE_REASON_CHARS } from "../contract/generated";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
+  EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
   currentRuntime,
 } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
@@ -53,6 +54,7 @@ import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.ya
 import type { Adopted, Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Line, Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
@@ -248,6 +250,8 @@ export class Push {
     );
     const meter = new Meter(ctx);
     const identity = await Identities.of(ctx);
+    if (request.partition !== (identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY))
+      return { answers: request.records.map(() => Push.#unbound()), pinned: [] };
     const caller = identity === undefined ? {} : { identity };
     let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [], refused: [] };
     const answers: RecordAnswer[] = [];
@@ -496,6 +500,11 @@ export class Push {
       stood,
     });
     return { ...refused, rows: [] };
+  }
+
+  /** {@link Partitioned} */
+  static #unbound(this: void): RecordAnswer {
+    return { outcome: "unbound", seq: 0, readyThrough: -1, rows: [] };
   }
 
   /**

@@ -277,6 +277,18 @@ impl Session {
         Ok(())
     }
 
+    /// docs/spec/sync/auth/switch.yaml, Refused
+    fn refuse(&mut self) {
+        self.auth_refused = true;
+        let lanes = self.ops.lanes().collect::<Vec<_>>();
+        self.base.withhold(lanes);
+    }
+
+    /// Whether the session runs signed out after the deployment refused its tokens.
+    pub(crate) const fn refused(&self) -> bool {
+        self.auth_refused
+    }
+
     /// The provider whose token the session asks for: none once the deployment refused it.
     const fn provider(&self) -> Option<u32> {
         if self.auth_refused {
@@ -336,7 +348,7 @@ impl Session {
                     && (matches!(token, AuthenticationToken::None)
                         || self.token.as_ref() == Some(&token))
                 {
-                    self.auth_refused = true;
+                    self.refuse();
                 }
                 self.auth_stale = false;
                 self.token = Some(token);
@@ -560,7 +572,7 @@ impl Session {
                 self.auth_rejections += 1;
                 self.auth_stale = true;
                 if self.auth_rejections > AUTH_CONFIRMATION_ATTEMPTS {
-                    self.auth_refused = true;
+                    self.refuse();
                 }
             }
             _ => {}

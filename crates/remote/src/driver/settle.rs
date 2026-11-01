@@ -32,9 +32,9 @@ impl Settlement<'_> {
             Outcome::Merge | Outcome::Head | Outcome::None => None,
             Outcome::Rejected(code) => Some(code),
             Outcome::Acked => Some(RejectionCode::Reclaimed),
-            Outcome::OutOfOrder | Outcome::Clock => {
+            Outcome::OutOfOrder | Outcome::Clock | Outcome::Unbound => {
                 return Err(RemoteError::protocol(
-                    "an out-of-order or clock answer settles nothing",
+                    "an out-of-order, clock or unbound answer settles nothing",
                 ))
             }
         };

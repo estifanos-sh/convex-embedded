@@ -7,7 +7,7 @@ Verdict:
     deployment, never of delivery order or path: `merge`, `head` and `none` apply the run's writes;
     `rejected` (its run threw, or the deployment refused to run it) and `limitExceeded` (a Convex
     limit or record bound) write only its receipt; every verdict spends the counter, decided per
-    record, a batch's in sequence, but the refusal of a record pushed under another identity than its
+    record, a batch's in sequence, but `unbound`, a record pushed under another identity than its
     replica's (Bound), which writes nothing.
   from: [principles.Deterministic, principles.NoLoss]
 
@@ -21,10 +21,24 @@ Bound:
     A replica's root is bound to the identity, or signed out, whose push first admitted a record of
     it, and so is every writer a reclaim gives the root, each writer held to the root it was first
     filed under, which owns every id prefix its records insert under (fields/lineage.yaml, Carried);
-    a record of it pushed under another identity, or naming another root, is answered `rejected`
-    with `EMBEDDED_INVALID_ARGUMENT`, writing nothing, spending no counter and running nothing, so
-    no identity spends another's counters. A field's hosted writer has no root and is bound to none.
+    a record of it pushed under another identity, or naming another root, is answered `unbound`,
+    writing nothing, spending no counter and running nothing, so no identity spends another's
+    counters. A field's hosted writer has no root and is bound to none.
   from: [Writer, sync/auth/partitions.Partition, sync/reclaim.Pairs, principles.Authorization]
+
+Partitioned:
+  rule: >-
+    A push names the partition its store stands in; one whose caller's identity is not that
+    partition's is answered `unbound` for every record and takes no pin, so no root is bound to an
+    identity, or to signed out, its device's records were not written under.
+  from: [Bound, sync/auth/partitions.Partition]
+
+Unbound:
+  rule: >-
+    An `unbound` answer settles nothing on the device: the record and every one after it stay
+    queued, no reset follows, and the replica's push lane sends nothing more until the session
+    authenticates again or its store leaves the partition, whose identity then pushes them.
+  from: [Bound, sync/auth/switch.Ends, principles.NoLoss, principles.Events]
 
 Based:
   rule: >-

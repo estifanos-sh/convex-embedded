@@ -1170,7 +1170,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "reclaimed"
             | "acked"
             | "out-of-order"
-            | "clock";
+            | "clock"
+            | "unbound";
           queued: boolean;
           readyThrough: number;
           seq: number;
@@ -1419,7 +1420,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "reclaimed"
               | "acked"
               | "out-of-order"
-              | "clock";
+              | "clock"
+              | "unbound";
             readyThrough: number;
             seq: number;
           }>;
@@ -1570,7 +1572,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "reclaimed"
             | "acked"
             | "out-of-order"
-            | "clock";
+            | "clock"
+            | "unbound";
           readyThrough: number;
           seq: number;
         },

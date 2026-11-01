@@ -228,6 +228,8 @@ pub(crate) struct PushLane {
     /// The fields whose first pin the deployment refused, with the capability it refused, for the
     /// feeds to disclose again.
     refused: BTreeMap<String, Capability>,
+    /// docs/spec/mutations/admission.yaml, Unbound
+    unbound: bool,
     /// Each field a merged or Head'ed record of the replica writes, with the capability its answer
     /// handed and the record's counter, for the feeds to follow until the record resolves.
     owned: Vec<(String, Capability, u64)>,
@@ -256,6 +258,11 @@ impl PushLane {
     /// The reconnect clock fired, or the network came up: a failed call may go again.
     pub(crate) fn retry(&mut self) {
         self.retry.fired();
+    }
+
+    /// The session authenticates again: records an `unbound` answer held go under its identity.
+    pub(crate) fn rebind(&mut self) {
+        self.unbound = false;
     }
 
     /// The deployment answered the call on the wire, committed at `at`.
@@ -339,7 +346,8 @@ impl PushLane {
                 }
                 // The deployment admits nothing past a counter it did not admit: every later
                 // answer of the call is the same, and the device sends them all again.
-                Outcome::OutOfOrder => {
+                Outcome::OutOfOrder | Outcome::Unbound => {
+                    self.unbound |= answer.outcome == Outcome::Unbound;
                     stopped = true;
                     break;
                 }
@@ -766,9 +774,11 @@ impl PushLane {
         }
         let replica = session.replica()?;
         let root = session.root()?;
+        let partition = session.store.partition()?;
         let args = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch,
+            partition: &partition,
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
@@ -803,7 +813,7 @@ impl PushLane {
         let tick = RemoteTick::default();
         // A field being installed is held at the seq it had before its snapshot, which a pin must
         // not stand on: its pin waits for the close, which marks it again.
-        if self.busy() || feeds.installing() {
+        if self.busy() || feeds.installing() || self.unbound || session.refused() {
             return Ok(tick);
         }
         // A push names the epoch its store replicated, which the session's first identity read
@@ -845,6 +855,7 @@ impl PushLane {
         }
         let replica = session.replica()?;
         let root = session.root()?;
+        let partition = session.store.partition()?;
         let writer = Writer::replica(replica.as_str());
         let remainder = self.remainder || feeds.waiting();
         let current = session.config.runtime.clone();
@@ -852,6 +863,7 @@ impl PushLane {
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
+            partition: &partition,
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
@@ -909,9 +921,11 @@ impl PushLane {
         tick.push_attempted += sent.len();
         let root = session.root()?;
         let epoch = session.read_epoch()?;
+        let partition = session.store.partition()?;
         let args = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
+            partition: &partition,
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,

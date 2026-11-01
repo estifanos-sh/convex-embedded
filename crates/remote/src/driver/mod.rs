@@ -844,6 +844,7 @@ impl RemoteDriver {
                     && !self.fenced
                     && !self.authenticating
                     && !self.session.ops.mismatched
+                    && !self.session.refused()
                 {
                     tick.merge(self.uploads.drain(&mut self.session)?);
                 }
@@ -857,6 +858,7 @@ impl RemoteDriver {
             Command::Identity => self.session.identity(call)?,
             Command::Authenticate { provider } => {
                 self.authenticating = true;
+                self.pushes.rebind();
                 let lanes = self.session.ops.lanes().collect::<Vec<_>>();
                 self.session.base.withhold(lanes);
                 self.session.base.pause();
@@ -1260,7 +1262,7 @@ impl RemoteDriver {
             self.rows_fence_release();
         }
         tick.merge(self.queue_changed_results()?);
-        if self.uploads.owed() && !self.fenced {
+        if self.uploads.owed() && !self.fenced && !self.session.refused() {
             tick.merge(self.uploads.drain(&mut self.session)?);
         }
         tick.merge(self.downloads.drain(&mut self.session)?);

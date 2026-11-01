@@ -132,17 +132,7 @@ export class Replicas {
 
   /** {@link Bound} */
   static unbound(this: void): Answered {
-    const message = "a replica's records are pushed only by the identity its root is bound to";
-    return {
-      outcome: "rejected",
-      seq: 0,
-      readyThrough: -1,
-      error: {
-        code: "EMBEDDED_REJECTED",
-        reason: message,
-        data: { code: "EMBEDDED_INVALID_ARGUMENT", message },
-      },
-    };
+    return { outcome: "unbound", seq: 0, readyThrough: -1 };
   }
 
   /** {@link Bound} */

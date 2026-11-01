@@ -108,6 +108,11 @@ impl Store {
         Ok(key)
     }
 
+    /// docs/spec/mutations/admission.yaml, Partitioned
+    pub(crate) fn partition(&self) -> RemoteResult<String> {
+        Ok(self.fence()?)
+    }
+
     /// The store's replica id, read from the store's own memory once the fence admits the
     /// session, and by a job only before the store holds it.
     pub(crate) fn replica(&self) -> RemoteResult<[u8; 16]> {

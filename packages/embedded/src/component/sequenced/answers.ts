@@ -3,7 +3,7 @@ import { type Infer, v } from "convex/values";
 import { capabilityValidator } from "./capabilities";
 import { headValidator } from "./head";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
-import type { Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Bound, Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /**
@@ -71,7 +71,8 @@ export type Receipt = Infer<typeof receiptValidator>;
  * which the device takes as `EMBEDDED_REPLAY_RECLAIMED`; `acked` a counter its device already
  * acknowledged; `out-of-order` a counter past the next, which writes nothing and names
  * `readyThrough`, from which the device resends; `clock` a record minting below its replica's
- * clock, which names the clock the device's next record mints from. A merged or Head'ed record's
+ * clock, which names the clock the device's next record mints from; `unbound` a record pushed under
+ * another identity than its replica's ({@link Bound}), which writes nothing. A merged or Head'ed record's
  * answer follows its fields ({@link Follow}).
  */
 export const answerValidator = v.object({
@@ -81,6 +82,7 @@ export const answerValidator = v.object({
     v.literal("acked"),
     v.literal("out-of-order"),
     v.literal("clock"),
+    v.literal("unbound"),
   ),
   seq: v.number(),
   readyThrough: v.number(),

@@ -407,11 +407,13 @@ pub(crate) fn epoch(epoch: &Epoch) -> Value {
 /// counter order, `acked`, the newest counter whose answer the device holds, through which the
 /// deployment retires its receipts, `pending`, the replica's merged records still pending
 /// before the batch, which each field's `B` folds on with the batch's records before each one,
-/// `pins`, the replica's pins the deployment holds otherwise, and `epoch`, the epoch of the
-/// deployment's state the store replicated (docs/spec/sync/reset.md, Pushed).
+/// `pins`, the replica's pins the deployment holds otherwise, `epoch`, the epoch of the
+/// deployment's state the store replicated (docs/spec/sync/reset.md, Pushed), and `partition`, the
+/// one the store stands in (docs/spec/mutations/admission.yaml, Partitioned).
 pub(crate) struct Batch<'a> {
     pub deployment: &'a str,
     pub epoch: &'a Epoch,
+    pub partition: &'a str,
     pub replica: &'a ReplicaId,
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
@@ -431,6 +433,7 @@ impl<'a> Batch<'a> {
         request.push(("epoch", Json::Owned(epoch(self.epoch))));
         request.extend([
             ("kind", Json::Text("batch")),
+            ("partition", Json::Text(self.partition)),
             (
                 "pending",
                 Json::List(
@@ -591,6 +594,8 @@ pub enum Outcome {
     OutOfOrder,
     /// A record minting below its replica's clock: authored again from `clock`.
     Clock,
+    /// docs/spec/mutations/admission.yaml, Unbound
+    Unbound,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -775,6 +780,7 @@ impl RecordAnswer {
             ("none", None) => Outcome::None,
             ("acked", None) => Outcome::Acked,
             ("out-of-order", None) => Outcome::OutOfOrder,
+            ("unbound", None) => Outcome::Unbound,
             ("clock", None) if answer.clock.is_some() => Outcome::Clock,
             ("reclaimed", None) => Outcome::Rejected(RejectionCode::Reclaimed),
             (outcome @ ("rejected" | "limitExceeded"), Some((code, reason, refusal, data))) => {
@@ -911,7 +917,7 @@ impl RecordAnswer {
             Outcome::Head => sequence::Answer::Head { counter },
             Outcome::None => sequence::Answer::None { counter },
             Outcome::Acked => sequence::Answer::Acked { counter },
-            Outcome::OutOfOrder => sequence::Answer::OutOfOrder {
+            Outcome::OutOfOrder | Outcome::Unbound => sequence::Answer::OutOfOrder {
                 counter,
                 ready_through: u64::try_from(self.ready_through).unwrap_or(0),
             },
