@@ -33,7 +33,7 @@ pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, Command, Effect, Input, Lent, Operations, RemoteCursor,
-    RemoteDriver, RemoteScope, RemoteSubscription,
+    RemoteDriver, RemoteScope, RemoteSubscription, Route,
 };
 pub use error::{Ending, RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;

@@ -24,6 +24,7 @@ import type { Message } from "../browser/coordinator/protocol";
 import { Once } from "../lib/once";
 import type { Transition } from "../lib/transition";
 import type { Shown } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
@@ -467,8 +468,16 @@ export class Leader {
     }
   }
 
-  // Replication frames reach only clients that configured replication.
-  private frame(frame: WorkerFrame): void {
+  /**
+   * Replication frames reach only clients that configured replication. The console output of an
+   * answer reaches only the page of the provider whose call it answers ({@link Logs}).
+   */
+  private frame({ logs, ...frame }: WorkerFrame): void {
+    for (const { provider, logged } of logs ?? []) {
+      const runner = provider === undefined ? undefined : this.providers.get(provider);
+      runner?.post({ frame: { ...frame, logs: [{ logged }] }, op: "connection" });
+    }
+    if (logs !== undefined) return;
     for (const runner of this.runners.values()) {
       if (runner.remoteConfigured || frame.replication === undefined)
         runner.post({ frame, op: "connection" });

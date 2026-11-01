@@ -45,14 +45,17 @@ pub(crate) struct Asked {
     receipt: Option<(String, String)>,
     /// docs/spec/sync/push.yaml, Forward
     forward: bool,
+    /// The token provider whose client made the call, which prints the lines of its answer.
+    provider: Option<u32>,
 }
 
 impl Asked {
-    pub(crate) const fn new(call: u32, path: String, args: Value) -> Self {
+    pub(crate) const fn new(call: u32, path: String, args: Value, provider: Option<u32>) -> Self {
         Self {
             call,
             path,
             args,
+            provider,
             mapped: false,
             request: None,
             receipt: None,
@@ -90,6 +93,10 @@ impl Asked {
 
     pub(crate) const fn forward(&self) -> bool {
         self.forward
+    }
+
+    pub(crate) const fn provider(&self) -> Option<u32> {
+        self.provider
     }
 
     /// The call sent with `args`, its local ids swapped for hosted ones.
@@ -169,8 +176,8 @@ enum Mapped {
 }
 
 impl Hosted {
-    pub(crate) fn ask(&mut self, call: u32, path: String, args: Value) {
-        self.waiting.push(Asked::new(call, path, args));
+    pub(crate) fn ask(&mut self, call: u32, path: String, args: Value, provider: Option<u32>) {
+        self.waiting.push(Asked::new(call, path, args, provider));
         self.stirred = true;
     }
 
@@ -180,10 +187,17 @@ impl Hosted {
 
     /// The replicated mutation `call`, which the deployment answers behind the pushes queued up
     /// to commit sequence `barrier`.
-    pub(crate) fn defer(&mut self, call: u32, path: String, args: Value, barrier: i64) {
+    pub(crate) fn defer(
+        &mut self,
+        call: u32,
+        path: String,
+        args: Value,
+        provider: Option<u32>,
+        barrier: i64,
+    ) {
         let asked = Asked {
             forward: true,
-            ..Asked::new(call, path, args)
+            ..Asked::new(call, path, args, provider)
         };
         self.deferred.push((asked, barrier));
         self.barriers.push_back((call, barrier));
@@ -288,12 +302,14 @@ impl Hosted {
         call: u32,
         path: String,
         args: Value,
+        provider: Option<u32>,
         receipt: Option<(String, String)>,
     ) {
         self.mutations.push(Asked {
             call,
             path,
             args,
+            provider,
             mapped: false,
             request: None,
             receipt,
@@ -499,7 +515,7 @@ impl Core {
             match (&mut self.client, deployed) {
                 (_, Deployed::None) => self.outbox.settle(asked.call, undeployed()),
                 (ClientState::Active(client), _) if client.running() => {
-                    client.action(asked.call, asked.path, args);
+                    client.action(asked.call, asked.path, args, asked.provider);
                 }
                 (_, Deployed::Starting) => {
                     self.hosted.sessions.push(Asked { args, ..asked });
@@ -788,8 +804,9 @@ impl Core {
                     if client.running() && self.calls.serves(&query.stand) =>
                 {
                     let path = query.path.clone();
+                    let provider = crate::provider_of(&query.stand);
                     match mapped(&self.store, &query.args) {
-                        Ok(Mapped::Ready(args)) => client.subscribe(watch, path, args),
+                        Ok(Mapped::Ready(args)) => client.subscribe(watch, path, args, provider),
                         Ok(Mapped::Pending(row)) => self.hosted.park(row, Parked::Watch(watch)),
                         Ok(Mapped::Unmapped) => {
                             let at = self.watches.at();

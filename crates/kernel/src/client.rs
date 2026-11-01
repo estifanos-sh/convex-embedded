@@ -5,7 +5,7 @@
 //! as the run's [`Report`].
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use binding::{
 };
 use remote::{
     AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver,
-    RemoteError, RemoteExit, RemoteScope, RemoteTick, Wake,
+    RemoteError, RemoteExit, RemoteScope, RemoteTick, Route, Wake,
 };
 use storage::EmbeddedStore;
 use value::{Entropy, Time, Value};
@@ -45,12 +45,13 @@ pub(crate) struct Client {
     /// Whether the identity read in flight is an in-place `Authenticate`'s.
     authenticating: bool,
     /// The path of each action the session runs, by its call: an error it ends with names it.
-    actions: BTreeMap<u32, String>,
+    actions: BTreeMap<u32, (String, Option<u32>)>,
     /// Each mutation the session runs, by its call, kept whole: one the session ends before its
     /// answer goes on the next.
     mutations: BTreeMap<u32, Asked>,
-    /// The path of each watch's query the session holds, by the watch.
-    queries: BTreeMap<u32, String>,
+    /// The path of each watch's query the session holds, by the watch, and the provider whose
+    /// client prints the lines of its answers.
+    queries: BTreeMap<u32, (String, Option<u32>)>,
     /// The store's close stops the driver: an action its socket takes is indeterminate.
     closing: bool,
     report: Report,
@@ -68,6 +69,16 @@ pub(crate) struct Report {
     pub(crate) exit: Option<Result<(), RemoteExit>>,
     /// The mutations the driver ended before sending, in the order they came.
     pub(crate) unsent: Vec<Asked>,
+    /// The console output of the answers received, in order, and whose client prints each.
+    pub(crate) logs: Vec<(Owner, remote::sync::Logged)>,
+}
+
+/// The client that prints the lines of a deployment answer: the provider that made the call, or
+/// one the core finds from the mutation a record ran or the query a page runs.
+pub(crate) enum Owner {
+    Provider(Option<u32>),
+    Mutation(String),
+    Function(String),
 }
 
 /// An answer of the session's identity read: the provider the session authenticated with when it
@@ -222,11 +233,11 @@ impl Client {
     }
 
     /// Runs the deployment's action `path` for the host's call `call`.
-    pub(crate) fn action(&mut self, call: u32, path: String, args: Value) {
+    pub(crate) fn action(&mut self, call: u32, path: String, args: Value, provider: Option<u32>) {
         let Value::Object(args) = args else {
             return;
         };
-        self.actions.insert(call, path.clone());
+        self.actions.insert(call, (path.clone(), provider));
         self.wait(Input::Call {
             call: u64::from(call),
             command: Command::Action { path, args },
@@ -254,11 +265,17 @@ impl Client {
     }
 
     /// Adds the deployment's query `path` the watch `watch` reads to the session's query set.
-    pub(crate) fn subscribe(&mut self, watch: u32, path: String, args: Value) {
+    pub(crate) fn subscribe(
+        &mut self,
+        watch: u32,
+        path: String,
+        args: Value,
+        provider: Option<u32>,
+    ) {
         let Value::Object(args) = args else {
             return;
         };
-        self.queries.insert(watch, path.clone());
+        self.queries.insert(watch, (path.clone(), provider));
         self.wait(Input::Call {
             call: NOBODY,
             command: Command::Subscribe {
@@ -504,6 +521,39 @@ impl Client {
         }
     }
 
+    fn logged(&mut self, route: Route, logged: &remote::sync::Logged) {
+        for owner in self.owners(route) {
+            self.report.logs.push((owner, logged.clone()));
+        }
+    }
+
+    /// The clients that print the lines of an answer routed `route`.
+    fn owners(&self, route: Route) -> Vec<Owner> {
+        match route {
+            Route::Call(call) => {
+                let provider = u32::try_from(call).ok().and_then(|call| {
+                    self.mutations
+                        .get(&call)
+                        .map(Asked::provider)
+                        .or_else(|| self.actions.get(&call).map(|(_, provider)| *provider))
+                });
+                vec![Owner::Provider(provider.flatten())]
+            }
+            Route::Queries(queries) => {
+                let mut providers = BTreeSet::new();
+                for query in queries {
+                    let held = u32::try_from(query)
+                        .ok()
+                        .and_then(|query| self.queries.get(&query));
+                    providers.extend(held.map(|(_, provider)| *provider));
+                }
+                providers.into_iter().map(Owner::Provider).collect()
+            }
+            Route::Mutation(mutation) => vec![Owner::Mutation(mutation)],
+            Route::Function(function) => vec![Owner::Function(function)],
+        }
+    }
+
     fn release(&mut self, effect: Effect, outbox: &mut Outbox, watches: &mut Watches) {
         let effect = match effect {
             Effect::Connect {
@@ -545,6 +595,7 @@ impl Client {
                 self.report.refused = self.provider;
                 return;
             }
+            Effect::Log { route, logged } => return self.logged(route, &logged),
             Effect::Tick(tick) => {
                 watches.remote(&tick, outbox);
                 if tick.reconnected {
@@ -576,10 +627,10 @@ impl Client {
                     return self.mutated(asked, answer, outbox, watches);
                 }
                 let answer = match (self.actions.remove(&call), answer) {
-                    (Some(path), Ok(Answered::Action(end))) => {
+                    (Some((path, _)), Ok(Answered::Action(end))) => {
                         crate::hosted::answer(&path, Ok(end), self.closing)
                     }
-                    (Some(path), Err(error)) => {
+                    (Some((path, _)), Err(error)) => {
                         crate::hosted::answer(&path, Err(error), self.closing)
                     }
                     (_, answer) => answered(answer),
@@ -617,7 +668,7 @@ impl Client {
             let Ok(watch) = u32::try_from(query) else {
                 continue;
             };
-            let Some(path) = self.queries.get(&watch) else {
+            let Some((path, _)) = self.queries.get(&watch) else {
                 continue;
             };
             let bytes = match (&encoded, &*result) {

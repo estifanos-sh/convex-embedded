@@ -57,6 +57,8 @@ pub(crate) struct Watches {
     /// The watches that owe a run.
     queued: BTreeSet<Watch>,
     hosts: Hosts,
+    /// The providers that watch each function, with how many of their watches do.
+    holders: BTreeMap<String, BTreeMap<u32, usize>>,
     /// The runs taken so far, which the scale gates count.
     runs: u64,
     /// docs/spec/fields/disclosure.yaml, Shown
@@ -80,6 +82,7 @@ impl Watches {
             readers: Readers::default(),
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
+            holders: BTreeMap::new(),
             runs: 0,
             shown: None,
         }
@@ -104,6 +107,12 @@ impl Watches {
             return;
         }
         let args = Value::decode(&request.args).unwrap_or(Value::Null);
+        *self
+            .holders
+            .entry(request.name.clone())
+            .or_default()
+            .entry(provider)
+            .or_default() += 1;
         self.watched.insert(
             watch,
             Box::new(Watched {
@@ -119,6 +128,13 @@ impl Watches {
         self.again(watch);
     }
 
+    /// The providers whose watches run the function `name`.
+    pub(crate) fn holders(&self, name: &str) -> Vec<u32> {
+        self.holders
+            .get(name)
+            .map_or_else(Vec::new, |held| held.keys().copied().collect())
+    }
+
     /// The request `watch` runs.
     pub(crate) fn request(&self, watch: Watch) -> Option<CallRequest> {
         self.watched
@@ -132,6 +148,17 @@ impl Watches {
             return;
         };
         self.queued.remove(&watch);
+        if let Some(held) = self.holders.get_mut(&gone.request.name) {
+            if let Some(count) = held.get_mut(&gone.provider) {
+                *count -= 1;
+                if *count == 0 {
+                    held.remove(&gone.provider);
+                }
+            }
+            if held.is_empty() {
+                self.holders.remove(&gone.request.name);
+            }
+        }
         self.readers.delete(watch, &gone.reads);
         self.unshow(&gone.reads);
         outbox.pay(watch);

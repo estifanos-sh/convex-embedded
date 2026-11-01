@@ -215,7 +215,13 @@ impl Core {
                 )
             }
         };
-        self.hosted.defer(call, request.name.clone(), args, barrier);
+        self.hosted.defer(
+            call,
+            request.name.clone(),
+            args,
+            crate::provider_of(&request.stand),
+            barrier,
+        );
         self.store.remote().envelope().hold(self.hosted.barrier());
         self.calls.defer(call, request, arrival);
         self.outbox.track(call);
@@ -260,7 +266,10 @@ impl Core {
     /// session (`hosted.rs`).
     fn hosted_action(&mut self, call: u32, request: CallRequest) {
         match Value::decode(&request.args) {
-            Ok(args @ Value::Object(_)) => self.hosted.ask(call, request.name, args),
+            Ok(args @ Value::Object(_)) => {
+                let provider = crate::provider_of(&request.stand);
+                self.hosted.ask(call, request.name, args, provider);
+            }
             _ => self.outbox.settle(call, not_object()),
         }
     }
@@ -296,7 +305,11 @@ impl Core {
         }
         match sent {
             Ok(true) => self.outbox.settle(call, crate::hosted::indeterminate()),
-            Ok(false) => self.hosted.mutate(call, request.name, args, receipt),
+            Ok(false) => {
+                let provider = crate::provider_of(&request.stand);
+                self.hosted
+                    .mutate(call, request.name, args, provider, receipt);
+            }
             Err(error) => self.outbox.settle(
                 call,
                 CoreAnswer::Failed {
@@ -325,6 +338,11 @@ impl Core {
         } else {
             None
         };
+        if let (Some((mutation_id, _)), Some(provider)) =
+            (&push, crate::provider_of(&request.stand))
+        {
+            self.authors.insert(mutation_id.clone(), provider);
+        }
         let options = options_of(request, identity, partition, token, push, pins);
         let mut cx = Context {
             store: &self.store,

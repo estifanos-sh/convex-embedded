@@ -217,6 +217,9 @@ export class Performer {
       case "trace":
         this.host.fault(effect.span, effect.error);
         return;
+      case "log":
+        this.host.log(effect.provider, effect.logged);
+        return;
       case "tick":
         this.host.turn(decodeTick(effect.tick));
         return;

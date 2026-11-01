@@ -243,6 +243,6 @@ pub enum AuthenticationToken {
     None,
 }
 
-/// A function's console output. The driver never reads it, so a decoded message carries none.
+/// A function's console output, one line each, as the deployment wrote it: `[LEVEL] text`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogLinesMessage(pub Vec<String>);

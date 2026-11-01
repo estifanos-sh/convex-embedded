@@ -1,5 +1,5 @@
 import { EmbeddedOfflineError } from "../lib/error";
-import type { FetchReply, FetchRequest, Status, Upload, UploadReply } from "./call";
+import type { FetchReply, FetchRequest, Logged, Status, Upload, UploadReply } from "./call";
 import type {
   AuthSource,
   RemoteStartOptions,
@@ -22,6 +22,7 @@ export class Host {
   private readonly attends = new Set<(worker: string) => void>();
   private readonly deposals = new Set<(error: Error) => void>();
   private readonly faults = new Set<(span: string, error: string) => void>();
+  private readonly logs = new Set<(provider: number | undefined, logged: Logged) => void>();
   private readonly reports = new Set<(status: Status) => void>();
   private readonly turns = new Set<(tick: RemoteTick) => void>();
   private readonly migrations = new Set<(phase: string, records: number) => void>();
@@ -133,6 +134,16 @@ export class Host {
   /** The core's own work failed in `span`. */
   fault(span: string, error: string): void {
     for (const listener of this.faults) listener(span, error);
+  }
+
+  logged(listener: (provider: number | undefined, logged: Logged) => void): () => void {
+    this.logs.add(listener);
+    return () => this.logs.delete(listener);
+  }
+
+  /** The console output of a deployment answer, for the client of `provider` that made the call. */
+  log(provider: number | undefined, logged: Logged): void {
+    for (const listener of this.logs) listener(provider, logged);
   }
 
   reported(listener: (status: Status) => void): () => void {

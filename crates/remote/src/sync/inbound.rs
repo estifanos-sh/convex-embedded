@@ -180,6 +180,19 @@ impl<'a> Fields<'a> {
         })
     }
 
+    fn log_lines(&mut self) -> RemoteResult<LogLinesMessage> {
+        let Some(raw) = self.optional("logLines").filter(|raw| raw.get() != "[]") else {
+            return Ok(LogLinesMessage::default());
+        };
+        let lines = storage::json::array(raw.get())
+            .map_err(|_| RemoteError::protocol("logLines is not an array"))?;
+        lines
+            .into_iter()
+            .map(Self::text)
+            .collect::<RemoteResult<_>>()
+            .map(LogLinesMessage)
+    }
+
     fn modification(raw: &Raw) -> RemoteResult<StateModification> {
         let mut fields = Fields::open(raw.get())?;
         let kind = fields.string("type")?;
@@ -188,13 +201,13 @@ impl<'a> Fields<'a> {
             "QueryUpdated" => StateModification::QueryUpdated {
                 query_id,
                 value: Self::value(fields.required("value")?)?,
-                log_lines: LogLinesMessage::default(),
+                log_lines: fields.log_lines()?,
                 journal: None,
             },
             "QueryFailed" => StateModification::QueryFailed {
                 query_id,
                 error_message: fields.string("errorMessage")?,
-                log_lines: LogLinesMessage::default(),
+                log_lines: fields.log_lines()?,
                 journal: None,
                 error_data: fields.0.remove("errorData").map(Self::value).transpose()?,
             },
@@ -242,12 +255,12 @@ impl ServerMessage {
                 request_id: fields.u32("requestId")?,
                 result: fields.outcome()?,
                 ts: fields.optional_timestamp("ts")?,
-                log_lines: LogLinesMessage::default(),
+                log_lines: fields.log_lines()?,
             },
             "ActionResponse" => Self::ActionResponse {
                 request_id: fields.u32("requestId")?,
                 result: fields.outcome()?,
-                log_lines: LogLinesMessage::default(),
+                log_lines: fields.log_lines()?,
             },
             "AuthError" => Self::AuthError {
                 error_message: fields.string("error")?,

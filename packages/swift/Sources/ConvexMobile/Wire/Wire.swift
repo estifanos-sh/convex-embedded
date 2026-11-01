@@ -522,6 +522,24 @@ extension Wire {
     }
   }
 
+  enum LogFunction: String {
+    case query = "query"
+    case mutation = "mutation"
+    case action = "action"
+  }
+
+  struct Logged {
+    var function: LogFunction
+    var path: String
+    var lines: [String]
+
+    init(function: LogFunction, path: String, lines: [String]) {
+      self.function = function
+      self.path = path
+      self.lines = lines
+    }
+  }
+
   enum TickEvent {
     case result(key: String)
     case refusal(refusal: QueryRefusal)
@@ -813,6 +831,7 @@ extension Wire {
     case trace(span: String, error: String)
     case publish(watch: UInt32, subscribers: [UInt32], at: Int64, answer: CoreAnswer? = nil, edits: [WatchEdit]? = nil, puts: [UInt8]? = nil)
     case fetch(op: UInt32, request: FetchRequest)
+    case log(provider: UInt32? = nil, logged: Logged)
     case tick(tick: Tick)
     case status(status: Status)
     case migrated(phase: String, records: UInt32)
@@ -1734,6 +1753,35 @@ extension Wire {
     return Pending(inflight: f_inflight, mutations: f_mutations, refused: f_refused, scope: f_scope, settlements: f_settlements, uploads: f_uploads)
   }
 
+  static func writeLogFunction(_ out: Writer, _ value: LogFunction) throws {
+    switch value {
+      case .query: out.u32(0)
+      case .mutation: out.u32(1)
+      case .action: out.u32(2)
+    }
+  }
+
+  static func readLogFunction(_ input: Reader) throws -> LogFunction {
+    switch try input.tag(3) {
+      case 0: return .query
+      case 1: return .mutation
+      default: return .action
+    }
+  }
+
+  static func writeLogged(_ out: Writer, _ value: Logged) throws {
+    try Wire.writeLogFunction(out, value.function)
+    out.str(value.path)
+    try out.list(value.lines) { v0 in out.str(v0) }
+  }
+
+  static func readLogged(_ input: Reader) throws -> Logged {
+    let f_function = try Wire.readLogFunction(input)
+    let f_path = try input.str()
+    let f_lines = try input.list { try input.str() }
+    return Logged(function: f_function, path: f_path, lines: f_lines)
+  }
+
   static func writeTickEvent(_ out: Writer, _ value: TickEvent) throws {
     switch value {
       case .result(let f_key):
@@ -2498,24 +2546,28 @@ extension Wire {
       out.u32(16)
       out.u32(f_op)
       try Wire.writeFetchRequest(out, f_request)
-      case .tick(let f_tick):
+      case .log(let f_provider, let f_logged):
       out.u32(17)
+      try out.option(f_provider) { o0 in out.u32(o0) }
+      try Wire.writeLogged(out, f_logged)
+      case .tick(let f_tick):
+      out.u32(18)
       try Wire.writeTick(out, f_tick)
       case .status(let f_status):
-      out.u32(18)
+      out.u32(19)
       try Wire.writeStatus(out, f_status)
       case .migrated(let f_phase, let f_records):
-      out.u32(19)
+      out.u32(20)
       out.str(f_phase)
       out.u32(f_records)
       case .ended(let f_failure):
-      out.u32(20)
+      out.u32(21)
       try Wire.writeFailure(out, f_failure)
     }
   }
 
   static func readCoreEffect(_ input: Reader) throws -> CoreEffect {
-    switch try input.tag(21) {
+    switch try input.tag(22) {
       case 0:
       let f_call = try input.u32()
       let f_answer = try Wire.readCoreAnswer(input)
@@ -2585,12 +2637,16 @@ extension Wire {
       let f_request = try Wire.readFetchRequest(input)
       return .fetch(op: f_op, request: f_request)
       case 17:
+      let f_provider = try input.option { try input.u32() }
+      let f_logged = try Wire.readLogged(input)
+      return .log(provider: f_provider, logged: f_logged)
+      case 18:
       let f_tick = try Wire.readTick(input)
       return .tick(tick: f_tick)
-      case 18:
+      case 19:
       let f_status = try Wire.readStatus(input)
       return .status(status: f_status)
-      case 19:
+      case 20:
       let f_phase = try input.str()
       let f_records = try input.u32()
       return .migrated(phase: f_phase, records: f_records)

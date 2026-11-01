@@ -197,6 +197,18 @@ data class Settlement(val mutationId: String, val functionName: String, val outc
 
 data class Pending(val inflight: Long, val mutations: Long, val refused: Long, val scope: Long, val settlements: Long, val uploads: Long)
 
+enum class LogFunction(val text: String) {
+  Query("query"),
+  Mutation("mutation"),
+  Action("action");
+
+  companion object {
+    fun decode(text: String): LogFunction? = entries.firstOrNull { it.text == text }
+  }
+}
+
+data class Logged(val function: dev.convex.embedded.wire.LogFunction, val path: String, val lines: List<String>)
+
 sealed interface TickEvent {
   data class Result(val key: String) : TickEvent
   data class Refusal(val refusal: dev.convex.embedded.wire.QueryRefusal) : TickEvent
@@ -344,6 +356,7 @@ sealed interface CoreEffect {
   data class Trace(val span: String, val error: String) : CoreEffect
   data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null, val puts: ByteArray? = null) : CoreEffect
   data class Fetch(val op: Long, val request: dev.convex.embedded.wire.FetchRequest) : CoreEffect
+  data class Log(val logged: dev.convex.embedded.wire.Logged, val provider: Long? = null) : CoreEffect
   data class Tick(val tick: dev.convex.embedded.wire.Tick) : CoreEffect
   data class Status(val status: dev.convex.embedded.wire.Status) : CoreEffect
   data class Migrated(val phase: String, val records: Long) : CoreEffect
@@ -1317,6 +1330,31 @@ internal fun readPending(input: Reader): Pending {
   return Pending(inflight = f_inflight, mutations = f_mutations, refused = f_refused, scope = f_scope, settlements = f_settlements, uploads = f_uploads)
 }
 
+internal fun writeLogFunction(out: Writer, value: LogFunction) {
+  out.u32(value.ordinal.toLong())
+}
+
+internal fun readLogFunction(input: Reader): LogFunction {
+  return when (input.tag(3)) {
+    0 -> LogFunction.Query
+    1 -> LogFunction.Mutation
+    else -> LogFunction.Action
+  }
+}
+
+internal fun writeLogged(out: Writer, value: Logged) {
+  writeLogFunction(out, value.function)
+  out.str(value.path)
+  out.list(value.lines) { v0 -> out.str(v0) }
+}
+
+internal fun readLogged(input: Reader): Logged {
+  val f_function = readLogFunction(input)
+  val f_path = input.str()
+  val f_lines = input.list { input.str() }
+  return Logged(function = f_function, path = f_path, lines = f_lines)
+}
+
 internal fun writeTickEvent(out: Writer, value: TickEvent) {
   when (value) {
     is TickEvent.Result -> {
@@ -2178,28 +2216,33 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(value.op)
       writeFetchRequest(out, value.request)
     }
-    is CoreEffect.Tick -> {
+    is CoreEffect.Log -> {
       out.u32(17L)
+      out.option(value.provider) { o0 -> out.u32(o0) }
+      writeLogged(out, value.logged)
+    }
+    is CoreEffect.Tick -> {
+      out.u32(18L)
       writeTick(out, value.tick)
     }
     is CoreEffect.Status -> {
-      out.u32(18L)
+      out.u32(19L)
       writeStatus(out, value.status)
     }
     is CoreEffect.Migrated -> {
-      out.u32(19L)
+      out.u32(20L)
       out.str(value.phase)
       out.u32(value.records)
     }
     is CoreEffect.Ended -> {
-      out.u32(20L)
+      out.u32(21L)
       writeFailure(out, value.failure)
     }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(21)) {
+  return when (input.tag(22)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2286,14 +2329,19 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Fetch(op = f_op, request = f_request)
     }
     17 -> {
+      val f_provider = input.option { input.u32() }
+      val f_logged = readLogged(input)
+      CoreEffect.Log(provider = f_provider, logged = f_logged)
+    }
+    18 -> {
       val f_tick = readTick(input)
       CoreEffect.Tick(tick = f_tick)
     }
-    18 -> {
+    19 -> {
       val f_status = readStatus(input)
       CoreEffect.Status(status = f_status)
     }
-    19 -> {
+    20 -> {
       val f_phase = input.str()
       val f_records = input.u32()
       CoreEffect.Migrated(phase = f_phase, records = f_records)

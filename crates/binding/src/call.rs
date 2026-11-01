@@ -1622,6 +1622,66 @@ impl Pending {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogFunction {
+    Query,
+    Mutation,
+    Action,
+}
+
+impl LogFunction {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u64(match self {
+            Self::Query => 0,
+            Self::Mutation => 1,
+            Self::Action => 2,
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(3)? {
+            0 => Self::Query,
+            1 => Self::Mutation,
+            _ => Self::Action,
+        })
+    }
+
+    /// The value's declared spelling.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Mutation => "mutation",
+            Self::Action => "action",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Logged {
+    pub function: LogFunction,
+    pub path: String,
+    pub lines: Vec<String>,
+}
+
+impl Logged {
+    pub fn encode(&self, out: &mut Writer) {
+        self.function.encode(out);
+        out.str(&self.path);
+        out.list(&self.lines, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            function: LogFunction::decode(input)?,
+            path: input.str()?,
+            lines: input.list(&mut |input| input.str())?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TickEvent {
     Result { key: String },
@@ -3068,6 +3128,10 @@ pub enum CoreEffect {
         op: u32,
         request: FetchRequest,
     },
+    Log {
+        provider: Option<u32>,
+        logged: Logged,
+    },
     Tick {
         tick: Tick,
     },
@@ -3201,28 +3265,35 @@ impl CoreEffect {
                 out.u32(*op);
                 request.encode(out);
             }
-            Self::Tick { tick } => {
+            Self::Log { provider, logged } => {
                 out.u64(17);
+                out.option(provider.as_ref(), &mut |out, v0| {
+                    out.u32(*v0);
+                });
+                logged.encode(out);
+            }
+            Self::Tick { tick } => {
+                out.u64(18);
                 tick.encode(out);
             }
             Self::Status { status } => {
-                out.u64(18);
+                out.u64(19);
                 status.encode(out);
             }
             Self::Migrated { phase, records } => {
-                out.u64(19);
+                out.u64(20);
                 out.str(phase);
                 out.u32(*records);
             }
             Self::Ended { failure } => {
-                out.u64(20);
+                out.u64(21);
                 failure.encode(out);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(21)? {
+        Ok(match input.tag(22)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3288,13 +3359,17 @@ impl CoreEffect {
                 op: input.u32()?,
                 request: FetchRequest::decode(input)?,
             },
-            17 => Self::Tick {
+            17 => Self::Log {
+                provider: input.option(&mut |input| input.u32())?,
+                logged: Logged::decode(input)?,
+            },
+            18 => Self::Tick {
                 tick: Tick::decode(input)?,
             },
-            18 => Self::Status {
+            19 => Self::Status {
                 status: Status::decode(input)?,
             },
-            19 => Self::Migrated {
+            20 => Self::Migrated {
                 phase: input.str()?,
                 records: input.u32()?,
             },
@@ -3320,7 +3395,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(21)? {
+        Ok(match input.tag(22)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 => {
                 input.u32()?;
@@ -3402,14 +3477,21 @@ impl CoreEffect {
                 Err(Unread::Platform)
             }
             17 => {
-                Tick::skip(input)?;
+                if input.bool()? {
+                    input.u32()?;
+                }
+                Logged::skip(input)?;
                 Err(Unread::Passed)
             }
             18 => {
-                Status::skip(input)?;
+                Tick::skip(input)?;
                 Err(Unread::Passed)
             }
             19 => {
+                Status::skip(input)?;
+                Err(Unread::Passed)
+            }
+            20 => {
                 input.slice()?;
                 input.u32()?;
                 Err(Unread::Passed)
@@ -3575,6 +3657,24 @@ impl Pending {
         input.u32()?;
         input.u32()?;
         input.u32()?;
+        Ok(())
+    }
+}
+
+impl LogFunction {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.tag(3)?;
+        Ok(())
+    }
+}
+
+impl Logged {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        LogFunction::skip(input)?;
+        input.slice()?;
+        for _ in 0..input.count()? {
+            input.slice()?;
+        }
         Ok(())
     }
 }

@@ -82,6 +82,13 @@ impl Hosted {
         session.base.unsubscribe(subscriber);
     }
 
+    /// The host's queries sharing the wire query `query`.
+    pub(crate) fn sharing(&self, query: QueryId) -> Vec<u64> {
+        self.wired
+            .get(&query)
+            .map_or_else(Vec::new, |queries| queries.iter().copied().collect())
+    }
+
     /// Sends the host's mutation `call` in request order: under `request` when an earlier driver
     /// of the core's session numbered it, else numbered now, `receipt` kept before any socket
     /// takes it.

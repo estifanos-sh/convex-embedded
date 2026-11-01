@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{
     inbound::{ServerMessage, StateModification},
+    logged::{Asked, Function, Heard},
     outbound::{ClientMessage, Query, QuerySetModification},
     result::{FunctionResult, QueryResults, SubscriberId},
     value::{ConvexError, Value},
     wire::{
-        AuthenticationToken, IdentityVersion, QueryId, QuerySetVersion, SerializedArgs,
-        SessionRequestSeqNumber, StateVersion, Timestamp, UdfPath,
+        AuthenticationToken, IdentityVersion, LogLinesMessage, QueryId, QuerySetVersion,
+        SerializedArgs, SessionRequestSeqNumber, StateVersion, Timestamp, UdfPath,
     },
 };
 
@@ -95,6 +96,7 @@ pub struct SyncClient {
     /// A query or mutation was refused while the deployment's state is reset to this build's
     /// contract since [`Self::resetting`] last took it.
     resetting: bool,
+    heard: Vec<Heard>,
 }
 
 impl Default for SyncClient {
@@ -131,6 +133,7 @@ impl SyncClient {
             paused: None,
             refused: BTreeMap::new(),
             resetting: false,
+            heard: Vec::new(),
         }
     }
 
@@ -677,7 +680,7 @@ impl SyncClient {
                 request_id,
                 result,
                 ts,
-                ..
+                log_lines,
             } => {
                 if let Some(ts) = ts {
                     self.observe(ts);
@@ -685,6 +688,7 @@ impl SyncClient {
                 let Some((message, at)) = self.mutations.remove(&request_id) else {
                     return Err("Invalid request id from server".to_owned());
                 };
+                self.log_sent(Function::Mutation, request_id, &message, log_lines);
                 if let (
                     FunctionResult::ConvexError(error),
                     ClientMessage::Mutation { udf_path, args, .. },
@@ -710,11 +714,14 @@ impl SyncClient {
                 }));
             }
             ServerMessage::ActionResponse {
-                request_id, result, ..
+                request_id,
+                result,
+                log_lines,
             } => {
-                if self.actions.remove(&request_id).is_none() {
+                let Some(action) = self.actions.remove(&request_id) else {
                     return Err("Invalid request id from server".to_owned());
-                }
+                };
+                self.log_sent(Function::Action, request_id, &action.message, log_lines);
                 self.older_mutations.remove(&request_id);
                 return Ok(Some(Answered {
                     request_id,
@@ -749,23 +756,33 @@ impl SyncClient {
     fn apply(&mut self, modification: StateModification) {
         let (query_id, result) = match modification {
             StateModification::QueryUpdated {
-                query_id, value, ..
-            } => (query_id, FunctionResult::Value(value)),
+                query_id,
+                value,
+                log_lines,
+                ..
+            } => {
+                self.log_query(query_id, log_lines);
+                (query_id, FunctionResult::Value(value))
+            }
             StateModification::QueryFailed {
                 query_id,
                 error_message,
                 error_data,
+                log_lines,
                 ..
-            } => (
-                query_id,
-                match error_data {
-                    Some(data) => FunctionResult::ConvexError(ConvexError {
-                        message: error_message,
-                        data,
-                    }),
-                    None => FunctionResult::ErrorMessage(error_message),
-                },
-            ),
+            } => {
+                self.log_query(query_id, log_lines);
+                (
+                    query_id,
+                    match error_data {
+                        Some(data) => FunctionResult::ConvexError(ConvexError {
+                            message: error_message,
+                            data,
+                        }),
+                        None => FunctionResult::ErrorMessage(error_message),
+                    },
+                )
+            }
             StateModification::QueryRemoved { query_id } => {
                 self.older_queries.remove(&query_id);
                 return;
@@ -780,6 +797,43 @@ impl SyncClient {
         if self.queries.contains_key(&query_id) {
             self.results.write(query_id, result);
         }
+    }
+
+    pub fn take_heard(&mut self) -> Vec<Heard> {
+        std::mem::take(&mut self.heard)
+    }
+
+    fn log_sent(
+        &mut self,
+        function: Function,
+        request: SessionRequestSeqNumber,
+        sent: &ClientMessage,
+        lines: LogLinesMessage,
+    ) {
+        if let ClientMessage::Mutation { udf_path, args, .. }
+        | ClientMessage::Action { udf_path, args, .. } = sent
+        {
+            self.heard.extend(Heard::new(
+                function,
+                Asked::Request(request),
+                udf_path,
+                args,
+                lines,
+            ));
+        }
+    }
+
+    fn log_query(&mut self, query_id: QueryId, lines: LogLinesMessage) {
+        let Some(query) = self.queries.get(&query_id) else {
+            return;
+        };
+        self.heard.extend(Heard::new(
+            Function::Query,
+            Asked::Query(query_id),
+            &query.path,
+            &query.args,
+            lines,
+        ));
     }
 
     #[must_use]

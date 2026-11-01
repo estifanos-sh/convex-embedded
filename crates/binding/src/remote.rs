@@ -61,6 +61,20 @@ impl From<storage::RetainedRevision> for Reroot {
     }
 }
 
+impl From<remote::sync::Logged> for crate::Logged {
+    fn from(logged: remote::sync::Logged) -> Self {
+        Self {
+            function: match logged.function {
+                remote::sync::Function::Query => crate::LogFunction::Query,
+                remote::sync::Function::Mutation => crate::LogFunction::Mutation,
+                remote::sync::Function::Action => crate::LogFunction::Action,
+            },
+            path: logged.path,
+            lines: logged.lines,
+        }
+    }
+}
+
 impl From<remote::RemoteMutationSettlement> for Settlement {
     fn from(settlement: remote::RemoteMutationSettlement) -> Self {
         Self {

@@ -133,6 +133,9 @@ pub struct Core {
     handlers: Option<Handlers>,
     /// The workers of the scope this core leads.
     scope: Scope,
+    /// The provider that made each replicated mutation the deployment has not settled, by the
+    /// mutation: its client prints the lines the deployment's run of its record wrote.
+    authors: BTreeMap<String, u32>,
     /// The store's setup for the schema of the pack being installed, then the deletion of the
     /// generations it replaced.
     setup: Option<Setup>,
@@ -308,6 +311,7 @@ impl Core {
             watches: Watches::new(Arc::clone(&store)),
             handlers: None,
             scope: Scope::default(),
+            authors: BTreeMap::new(),
             setup: None,
             #[cfg(unix)]
             served: None,
@@ -1851,4 +1855,12 @@ fn installing() -> Failure {
 #[inline(never)]
 fn unseeded() -> StorageError {
     StorageError::Invariant("the host's entropy seed is all zero".to_owned())
+}
+
+/// The token provider a call or watch is made as, if it names one.
+pub(crate) const fn provider_of(stand: &binding::Stand) -> Option<u32> {
+    match stand {
+        binding::Stand::Provider { provider } => Some(*provider),
+        binding::Stand::Any | binding::Stand::Partition { .. } => None,
+    }
 }

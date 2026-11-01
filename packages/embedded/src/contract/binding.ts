@@ -319,6 +319,9 @@ export const BINDING_DECLARATION = {
         uploads: "u32",
       },
     },
+    LogFunction: { values: ["query", "mutation", "action"] },
+    // The console output of one deployment answer, under the function it is printed for.
+    Logged: { fields: { function: "LogFunction", path: "str", lines: "str[]" } },
     // What the driver's turns did that a host acts on, in the order they did it.
     TickEvent: {
       tag: "kind",
@@ -641,6 +644,9 @@ export const BINDING_DECLARATION = {
         },
         // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
         fetch: { op: "u32", request: "FetchRequest" },
+        // The console output of a deployment answer, for the client of \`provider\` that made the
+        // call it answers, or the lone client when the call named none.
+        log: { provider: "u32?", logged: "Logged" },
         // What a replication turn did, for the host's trace.
         tick: { tick: "Tick" },
         // Where replication stands, each time it moves.

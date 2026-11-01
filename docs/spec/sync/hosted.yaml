@@ -46,3 +46,17 @@ Handoff:
     A worker that may replay a hosted call (runtime/tabs.yaml, Handoff) records that the session took
     it, and a successor's replay of it is `EMBEDDED_HOSTED_INDETERMINATE`.
   from: [Indeterminate]
+
+Logs:
+  rule: >-
+    The console output a deployment's answer carries (a query's result, a mutation's or an action's
+    response) is printed through `logger` as Convex's client prints it, `[CONVEX Q|M|A(path)] [LEVEL]`
+    and the text, and only by the client whose call it answers, never broadcast: a hosted call's and
+    a forwarded write's to the provider that made it, a hosted query's to the providers watching it,
+    a replayed record's to the provider that authored its mutation, and a held page's to the
+    providers watching the application query it runs. A protocol call is named by the application
+    function it runs: the deployment prefixes each line a record's run writes with
+    `embedded-record:` and the record's mutation id, which the device strips, and a page by the
+    query it holds (a call it cannot name is named by its own path). The native libraries print
+    none, as Convex's mobile clients print none until the application asks for their log.
+  from: [principles.Convex]

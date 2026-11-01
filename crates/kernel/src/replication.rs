@@ -14,7 +14,7 @@ use remote::{Ending, RemoteConfig, RemoteError, RemotePending, TickEvent};
 use storage::Queued;
 use value::{Entropy, Time};
 
-use crate::client::{exited, Client, Negotiation, Read, Report, NOBODY};
+use crate::client::{exited, Client, Negotiation, Owner, Read, Report, NOBODY};
 use crate::watches::Link;
 use crate::{done, failed, ClientState, Core};
 
@@ -331,6 +331,28 @@ impl Core {
         replication.failing = None;
     }
 
+    /// Releases the console output of the answers to the clients that print it, each to its own
+    /// provider and never to another (docs/spec/sync/hosted.yaml, Logs).
+    fn print(&mut self, logs: Vec<(Owner, remote::sync::Logged)>) {
+        for (owner, logged) in logs {
+            let providers = match owner {
+                Owner::Provider(provider) => vec![provider],
+                Owner::Mutation(mutation) => vec![self.authors.get(&mutation).copied()],
+                Owner::Function(function) => self
+                    .watches
+                    .holders(&function)
+                    .into_iter()
+                    .map(Some)
+                    .collect(),
+            };
+            for provider in providers {
+                let logged = binding::Logged::from(logged.clone());
+                self.outbox
+                    .effect(&binding::CoreEffect::Log { provider, logged });
+            }
+        }
+    }
+
     pub(crate) fn reported(&mut self, report: Report) {
         let Report {
             tick,
@@ -339,8 +361,10 @@ impl Core {
             refused,
             exit,
             unsent,
+            logs,
         } = report;
         self.hosted.unsent(unsent);
+        self.print(logs);
         let replication = &mut self.replication;
         replication.connections = replication.connections.saturating_add(connections);
         if let Some(tick) = tick {
@@ -351,6 +375,7 @@ impl Core {
                         self.calls.landed();
                     }
                     TickEvent::Settlement(settlement) => {
+                        self.authors.remove(&settlement.mutation_id);
                         self.hosted.settled();
                         for (table, id) in &settlement.mapped {
                             self.hosted.mapped(table, id);

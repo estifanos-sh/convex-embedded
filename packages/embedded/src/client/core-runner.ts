@@ -85,6 +85,11 @@ export class CoreRunner implements Runner {
       store.calls.faulted((span, error) => {
         core.trace.close(core.trace.open(span, {}), error);
       }),
+      store.calls.logged((provider, logged) =>
+        this.connection.write({
+          logs: [{ ...(provider === undefined ? {} : { provider }), logged }],
+        }),
+      ),
       store.calls.ended((error) => this.connection.write(failed(error))),
       store.remote.reported((status) =>
         this.connection.write({

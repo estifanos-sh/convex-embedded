@@ -1,3 +1,4 @@
+import { Tagged } from "./tagged";
 import { asObjectValidator, v } from "convex/values";
 import type { GenericValidator, Infer, PropertyValidators, ValidatorJSON } from "convex/values";
 import { internalMutationGeneric } from "convex/server";
@@ -246,8 +247,10 @@ export class Mutation {
             storageIds: pushed.files.map(({ storageId }) => storageId),
           });
     const run = new Run(ctx, this.installation, { replay, record, files });
-    await run.handle(this.handler, authored);
-    await run.drain();
+    await Tagged.run(pushed.randomSeed, async () => {
+      await run.handle(this.handler, authored);
+      await run.drain();
+    });
     run.schedules.finish();
     run.uploads.finish();
     run.revisions.finish(pushed.revisionCheckpoints.length);

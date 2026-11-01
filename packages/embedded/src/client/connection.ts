@@ -5,7 +5,7 @@ import {
   embeddedFailure,
   errorMessage,
 } from "../lib/error";
-import type { Status } from "../storage/call";
+import type { Logged, Status } from "../storage/call";
 import type { Facts, Protocol } from "../../../../docs/spec/sync/status.yaml";
 
 /**
@@ -101,9 +101,16 @@ export interface Refused {
   readonly message: string;
 }
 
+/** The console output of a deployment answer, and the provider whose call it answers. */
+export interface Heard {
+  readonly provider?: number;
+  readonly logged: Logged;
+}
+
 /**
  * One runtime-produced connection transition; a frame names only the halves that moved, and the
- * writes a turn settled refused, which every client logs as Convex's logs a failed mutation.
+ * writes a turn settled refused, which every client logs as Convex's logs a failed mutation, and
+ * the console output of the deployment's answers, which every client prints as Convex's does.
  */
 export interface ConnectionFrame {
   readonly local?: EmbeddedLocalConnectionState;
@@ -111,6 +118,7 @@ export interface ConnectionFrame {
   readonly session?: SessionState;
   readonly protocol?: ProtocolState;
   readonly refused?: readonly Refused[];
+  readonly logs?: readonly Heard[];
 }
 
 /** The frame that reports the local runtime failed with `error`. */

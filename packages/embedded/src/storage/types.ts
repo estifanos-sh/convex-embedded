@@ -6,6 +6,7 @@ import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
   CallRequest,
   CoreAnswer,
+  Logged,
   PackFile,
   ReadCounts,
   Stand,
@@ -375,6 +376,8 @@ export interface CallSurface {
   entered(listener: (key: string) => void): () => void;
   /** Told each failure of the core's own work, by the span it is traced under. */
   faulted(listener: (span: string, error: string) => void): () => void;
+  /** Told the console output of each deployment answer, with the provider whose call it answers. */
+  logged(listener: (provider: number | undefined, logged: Logged) => void): () => void;
   /** Told once the core ends under its host: a turn threw, or the module under it trapped. */
   ended(listener: (error: Error) => void): () => void;
 }

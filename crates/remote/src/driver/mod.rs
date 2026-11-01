@@ -52,6 +52,7 @@ mod settle;
 mod subscription;
 pub(crate) mod uploads;
 
+use crate::sync::Asked;
 use clock::{Cause, Close, Wake};
 use dispatch::PushLane;
 use downloads::Downloads;
@@ -275,6 +276,17 @@ enum Event<'a> {
     Due(Cause),
 }
 
+/// Whose client prints the lines of a deployment answer: the host's call that asked for it, the
+/// host's queries it answers, the record of a mutation a batch ran, or the holders of the
+/// application's query a page runs (docs/spec/sync/hosted.yaml, Logs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    Call(u64),
+    Queries(Vec<u64>),
+    Mutation(String),
+    Function(String),
+}
+
 /// What the driver asks of its host, in order.
 #[derive(Debug)]
 pub enum Effect {
@@ -327,6 +339,11 @@ pub enum Effect {
     Answer {
         call: u64,
         answer: Result<Answered, RemoteError>,
+    },
+    /// docs/spec/sync/hosted.yaml, Logs
+    Log {
+        route: Route,
+        logged: crate::sync::Logged,
     },
     /// The driver ended, closed (`Ok`) or by the error it ended with; every call after it answers
     /// so.
@@ -688,7 +705,7 @@ impl RemoteDriver {
                 if self.credit == Some(socket) {
                     self.credit = None;
                 }
-                match self.session.frame(socket, text, tick) {
+                match self.received(socket, text, tick) {
                     Received::Answered(answered) => self.route(answered, tick)?,
                     Received::Transition => {
                         self.ready(tick)?;
@@ -1031,6 +1048,51 @@ impl RemoteDriver {
             self.answer(call, Ok(Answered::Done));
         }
         self.session.effects.push(Effect::Ended(Ok(())));
+    }
+
+    /// One frame of `socket`, its console output released before the answer it carries is routed.
+    fn received(&mut self, socket: OpId, text: &str, tick: &mut RemoteTick) -> Received {
+        let received = self.session.frame(socket, text, tick);
+        self.heard();
+        received
+    }
+
+    /// Names the console output the frame carried and releases it to the clients that print it.
+    fn heard(&mut self) {
+        for heard in self.session.base.take_heard() {
+            let waiting = match heard.asked {
+                Asked::Request(request) => self.session.ops.waiting(request),
+                Asked::Query(_) => None,
+            };
+            let queries = match heard.asked {
+                Asked::Query(query) => self.hosted.sharing(query),
+                Asked::Request(_) => Vec::new(),
+            };
+            let pages = &self.rows;
+            let watched = match heard.asked {
+                Asked::Query(query) => pages.watched_function(query),
+                Asked::Request(_) => None,
+            };
+            let named = match watched {
+                Some(function) => vec![heard.held(function)],
+                None => heard.named(&|page| pages.function_of(page)),
+            };
+            for named in named {
+                let route = match (waiting, &named.mutation, named.application) {
+                    (_, Some(mutation), _) => Route::Mutation(mutation.clone()),
+                    (Some(Waiter::Mutation { call } | Waiter::Action { call }), None, _) => {
+                        Route::Call(call)
+                    }
+                    (_, None, Some(function)) => Route::Function(function),
+                    _ if !queries.is_empty() => Route::Queries(queries.clone()),
+                    _ => continue,
+                };
+                self.session.effects.push(Effect::Log {
+                    route,
+                    logged: named.logged,
+                });
+            }
+        }
     }
 
     /// Routes a mutation's answer to the lane whose round trip it answers.

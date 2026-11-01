@@ -23,7 +23,7 @@ import type { AuthSource } from "../storage/types";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
 import { Queries, type QuerySource, type QueryWatch } from "./queries";
-import { Logger, type ConvexLogger } from "./logger";
+import { Lines, Logger, type ConvexLogger } from "./logger";
 import {
   EMBEDDED_LOCAL_REFERENCE,
   LOCAL_UNCONFIGURED_ERROR,
@@ -885,6 +885,7 @@ export class EmbeddedClient implements QuerySource {
   protected apply(frame: ConnectionFrame): void {
     for (const { functionName, code, message, mutationId } of frame.refused ?? [])
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
+    for (const { logged } of frame.logs ?? []) Lines.print(this.log, logged);
     const current = this.state.get();
     const local = frame.local ?? current.local;
     const replication = frame.replication ?? current.replication;

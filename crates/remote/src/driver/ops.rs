@@ -425,6 +425,11 @@ impl Operations {
         waiter
     }
 
+    /// What the answer to mutation `request` continues, left in place.
+    pub(crate) fn waiting(&self, request: SessionRequestSeqNumber) -> Option<Waiter> {
+        self.mutations.get(&request).copied()
+    }
+
     /// Holds `waiter` on its query until `subscriber`'s result is newer than `stamp`.
     pub(crate) fn park(&mut self, subscriber: SubscriberId, waiter: Waiter, stamp: u64) {
         self.parked.push((subscriber, waiter, stamp));
