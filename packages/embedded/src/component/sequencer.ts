@@ -90,6 +90,7 @@ import type {
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Settle } from "../../../../docs/spec/fields/floor.yaml";
+import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
 import type {
   Driver as DriverLaw,
@@ -979,9 +980,9 @@ export const disclose = query({
  * batch writes, and the heads of the fields it shows in one more ({@link Ranged}), which every
  * placement that moves a field rewrites: so a page re-runs when a field its run read moves, and for no other field but its
  * start, and for a page read's replica (`carry`) each built field's open ({@link Carried}). It
- * renders the rows in order, a row's fields together, and answers the prefix it took:
- * past the first, it stops before a row once the transaction cannot hold back what its costliest
- * row so far spent (`short`, Convex's text for the limit that row would cross), or before the row
+ * renders the rows in waves ({@link Grown}), a wave's rows and a row's fields together, and
+ * answers the prefix it took: past the first, it stops once the transaction cannot hold back its
+ * costliest row so far (`short`, Convex's text for the limit that row would cross), or before the row
  * that would carry its result past Convex's limit on a function's result ({@link Whole}), where
  * its caller asks again from there.
  */
@@ -1013,10 +1014,9 @@ export const render = query({
     short: v.optional(v.string()),
   }),
   handler: async (ctx, { rows, built, returned, identity, carry }) => {
-    await new Stamp(ctx.db).ensure();
+    const [, secret] = await Promise.all([new Stamp(ctx.db).ensure(), Secret.find(ctx.db)]);
     const rendered = new Rendered(ctx.db);
     const heads = new Fields(ctx.db);
-    const secret = await Secret.find(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const builds = new Set(built);
     const shows = new Set([...built, ...(returned ?? [])]);
@@ -1025,26 +1025,26 @@ export const render = query({
       carry === undefined || capabilities === undefined
         ? undefined
         : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids, capabilities };
-    const answered = [];
-    let most: Partial<Usage> = {};
-    const empty = DocumentSize.value({ rows: [] });
-    let bytes = empty;
-    let metrics = await meter.metrics();
-    for (const [index, { table, rowId, fields }] of rows.entries()) {
-      const before = Meter.usage(metrics);
+    const shownRow = async ({ table, rowId, fields }: (typeof rows)[number]) => {
       const showing = fields.filter(({ field }) => shows.has(field));
-      const found = await heads.shown(
-        table,
-        rowId,
-        fields.map(({ field }) => field),
-        shows,
-      );
+      const whole = showing.length === fields.length;
+      const [found, starts] = await Promise.all([
+        heads.shown(
+          table,
+          rowId,
+          fields.map(({ field }) => field),
+          shows,
+        ),
+        whole ? undefined : rendered.row(table, rowId),
+      ]);
       const own =
-        showing.length === fields.length &&
+        whole &&
         showing.every(({ field }) => found.get(field)?.field === Lineage.ref(table, rowId, field));
-      const held = own
-        ? { lineage: undefined, started: new Map<string, string>() }
-        : await rendered.row(table, rowId);
+      const held =
+        starts ??
+        (own
+          ? { lineage: undefined, started: new Map<string, string>() }
+          : await rendered.row(table, rowId));
       const headed = new Map(showing.map(({ field }) => [field, found.get(field) ?? null]));
       const lineage = held.lineage ?? rowId;
       const shown = (
@@ -1095,52 +1095,96 @@ export const render = query({
           }),
         )
       ).filter((field) => field !== undefined);
-      const carrying = shown.filter((field) => "carry" in field && field.carry !== undefined);
-      let carrier: typeof opener;
-      if (opener !== undefined && carrying.length > 0) {
-        const mid = await meter.metrics();
-        const spent = Meter.most(most, before, Meter.usage(mid));
-        if (
-          Meter.short(mid, Meter.plus(spent, Meter.times(SNAPSHOT, carrying.length))) === undefined
-        )
-          carrier = opener;
-      }
-      const opened = await Promise.all(
-        shown.map(async (field) =>
-          carrier === undefined || !("carry" in field) || field.carry === undefined
-            ? undefined
-            : await carried(
-                ctx,
-                carrier,
-                identity,
-                field.entry.ref,
-                field.carry.head ?? undefined,
-                field.carry.store,
-                field.carry.read,
-              ),
-        ),
+      return { lineage, shown };
+    };
+    const answered = [];
+    let most: Partial<Usage> = {};
+    let widest = 0;
+    const empty = DocumentSize.value({ rows: [] });
+    let bytes = empty;
+    let metrics = await meter.metrics();
+    let at = 0;
+    while (at < rows.length) {
+      const before = Meter.usage(metrics);
+      const room = Math.max(
+        1,
+        Math.floor((LIMITS.functionResultBytes - bytes) / Math.max(1, widest)),
       );
-      const bare = { lineage, fields: shown.map(({ entry }) => entry) };
-      const full = {
-        lineage,
-        fields: shown.map(({ entry }, at) => {
-          const open = opened[at];
-          return open === undefined ? entry : { ...entry, opened: open };
-        }),
-      };
-      metrics = await meter.metrics();
-      most = Meter.most(most, before, Meter.usage(metrics));
-      const short = index + 1 < rows.length ? Meter.short(metrics, most) : undefined;
-      const tail = short === undefined ? 0 : DocumentSize.value({ rows: [], short }) - empty;
-      let answer = opened.some((open) => open !== undefined) ? full : bare;
-      let size = DocumentSize.value(answer);
-      if (answer !== bare && bytes + size + tail > LIMITS.functionResultBytes) {
-        answer = bare;
-        size = DocumentSize.value(answer);
+      const wave = rows.slice(at, at + Math.max(1, Math.min(at, Meter.many(metrics, most), room)));
+      at += wave.length;
+      const read = await Promise.all(wave.map(shownRow));
+      const carrying = read.map(
+        ({ shown }) =>
+          shown.filter((field) => "carry" in field && field.carry !== undefined).length,
+      );
+      const opened: (ArrayBuffer | undefined)[][] = read.map(() => []);
+      let next = opener === undefined ? read.length : 0;
+      while (next < read.length) {
+        if (carrying[next] === 0) {
+          next += 1;
+          continue;
+        }
+        const mid = await meter.metrics();
+        const spent = Meter.most(most, before, Meter.usage(mid), wave.length);
+        let reserved = 0;
+        let end = next;
+        while (end < read.length) {
+          reserved += carrying[end] ?? 0;
+          const reserve = Meter.plus(Meter.STEP, Meter.times(PAGE, reserved));
+          if (Meter.short(mid, Meter.plus(spent, reserve)) !== undefined) break;
+          end += 1;
+        }
+        if (end === next) break;
+        const taken = await Promise.all(
+          read
+            .slice(next, end)
+            .map(({ shown }) =>
+              Promise.all(
+                shown.map(async (field) =>
+                  opener === undefined || !("carry" in field) || field.carry === undefined
+                    ? undefined
+                    : await carried(
+                        ctx,
+                        opener,
+                        identity,
+                        field.entry.ref,
+                        field.carry.head ?? undefined,
+                        field.carry.store,
+                        field.carry.read,
+                      ),
+                ),
+              ),
+            ),
+        );
+        for (const [row, open] of taken.entries()) opened[next + row] = open;
+        next = end;
       }
-      if (answered.length > 0 && bytes + size + tail > LIMITS.functionResultBytes) break;
-      bytes += size;
-      answered.push(answer);
+      metrics = await meter.metrics();
+      most = Meter.most(most, before, Meter.usage(metrics), wave.length);
+      const short = at < rows.length ? Meter.short(metrics, most) : undefined;
+      const tail = short === undefined ? 0 : DocumentSize.value({ rows: [], short }) - empty;
+      for (const [row, { lineage, shown }] of read.entries()) {
+        const bare = { lineage, fields: shown.map(({ entry }) => entry) };
+        const full = {
+          lineage,
+          fields: shown.map(({ entry }, field) => {
+            const open = opened[row]?.[field];
+            return open === undefined ? entry : { ...entry, opened: open };
+          }),
+        };
+        const last = row === read.length - 1 ? tail : 0;
+        let answer = opened[row]?.some((open) => open !== undefined) === true ? full : bare;
+        let size = DocumentSize.value(answer);
+        if (answer !== bare && bytes + size + last > LIMITS.functionResultBytes) {
+          answer = bare;
+          size = DocumentSize.value(answer);
+        }
+        if (answered.length > 0 && bytes + size + last > LIMITS.functionResultBytes)
+          return { rows: answered };
+        bytes += size;
+        widest = Math.max(widest, size);
+        answered.push(answer);
+      }
       if (short !== undefined) return { rows: answered, short };
     }
     return { rows: answered };
@@ -1512,11 +1556,11 @@ export const open = mutation({
 });
 
 /** A first answer page's most: `snapshotPages` ranges, and `snapshotBytes` past one page. */
-const SNAPSHOT: Partial<Usage> = Meter.plus(Meter.STEP, {
+const PAGE: Partial<Usage> = {
   databaseQueries: LIMITS.snapshotPages,
   documentsRead: LIMITS.snapshotPages,
   bytesRead: LIMITS.snapshotBytes + LIMITS.documentBytes,
-});
+};
 
 /**
  * One answer page of a held snapshot from `after`, and where to go on: the pinned version's pages

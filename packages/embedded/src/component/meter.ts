@@ -175,11 +175,17 @@ export class Meter {
     return bytes > LIMITS.functionResultBytes ? bytes : undefined;
   }
 
-  /** Per metric, the larger of `a` and what `after` spent past `before`. */
-  static most(this: void, a: Partial<Usage>, before: Usage, after: Usage): Partial<Usage> {
+  /** Per metric, the larger of `a` and what `after` spent past `before`, shared by `rows`. */
+  static most(
+    this: void,
+    a: Partial<Usage>,
+    before: Usage,
+    after: Usage,
+    rows = 1,
+  ): Partial<Usage> {
     const most = { ...a };
     for (const metric of Limit.METRICS)
-      most[metric] = Math.max(a[metric] ?? 0, after[metric] - before[metric]);
+      most[metric] = Math.max(a[metric] ?? 0, Math.ceil((after[metric] - before[metric]) / rows));
     return most;
   }
 
@@ -292,7 +298,17 @@ export class Meter {
 
   /** How many parts each spending `each` the transaction holds past `reserve`. */
   async count(each: Partial<Usage>, reserve: Partial<Usage>): Promise<number> {
-    const left = Meter.#left(await this.ctx.meta.getTransactionMetrics(), reserve);
+    return Meter.many(await this.ctx.meta.getTransactionMetrics(), each, reserve);
+  }
+
+  /** How many parts each spending `each` `metrics` hold past `reserve`. */
+  static many(
+    this: void,
+    metrics: TransactionMetrics,
+    each: Partial<Usage>,
+    reserve: Partial<Usage> = {},
+  ): number {
+    const left = Meter.#left(metrics, reserve);
     let count = Number.POSITIVE_INFINITY;
     for (const metric of Limit.METRICS) {
       const part = each[metric] ?? 0;
