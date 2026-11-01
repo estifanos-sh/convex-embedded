@@ -325,6 +325,10 @@ export class Replica implements ReplicaPort {
     return said.length === 0 ? undefined : said.join("; ");
   }
 
+  protocol(): "current" | "mismatched" {
+    return this.client().protocol();
+  }
+
   /** Resolves once replication is online with nothing queued: every write has settled. */
   idle(): Promise<void> {
     return this.replication((state) => state.status === "online" && state.sync === "idle");

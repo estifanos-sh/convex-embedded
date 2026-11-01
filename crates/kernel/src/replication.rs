@@ -83,6 +83,16 @@ impl Replication {
         self.terminal.as_ref().or(self.mismatched.as_ref())
     }
 
+    fn queued(&self) -> bool {
+        self.pending.as_ref().is_none_or(|pending| {
+            pending.inflight > 0
+                || pending.mutations > 0
+                || pending.scope > 0
+                || pending.settlements > 0
+                || pending.uploads > 0
+        })
+    }
+
     fn held(&self) -> Option<&Failure> {
         self.diagnostic.as_ref().or(self.failing.as_ref())
     }
@@ -585,13 +595,7 @@ impl Core {
         };
         let status = Status {
             phase,
-            queued: replication.pending.as_ref().is_none_or(|pending| {
-                pending.inflight > 0
-                    || pending.mutations > 0
-                    || pending.scope > 0
-                    || pending.settlements > 0
-                    || pending.uploads > 0
-            }),
+            queued: replication.queued(),
             failure: failure.cloned(),
             is_web_socket_connected: connected,
             has_inflight_requests: inflight + actions > 0,
@@ -603,6 +607,7 @@ impl Core {
             connection_retries: retries.max(u32::from(!online)),
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
             inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
+            mismatched: !closed && replication.mismatched.is_some(),
         };
         if replication.status.as_ref() != Some(&status) {
             self.outbox.effect(&CoreEffect::Status {

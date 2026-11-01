@@ -299,6 +299,7 @@ export interface Status {
   connectionRetries: number;
   inflightMutations: number;
   inflightActions: number;
+  mismatched: boolean;
 }
 export interface Upload {
   size: number;
@@ -1365,6 +1366,7 @@ function readStatus(input: Reader): Status {
   const $connectionRetries = input.u32();
   const $inflightMutations = input.u32();
   const $inflightActions = input.u32();
+  const $mismatched = input.bool();
   const result: Status = {
     phase: $phase,
     queued: $queued,
@@ -1375,6 +1377,7 @@ function readStatus(input: Reader): Status {
     connectionRetries: $connectionRetries,
     inflightMutations: $inflightMutations,
     inflightActions: $inflightActions,
+    mismatched: $mismatched,
   };
   if ($failure !== undefined) result.failure = $failure;
   if ($timeOfOldestInflightRequest !== undefined)

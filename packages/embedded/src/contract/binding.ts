@@ -378,6 +378,7 @@ export const BINDING_DECLARATION = {
         connectionRetries: "u32",
         inflightMutations: "u32",
         inflightActions: "u32",
+        mismatched: "bool",
       },
     },
     // A call's `id` is what `remote.answer` names.

@@ -220,6 +220,7 @@ private actor Opening {
       if let subscriber {
         var connected = false
         var state: ConnectionState?
+        var protocolState = ProtocolState.current
         let connection = subscriber as? ConnectionStateSubscriber
         device.run {
           device.onStatus = { status in
@@ -228,6 +229,11 @@ private actor Opening {
               if next != state {
                 state = next
                 connection.onConnectionStateChange(state: next)
+              }
+              let protocolNext: ProtocolState = status.mismatched ? .mismatched : .current
+              if protocolNext != protocolState {
+                protocolState = protocolNext
+                connection.onProtocolChange(state: protocolNext)
               }
             }
             if status.isWebSocketConnected != connected {

@@ -47,6 +47,7 @@ import {
   type ConnectionFrame,
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
+  type ProtocolState,
   type SessionState,
 } from "./connection";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
@@ -56,6 +57,7 @@ import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
+import type { Protocol } from "../../../../docs/spec/sync/status.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
 import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -187,6 +189,7 @@ export class EmbeddedClient implements QuerySource {
   );
   /** Convex's view of the connection, written whenever one of its facts moves. */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
+  private readonly protocolState = new Signal<ProtocolState>("current", true);
   private readonly queries = new Queries(this);
   private readonly unsaved: UnsavedWarning;
   private readonly log: ConvexLogger;
@@ -260,6 +263,16 @@ export class EmbeddedClient implements QuerySource {
    */
   subscribeToConnectionState(cb: (connectionState: ConnectionState) => void): () => void {
     return this.ended ? () => undefined : this.convex.subscribe(cb);
+  }
+
+  /** Whether the deployment speaks this build's wire contract ({@link Protocol}). */
+  protocol(): ProtocolState {
+    return this.protocolState.get();
+  }
+
+  /** Calls `cb` with each next {@link ProtocolState}; returns the unsubscriber. */
+  subscribeToProtocol(cb: (protocol: ProtocolState) => void): () => void {
+    return this.ended ? () => undefined : this.protocolState.subscribe(cb);
   }
 
   /** The deployment's URL; a device-only client has none and refuses `EMBEDDED_OFFLINE`. */
@@ -915,8 +928,10 @@ export class EmbeddedClient implements QuerySource {
 
   /** Writes Convex's view of the connection where one of its facts moved. */
   private converge(): void {
-    const next = convexState(this.state.get().session);
+    const { session } = this.state.get();
+    const next = convexState(session);
     if (JSON.stringify(next) !== JSON.stringify(this.convex.get())) this.convex.write(next);
+    if (session.protocol !== this.protocolState.get()) this.protocolState.write(session.protocol);
   }
 
   /**

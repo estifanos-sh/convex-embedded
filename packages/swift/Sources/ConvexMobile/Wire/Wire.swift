@@ -595,8 +595,9 @@ extension Wire {
     var connectionRetries: UInt32
     var inflightMutations: UInt32
     var inflightActions: UInt32
+    var mismatched: Bool
 
-    init(phase: ReplicationPhase, queued: Bool, failure: Failure? = nil, isWebSocketConnected: Bool, hasInflightRequests: Bool, timeOfOldestInflightRequest: Double? = nil, hasEverConnected: Bool, connectionCount: UInt32, connectionRetries: UInt32, inflightMutations: UInt32, inflightActions: UInt32) {
+    init(phase: ReplicationPhase, queued: Bool, failure: Failure? = nil, isWebSocketConnected: Bool, hasInflightRequests: Bool, timeOfOldestInflightRequest: Double? = nil, hasEverConnected: Bool, connectionCount: UInt32, connectionRetries: UInt32, inflightMutations: UInt32, inflightActions: UInt32, mismatched: Bool) {
       self.phase = phase
       self.queued = queued
       self.failure = failure
@@ -608,6 +609,7 @@ extension Wire {
       self.connectionRetries = connectionRetries
       self.inflightMutations = inflightMutations
       self.inflightActions = inflightActions
+      self.mismatched = mismatched
     }
   }
 
@@ -1855,6 +1857,7 @@ extension Wire {
     out.u32(value.connectionRetries)
     out.u32(value.inflightMutations)
     out.u32(value.inflightActions)
+    out.bool(value.mismatched)
   }
 
   static func readStatus(_ input: Reader) throws -> Status {
@@ -1869,7 +1872,8 @@ extension Wire {
     let f_connectionRetries = try input.u32()
     let f_inflightMutations = try input.u32()
     let f_inflightActions = try input.u32()
-    return Status(phase: f_phase, queued: f_queued, failure: f_failure, isWebSocketConnected: f_isWebSocketConnected, hasInflightRequests: f_hasInflightRequests, timeOfOldestInflightRequest: f_timeOfOldestInflightRequest, hasEverConnected: f_hasEverConnected, connectionCount: f_connectionCount, connectionRetries: f_connectionRetries, inflightMutations: f_inflightMutations, inflightActions: f_inflightActions)
+    let f_mismatched = try input.bool()
+    return Status(phase: f_phase, queued: f_queued, failure: f_failure, isWebSocketConnected: f_isWebSocketConnected, hasInflightRequests: f_hasInflightRequests, timeOfOldestInflightRequest: f_timeOfOldestInflightRequest, hasEverConnected: f_hasEverConnected, connectionCount: f_connectionCount, connectionRetries: f_connectionRetries, inflightMutations: f_inflightMutations, inflightActions: f_inflightActions, mismatched: f_mismatched)
   }
 
   static func writeUpload(_ out: Writer, _ value: Upload) throws {

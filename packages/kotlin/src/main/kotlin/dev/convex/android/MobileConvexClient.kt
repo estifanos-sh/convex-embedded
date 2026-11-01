@@ -91,6 +91,7 @@ class MobileConvexClient(
         webSocketStateSubscriber?.let { subscriber ->
             var connected = false
             var state: ConnectionState? = null
+            var protocolState = ProtocolState.CURRENT
             val connection = subscriber as? ConnectionStateSubscriber
             withContext(opened.host) {
                 opened.onStatus = { status ->
@@ -109,6 +110,11 @@ class MobileConvexClient(
                         if (next != state) {
                             state = next
                             connection.onConnectionStateChange(next)
+                        }
+                        val protocolNext = if (status.mismatched) ProtocolState.MISMATCHED else ProtocolState.CURRENT
+                        if (protocolNext != protocolState) {
+                            protocolState = protocolNext
+                            connection.onProtocolChange(protocolNext)
                         }
                     }
                     if (status.isWebSocketConnected != connected) {

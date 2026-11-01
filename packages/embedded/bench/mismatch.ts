@@ -36,6 +36,9 @@ interface Observed {
   deployedQuery: string;
   deployedMutation: string;
   statusCode: string | undefined;
+  protocolMismatched: string;
+  protocolReconnected: string;
+  protocolDeployed: string;
   data: unknown;
   inflightMutations: number;
   heldByDeployment: number;
@@ -162,6 +165,8 @@ export class MismatchCheck {
       (error) => errors.push(code(error)),
     );
     await device.replication((state) => state.status === "error");
+    await device.reach((state) => state.session.protocol === "mismatched");
+    const protocolMismatched = device.protocol();
     const heldRows = ((await device.until(rows, args, all)) as Row[]).length;
     const queryRows = await device.query(rows, args).then(
       (answer) => (answer as Row[]).length,
@@ -199,6 +204,7 @@ export class MismatchCheck {
     await device.replication((state) => state.status === "error");
     const reconnected = { ...counts };
     const reconnectCode = replicationCode(device.state());
+    const protocolReconnected = device.protocol();
 
     phase = "deploy";
     const answer: unknown = await hosted.query(pull, {
@@ -213,6 +219,7 @@ export class MismatchCheck {
     await device.idle();
     const deployed = { ...counts };
     const deployedCode = replicationCode(device.state());
+    const protocolDeployed = device.protocol();
     const keptRows = ((await hosted.query(rows, { run: side })) as Row[]).length;
     stop();
     await device.close();
@@ -254,6 +261,15 @@ export class MismatchCheck {
       ...(deployed.connects === reconnected.connects
         ? []
         : [`the deploy connected ${deployed.connects - reconnected.connects} times`]),
+      ...(protocolMismatched === "mismatched"
+        ? []
+        : [`while mismatched the protocol reads ${protocolMismatched}`]),
+      ...(protocolReconnected === "mismatched"
+        ? []
+        : [`after the reconnect the protocol reads ${protocolReconnected}`]),
+      ...(protocolDeployed === "current"
+        ? []
+        : [`after the deploy the protocol reads ${protocolDeployed}`]),
       ...(deployedCode === undefined ? [] : [`after the deploy replication reads ${deployedCode}`]),
       ...(keptRows === 1 ? [] : [`the kept write landed ${keptRows} rows, not 1`]),
       ...(landed ? [] : ["the updated store did not answer every row"]),
@@ -266,6 +282,9 @@ export class MismatchCheck {
       deployedQuery,
       deployedMutation,
       statusCode,
+      protocolMismatched,
+      protocolReconnected,
+      protocolDeployed,
       data,
       inflightMutations,
       heldByDeployment,

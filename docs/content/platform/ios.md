@@ -79,6 +79,9 @@ Beside `convex-swift`'s API the client has:
   the device committed and the deployment has not settled counts in `inflightMutations`, offline
   too, so the client is synced only while `isWebSocketConnected` holds and nothing is in flight.
   `timeOfOldestInflightRequest` is a `Date?`, the wall time the oldest of them was requested at.
+- `watchProtocol()`, a publisher of `ProtocolState` (`.current` or `.mismatched`), the current value
+  first: `.mismatched` while the deployment is of another wire contract, so the app can ask its user
+  to [update](/guide/updates#asking-users-to-update).
 
 The core runs on its own thread; the socket and file transfers are URLSession's.
 

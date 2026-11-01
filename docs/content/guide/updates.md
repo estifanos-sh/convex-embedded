@@ -67,6 +67,30 @@ older contract wrote, keeping every collaborative field's value; a device of the
 an emptied store and replays its unsent writes from the outbox (below). The first device of the
 release to connect starts the clearing (`docs/spec/sync/reset.md`).
 
+## Asking users to update
+
+A device on a build the deployment no longer speaks reads as offline, which looks like a lost
+connection. `client.protocol()` says which it is: `"mismatched"` while the deployment is of
+another wire contract, `"current"` otherwise, and `client.subscribeToProtocol(fn)` calls `fn`
+with each change, as `subscribeToConnectionState` does. The notes demo shows the prompt in its
+sync badge:
+
+<!-- sample: demos/notes/web/src/lib/protocol.ts -->
+
+```ts
+export function useProtocol(): "current" | "mismatched" {
+  return useSyncExternalStore(
+    (notify) => client.subscribeToProtocol(notify),
+    () => client.protocol(),
+  );
+}
+```
+
+The badge reads "Update to keep syncing" while it is `"mismatched"`, and goes back to its usual
+label once a deploy, a rollback or an update brings the two to one contract
+(`docs/spec/sync/status.yaml, Protocol`). Swift publishes it as `watchProtocol()` and Kotlin as
+`protocolFlow`.
+
 ## Schema changes
 
 A new build whose schema differs migrates each device's store when its pack installs, in bounded

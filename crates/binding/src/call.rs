@@ -1818,6 +1818,7 @@ pub struct Status {
     pub connection_retries: u32,
     pub inflight_mutations: u32,
     pub inflight_actions: u32,
+    pub mismatched: bool,
 }
 
 impl Status {
@@ -1840,6 +1841,7 @@ impl Status {
         out.u32(self.connection_retries);
         out.u32(self.inflight_mutations);
         out.u32(self.inflight_actions);
+        out.bool(self.mismatched);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -1855,6 +1857,7 @@ impl Status {
             connection_retries: input.u32()?,
             inflight_mutations: input.u32()?,
             inflight_actions: input.u32()?,
+            mismatched: input.bool()?,
         })
     }
 }
@@ -3654,6 +3657,7 @@ impl Status {
         input.u32()?;
         input.u32()?;
         input.u32()?;
+        input.bool()?;
         Ok(())
     }
 }

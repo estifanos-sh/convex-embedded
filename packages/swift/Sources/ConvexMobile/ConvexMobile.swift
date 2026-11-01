@@ -208,6 +208,11 @@ public class ConvexClient {
   public func watchConnectionState() -> AnyPublisher<ConnectionState, Never> {
     return webSocketStateAdapter.connection.eraseToAnyPublisher()
   }
+
+  /// Publishes the deployment's ``ProtocolState``, the current value first.
+  public func watchProtocol() -> AnyPublisher<ProtocolState, Never> {
+    return webSocketStateAdapter.protocolState.eraseToAnyPublisher()
+  }
 }
 
 /// Authentication states that can be experienced when using an ``AuthProvider`` with
@@ -622,7 +627,8 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
       hasInflightRequests: false, isWebSocketConnected: false, timeOfOldestInflightRequest: nil,
       hasEverConnected: false, connectionCount: 0, connectionRetries: 0, inflightMutations: 0,
       inflightActions: 0))
-  
+  let protocolState = CurrentValueSubject<ProtocolState, Never>(.current)
+
   init() { }
 
   func onStateChange(state: WebSocketState) {
@@ -642,6 +648,10 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
 
   func onConnectionStateChange(state: ConnectionState) {
     connection.send(state)
+  }
+
+  func onProtocolChange(state: ProtocolState) {
+    protocolState.send(state)
   }
   
   func newPublisher() -> AnyPublisher<WebSocketState, Never> {

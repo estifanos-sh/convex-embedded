@@ -41,9 +41,14 @@ data class ConnectionState(
     val inflightActions: Long,
 )
 
+/** Whether the deployment speaks this build's wire contract (`docs/spec/sync/status.yaml, Protocol`). */
+enum class ProtocolState { CURRENT, MISMATCHED }
+
 /** A [WebSocketStateSubscriber] that also hears each change of the client's [ConnectionState]. */
 internal interface ConnectionStateSubscriber : WebSocketStateSubscriber {
     fun onConnectionStateChange(state: ConnectionState)
+
+    fun onProtocolChange(state: ProtocolState)
 }
 
 /** A source of ID tokens, asked whenever the client needs one (and again with `forceRefresh`). */

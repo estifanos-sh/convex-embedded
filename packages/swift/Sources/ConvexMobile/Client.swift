@@ -61,6 +61,12 @@ public struct ConnectionState: Equatable, Hashable, Sendable {
   public let inflightActions: Int
 }
 
+/// Whether the deployment speaks this build's wire contract (`docs/spec/sync/status.yaml, Protocol`).
+public enum ProtocolState: Equatable, Hashable, Sendable {
+  case current
+  case mismatched
+}
+
 /// A source of ID tokens, asked whenever the client needs one (and again with `forceRefresh`).
 public protocol AuthTokenProvider: AnyObject {
   /// The current ID token, or nil for none; a fresh one when `forceRefresh` is true.
@@ -103,6 +109,7 @@ public protocol WebSocketStateSubscriber: AnyObject {
 /// A ``WebSocketStateSubscriber`` that also hears each change of the client's ``ConnectionState``.
 protocol ConnectionStateSubscriber: WebSocketStateSubscriber {
   func onConnectionStateChange(state: ConnectionState)
+  func onProtocolChange(state: ProtocolState)
 }
 
 /// The client ``ConvexClient`` marshals its calls to: JSON text in, JSON text out.

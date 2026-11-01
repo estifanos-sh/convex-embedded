@@ -90,6 +90,7 @@ open class ConvexClient(
             inflightActions = 0,
         )
     )
+    private val _protocolFlow = MutableStateFlow(ProtocolState.CURRENT)
     private val webSocketStateSubscriber = object : ConnectionStateSubscriber {
         override fun onStateChange(state: WebSocketState) {
             _webSocketStateFlow.value = state
@@ -106,6 +107,10 @@ open class ConvexClient(
 
         override fun onConnectionStateChange(state: ConnectionState) {
             _connectionStateFlow.value = state
+        }
+
+        override fun onProtocolChange(state: ProtocolState) {
+            _protocolFlow.value = state
         }
     }
 
@@ -140,6 +145,9 @@ open class ConvexClient(
      * the store opens on the first call.
      */
     val connectionStateFlow: StateFlow<ConnectionState> = _connectionStateFlow.asStateFlow()
+
+    /** A [StateFlow] of whether the deployment speaks this build's wire contract, so an application can ask its user to update. */
+    val protocolFlow: StateFlow<ProtocolState> = _protocolFlow.asStateFlow()
 
     /**
      * Subscribes to the query with the given [name] and converts data from the subscription into a

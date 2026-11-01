@@ -6,7 +6,7 @@ import {
   errorMessage,
 } from "../lib/error";
 import type { Status } from "../storage/call";
-import type { Facts } from "../../../../docs/spec/sync/status.yaml";
+import type { Facts, Protocol } from "../../../../docs/spec/sync/status.yaml";
 
 /**
  * Current state of the device-local runtime and durable store.
@@ -47,10 +47,13 @@ export interface EmbeddedConnectionState {
   readonly session: SessionState;
 }
 
+/** Whether the deployment speaks this build's wire contract ({@link Protocol}). */
+export type ProtocolState = "current" | "mismatched";
+
 /**
  * Convex's `ConnectionState` facts of the replication session, as the core reports them
  * (`BaseConvexClient.connectionState`, {@link Facts}): the oldest request's wall time
- * in milliseconds, or `null` with none in flight.
+ * in milliseconds, or `null` with none in flight; and the deployment's {@link ProtocolState}.
  */
 export interface SessionState {
   readonly hasInflightRequests: boolean;
@@ -61,6 +64,7 @@ export interface SessionState {
   readonly connectionRetries: number;
   readonly inflightMutations: number;
   readonly inflightActions: number;
+  readonly protocol: ProtocolState;
 }
 
 /** The session before the core first reports one: nothing connected, nothing in flight. */
@@ -73,6 +77,7 @@ export const IDLE_SESSION: SessionState = Object.freeze({
   connectionRetries: 0,
   inflightMutations: 0,
   inflightActions: 0,
+  protocol: "current",
 });
 
 /** Error codes that can place a connection state in `failed`, `blocked`, or `error`. */
@@ -146,6 +151,7 @@ export function sessionState(status: Status): SessionState {
     connectionRetries: status.connectionRetries,
     inflightMutations: status.inflightMutations,
     inflightActions: status.inflightActions,
+    protocol: status.mismatched ? "mismatched" : "current",
   });
 }
 

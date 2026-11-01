@@ -56,6 +56,15 @@ Hosts:
     client alone.
   from: [Facts, Inflight, principles.Events]
 
+Protocol:
+  rule: >-
+    The status says whether the deployment is of another wire contract (`mismatched`, held by
+    replication's Mismatch) or this build's (`current`), so the application can ask its user to
+    update; every host publishes it beside `ConnectionState` (`protocol`, `subscribeToProtocol`;
+    `watchProtocol`; `protocolFlow`), the current value first, and it is reported, never waited on
+    or decided by.
+  from: [Derived, sync/replication.Mismatch, principles.Events]
+
 Unsaved:
   rule: >-
     As with Convex's `unsavedChangesWarning` (on unless `false` where a `window` exists; `true`

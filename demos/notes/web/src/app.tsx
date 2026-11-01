@@ -45,6 +45,7 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/body";
 import { Signal } from "../../lib/signal";
+import { useProtocol } from "./lib/protocol";
 import { useSignal } from "./lib/signal";
 import { client, held, session } from "./lib/client";
 import { revisionSections } from "./lib/revisions";
@@ -572,7 +573,10 @@ function RemoteStatus(props: { body: Signal<EditorStatus | null> }): ReactElemen
   // A write the deployment has not settled is still syncing, whether or not the body has seen its
   // rows come back.
   const syncing = body?.saving === true || connection.inflightMutations > 0;
-  return <SyncBadge link={link} syncing={syncing} failure={body?.error?.message} />;
+  const outdated = useProtocol() === "mismatched";
+  return (
+    <SyncBadge link={link} syncing={syncing} failure={body?.error?.message} outdated={outdated} />
+  );
 }
 
 /** The sync state as shown: renders only when what it shows changes, not on every connection frame. */
@@ -580,33 +584,37 @@ const SyncBadge = memo(function SyncBadge(props: {
   link: Link;
   syncing: boolean;
   failure: string | undefined;
+  outdated: boolean;
 }): ReactElement {
-  const { link, syncing, failure } = props;
-  const label = failure
-    ? "Save failed"
-    : syncing
-      ? link === "offline"
-        ? "Saved locally · queued"
-        : "Saved locally · syncing"
-      : link === "online"
-        ? "Synced"
-        : link === "offline"
-          ? "Offline"
-          : "Connecting";
-  const icon = failure ? (
-    <TriangleAlert size={15} />
-  ) : syncing ? (
-    <CloudUpload size={15} strokeWidth={2} />
-  ) : link === "online" ? (
-    <Cloud size={15} strokeWidth={2} />
-  ) : link === "starting" ? (
-    <Loader2 className="spin" size={15} />
-  ) : (
-    <CloudOff size={15} strokeWidth={2} />
-  );
+  const { link, syncing, failure, outdated } = props;
+  const label = outdated
+    ? "Update to keep syncing"
+    : failure
+      ? "Save failed"
+      : syncing
+        ? link === "offline"
+          ? "Saved locally · queued"
+          : "Saved locally · syncing"
+        : link === "online"
+          ? "Synced"
+          : link === "offline"
+            ? "Offline"
+            : "Connecting";
+  const icon =
+    failure || outdated ? (
+      <TriangleAlert size={15} />
+    ) : syncing ? (
+      <CloudUpload size={15} strokeWidth={2} />
+    ) : link === "online" ? (
+      <Cloud size={15} strokeWidth={2} />
+    ) : link === "starting" ? (
+      <Loader2 className="spin" size={15} />
+    ) : (
+      <CloudOff size={15} strokeWidth={2} />
+    );
   return (
     <span
-      className={`syncStatus syncStatus--${failure ? "error" : link}`}
+      className={`syncStatus syncStatus--${failure || outdated ? "error" : link}`}
       title={failure ?? label}
       aria-label={failure ? `${label}: ${failure}` : label}
       role="status"
