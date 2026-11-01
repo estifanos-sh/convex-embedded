@@ -53,7 +53,7 @@ export const hold = mutation({
       v.object({
         digest: v.string(),
         grant: v.string(),
-        replaces: v.optional(v.string()),
+        replaces: v.optional(v.id("pages")),
         pages: v.array(registeredValidator),
       }),
     ),
@@ -74,20 +74,19 @@ export const hold = mutation({
       return { era, groups: groups.map(() => "closed" as const), pinned: [] };
     const { granted, secret } = await new Grants(ctx).redeem(scope, groups);
     const held: (Id<"pages">[] | "closed" | "refused")[] = [];
+    const closing: Id<"pages">[] = [];
     const writes: { at: number; replaces?: Id<"pages">; pages: PageInput[]; grant: string }[] = [];
-    for (const [index, { digest, grant, replaces: named, pages: registered }] of groups.entries()) {
-      const replaces = named === undefined ? undefined : ctx.db.normalizeId("pages", named);
+    for (const [index, { digest, grant, replaces, pages: registered }] of groups.entries()) {
       if (granted[index] !== true) {
         if (grant !== "") held.push("refused");
         else {
-          if (replaces !== undefined && replaces !== null) await pages.delete(scope, replaces);
+          if (replaces !== undefined) closing.push(replaces);
           held.push("closed");
         }
         continue;
       }
-      const inputs =
-        replaces === null ? undefined : await pages.registered(scope, replaces, registered);
-      if (inputs === undefined || replaces === null) {
+      const inputs = await pages.registered(scope, replaces, registered);
+      if (inputs === undefined) {
         held.push("closed");
         continue;
       }
@@ -99,6 +98,7 @@ export const hold = mutation({
       });
       held.push([]);
     }
+    for (const id of closing) await pages.delete(scope, id);
     for (const { at, replaces, pages: inputs, grant } of writes)
       held[at] = await pages.write(scope, replaces, inputs, grant);
     const pinned =
