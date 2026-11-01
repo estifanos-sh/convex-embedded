@@ -59,6 +59,7 @@ import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unread } from "../schema/disclosure";
 import type {
   Cut,
@@ -480,6 +481,9 @@ interface Tiled {
  * read changes.
  */
 export class Page {
+  /** {@link Line}: what a read holds back before a later open or piece. */
+  static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
+
   readonly mutation: RegisteredMutation<"public", { request: PageRequest }, Promise<Answered>>;
 
   constructor(private readonly installation: Installation) {
@@ -702,7 +706,7 @@ export class Page {
       const meter = new Meter(ctx);
       let most: Partial<Usage> = {};
       for (const [index, opening] of request.opens.entries()) {
-        if (index > 0 && !(await meter.reserve(Meter.plus(most, Meter.CALL)))) break;
+        if (index > 0 && !(await meter.reserve(Meter.plus(most, Page.#LATER)))) break;
         const before = await meter.used();
         let pieces: Piece[];
         let answered: PageResult[];
@@ -933,7 +937,7 @@ export class Page {
       most = Meter.most(most, before, await meter.used());
       if (
         rest !== undefined &&
-        (run.journaled === true || !(await meter.reserve(Meter.plus(most, Meter.CALL))))
+        (run.journaled === true || !(await meter.reserve(Meter.plus(most, Page.#LATER))))
       ) {
         pieces.push({ input: this.pending(Page.learned(rest, run)) });
         break;

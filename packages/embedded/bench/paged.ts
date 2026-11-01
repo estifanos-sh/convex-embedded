@@ -408,7 +408,7 @@ export class PagedCheck {
       if (anew > 0)
         failures.push(`an unchanged reopen asked ${anew} fields in feeds it never held`);
       const first = { run: runs.titled, paginationOpts: { numItems: NOTE, cursor: null } };
-      const head = (await hosted.query(titleIds, { run: runs.titled }))[0];
+      const head = (await hosted.query(titleIds, { run: runs.titled, count: 1 }))[0];
       const typed = async (text: string) => {
         await hosted.mutation(retype, { id: head.id, pos: 0, remove: 0, text });
         stage = `field shows ${text}`;
@@ -811,7 +811,7 @@ export class PagedCheck {
       "pinned page held",
       device.until<Page>(kept, args, (page) => page.page.length === KEPT - 1 && !page.isDone),
     );
-    const last = (await hosted.query(titleIds, { run: into }))[1];
+    const last = (await hosted.query(titleIds, { run: into, count: 2 }))[1];
     for (let at = 0; at < IDLE; at += 4)
       while (
         await hosted

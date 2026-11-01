@@ -35,8 +35,11 @@ Retired:
     after takes no pin, snapshot hold or page, and answers each page closed and no pin
     taken. A replica answered `reclaimed` or `acked` is not marked by the answer, for it pushes
     on under its old writer until its store rotates and retires it (sync/reclaim.yaml, Rotate); a
-    record of a marked replica is still admitted (principles.NoLoss).
-  from: [Up, principles.NoLoss, principles.Cost]
+    record of a marked replica is still admitted (principles.NoLoss). Only the identity a replica
+    is bound to retires it (mutations/admission.yaml, Bound); another's retirement marks and
+    releases nothing of it.
+  from:
+    [Up, mutations/admission.Bound, principles.NoLoss, principles.Cost, principles.Authorization]
   checked: [pins]
 
 Disclosed:

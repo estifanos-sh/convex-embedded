@@ -12,6 +12,7 @@ import { pinAnswerValidator, pinValidator } from "./sequenced/answers";
 import { Audit } from "./sequenced/audit";
 import { Owed } from "./sequenced/owed";
 import { Pins } from "./sequenced/pins";
+import { Replicas } from "./sequenced/replicas";
 import { Retired } from "./sequenced/retired";
 import { Secret } from "./sequenced/secret";
 import { handlesValidator } from "./sequenced/handles";
@@ -19,6 +20,7 @@ import { Stamp } from "./stamp";
 import { type Id, internalMutation, mutation, query } from "./server";
 import type { Retired as RetiredLaw } from "../../../../docs/spec/fields/pins.yaml";
 import type { Hold, Redeemed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Bound } from "../../../../docs/spec/mutations/admission.yaml";
 
 /** A re-run mutation reads and writes at most this many pages. */
 const MAX_PAGES = 6;
@@ -213,7 +215,7 @@ export const rotate = mutation({
  * Removes a replica a cleared store left: its pages, and its pins and snapshot holds
  * (`sequencer.unpin`), in slices. It never pushes again, so nothing else would release a pin or a
  * hold that keeps a field's floor; its mark refuses what a hold or push of it commits after
- * ({@link RetiredLaw}).
+ * ({@link RetiredLaw}). A replica bound to another identity is left as it is ({@link Bound}).
  */
 export const remove = mutation({
   args: {
@@ -225,7 +227,10 @@ export const remove = mutation({
   handler: async (ctx, { handles, ...selection }) => {
     await Stamp.admit(ctx);
     await new Owed(ctx, handles).check();
-    await Retired.write(ctx.db, Retired.writer(selection.replicaId));
+    const writer = Retired.writer(selection.replicaId);
+    const admitted = await Replicas.row(ctx.db, writer);
+    if (admitted !== null && admitted.identity !== selection.identity) return null;
+    await Retired.write(ctx.db, writer);
     await new Pass(ctx).start({ pass: "release", selection });
     await ctx.scheduler.runAfter(0, api.sequencer.unpin, {
       replicaId: selection.replicaId,

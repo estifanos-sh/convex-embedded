@@ -88,16 +88,14 @@ export const found = replicated.mutation({
     ).map(({ n, title }) => ({ n, title })),
 });
 
-/** The ids of the titles of `run`, by `n`. */
+/** The ids of the titles of `run`, by `n`: the first `count`, or all. */
 export const ids = replicated.query({
-  args: { run: v.string() },
-  handler: async (ctx, { run }) =>
-    (
-      await ctx.db
-        .query("titles")
-        .withIndex("by_run", (q) => q.eq("run", run))
-        .collect()
-    ).map(({ _id, title }) => ({ id: _id, title })),
+  args: { run: v.string(), count: v.optional(v.number()) },
+  handler: async (ctx, { run, count }) => {
+    const titles = ctx.db.query("titles").withIndex("by_run", (q) => q.eq("run", run));
+    const rows = count === undefined ? await titles.collect() : await titles.take(count);
+    return rows.map(({ _id, title }) => ({ id: _id, title }));
+  },
 });
 
 /** `n` titles of `run` reading `title`, in one mutation. */

@@ -80,6 +80,16 @@ impl Refused {
             data,
         }
     }
+
+    /// An open's group a hold closed: only a retired writer's (docs/spec/fields/pins.yaml,
+    /// Retired), which no read registers again.
+    #[cold]
+    #[inline(never)]
+    fn retired() -> Self {
+        RemoteError::protocol("embedded:page closed an open read")
+            .cause()
+            .into()
+    }
 }
 
 impl Refused {
@@ -1627,14 +1637,9 @@ impl RowsLane {
     /// again as an open.
     fn withheld(&mut self, session: &Session, pulls: &mut PullLane, then: Then, why: &Refused) {
         match then {
-            Then::Open { opens, .. } => {
-                for held in opens {
-                    self.withhold(held.scope, why.clone());
-                }
-            }
             Then::Hold { token } => self.unstaged(session, pulls, &token, Some(why)),
             Then::Rerun { page_id } => self.discard(pulls, &page_id),
-            Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
+            Then::Open { .. } | Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
         }
     }
 
@@ -1722,7 +1727,14 @@ impl RowsLane {
                         self.closing.insert(Arc::from(page_id));
                     }
                 }
-                Named::Closed => self.unstage(session, pulls, &staged, None),
+                Named::Closed => {
+                    let why = self
+                        .pages
+                        .get(staged.as_str())
+                        .is_some_and(HeldPage::primary)
+                        .then(Refused::retired);
+                    self.unstage(session, pulls, &staged, why.as_ref());
+                }
                 Named::Withheld {
                     refused,
                     code,
@@ -2918,7 +2930,7 @@ impl RowsLane {
                 };
                 match answered {
                     Answered::Pages(answers) => {
-                        let Some(answers) = self.held(&then, answers, snapshot, seen, ahead) else {
+                        let Some(answers) = self.held(&then, answers, snapshot, seen) else {
                             return Ok(tick);
                         };
                         answers
@@ -2937,9 +2949,8 @@ impl RowsLane {
     /// Holds what the read answered (`read`) as of `snapshot`, in the slot `asking` went in, or
     /// takes up the era it answered instead, and opens beside
     /// the hold the snapshot of each field it discloses that the device holds nothing of
-    /// (docs/spec/fields/feeds.yaml, Snapshot). An open's read whose every group stands that no
-    /// push answered since outdates lands at once (`land`); any other's pages land once the hold
-    /// answers.
+    /// (docs/spec/fields/feeds.yaml, Snapshot). An open's read lands at once (`land`); a re-run's
+    /// pages land once the hold answers.
     fn register(
         &mut self,
         session: &mut Session,
@@ -2965,7 +2976,12 @@ impl RowsLane {
             *groups = read.groups()?;
         }
         // docs/spec/sync/pages.yaml, Staged
-        if matches!(asking.then, Then::Open { .. }) && read.whole() {
+        if matches!(asking.then, Then::Open { .. }) {
+            if !read.whole() {
+                return Err(RemoteError::protocol(
+                    "embedded:pull closed a group of an open read",
+                ));
+            }
             return self.land(session, pulls, asking, read, snapshot, front);
         }
         let hold = read.hold(&session.config.runtime, asking.replica.as_str(), self.era)?;
@@ -3091,15 +3107,13 @@ impl RowsLane {
     }
 
     /// What a hold's `answers` leave to take up, its rows read at `snapshot` with the results at
-    /// `seen`, or `None` when nothing is; a read older than a push answered since is `behind`
-    /// (docs/spec/queries/watches.yaml, Settled).
+    /// `seen`, or `None` when nothing is (docs/spec/queries/watches.yaml, Settled).
     fn held(
         &mut self,
         then: &Then,
         answers: Vec<PageAnswer>,
         snapshot: Option<f64>,
         seen: Option<Timestamp>,
-        ahead: bool,
     ) -> Option<Vec<PageAnswer>> {
         if seen.is_none_or(|seen| self.pushed <= Some(seen)) {
             return Some(
@@ -3138,61 +3152,13 @@ impl RowsLane {
                     return Some(pieces);
                 }
             }
-            Then::Open { opens, groups } => self.behind(opens, groups, answers, ahead),
-            Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } | Then::Hold { .. } => {}
+            Then::Open { .. }
+            | Then::Remove { .. }
+            | Then::Close { .. }
+            | Then::Ack { .. }
+            | Then::Hold { .. } => {}
         }
         None
-    }
-
-    /// An open whose read is older than a push the deployment answered since: its entries hold
-    /// none of the pages it read, so their queries have no copy of the deployment's until they are
-    /// read whole again. Each page the hold registered is closed, a group the hold refused
-    /// withholds its entry as `opened` does, and every other entry opens again, so a split's
-    /// pieces are read with their page, once.
-    fn behind(
-        &mut self,
-        opens: &[HeldPage],
-        groups: &[usize],
-        answers: Vec<PageAnswer>,
-        ahead: bool,
-    ) {
-        let mut answers = answers.into_iter();
-        let mut again = Vec::with_capacity(opens.len());
-        for (held, &count) in opens.iter().zip(groups) {
-            let group = answers.by_ref().take(count).collect::<Vec<_>>();
-            if let Some(PageAnswer::Withheld {
-                refused,
-                code,
-                refusal,
-                ..
-            }) = group.first()
-            {
-                let why = Refused::answered(refused, Some(code.clone()), refusal.clone(), None);
-                self.withhold(Arc::clone(&held.scope), why);
-                continue;
-            }
-            for answer in &group {
-                if !answer.page_id().is_empty() && !matches!(answer, PageAnswer::Closed { .. }) {
-                    self.closing.insert(self.page_key(answer.page_id()));
-                }
-            }
-            again.push(Arc::clone(&held.scope));
-        }
-        again.extend(
-            opens
-                .iter()
-                .skip(groups.len())
-                .map(|held| Arc::clone(&held.scope)),
-        );
-        if ahead {
-            for scope in again.iter().rev() {
-                self.front.again(scope);
-            }
-        } else {
-            for scope in again {
-                self.reopen(scope);
-            }
-        }
     }
 
     /// The pages an open's `answers` hold, each group's under its open: a group the hold refused
@@ -3996,11 +3962,6 @@ impl RowsLane {
                 PageAnswer::Closed { page_id } => {
                     if self.forget(&page_id) {
                         self.superseded.push(Self::key(&page_id));
-                    } else if held.primary() {
-                        // A hold closes an open's group only for a retired writer, which no
-                        // read registers again: the entry is withheld as a refused hold is.
-                        let why = RemoteError::protocol("embedded:page closed an open read");
-                        self.withhold(Arc::clone(&held.scope), why.cause().into());
                     }
                     None
                 }
