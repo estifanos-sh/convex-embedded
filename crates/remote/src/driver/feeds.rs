@@ -738,12 +738,19 @@ impl Feeds {
                         reference: Arc::from(name),
                     }
                 };
-                let (released, archived) = store.fields().let_go(&place.field(), &heads)?;
-                Ok(Some((released.then_some(place), archived)))
+                let (released, archived, shown) = store.fields().let_go(&place.field(), &heads)?;
+                let shown = shown.then(|| storage::Shown {
+                    name: place.reference.to_string(),
+                    table: place.table.clone(),
+                    row: place.row.clone(),
+                    field: place.field.clone(),
+                });
+                Ok(Some((released.then_some(place), archived, shown)))
             })?;
-            let Some((released, archived)) = released else {
+            let Some((released, archived, shown)) = released else {
                 continue;
             };
+            tick.shown.extend(shown);
             tick.rows_applied += archived.committed.len();
             for commit in &archived.committed {
                 tick.committed(commit);

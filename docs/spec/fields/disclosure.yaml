@@ -119,7 +119,7 @@ Follow:
     held page then discloses under a capability resolves it as its feed or snapshot brings its
     entry, and any other, once no unanswered record of the replica is pending there, resolves it,
     first archiving as its device showed it a record answered merged that the batch Head'ed in its
-    place (mutations/revisions.yaml, Sequenced), and lets the field go as started (Absent), so its records' `since` and its release point move
+    place (mutations/revisions.yaml, Sequenced), and lets the field go as started (Absent), keeping what it showed (Shown), so its records' `since` and its release point move
     on, and runs again each page disclosing it, which holds it anew at the seq it names. The
     follow tells a writer only whether its
     own push started the field, which a page holding the row discloses anyway. A Head'ed record's
@@ -149,13 +149,28 @@ Receipt:
   from: [Follow, principles.Authorization, principles.Events, principles.Cost, principles.NoLoss]
   checked: [basezero]
 
+Shown:
+  rule: >-
+    A field let go after its own write (Follow) keeps, when no record it resolves was Head'ed, the
+    value its device showed (its records answered merged on the empty field) as its shown value, a
+    value apart from the field store that no push, feed, pin or release point reads. A query's read
+    that finds the field unheld or not yet ready answers it, so a query of the device alone that
+    showed the write never loads after it; a mutation still meets a manifest (Forwarded), so no
+    record is authored on it. It goes when a disclosure makes the field ready, when its row is
+    deleted, when the replica rotates (sync/reclaim.yaml, Rotate), and when the last watch whose
+    read of the row named the field is removed; one kept across a reopen that no watch reads again
+    stays until one of the others. It is not indexed for search, and a later write the deployment
+    runs (Forwarded) does not reach it.
+  from: [Follow, Forwarded, principles.Deterministic, queries/watches.Online]
+  checked: [basezero]
+
 Manifest:
   rule: >-
     A query reading a manifest-only field loads while connected, its page disclosing it (a call is a
     watch's first answer), and a query of the device alone that caught the refusal and returned loads
     as one that threw it, showing no stand-in that later swaps; offline it is refused
     `EMBEDDED_FIELD_PENDING`. An absent field is not manifest-only: a query reading it answers it
-    absent and never loads.
+    absent and never loads; nor is one with a shown value (Shown).
   from: [Absent, principles.Deterministic, principles.Typed]
   checked: [unread]
 

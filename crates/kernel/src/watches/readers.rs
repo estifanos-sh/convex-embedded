@@ -436,6 +436,17 @@ impl Readers {
     }
     /// Whether a changed row of `table` needs its after image to reach the readers: some reader
     /// scanned or paged it, and so is hit only when the row's keys fall inside its read.
+    pub(crate) fn reads(&self, table: &str, row: &str, field: &str) -> bool {
+        self.whole_fields
+            .get(table)
+            .is_some_and(|by_field| by_field.contains_key(field))
+            || self
+                .fields
+                .get(table)
+                .and_then(|by_row| by_row.get(row))
+                .is_some_and(|by_field| by_field.iter().any(|(held, _)| held == field))
+    }
+
     pub(crate) fn stabs(&self, table: &str) -> bool {
         self.windows.contains_key(table) || self.points.contains_key(table)
     }

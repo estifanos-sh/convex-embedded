@@ -12,6 +12,7 @@ import type { Setting } from "./search";
 import type { Empty } from "../../../docs/spec/fields/base.yaml";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
 import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
+import type { Shown } from "../../../docs/spec/fields/disclosure.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
@@ -24,6 +25,7 @@ const lateSeed = makeFunctionReference<"mutation">("lates:seed");
 const lateHeld = makeFunctionReference<"query">("lates:held");
 const lateOne = makeFunctionReference<"query">("lates:one");
 const lateSet = makeFunctionReference<"mutation">("lates:set");
+const localOne = makeFunctionReference<"query">("local/lates:one");
 
 /** The mark whose versions the deployment refuses in a late note (`linear/convex/embedded.ts`). */
 const POISON = "\u2620";
@@ -49,7 +51,10 @@ type Case = "absent" | "collected" | "pulled";
  * shows the deployment's note, never loading or a note without it ({@link OwnWrites}). Last, B
  * writes a note its run reads a plain tag into, which a hosted client set meanwhile, so its write
  * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
- * note.
+ * note. Then ({@link Shown}), B holds a late note's row by a page that reads no note, writes the
+ * note offline while only a device-only query reads it, and comes back: that query shows B's write
+ * from then on, never loading, through its placement and let-go; B's later write lands; reopened,
+ * the query shows the deployment's note once a page discloses it, with no loading after a value.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.basezero.json` and exits 1 when red.
@@ -365,12 +370,97 @@ export class BasezeroCheck {
     };
     if (!unarchived) failures.push("late: B archived its write before it closed, so swept nothing");
 
+    stage = "local";
+    const nLocal = n + 2;
+    await hosted.mutation(lateSeed, { n: nLocal });
+    await bounded(
+      "B to hold the local note's row",
+      b.until<unknown>(lateHeld, { n: nLocal }, (answer) => answer !== null),
+    );
+    b.watch<unknown>(lateHeld, { n: nLocal }, () => undefined);
+    const localWrite = async (name: string, device: Replica, value: string) => {
+      try {
+        await device.mutation(lateSet, { n: nLocal, note: value });
+      } catch (error) {
+        failures.push(`local: ${name}'s write of ${JSON.stringify(value)} threw ${String(error)}`);
+      }
+    };
+    const deployedLocal = (settled: (note: unknown) => boolean, what: string) =>
+      bounded(
+        what,
+        new Promise<true>((resolve) => {
+          const stop = live.onUpdate(lateOne, { n: nLocal }, (answer) => {
+            if (settled(note(answer))) {
+              stop();
+              resolve(true);
+            }
+          });
+        }),
+      );
+    const watchLocal = (shown: unknown[]) =>
+      b.watch<unknown>(
+        localOne,
+        { n: nLocal },
+        (answer) => {
+          if (shown.at(-1) !== note(answer)) shown.push(note(answer));
+        },
+        (error) => shown.push(`(refused ${String(error).slice(0, 80)})`),
+        () => {
+          if (shown.at(-1) !== "(loading)") shown.push("(loading)");
+        },
+      );
+    b.network.cut();
+    await offline(b);
+    await localWrite("A", a, "hello");
+    await deployedLocal((value) => value === "hello", "A's local-case note placed");
+    const shownLocal: unknown[] = [];
+    watchLocal(shownLocal);
+    await localWrite("B", b, "world");
+    b.network.raise();
+    await idle(b, "B's note to settle under its device-only watch");
+    await deployedLocal(
+      (value) => typeof value === "string" && value.includes("world"),
+      "the deployment to hold B's note",
+    );
+    await idle(b, "B to let its placed note go");
+    const settledLocal = shownLocal.slice(shownLocal.indexOf("world"));
+    if (settledLocal.length !== 1 || settledLocal[0] !== "world")
+      failures.push(
+        `local: B's device-only watch showed ${JSON.stringify(settledLocal)} from its write on, not "world" alone`,
+      );
+    await localWrite("B", b, "again");
+    await idle(b, "B's later note to settle");
+    const later = note(await hosted.query(lateOne, { n: nLocal }));
+    if (typeof later !== "string" || !later.includes("again"))
+      failures.push(`local: the deployment holds ${JSON.stringify(later)} after B's later write`);
+    await b.close();
+    await b.open(true);
+    await idle(b, "B reopened");
+    const reopened: unknown[] = [];
+    const stopReopened = watchLocal(reopened);
+    const holdReopened = b.watch<unknown>(lateHeld, { n: nLocal }, () => undefined);
+    await idle(b, "B's reopened watch to answer");
+    const disclosing = b.watch<unknown>(lateOne, { n: nLocal }, () => undefined);
+    await bounded(
+      "B's device-only watch to show the deployment's note once a page discloses it",
+      b.until<unknown>(localOne, { n: nLocal }, (answer) => note(answer) === later),
+    );
+    disclosing();
+    stopReopened();
+    holdReopened();
+    const disclosed = reopened.slice(reopened.findIndex((value) => value !== "(loading)"));
+    if (disclosed.some((value) => typeof value !== "string"))
+      failures.push(
+        `local: reopened, B's device-only watch showed ${JSON.stringify(reopened)} on to the deployment's note`,
+      );
+    const localCase = { shown: shownLocal, later, reopened };
+
     await Promise.all([a.destroy(), b.destroy(), live.close()]);
     clearTimeout(guard);
 
     for (const failure of failures) console.error(`basezero: ${failure}`);
     console.log(
-      `basezero: ${JSON.stringify({ ...counts, headed, late: { ...lateCase, stats: undefined } })}`,
+      `basezero: ${JSON.stringify({ ...counts, headed, late: { ...lateCase, stats: undefined }, local: localCase })}`,
     );
     const row: Row = {
       browser: "node",
@@ -387,7 +477,7 @@ export class BasezeroCheck {
       browser: "node",
       rows: [row],
       scale,
-      counts: { ...counts, headed, late: lateCase },
+      counts: { ...counts, headed, late: lateCase, local: localCase },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

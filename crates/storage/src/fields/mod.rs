@@ -132,6 +132,15 @@ enum Standing {
     Apart,
 }
 
+/// docs/spec/fields/disclosure.yaml, Shown
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Shown {
+    pub name: String,
+    pub table: String,
+    pub row: String,
+    pub field: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Disclosed {
     pub table: String,

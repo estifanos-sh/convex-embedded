@@ -235,7 +235,7 @@ impl Txn<'_> {
         Ok(held)
     }
 
-    fn fields_reference(
+    pub(super) fn fields_reference(
         &self,
         table: &str,
         row: &str,
@@ -269,6 +269,20 @@ impl Txn<'_> {
     /// the field from the version it reads, and keeps what it renders only where the residents
     /// keep none.
     pub(super) fn fields_render(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Value, StorageError> {
+        match self.fields_render_held(table, row, field) {
+            Err(refusal @ StorageError::FieldPending(_)) => {
+                self.fields_shown(table, row, field)?.ok_or(refusal)
+            }
+            rendered => rendered,
+        }
+    }
+
+    fn fields_render_held(
         &self,
         table: &str,
         row: &str,

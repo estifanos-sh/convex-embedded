@@ -104,6 +104,7 @@ pub(crate) enum Table {
     FieldDisclosers = 99,
     FieldMarks = 100,
     FieldLazy = 101,
+    FieldShown = 102,
 }
 
 impl Table {
@@ -117,7 +118,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 60] = [
+    pub(crate) const GENERATION: [Self; 61] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -177,6 +178,7 @@ impl Table {
         Self::FieldNames,
         Self::FieldDisclosers,
         Self::FieldLazy,
+        Self::FieldShown,
         Self::FieldMarks,
     ];
 
@@ -187,11 +189,12 @@ impl Table {
     /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
     /// outlives a schema change: the queue's floors (`FieldBases`) are written again with each
     /// push the candidate keeps queued.
-    pub(crate) const CARRIED: [Self; 39] = [
+    pub(crate) const CARRIED: [Self; 40] = [
         Self::FieldMeta,
         Self::FieldNames,
         Self::FieldDisclosers,
         Self::FieldLazy,
+        Self::FieldShown,
         Self::FieldMarks,
         Self::FieldOrder,
         Self::FieldView,

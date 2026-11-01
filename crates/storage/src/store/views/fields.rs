@@ -309,7 +309,7 @@ impl Fields<'_> {
         self.store
             .lock()
             .fields_release(field, None)
-            .map(|(released, _)| released)
+            .map(|(released, ..)| released)
     }
 
     /// docs/spec/fields/disclosure.yaml, Follow
@@ -317,8 +317,17 @@ impl Fields<'_> {
         &self,
         field: &Field<'_>,
         heads: &[(u64, Option<Failure>)],
-    ) -> Result<(bool, AuthoritativeApplyResult), StorageError> {
+    ) -> Result<(bool, AuthoritativeApplyResult, bool), StorageError> {
         self.store.lock().fields_release(field, Some(heads))
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Shown
+    pub fn shown(&self) -> Result<Vec<crate::fields::Shown>, StorageError> {
+        self.store.lock().fields_shown_list()
+    }
+
+    pub fn unshow(&self, names: &[String]) -> Result<Vec<String>, StorageError> {
+        self.store.lock().fields_unshow(names)
     }
 
     /// docs/spec/mutations/delete.yaml, Gone

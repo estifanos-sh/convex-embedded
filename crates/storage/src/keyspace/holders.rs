@@ -6,6 +6,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
+use crate::fields::Shown;
 use crate::keyspace::fields::FieldPlace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +271,89 @@ impl Keys<'_> {
     pub(crate) fn field_let_go(&mut self, identity: &str, name: &str) -> Result<(), StorageError> {
         let key = self.field_lazy_key(identity, name, 0)?;
         self.write(key, Vec::new());
+        Ok(())
+    }
+
+    fn field_shown_key(&self, identity: &str, name: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::FieldShown, identity, &[name])?
+            .into_bytes())
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Shown
+    pub(crate) fn field_shown_write(
+        &mut self,
+        identity: &str,
+        name: &str,
+        (table, row, field): (&str, &str, &str),
+        value: &value::Value,
+    ) -> Result<(), StorageError> {
+        let key = self.field_shown_key(identity, name)?;
+        let record = Record::default()
+            .text(table)
+            .text(row)
+            .text(field)
+            .value(value);
+        self.write(key, record.into_bytes());
+        Ok(())
+    }
+
+    pub(crate) fn field_shown_read(
+        &self,
+        identity: &str,
+        name: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        let key = self.field_shown_key(identity, name)?;
+        let Some(bytes) = self.read(&key)? else {
+            return Ok(None);
+        };
+        let mut values = Values::new(&bytes);
+        values.text_ref()?;
+        values.text_ref()?;
+        values.text_ref()?;
+        let value = values.value()?;
+        values.end()?;
+        Ok(Some(value))
+    }
+
+    pub(crate) fn field_shown_delete(
+        &mut self,
+        identity: &str,
+        name: &str,
+    ) -> Result<bool, StorageError> {
+        let key = self.field_shown_key(identity, name)?;
+        if !self.read_with(&key, &mut |_| {})? {
+            return Ok(false);
+        }
+        self.delete(key);
+        Ok(true)
+    }
+
+    pub(crate) fn field_shown_list(&self, identity: &str) -> Result<Vec<Shown>, StorageError> {
+        let mut shown = Vec::new();
+        self.range(
+            self.scoped(Table::FieldShown, identity)?,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let mut values = Values::new(value);
+                shown.push(Shown {
+                    name: fields.text()?,
+                    table: values.text()?,
+                    row: values.text()?,
+                    field: values.text()?,
+                });
+                Ok(true)
+            },
+        )?;
+        Ok(shown)
+    }
+
+    pub(crate) fn field_shown_clear(&mut self, identity: &str) -> Result<(), StorageError> {
+        let prefix = self.scoped(Table::FieldShown, identity)?;
+        let end = prefix.end();
+        self.delete_range(prefix.into_bytes(), end);
         Ok(())
     }
 

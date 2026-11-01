@@ -573,7 +573,10 @@ impl Run {
 
 impl EmbeddedStore {
     fn run_take(&self) -> Result<Run, StorageError> {
-        self.run.lock().take().ok_or_else(no_run)
+        let run = self.run.lock().take().ok_or_else(no_run);
+        self.running
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        run
     }
 }
 
@@ -594,6 +597,9 @@ impl Txn<'_> {
             .is_none_or(|receipt| receipt.status == MutationStatus::Accepted)
         {
             *self.store().run.lock() = Some(Run::new(start, time));
+            self.store()
+                .running
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             self.store().gate().write();
         }
         Ok(RunStarted { time, receipt })

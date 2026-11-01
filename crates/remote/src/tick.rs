@@ -221,6 +221,7 @@ pub struct RemoteTick {
     pub pull_diagnostics: usize,
     /// Authoritative durable and driver-owned work remaining after the latest turn.
     pub pending: Option<RemotePending>,
+    pub shown: Vec<storage::Shown>,
 }
 
 impl RemoteTick {
@@ -304,6 +305,7 @@ impl RemoteTick {
     /// counters added.
     pub(crate) fn merge(&mut self, other: Self) {
         self.events.extend(other.events);
+        self.shown.extend(other.shown);
         self.rows_applied += other.rows_applied;
         if other.connected.is_some() {
             self.connected = other.connected;

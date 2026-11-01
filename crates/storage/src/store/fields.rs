@@ -474,6 +474,7 @@ impl Txn<'_> {
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
+            keys.field_shown_clear(&identity)?;
             let mut replica = keys.field_replica_read(&identity)?;
             let mut records = keys.field_records(&identity, 0)?;
             if records.iter().any(|unsent| unsent.answered) {
@@ -612,7 +613,11 @@ impl Txn<'_> {
             if !txn.store().fields.lock().holds(&key) {
                 if let Some(bytes) = keys.read(&prefix.meta)? {
                     let mut meta = stored(&bytes)?;
+                    let ready = meta.ready;
                     meta.disclose(seq, cap);
+                    if !ready && meta.ready {
+                        keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
+                    }
                     let encoded = meta.encode();
                     if encoded != bytes {
                         staged.put(prefix.meta.clone(), encoded);
@@ -637,8 +642,12 @@ impl Txn<'_> {
                 .held(&key)
                 .ok_or_else(|| broken("a field just opened"))?;
             let meta = held.meta_mut();
+            let ready = meta.ready;
             meta.disclose(seq, cap);
             let at = (meta.seq, meta.ready);
+            if !ready && at.1 {
+                keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
+            }
             Self::marked(keys, &identity, field.name, held.meta(), true)?;
             held.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);
@@ -1400,12 +1409,14 @@ impl Txn<'_> {
         &self,
         field: &Field<'_>,
         let_go: Option<&[(u64, Option<Failure>)]>,
-    ) -> Result<(bool, AuthoritativeApplyResult), StorageError> {
+    ) -> Result<(bool, AuthoritativeApplyResult, bool), StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
         let mut late = Vec::new();
+        let mut shown = false;
         let released = self.fields_run(&mut |txn, keys, touched| {
             late.clear();
+            shown = false;
             let prefix = Self::prefix(keys, &identity, place)?;
             let name = String::from_utf8_lossy(field.name);
             let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
@@ -1435,6 +1446,8 @@ impl Txn<'_> {
                     .iter()
                     .map(|(unsent, _)| unsent.record.counter)
                     .collect();
+                shown = counters_headed.is_empty()
+                    && Self::show((keys, &prefix), &identity, &name, place, held)?;
                 let images = held.images((keys, &prefix), writer, &counters_headed)?;
                 late.extend(
                     headed
@@ -1496,7 +1509,58 @@ impl Txn<'_> {
         for late in &late {
             self.archive_late(late, place, &mut archived)?;
         }
-        Ok((released, archived))
+        Ok((released, archived, shown))
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Shown
+    fn show(
+        (keys, prefix): (&mut Keys<'_>, &Prefix),
+        identity: &str,
+        name: &str,
+        place: (&str, &str, &str),
+        held: &mut Held,
+    ) -> Result<bool, StorageError> {
+        let value = held.overlay((keys, prefix))?;
+        keys.field_shown_write(identity, name, place, &value)?;
+        Ok(true)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Shown
+    pub(crate) fn fields_shown(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Option<Value>, StorageError> {
+        if self
+            .store()
+            .running
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(None);
+        }
+        let name = self.fields_reference(table, row, field)?;
+        let identity = self.identity();
+        self.driver
+            .keys(&mut |keys| keys.field_shown_read(&identity, &name))
+    }
+
+    pub(crate) fn fields_shown_list(&self) -> Result<Vec<crate::fields::Shown>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_shown_list(&identity))
+    }
+
+    pub(crate) fn fields_unshow(&self, names: &[String]) -> Result<Vec<String>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            let mut dropped = Vec::new();
+            for name in names {
+                if keys.field_shown_delete(&identity, name)? {
+                    dropped.push(name.clone());
+                }
+            }
+            Ok(dropped)
+        })
     }
 
     /// docs/spec/mutations/delete.yaml, Gone
@@ -1504,6 +1568,7 @@ impl Txn<'_> {
         let identity = self.identity();
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
+            keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
             let prefix = Self::prefix(keys, &identity, place)?;
             let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
                 return Ok(());
@@ -1576,9 +1641,13 @@ impl Txn<'_> {
                 }
                 Self::marked(keys, &identity, field.name, held.meta(), false)?;
                 let meta = held.meta_mut();
+                let readied = !meta.ready && meta.seq >= meta.due;
                 // A field becoming ready to read is a change every read of it waits for.
-                *moved |= !meta.ready && meta.seq >= meta.due;
+                *moved |= readied;
                 meta.ready |= meta.seq >= meta.due;
+                if readied {
+                    keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
+                }
                 held.finish((keys, &prefix), &mut staged)?;
                 staged.apply(keys);
                 late.retain(|late| own.contains(&late.unsent.record.counter));
@@ -2017,6 +2086,9 @@ impl Txn<'_> {
             }
             Self::marked(keys, &identity, field.name, held_field.meta(), false)?;
             let meta = held_field.meta_mut();
+            if !meta.ready && meta.seq >= meta.due {
+                keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
+            }
             meta.ready |= meta.seq >= meta.due;
             held_field.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);

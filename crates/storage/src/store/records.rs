@@ -1009,6 +1009,9 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldPins
         | Table::FieldSteps => crate::fields::Samples::write(keys, table)?,
         Table::FieldNames => keys.field_name_write(IDENTITY, "body", (TABLE, ROW, "body"))?,
+        Table::FieldShown => {
+            keys.field_shown_write(IDENTITY, "body", (TABLE, ROW, "body"), &value())?;
+        }
         Table::FieldMarks => {
             keys.field_mark(IDENTITY, crate::keyspace::holders::Mark::Followed, "body")?;
         }
