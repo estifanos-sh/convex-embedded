@@ -24,6 +24,7 @@ use crate::{
         RuntimeWireIdentity,
     },
     sync::FunctionResult,
+    tick::ChangedRow,
     RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
@@ -178,8 +179,9 @@ enum Reclaim {
     Behind,
     /// A record its push answered awaits its entries, which only its writer takes as its own.
     Held,
-    /// The store took a fresh replica, and its records go again under its writer.
-    Rotated,
+    /// The store took a fresh replica, and its records go again under its writer; the shown
+    /// values it dropped (docs/spec/fields/disclosure.yaml, Shown).
+    Rotated(Vec<storage::Shown>),
 }
 
 #[derive(Default)]
@@ -640,10 +642,11 @@ impl PushLane {
             if store.fields().answered()? {
                 return Ok(Reclaim::Held);
             }
+            let shown = store.fields().shown()?;
             store.replica().rotate()?;
-            Ok(Reclaim::Rotated)
+            Ok(Reclaim::Rotated(shown))
         })?;
-        if matches!(reclaim, Reclaim::Rotated) {
+        if matches!(reclaim, Reclaim::Rotated(_)) {
             self.failure = Failed::None;
             self.reclaimed = None;
             self.acked = None;
@@ -836,7 +839,7 @@ impl PushLane {
         session: &mut Session,
         feeds: &mut Feeds,
     ) -> RemoteResult<RemoteTick> {
-        let tick = RemoteTick::default();
+        let mut tick = RemoteTick::default();
         // A field being installed is held at the seq it had before its snapshot, which a pin must
         // not stand on: its pin waits for the close, which marks it again.
         if self.busy() || feeds.installing() || self.unbound || session.refused() {
@@ -857,7 +860,16 @@ impl PushLane {
             match self.reclaim(session)? {
                 Reclaim::Behind => {}
                 Reclaim::Held => return Ok(tick),
-                Reclaim::Rotated => self.load(session, feeds)?,
+                Reclaim::Rotated(shown) => {
+                    for left in shown {
+                        tick.row(ChangedRow {
+                            table: left.table,
+                            id: left.row,
+                            fields: vec![left.field],
+                        });
+                    }
+                    self.load(session, feeds)?;
+                }
             }
         }
         let pins = if self.failure.pins() {

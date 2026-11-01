@@ -153,14 +153,17 @@ Shown:
   rule: >-
     A field let go after its own write (Follow) keeps, when no record it resolves was Head'ed, the
     value its device showed (its records answered merged on the empty field) as its shown value, a
-    value apart from the field store that no push, feed, pin or release point reads. A query's read
-    that finds the field unheld or not yet ready answers it, so a query of the device alone that
-    showed the write never loads after it; a mutation still meets a manifest (Forwarded), so no
-    record is authored on it. It goes when a disclosure makes the field ready, when its row is
-    deleted, when the replica rotates (sync/reclaim.yaml, Rotate), and when the last watch whose
-    read of the row named the field is removed; one kept across a reopen that no watch reads again
-    stays until one of the others. It is not indexed for search, and a later write the deployment
-    runs (Forwarded) does not reach it.
+    value apart from the field store that no push, feed, pin, release point or search index reads.
+    A query's read that finds the field unheld or not yet ready answers it, so a query of the device
+    alone that showed the write never loads after it; a mutation's read never does, so it meets a
+    manifest (Forwarded) and no record is authored on it. It names its row by the id the store files
+    the row under, which a let-go never precedes the settlement of the row's insert to change
+    (sync/push.yaml, Serial; storage/ids.md, Settled). It goes when a disclosure makes the field
+    ready, when its row is deleted, when the replica rotates (sync/reclaim.yaml, Rotate), and when
+    no watch's read of the row names the field any more, by an application's unwatch or a run that
+    read otherwise; a closing store unwatches nothing, so a reopened store shows it until one of
+    these. A later write the deployment runs (Forwarded) does not reach it, and a search reads only
+    the field store's terms (search/text.yaml, Rendered), so it is not indexed.
   from: [Follow, Forwarded, principles.Deterministic, queries/watches.Online]
   checked: [basezero]
 

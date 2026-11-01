@@ -171,7 +171,6 @@ impl EmbeddedStore {
                 fields: Guarded::new(super::fields::Residents::default()),
                 gate: Guarded::new(super::views::gate::Held::default()),
                 run: Guarded::new(None),
-                running: super::AtomicBool::new(false),
                 closed: super::AtomicBool::new(false),
                 loads: super::AtomicU64::new(0),
                 met: super::AtomicU64::new(0),

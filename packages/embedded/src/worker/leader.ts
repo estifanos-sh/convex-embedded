@@ -23,6 +23,7 @@ import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
 import { Once } from "../lib/once";
 import type { Transition } from "../lib/transition";
+import type { Shown } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
@@ -396,12 +397,12 @@ export class Leader {
     return this.close();
   }
 
+  /** The runtime's close ends its watches: a closing store unwatches nothing ({@link Shown}). */
   private async shutdown(): Promise<void> {
     for (const pending of this.tokens.values())
       pending.reject(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication closed."));
     this.tokens.clear();
     for (const runner of this.runners.values()) {
-      for (const watch of runner.watches.values()) watch.stop();
       runner.watches.clear();
       runner.peer?.close();
     }

@@ -1532,13 +1532,6 @@ impl Txn<'_> {
         row: &str,
         field: &str,
     ) -> Result<Option<Value>, StorageError> {
-        if self
-            .store()
-            .running
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            return Ok(None);
-        }
         let name = self.fields_reference(table, row, field)?;
         let identity = self.identity();
         self.driver

@@ -273,9 +273,10 @@ impl Txn<'_> {
         table: &str,
         row: &str,
         field: &str,
+        shown: bool,
     ) -> Result<Value, StorageError> {
         match self.fields_render_held(table, row, field) {
-            Err(refusal @ StorageError::FieldPending(_)) => {
+            Err(refusal @ StorageError::FieldPending(_)) if shown => {
                 self.fields_shown(table, row, field)?.ok_or(refusal)
             }
             rendered => rendered,

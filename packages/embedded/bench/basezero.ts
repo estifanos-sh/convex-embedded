@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
@@ -53,8 +54,9 @@ type Case = "absent" | "collected" | "pulled";
  * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
  * note. Then ({@link Shown}), B holds a late note's row by a page that reads no note, writes the
  * note offline while only a device-only query reads it, and comes back: that query shows B's write
- * from then on, never loading, through its placement and let-go; B's later write lands; reopened,
- * the query shows the deployment's note once a page discloses it, with no loading after a value.
+ * from then on, never loading, through its placement and let-go, and reopened; a copy of B restored
+ * after a twin spent its counters shows it until its replica rotates, then the manifest; B's later
+ * write lands, and the query shows the deployment's note once a page discloses it.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.basezero.json` and exits 1 when red.
@@ -66,7 +68,7 @@ export class BasezeroCheck {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
     let stage = "open";
     const guard = setTimeout(() => {
-      console.error(`basezero: stalled past its guard at ${stage}`);
+      console.error(`basezero: stalled past its guard at ${stage}: ${JSON.stringify(failures)}`);
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
@@ -75,7 +77,11 @@ export class BasezeroCheck {
     const hosted = new ConvexHttpClient(url);
     const live = new ConvexClient(url);
     const a = new Replica(join(stores, `basezero-${run}`, "a.db"), url);
-    const b = new Replica(join(stores, `basezero-${run}`, "b.db"), url);
+    const outcomes = new Map<string, number>();
+    const bPath = join(stores, `basezero-${run}`, "b.db");
+    const b = new Replica(bPath, url, {
+      taps: { received: (message) => BasezeroCheck.received(outcomes, message) },
+    });
     await Promise.all([a.open(true), b.open(true)]);
     const bounded = async <T>(what: string, waited: Promise<T>): Promise<T | undefined> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -428,32 +434,77 @@ export class BasezeroCheck {
       failures.push(
         `local: B's device-only watch showed ${JSON.stringify(settledLocal)} from its write on, not "world" alone`,
       );
+    await b.close();
+    await b.open(true);
+    const reopened: unknown[] = [];
+    watchLocal(reopened);
+    b.watch<unknown>(lateHeld, { n: nLocal }, () => undefined);
+    await idle(b, "B's reopened watch to answer");
+    const reopenedShown = reopened.slice(reopened[0] === "(loading)" ? 1 : 0);
+    if (reopenedShown.length !== 1 || reopenedShown[0] !== "world")
+      failures.push(
+        `local: reopened, B's device-only watch answered ${JSON.stringify(reopened)}, not "world" alone`,
+      );
+
+    stage = "rotate copy";
+    const copied = join(stores, `basezero-${run}`, "copy", "b.db");
+    await b.close();
+    await BasezeroCheck.files(bPath, copied);
+    stage = "rotate twin";
+    await b.open(true);
+    await bounded("B's twin record", b.mutation(lateSeed, { n: nLocal + 1 }));
+    await idle(b, "B's twin record to settle");
+    await b.close();
+    await BasezeroCheck.files(copied, bPath);
+    stage = "rotate restored";
+    await b.open(false);
+    const restored: unknown[] = [];
+    watchLocal(restored);
+    await bounded(
+      "the restored B's device-only watch to answer",
+      b.until<unknown>(localOne, { n: nLocal }, (answer) => note(answer) !== undefined),
+    );
+    await bounded("the restored B's record", b.mutation(lateSeed, { n: nLocal + 2 }));
+    await b.close();
+    stage = "rotate reconnect";
+    outcomes.clear();
+    await b.open(true);
+    const rotating: unknown[] = [];
+    watchLocal(rotating);
+    b.watch<unknown>(lateHeld, { n: nLocal }, () => undefined);
+    await idle(b, "B to rotate its replica");
+    const rotated: unknown[] = [];
+    watchLocal(rotated);
+    await idle(b, "B's watch after the rotation to answer");
+    const reclaimed = outcomes.get("reclaimed") ?? 0;
+    const rotation = { restored: [...restored], rotating: [...rotating], rotated: [...rotated] };
+    if (reclaimed === 0)
+      failures.push(`rotate: no record of the restored B was answered reclaimed`);
+    if (!rotation.restored.includes("world"))
+      failures.push(`rotate: restored, B showed ${JSON.stringify(rotation.restored)}, not "world"`);
+    if (rotation.rotating.at(-1) !== "(loading)" || rotation.rotated.includes("world"))
+      failures.push(
+        `rotate: after the rotation B showed ${JSON.stringify(rotation.rotating)} then ${JSON.stringify(rotation.rotated)}, not its manifest`,
+      );
+
+    stage = "local";
     await localWrite("B", b, "again");
     await idle(b, "B's later note to settle");
     const later = note(await hosted.query(lateOne, { n: nLocal }));
     if (typeof later !== "string" || !later.includes("again"))
       failures.push(`local: the deployment holds ${JSON.stringify(later)} after B's later write`);
-    await b.close();
-    await b.open(true);
-    await idle(b, "B reopened");
-    const reopened: unknown[] = [];
-    const stopReopened = watchLocal(reopened);
-    const holdReopened = b.watch<unknown>(lateHeld, { n: nLocal }, () => undefined);
-    await idle(b, "B's reopened watch to answer");
     const disclosing = b.watch<unknown>(lateOne, { n: nLocal }, () => undefined);
     await bounded(
       "B's device-only watch to show the deployment's note once a page discloses it",
       b.until<unknown>(localOne, { n: nLocal }, (answer) => note(answer) === later),
     );
     disclosing();
-    stopReopened();
-    holdReopened();
-    const disclosed = reopened.slice(reopened.findIndex((value) => value !== "(loading)"));
-    if (disclosed.some((value) => typeof value !== "string"))
-      failures.push(
-        `local: reopened, B's device-only watch showed ${JSON.stringify(reopened)} on to the deployment's note`,
-      );
-    const localCase = { shown: shownLocal, later, reopened };
+    const localCase = {
+      shown: shownLocal,
+      reopened,
+      rotate: { ...rotation, reclaimed },
+      later,
+    };
 
     await Promise.all([a.destroy(), b.destroy(), live.close()]);
     clearTimeout(guard);
@@ -486,5 +537,41 @@ export class BasezeroCheck {
       writeFileSync(at, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** Copies the store at `from`, with every file its engine keeps beside it, over `to`'s. */
+  static async files(from: string, to: string): Promise<void> {
+    await mkdir(dirname(to), { recursive: true });
+    for (const entry of await readdir(dirname(to)))
+      if (entry.startsWith(basename(to))) await rm(join(dirname(to), entry), { force: true });
+    for (const entry of await readdir(dirname(from)))
+      if (entry.startsWith(basename(from)))
+        await copyFile(
+          join(dirname(from), entry),
+          join(dirname(to), entry.replace(basename(from), basename(to))),
+        );
+  }
+
+  /** Counts each outcome a push answer the device received names. */
+  static received(outcomes: Map<string, number>, message: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null) return;
+    if (!("type" in parsed) || parsed.type !== "MutationResponse") return;
+    const result = "result" in parsed ? parsed.result : undefined;
+    const answers =
+      typeof result === "object" && result !== null && "answers" in result ? result.answers : [];
+    for (const answer of Array.isArray(answers) ? answers : [])
+      if (
+        typeof answer === "object" &&
+        answer !== null &&
+        "outcome" in answer &&
+        typeof answer.outcome === "string"
+      )
+        outcomes.set(answer.outcome, (outcomes.get(answer.outcome) ?? 0) + 1);
   }
 }

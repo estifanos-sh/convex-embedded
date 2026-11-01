@@ -595,9 +595,16 @@ impl Txn<'_> {
             };
             let id = found.id(&found.hits[index]);
             let table = &runtime.def;
-            let given =
-                self.rendered(table, &rendering.filtered, id, super::dirty::Reader::Caller)?;
-            let mut set = self.rendered(table, &rendering.built, id, rendering.reader)?;
+            let shown = reading.run.is_none();
+            let given = self.rendered_shown(
+                table,
+                &rendering.filtered,
+                id,
+                super::dirty::Reader::Caller,
+                shown,
+            )?;
+            let mut set =
+                self.rendered_shown(table, &rendering.built, id, rendering.reader, shown)?;
             let mut aside = 0;
             for (name, value) in &given {
                 if rendering

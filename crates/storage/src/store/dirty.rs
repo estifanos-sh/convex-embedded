@@ -180,9 +180,31 @@ impl Txn<'_> {
         id: &str,
         reader: Reader,
     ) -> Result<Vec<(String, value::Value)>, StorageError> {
+        self.rendered_shown(table, fields, id, reader, true)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Shown
+    pub(super) fn run_rendered(
+        &self,
+        table: &TableDef,
+        fields: &[crate::types::MergeFieldDef],
+        id: &str,
+        reader: Reader,
+    ) -> Result<Vec<(String, value::Value)>, StorageError> {
+        self.rendered_shown(table, fields, id, reader, false)
+    }
+
+    pub(super) fn rendered_shown(
+        &self,
+        table: &TableDef,
+        fields: &[crate::types::MergeFieldDef],
+        id: &str,
+        reader: Reader,
+        shown: bool,
+    ) -> Result<Vec<(String, value::Value)>, StorageError> {
         let mut set = Vec::with_capacity(fields.len());
         for field in fields {
-            let mut value = match self.fields_render(&table.name, id, &field.field) {
+            let mut value = match self.fields_render(&table.name, id, &field.field, shown) {
                 Ok(value) => value,
                 Err(refusal @ StorageError::FieldPending(_)) => {
                     let held = self.fields_held(&table.name, id, &field.field)?;

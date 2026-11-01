@@ -312,7 +312,8 @@ impl Watches {
         entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Loading));
         if entry.reads != reads {
             self.readers.refile(watch, &entry.reads, &reads);
-            entry.reads = reads;
+            let left = std::mem::replace(&mut entry.reads, reads);
+            self.unshow(&left);
         }
         let publication = self.publication(watch, signed(self.version), shown);
         outbox.answer(watch, publication);

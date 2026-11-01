@@ -573,10 +573,7 @@ impl Run {
 
 impl EmbeddedStore {
     fn run_take(&self) -> Result<Run, StorageError> {
-        let run = self.run.lock().take().ok_or_else(no_run);
-        self.running
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        run
+        self.run.lock().take().ok_or_else(no_run)
     }
 }
 
@@ -597,9 +594,6 @@ impl Txn<'_> {
             .is_none_or(|receipt| receipt.status == MutationStatus::Accepted)
         {
             *self.store().run.lock() = Some(Run::new(start, time));
-            self.store()
-                .running
-                .store(true, std::sync::atomic::Ordering::Relaxed);
             self.store().gate().write();
         }
         Ok(RunStarted { time, receipt })
@@ -762,7 +756,7 @@ impl Txn<'_> {
                     .cloned()
                     .collect();
                 let mut set =
-                    self.rendered(&runtime.def, &unwritten, id, super::dirty::Reader::Whole)?;
+                    self.run_rendered(&runtime.def, &unwritten, id, super::dirty::Reader::Whole)?;
                 set.extend(written);
                 set
             };
@@ -776,7 +770,7 @@ impl Txn<'_> {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? else {
                 return Ok(None);
             };
-            let set = self.rendered(
+            let set = self.run_rendered(
                 &runtime.def,
                 &runtime.def.merge_fields,
                 id,
@@ -822,7 +816,7 @@ impl Txn<'_> {
             .cloned()
             .collect();
         if !nested.is_empty() {
-            let set = self.rendered(&runtime.def, &nested, id, super::dirty::Reader::Caller)?;
+            let set = self.run_rendered(&runtime.def, &nested, id, super::dirty::Reader::Caller)?;
             Data::set(&mut fields, set);
         }
         Ok(Some((Cow::Owned(fields), doc.creation_time())))
