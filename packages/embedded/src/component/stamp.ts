@@ -1,10 +1,72 @@
 import { ConvexError } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
-import { type Declared, Reset } from "./reset";
+import { internal } from "./_generated/api";
+import type { Declared, Handed } from "./reset";
 import type { Handles } from "./sequenced/handles";
-import type { MutationCtx, QueryCtx } from "./server";
-import type { Adopted, Epoch, Stamp as StampLaw } from "../../../../docs/spec/sync/reset.md";
+import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import type {
+  Adopted,
+  Declared as DeclaredLaw,
+  Epoch,
+  Stamp as StampLaw,
+} from "../../../../docs/spec/sync/reset.md";
+
+/**
+ * Every table holding state a wire contract wrote: detached markers first, each with its field's
+ * head and kept value, which its row's deletion was collecting; then heads, so a field a slice has
+ * begun reads as gone to every path that finds it by its head, its value kept as it goes (`Kept`).
+ * The rows a contract does not shape stay: a row's lineage (`insertions`, `mints`, `minters`, and
+ * its lineage in `rendered`), the revisions, the deployment's secret (`keys`), the row-sync era and
+ * the driver's row (`sequencers`).
+ */
+export const CLEARED = [
+  "detached",
+  "heads",
+  "plans",
+  "searchDuties",
+  "searchMarks",
+  "rendered",
+  "floors",
+  "sweeps",
+  "owed",
+  "snapshots",
+  "pins",
+  "retired",
+  "queueNames",
+  "queue",
+  "records",
+  "placements",
+  "replaced",
+  "logPages",
+  "versions",
+  "tracks",
+  "folds",
+  "foldSpaces",
+  "ids",
+  "pageRetirements",
+  "orderPages",
+  "viewPages",
+  "admissions",
+  "receipts",
+  "ancestry",
+  "members",
+  "pages",
+  "redemptions",
+  "uploads",
+  "passes",
+  "audits",
+  "joinFields",
+  "joinCheckpoints",
+  "joinRows",
+  "joinValues",
+  "joinBases",
+  "joinParts",
+  "joinEffects",
+  "joins",
+] as const;
+
+export type Cleared = (typeof CLEARED)[number];
 
 /**
  * Where the component's state stands against the wire contract this build speaks
@@ -28,7 +90,7 @@ export class Stamp {
     const row = await this.db.query("contracts").first();
     if (row?.resetting === true) return "resetting";
     if (row?.wire === CURRENT_WIRE_CONTRACT_ID) return "current";
-    return (await Reset.empty(this.db)) ? "current" : "stale";
+    return (await Stamp.empty(this.db)) ? "current" : "stale";
   }
 
   /** Refuses a call unless the state is current: nothing is read across contracts. */
@@ -40,7 +102,7 @@ export class Stamp {
   static async admit(this: void, ctx: MutationCtx): Promise<void> {
     const row = await ctx.db.query("contracts").first();
     if (row?.resetting !== true && row?.wire === CURRENT_WIRE_CONTRACT_ID) return;
-    if (row?.resetting === true || !(await Reset.empty(ctx.db))) throw Stamp.#refused();
+    if (row?.resetting === true || !(await Stamp.empty(ctx.db))) throw Stamp.#refused();
     await Stamp.#stamp(ctx, false);
   }
 
@@ -73,7 +135,91 @@ export class Stamp {
     await Stamp.#stamp(ctx, standing === "stale");
     if (standing !== "stale") return;
     await ctx.db.insert("epochs", {});
-    await Reset.start(ctx, handles, declared);
+    await Stamp.start(ctx, handles, declared);
+  }
+
+  /** Whether no table the reset clears holds a row, and no value is kept to place: one read of each. */
+  static async empty(this: void, db: QueryCtx["db"]): Promise<boolean> {
+    for (const table of CLEARED) if ((await Stamp.#first(db, table)) !== null) return false;
+    return (await Stamp.untried(db)) === null;
+  }
+
+  /**
+   * Schedules the next slice, naming it on the stamp beside `declared`, the fields a release's
+   * `reset` call handed, when one did.
+   */
+  static async start(
+    this: void,
+    ctx: MutationCtx,
+    handles: Handles | undefined,
+    declared?: Declared,
+    handed?: Handed,
+  ): Promise<void> {
+    const row = await ctx.db.query("contracts").first();
+    if (row === null) return;
+    const slice = (row.slice ?? 0) + 1;
+    const job = await ctx.scheduler.runAfter(0, internal.steps.reset, {
+      stamp: row._id,
+      slice,
+      ...(handles === undefined ? {} : { handles }),
+      ...(handed === undefined ? {} : { handed }),
+    });
+    await ctx.db.patch("contracts", row._id, {
+      job,
+      slice,
+      ...(declared === undefined ? {} : { declared }),
+    });
+  }
+
+  /**
+   * Whether the reset runs with no slice to run next: the one the stamp names failed, was
+   * canceled, or is gone. A query reading it is run again when that slice's state moves.
+   */
+  static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
+    const row = await db.query("contracts").first();
+    if (row === null || !row.resetting) return false;
+    const job = row.job === undefined ? null : await db.system.get(row.job);
+    return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
+  }
+
+  /**
+   * Writes `declared` on the stamp of a reset under way, and schedules a slice again when it has
+   * stalled: every slice after it places by the release whose call this is ({@link DeclaredLaw}).
+   */
+  static async revive(
+    this: void,
+    ctx: MutationCtx,
+    handles: Handles | undefined,
+    declared: Declared,
+  ): Promise<void> {
+    const row = await ctx.db.query("contracts").first();
+    if (row === null || !row.resetting) return;
+    if (await Stamp.stalled(ctx.db)) await Stamp.start(ctx, handles, declared);
+    else await ctx.db.patch("contracts", row._id, { declared });
+  }
+
+  /**
+   * The restore under way: this contract's, of the latest reset begun. A value one refused is
+   * planned again by a later reset, or by a release rotating the contract.
+   */
+  static async attempt(this: void, db: QueryCtx["db"]): Promise<string> {
+    const epoch = await db.query("epochs").order("desc").first();
+    return `${CURRENT_WIRE_CONTRACT_ID}/${epoch?._id ?? ""}`;
+  }
+
+  /** A header the restore under way has not refused, if any. */
+  static async untried(this: void, db: QueryCtx["db"]): Promise<Doc<"kept"> | null> {
+    const attempt = await Stamp.attempt(db);
+    return (
+      (await db
+        .query("kept")
+        .withIndex("by_part_and_tried", (q) => q.eq("part", 0).lt("tried", attempt))
+        .first()) ??
+      (await db
+        .query("kept")
+        .withIndex("by_part_and_tried", (q) => q.eq("part", 0).gt("tried", attempt))
+        .first())
+    );
   }
 
   /**
@@ -96,5 +242,18 @@ export class Stamp {
       expected: [CURRENT_WIRE_CONTRACT_ID],
       message: `The deployment's embedded state is written under another wire contract than ${CURRENT_WIRE_CONTRACT_ID}, or being reset to it.`,
     });
+  }
+
+  static async #first(
+    this: void,
+    db: QueryCtx["db"],
+    table: Cleared,
+  ): Promise<(Doc<Cleared> & { _id: Id<Cleared> }) | null> {
+    if (table === "rendered")
+      return await db
+        .query("rendered")
+        .withIndex("by_ref_and_part", (q) => q.gte("ref", ""))
+        .first();
+    return await db.query(table).first();
   }
 }

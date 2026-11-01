@@ -563,7 +563,7 @@ export const begin = mutation({
     await Replicas.row(ctx.db, hex);
     await new Owed(ctx, handles).check();
     if (pins.length === 0) return [];
-    return await Pins.apply(ctx, await Secret.find(ctx.db), hex, identity, pins, handles);
+    return await Retention.apply(ctx, await Secret.find(ctx.db), hex, identity, pins, handles);
   },
 });
 
@@ -652,7 +652,7 @@ export const unpin = mutation({
     const writer = Writer.replica(replicaId).hex;
     const meter = new Meter(ctx);
     const more =
-      (await Pins.release(ctx, writer, meter, handles)) ||
+      (await Retention.release(ctx, writer, meter, handles)) ||
       (await Snapshots.release(ctx, writer, meter, handles));
     if (more)
       await ctx.scheduler.runAfter(0, api.sequencer.unpin, {
@@ -804,13 +804,13 @@ export const driving = internalQuery({
   }),
 });
 
-/** A device call's handles start a term when `wake`, and run what refused ones left (`Owed.revive`). */
+/** A device call's handles start a term when `wake`, and run what refused ones left (`Driver.revive`). */
 export const revive = internalMutation({
   args: { handles: v.optional(handlesValidator), wake: v.boolean() },
   returns: v.null(),
   handler: async (ctx, { handles, wake }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Owed(ctx, handles).revive(wake);
+    await Driver.revive(ctx, handles, wake);
     return null;
   },
 });

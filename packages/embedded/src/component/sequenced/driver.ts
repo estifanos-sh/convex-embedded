@@ -2,8 +2,11 @@ import type { GenericActionCtx } from "convex/server";
 import { ConvexError } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
+import { DocumentSize } from "../../lib/size";
 import { internal } from "../_generated/api";
+import { Meter } from "../meter";
 import type { DataModel, Id, MutationCtx, QueryCtx } from "../server";
+import { Detached } from "./detached";
 import type { Handles } from "./handles";
 import { Search } from "./search";
 import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
@@ -132,6 +135,39 @@ export class Driver {
     const driver = { running: true, job, term, ...(handles === undefined ? {} : { handles }) };
     if (starting.row === undefined) await ctx.db.insert("sequencers", driver);
     else await ctx.db.replace(starting.row, driver);
+  }
+
+  /**
+   * The sequencer woken when `wake`, and each owed job run again, as the meter allows, the
+   * scheduler's budget among it: each step schedules one job and holds back the revive that
+   * carries the rest, so the transaction never crosses Convex's limit on scheduled functions.
+   */
+  static async revive(
+    this: void,
+    ctx: MutationCtx,
+    handles: Handles | undefined,
+    wake: boolean,
+  ): Promise<void> {
+    if (wake) await Driver.wake(ctx, handles);
+    const meter = new Meter(ctx);
+    const search = new Search(ctx, handles);
+    const detached = new Detached(ctx, handles);
+    const carried = handles === undefined ? {} : { handles };
+    for await (const owed of ctx.db.query("owed")) {
+      const args = DocumentSize.value({ ...carried, ...owed, wake });
+      const step = Meter.plus(Meter.STEP, {
+        functionsScheduled: 2,
+        scheduledFunctionArgsBytes: 2 * args,
+      });
+      if (!(await meter.reserve(step))) {
+        await ctx.scheduler.runAfter(0, internal.sequencer.revive, { ...carried, wake: false });
+        return;
+      }
+      if ("duty" in owed) {
+        if ((await ctx.db.get("searchDuties", owed.duty)) !== null) await search.revive(owed.duty);
+      } else await detached.wake(owed.field);
+      await ctx.db.delete("owed", owed._id);
+    }
   }
 
   #limit(field: string): number {

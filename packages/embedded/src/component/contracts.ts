@@ -1,6 +1,5 @@
 import { v } from "convex/values";
 
-import { handedValidator, Reset } from "./reset";
 import { declaredValidator } from "./schema";
 import { Owed } from "./sequenced/owed";
 import { Secret } from "./sequenced/secret";
@@ -23,7 +22,7 @@ export const read = query({
   ),
   handler: async (ctx) => {
     const standing = await new Stamp(ctx.db).read();
-    return standing === "resetting" && (await Reset.stalled(ctx.db)) ? "stalled" : standing;
+    return standing === "resetting" && (await Stamp.stalled(ctx.db)) ? "stalled" : standing;
   },
 });
 
@@ -44,7 +43,7 @@ export const reset = mutation({
   returns: v.null(),
   handler: async (ctx, { handles, declared }) => {
     await Stamp.begin(ctx, handles, declared);
-    await Reset.revive(ctx, handles, declared);
+    await Stamp.revive(ctx, handles, declared);
     await new Owed(ctx, handles).check();
     return null;
   },
@@ -57,21 +56,6 @@ export const rotate = internalMutation({
   handler: async (ctx) => {
     await ctx.db.insert("epochs", {});
     await Secret.rotate(ctx.db);
-    return null;
-  },
-});
-
-/** One slice of the reset (`Reset`). */
-export const step = internalMutation({
-  args: {
-    stamp: v.id("contracts"),
-    slice: v.number(),
-    handles: v.optional(handlesValidator),
-    handed: v.optional(handedValidator),
-  },
-  returns: v.null(),
-  handler: async (ctx, { stamp, slice, handles, handed }) => {
-    await new Reset(ctx, handles).step(stamp, slice, handed);
     return null;
   },
 });

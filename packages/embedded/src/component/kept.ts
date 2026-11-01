@@ -1,6 +1,5 @@
 import { convexToJson, type JSONValue, jsonToConvex, type Value } from "convex/values";
 
-import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -11,7 +10,7 @@ import { decodeRoots } from "../sequence/v2/roots";
 import type { Kind } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import type { Planned } from "./plan";
-import type { Doc, MutationCtx, QueryCtx } from "./server";
+import type { Doc, MutationCtx } from "./server";
 import { Bytes } from "./sequenced/bytes";
 import type { Head } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
@@ -413,30 +412,6 @@ export class Kept {
       await db.insert("kept", { ref: head.field, part, json: json.slice(at, end) });
       at = end;
     }
-  }
-
-  /**
-   * The restore under way: this contract's, of the latest reset begun. A value one refused is
-   * planned again by a later reset, or by a release rotating the contract.
-   */
-  static async attempt(this: void, db: QueryCtx["db"]): Promise<string> {
-    const epoch = await db.query("epochs").order("desc").first();
-    return `${CURRENT_WIRE_CONTRACT_ID}/${epoch?._id ?? ""}`;
-  }
-
-  /** A header the restore under way has not refused, if any. */
-  static async untried(this: void, db: QueryCtx["db"]): Promise<Header | null> {
-    const attempt = await Kept.attempt(db);
-    return (
-      (await db
-        .query("kept")
-        .withIndex("by_part_and_tried", (q) => q.eq("part", 0).lt("tried", attempt))
-        .first()) ??
-      (await db
-        .query("kept")
-        .withIndex("by_part_and_tried", (q) => q.eq("part", 0).gt("tried", attempt))
-        .first())
-    );
   }
 
   /** Each header `attempt`, the restore under way, has not refused. */

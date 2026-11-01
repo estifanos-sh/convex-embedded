@@ -24,6 +24,7 @@ const entry = {
   "component/rev": "src/component/rev.ts",
   "component/rows": "src/component/rows.ts",
   "component/schema": "src/component/schema.ts",
+  "component/steps": "src/component/steps.ts",
   "devtools/index": "src/devtools.ts",
   "internal/device": "src/server/device/index.ts",
   "internal/local": "src/local/generated.ts",
@@ -52,6 +53,7 @@ const COMPONENT = new Set([
   "component/rev",
   "component/rows",
   "component/sequencer",
+  "component/steps",
 ]);
 
 const neverBundle = [

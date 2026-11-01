@@ -88,6 +88,7 @@ import type * as sequencer from "../sequencer.js";
 import type * as server from "../server.js";
 import type * as slice from "../slice.js";
 import type * as stamp from "../stamp.js";
+import type * as steps from "../steps.js";
 import type * as time from "../time.js";
 import type * as uploads from "../uploads.js";
 
@@ -179,6 +180,7 @@ const fullApi: ApiFromModules<{
   server: typeof server;
   slice: typeof slice;
   stamp: typeof stamp;
+  steps: typeof steps;
   time: typeof time;
   uploads: typeof uploads;
 }> = anyApi as any;

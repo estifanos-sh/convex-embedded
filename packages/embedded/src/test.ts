@@ -14,6 +14,7 @@ const modules: Record<string, () => Promise<unknown>> = {
   "./component/rev.js": () => import("./component/rev"),
   "./component/rows.js": () => import("./component/rows"),
   "./component/sequencer.js": () => import("./component/sequencer"),
+  "./component/steps.js": () => import("./component/steps"),
 };
 
 /** What `register` asks of a `convex-test` instance: `registerComponent` as `convex-test` 0.0.62 and later declare it (earlier ones return `void`). */

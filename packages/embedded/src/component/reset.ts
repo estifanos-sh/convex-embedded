@@ -8,7 +8,6 @@ import {
 } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
-import { internal } from "./_generated/api";
 import { type Header, Kept } from "./kept";
 import { Meter } from "./meter";
 import { Plan, type Planned } from "./plan";
@@ -21,6 +20,7 @@ import { Search } from "./sequenced/search";
 import { Store } from "./sequenced/store";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { Slice } from "./slice";
+import { type Cleared, CLEARED, Stamp } from "./stamp";
 import type { Passed } from "../../../../docs/spec/search/handles.yaml";
 import type {
   Cost,
@@ -58,62 +58,6 @@ export const handedValidator = v.object({
 export type Handed = Infer<typeof handedValidator>;
 
 /**
- * Every table holding state a wire contract wrote: detached markers first, each with its field's
- * head and kept value, which its row's deletion was collecting; then heads, so a field a slice has
- * begun reads as gone to every path that finds it by its head, its value kept as it goes (`Kept`).
- * The rows a contract does not shape stay: a row's lineage (`insertions`, `mints`, `minters`, and
- * its lineage in `rendered`), the revisions, the deployment's secret (`keys`), the row-sync era and
- * the driver's row (`sequencers`).
- */
-const CLEARED = [
-  "detached",
-  "heads",
-  "plans",
-  "searchDuties",
-  "searchMarks",
-  "rendered",
-  "floors",
-  "sweeps",
-  "owed",
-  "snapshots",
-  "pins",
-  "retired",
-  "queueNames",
-  "queue",
-  "records",
-  "placements",
-  "replaced",
-  "logPages",
-  "versions",
-  "tracks",
-  "folds",
-  "foldSpaces",
-  "ids",
-  "pageRetirements",
-  "orderPages",
-  "viewPages",
-  "admissions",
-  "receipts",
-  "ancestry",
-  "members",
-  "pages",
-  "redemptions",
-  "uploads",
-  "passes",
-  "audits",
-  "joinFields",
-  "joinCheckpoints",
-  "joinRows",
-  "joinValues",
-  "joinBases",
-  "joinParts",
-  "joinEffects",
-  "joins",
-] as const;
-
-type Cleared = (typeof CLEARED)[number];
-
-/**
  * The reset of the component's state to the wire contract this build speaks ({@link Slices}): metered slices, each a mutation that deletes what its meter allows and schedules the
  * next, until no table it clears holds a row. A slice that stops inside a table leaves the rest for
  * the next to find by the same read, so no cursor is kept, and a release that lands while it runs
@@ -131,66 +75,6 @@ export class Reset {
     private readonly ctx: MutationCtx,
     private readonly handles: Handles | undefined,
   ) {}
-
-  /** Whether no table the reset clears holds a row, and no value is kept to place: one read of each. */
-  static async empty(this: void, db: QueryCtx["db"]): Promise<boolean> {
-    for (const table of CLEARED) if ((await Reset.#first(db, table)) !== null) return false;
-    return (await Kept.untried(db)) === null;
-  }
-
-  /**
-   * Schedules the next slice, naming it on the stamp beside `declared`, the fields a release's
-   * `reset` call handed, when one did.
-   */
-  static async start(
-    this: void,
-    ctx: MutationCtx,
-    handles: Handles | undefined,
-    declared?: Declared,
-    handed?: Handed,
-  ): Promise<void> {
-    const row = await ctx.db.query("contracts").first();
-    if (row === null) return;
-    const slice = (row.slice ?? 0) + 1;
-    const job = await ctx.scheduler.runAfter(0, internal.contracts.step, {
-      stamp: row._id,
-      slice,
-      ...(handles === undefined ? {} : { handles }),
-      ...(handed === undefined ? {} : { handed }),
-    });
-    await ctx.db.patch("contracts", row._id, {
-      job,
-      slice,
-      ...(declared === undefined ? {} : { declared }),
-    });
-  }
-
-  /**
-   * Whether the reset runs with no slice to run next: the one the stamp names failed, was
-   * canceled, or is gone. A query reading it is run again when that slice's state moves.
-   */
-  static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
-    const row = await db.query("contracts").first();
-    if (row === null || !row.resetting) return false;
-    const job = row.job === undefined ? null : await db.system.get(row.job);
-    return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
-  }
-
-  /**
-   * Writes `declared` on the stamp of a reset under way, and schedules a slice again when it has
-   * stalled: every slice after it places by the release whose call this is ({@link DeclaredLaw}).
-   */
-  static async revive(
-    this: void,
-    ctx: MutationCtx,
-    handles: Handles | undefined,
-    declared: Declared,
-  ): Promise<void> {
-    const row = await ctx.db.query("contracts").first();
-    if (row === null || !row.resetting) return;
-    if (await Reset.stalled(ctx.db)) await Reset.start(ctx, handles, declared);
-    else await ctx.db.patch("contracts", row._id, { declared });
-  }
 
   /**
    * One slice, the `slice` the stamp `stamp` counted, which does nothing unless the stamp names it
@@ -275,7 +159,7 @@ export class Reset {
       fields.set(field.field, field);
       declared.set(field.table, fields);
     }
-    const attempt = await Kept.attempt(ctx.db);
+    const attempt = await Stamp.attempt(ctx.db);
     for await (const header of kept.open(attempt)) {
       const { table, rowId, name } = header;
       const target = name === undefined ? undefined : declared.get(table ?? "")?.get(name);
@@ -445,7 +329,7 @@ export class Reset {
   }
 
   async #next(handed?: Handed): Promise<void> {
-    await Reset.start(this.ctx, this.handles, undefined, handed);
+    await Stamp.start(this.ctx, this.handles, undefined, handed);
   }
 
   static #gone(this: void, doc: object | null): Partial<Usage> {
@@ -514,18 +398,5 @@ export class Reset {
     if (table === "rendered")
       return db.query("rendered").withIndex("by_ref_and_part", (q) => q.gte("ref", ""));
     return db.query(table);
-  }
-
-  static async #first(
-    this: void,
-    db: QueryCtx["db"],
-    table: Cleared,
-  ): Promise<(Doc<Cleared> & { _id: Id<Cleared> }) | null> {
-    if (table === "rendered")
-      return await db
-        .query("rendered")
-        .withIndex("by_ref_and_part", (q) => q.gte("ref", ""))
-        .first();
-    return await db.query(table).first();
   }
 }

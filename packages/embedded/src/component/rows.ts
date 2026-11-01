@@ -4,12 +4,9 @@ import { hostedError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { api } from "./_generated/api";
 import { Meter } from "./meter";
-import { Collection } from "./collection";
 import { type PageInput, Pages, pageValidator, registeredValidator, scopeValidator } from "./pages";
-import { Joins } from "./joins";
 import { Pass } from "./pass";
 import { pinAnswerValidator, pinValidator } from "./sequenced/answers";
-import { Audit } from "./sequenced/audit";
 import { Owed } from "./sequenced/owed";
 import { Pins } from "./sequenced/pins";
 import { Replicas } from "./sequenced/replicas";
@@ -17,7 +14,7 @@ import { Retired } from "./sequenced/retired";
 import { Secret } from "./sequenced/secret";
 import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
-import { type Id, internalMutation, mutation, query } from "./server";
+import { type Id, mutation, query } from "./server";
 import type { Retired as RetiredLaw } from "../../../../docs/spec/fields/pins.yaml";
 import type { Hold, Redeemed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Bound } from "../../../../docs/spec/mutations/admission.yaml";
@@ -171,28 +168,6 @@ export const close = mutation({
       closed.push(pageId);
     }
     return { era, closed };
-  },
-});
-
-/** One step of the pass `key` names (`Pass`). */
-export const pass = internalMutation({
-  args: { key: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { key }) => {
-    if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Pass(ctx).run(key, async (work) => {
-      switch (work.pass) {
-        case "prune":
-          return (await new Pages(ctx).forget(new Meter(ctx), work.pageId)) ? work : null;
-        case "release":
-          return (await new Collection(ctx).run(work.selection)) ? work : null;
-        case "sweep":
-          return (await new Joins(ctx.db).sweep(work.join, new Meter(ctx))) ? work : null;
-        case "audit":
-          return await new Audit(ctx).step(work);
-      }
-    });
-    return null;
   },
 });
 

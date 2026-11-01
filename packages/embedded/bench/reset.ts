@@ -898,9 +898,7 @@ export class ResetCheck {
       resolve();
     });
     return lines()
-      .filter(
-        (event) => event.componentPath === "embedded" && event.identifier === "contracts:step",
-      )
+      .filter((event) => event.componentPath === "embedded" && event.identifier === "steps:reset")
       .map((event) => {
         const usage = record(event.usageStats) ?? {};
         return {
