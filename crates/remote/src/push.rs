@@ -417,6 +417,38 @@ impl Pinned {
     }
 }
 
+/// docs/spec/sync/push.yaml, Forward
+pub(crate) struct Forward<'a> {
+    pub replica: &'a ReplicaId,
+    pub root: &'a ReplicaId,
+    pub runtime: &'a RuntimeWireIdentity,
+    pub function: &'a str,
+    pub args: crate::ConvexArgs,
+    pub shown: Vec<storage::Shown>,
+}
+
+impl Forward<'_> {
+    pub(crate) fn args(self) -> crate::ConvexArgs {
+        Object::default()
+            .text("kind", "forward")
+            .text("replicaId", self.replica.as_str())
+            .text("replicaRoot", self.root.as_str())
+            .value("runtime", self.runtime.value())
+            .text("functionName", self.function)
+            .value("args", Value::Object(self.args))
+            .value(
+                "shown",
+                Value::Array(
+                    self.shown
+                        .into_iter()
+                        .map(|shown| Value::String(shown.name))
+                        .collect(),
+                ),
+            )
+            .request()
+    }
+}
+
 /// The epoch of the deployment's state a store replicated, as every push that writes names it:
 /// `null` before any reset (docs/spec/sync/reset.md, Pushed).
 pub(crate) fn epoch(epoch: &Epoch) -> Value {

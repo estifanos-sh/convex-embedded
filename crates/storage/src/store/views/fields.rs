@@ -326,6 +326,14 @@ impl Fields<'_> {
         self.store.lock().fields_shown_list()
     }
 
+    /// docs/spec/sync/push.yaml, Forward
+    pub fn reshow(
+        &self,
+        shown: &[(String, Value)],
+    ) -> Result<Vec<crate::fields::Shown>, StorageError> {
+        self.store.lock().fields_reshow(shown)
+    }
+
     pub fn unshow(&self, names: &[String]) -> Result<Vec<String>, StorageError> {
         self.store.lock().fields_unshow(names)
     }

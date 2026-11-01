@@ -1543,6 +1543,23 @@ impl Txn<'_> {
         self.fields_run(&mut |_, keys, _| keys.field_shown_list(&identity))
     }
 
+    /// docs/spec/sync/push.yaml, Forward
+    pub(crate) fn fields_reshow(
+        &self,
+        shown: &[(String, Value)],
+    ) -> Result<Vec<crate::fields::Shown>, StorageError> {
+        let identity = self.identity();
+        self.fields_look(&mut |_, keys, _| {
+            let mut replaced = Vec::new();
+            for (name, value) in shown {
+                if let Some(place) = keys.field_shown_replace(&identity, name, value)? {
+                    replaced.push(place);
+                }
+            }
+            Ok(replaced)
+        })
+    }
+
     pub(crate) fn fields_unshow(&self, names: &[String]) -> Result<Vec<String>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {

@@ -164,8 +164,12 @@ Shown:
     ready, when its row is deleted, when the replica rotates (sync/reclaim.yaml, Rotate), and when
     no watch's read of the row names the field any more, by an application's unwatch or a run that
     read otherwise; a closing store unwatches nothing, so a reopened store shows it until one of
-    these. A later write the deployment runs (Forwarded) does not reach it, and a search reads only
-    the field store's terms (search/text.yaml, Rendered), so it is not indexed.
+    these. A later write of the device the deployment runs (Forwarded) replaces it with
+    the value its forward answers (sync/push.yaml, Forward), in the store job that settles the call,
+    so a query showing it goes from the old value to the new one, never loading between; no feed or
+    pin follows it, so another's later write reaches it only through such a write of the device or
+    a disclosure, and until then it is stale. A search reads only the field store's terms
+    (search/text.yaml, Rendered), so it is not indexed.
   from: [Follow, Forwarded, principles.Deterministic, queries/watches.Online]
   checked: [basezero]
 

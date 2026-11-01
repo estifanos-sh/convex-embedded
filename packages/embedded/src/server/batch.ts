@@ -15,6 +15,7 @@ import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed } from "../../../../docs/spec/sync/reset.md";
+import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -179,14 +180,29 @@ export const joinedValidator = v.object({
 });
 export type Joined = Infer<typeof joinedValidator>;
 
+/** {@link ForwardLaw} */
+export const forwardValidator = v.object({
+  replicaId: v.string(),
+  replicaRoot: v.string(),
+  shown: v.array(v.string()),
+});
+export type Forward = Infer<typeof forwardValidator>;
+
+export const forwardedValidator = v.object({
+  value: v.any(),
+  shown: v.array(v.object({ field: v.string(), seq: v.number(), value: v.any() })),
+});
+export type Forwarded = Infer<typeof forwardedValidator>;
+
 /**
  * What a replicated mutation's transport takes under `Transport.FIELD`: a device's record to
  * replay, which it answers with a `RecordAnswer`, or a nested call's join, which it answers with a
- * `Joined`.
+ * `Joined`; or {@link ForwardLaw}.
  */
 export const mutationTransportValidator = v.union(
   v.object({ replay: replayValidator }),
   v.object({ join: joinValidator }),
+  v.object({ forward: forwardValidator }),
 );
 
 /**

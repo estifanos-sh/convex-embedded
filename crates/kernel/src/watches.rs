@@ -176,6 +176,37 @@ impl Watches {
         }
     }
 
+    /// docs/spec/sync/push.yaml, Forward
+    pub(crate) fn reshow(&mut self, shown: &[(String, Value)], outbox: &mut Outbox) -> u64 {
+        let mut replaced = Vec::new();
+        if !shown.is_empty() {
+            let ran = self.store.job(&mut |store| {
+                if let Ok(places) = store.fields().reshow(shown) {
+                    replaced = places;
+                }
+            });
+            if ran.is_err() {
+                replaced.clear();
+            }
+        }
+        let rows = replaced
+            .into_iter()
+            .map(|place| WatchedDoc {
+                table: place.table,
+                id: place.row,
+                doc: None,
+                fields: Some(vec![place.field]),
+            })
+            .collect();
+        self.commit(
+            &WatchChange {
+                tables: Vec::new(),
+                rows,
+            },
+            outbox,
+        )
+    }
+
     /// Runs the watches of `provider`, or every watch, again: the identity they read as was
     /// admitted or withdrawn, or the store moved to another partition. Answers how many.
     pub(crate) fn reread(&mut self, provider: Option<u32>, _outbox: &mut Outbox) -> u64 {

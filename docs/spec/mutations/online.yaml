@@ -4,9 +4,9 @@ Deployment:
   rule: >-
     Online the outcome is the deployment's, since the store is only part of what a handler reads
     (released, unlisted or manifest-only data): a returning run is decided by its replay, and a
-    throwing one commits and records nothing and sends the call itself as a hosted run, which waits
-    for and answers what the deployment answers, as a hosted mutation does; its writes arrive by
-    pages.
+    throwing one commits and records nothing and sends the call itself as a hosted run
+    (sync/push.yaml, Forward), which waits for and answers what the deployment answers, as a hosted
+    mutation does; its writes arrive by pages.
   from: [principles.Deterministic, principles.Convex]
   checked: [unlanded, unions]
 

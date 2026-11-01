@@ -37,6 +37,8 @@ import {
   type Batch,
   type BatchAnswer,
   batchAnswerValidator,
+  type Forwarded,
+  forwardedValidator,
   batchValidator,
   Envelopes,
   epochValidator,
@@ -54,12 +56,13 @@ import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.ya
 import type { Adopted, Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Line, Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
  * What `embedded:push` takes: a batch, an upload and its landing, a snapshot's `open` and `close`
- * ({@link Install}), and a reset ({@link Begin}).
+ * ({@link Install}), a reset ({@link Begin}), and a forwarded call ({@link Forward}).
  */
 const pushRequestValidator = v.union(
   batchValidator,
@@ -105,6 +108,15 @@ const pushRequestValidator = v.union(
     holds: v.array(v.object({ hold: v.string(), cap: v.optional(v.string()) })),
   }),
   v.object({ kind: v.literal("reset"), runtime: runtimeRequestValidator }),
+  v.object({
+    kind: v.literal("forward"),
+    replicaId: v.string(),
+    replicaRoot: v.string(),
+    runtime: runtimeRequestValidator,
+    functionName: v.string(),
+    args: v.any(),
+    shown: v.array(v.string()),
+  }),
 );
 
 const uploadAnswerValidator = v.union(
@@ -165,6 +177,7 @@ export class Push {
       | UploadAnswer
       | Infer<typeof openedAnswerValidator>
       | Infer<typeof closedAnswerValidator>
+      | Forwarded
       | null
     >
   >;
@@ -177,6 +190,7 @@ export class Push {
         uploadAnswerValidator,
         openedAnswerValidator,
         closedAnswerValidator,
+        forwardedValidator,
         v.null(),
       ),
       handler: async (ctx, { request }) => {
@@ -190,6 +204,8 @@ export class Push {
             return await this.open(ctx, request);
           case "close":
             return await this.close(ctx, request);
+          case "forward":
+            return await this.forward(ctx, request);
           case "reset":
             currentRuntime(request.runtime);
             await ctx.runMutation(this.installation.component.contracts.reset, {
@@ -669,6 +685,31 @@ export class Push {
 
   static #bounded(this: void, reason: string): string {
     return Array.from(reason).slice(0, WIRE_REASON_CHARS).join("");
+  }
+
+  /** {@link Forward} */
+  private async forward(
+    ctx: Ctx,
+    request: Extract<Request, { kind: "forward" }>,
+  ): Promise<Forwarded> {
+    if (
+      ReplicaId.decode(request.replicaId) === undefined ||
+      ReplicaId.decode(request.replicaRoot) === undefined
+    )
+      throw Push.#replicaIdRefused();
+    currentRuntime(request.runtime);
+    const { functionName, replicaId, replicaRoot, shown } = request;
+    assertReplicated(this.installation.manifest, functionName, "mutation");
+    const authored = recordOf(request.args) ?? {};
+    if (Object.hasOwn(authored, Transport.FIELD))
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Embedded mutation argument ${Transport.FIELD} is reserved.`,
+      );
+    return await ctx.runMutation(Transport.reference<"mutation">(functionName), {
+      ...authored,
+      [Transport.FIELD]: { forward: { replicaId, replicaRoot, shown } },
+    });
   }
 
   /** A record's answer as its replicated mutation returned it. */

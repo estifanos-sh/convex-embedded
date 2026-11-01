@@ -316,6 +316,33 @@ impl Keys<'_> {
         Ok(Some(value))
     }
 
+    /// docs/spec/sync/push.yaml, Forward
+    pub(crate) fn field_shown_replace(
+        &mut self,
+        identity: &str,
+        name: &str,
+        value: &value::Value,
+    ) -> Result<Option<Shown>, StorageError> {
+        let key = self.field_shown_key(identity, name)?;
+        let Some(bytes) = self.read(&key)? else {
+            return Ok(None);
+        };
+        let mut values = Values::new(&bytes);
+        let shown = Shown {
+            name: name.to_owned(),
+            table: values.text()?,
+            row: values.text()?,
+            field: values.text()?,
+        };
+        self.field_shown_write(
+            identity,
+            name,
+            (&shown.table, &shown.row, &shown.field),
+            value,
+        )?;
+        Ok(Some(shown))
+    }
+
     pub(crate) fn field_shown_delete(
         &mut self,
         identity: &str,

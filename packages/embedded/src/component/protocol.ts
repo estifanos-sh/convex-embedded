@@ -10,7 +10,10 @@ import {
   joinHeadValidator,
 } from "./joins";
 import { Pass } from "./pass";
+import { ReplicaId } from "./replicas";
 import { basesValidator, readValidator } from "./sequenced/answers";
+import { Fields } from "./sequenced/fields";
+import { Replicas } from "./sequenced/replicas";
 import {
   Uploads,
   bindRequestValidator,
@@ -19,6 +22,8 @@ import {
 } from "./uploads";
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
+import { Writer } from "../sequence/id";
+import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
 export const reserve = mutation({
@@ -189,6 +194,29 @@ export const leave = mutation({
     await new Joins(ctx.db).leave(id);
     await new Pass(ctx).start({ pass: "sweep", join: id });
     return null;
+  },
+});
+
+/** {@link Forward} */
+export const shown = query({
+  args: {
+    identity: v.optional(v.string()),
+    replicaId: v.string(),
+    replicaRoot: v.string(),
+    fields: v.array(v.string()),
+  },
+  returns: v.array(v.object({ field: v.string(), seq: v.number() })),
+  handler: async (ctx, { identity, replicaId, replicaRoot, fields }) => {
+    if (ReplicaId.decode(replicaId) === undefined) return [];
+    const row = await Replicas.row(ctx.db, Writer.replica(replicaId).hex);
+    if (row === null || !(await Replicas.binds(ctx.db, row, replicaRoot, identity))) return [];
+    const heads = new Fields(ctx.db);
+    const placed = [];
+    for (const field of fields) {
+      const head = await heads.row(field);
+      if (head !== null) placed.push({ field, seq: head.seq });
+    }
+    return placed;
   },
 });
 

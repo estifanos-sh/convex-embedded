@@ -478,6 +478,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string | null,
         Name
       >;
+      shown: FunctionReference<
+        "query",
+        "internal",
+        {
+          fields: Array<string>;
+          identity?: string;
+          replicaId: string;
+          replicaRoot: string;
+        },
+        Array<{ field: string; seq: number }>,
+        Name
+      >;
       values: FunctionReference<
         "query",
         "internal",

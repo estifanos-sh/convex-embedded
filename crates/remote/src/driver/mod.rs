@@ -185,6 +185,8 @@ pub enum Command {
         args: ConvexArgs,
         request: Option<SessionRequestSeqNumber>,
         receipt: Option<(String, String)>,
+        /// docs/spec/sync/push.yaml, Forward
+        forward: bool,
     },
     /// Adds the deployment's query `path` to the session's query set as the host's `query`: each
     /// result a transition moves reaches the host as `Effect::Results`. A query subscribed again
@@ -893,12 +895,20 @@ impl RemoteDriver {
                 args,
                 request,
                 receipt,
-            } => match path.parse::<UdfPath>() {
-                Ok(path) => {
-                    Hosted::mutation(&mut self.session, call, path, args, request, receipt)?;
+                forward,
+            } => {
+                let sent = if forward {
+                    self.forward(&path, args)
+                } else {
+                    path.parse::<UdfPath>().map(|path| (path, args))
+                };
+                match sent {
+                    Ok((path, args)) => {
+                        Hosted::mutation(&mut self.session, call, path, args, request, receipt)?;
+                    }
+                    Err(error) => self.answer(call, Err(error)),
                 }
-                Err(error) => self.answer(call, Err(error)),
-            },
+            }
             Command::Subscribe { query, path, args } => {
                 self.hosted
                     .subscribe(&mut self.session, query, &path, args)?;
@@ -921,6 +931,22 @@ impl RemoteDriver {
 
     fn answer(&mut self, call: u64, answer: Result<Answered, RemoteError>) {
         self.session.effects.push(Effect::Answer { call, answer });
+    }
+
+    /// docs/spec/sync/push.yaml, Forward
+    fn forward(&self, function: &str, args: ConvexArgs) -> RemoteResult<(UdfPath, ConvexArgs)> {
+        let session = &self.session;
+        let shown = session.store.read(|store| Ok(store.fields().shown()?))?;
+        let args = crate::push::Forward {
+            replica: &session.replica()?,
+            root: &session.root()?,
+            runtime: &session.config.runtime,
+            function,
+            args,
+            shown,
+        }
+        .args();
+        Ok((crate::protocol::push_function()?.into_udf_path(), args))
     }
 
     /// Answers this input's pull calls with what remains pending; what the turns did reaches the

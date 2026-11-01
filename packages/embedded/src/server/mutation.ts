@@ -19,6 +19,9 @@ import { decodeRecord } from "../sequence/op";
 import { Identities } from "./identities";
 import {
   Envelopes,
+  type Forward,
+  type Forwarded,
+  forwardedValidator,
   type Join,
   type Joined,
   joinedValidator,
@@ -36,6 +39,7 @@ import { Transport } from "./transport";
 import { Writes, type Written } from "./writes";
 import type { Replace } from "../../../../docs/spec/search/versions.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -84,14 +88,14 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   const replayable = "isPublic" in registered && registered.isPublic === true;
   const transport = internalMutationGeneric({
     args: args.extend({ [Transport.FIELD]: mutationTransportValidator }),
-    returns: v.union(replayedValidator, joinedValidator),
+    returns: v.union(replayedValidator, joinedValidator, forwardedValidator),
     handler: async (
       ctx: Ctx,
       {
         [Transport.FIELD]: transport,
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
-    ): Promise<Replayed | Joined> => {
+    ): Promise<Replayed | Joined | Forwarded> => {
       const guarded = Transport.ctx(Meter.guard(ctx), replayable ? "public" : "internal");
       if ("join" in transport) return await run.joined(guarded, authored, transport.join);
       const { name } = await guarded.meta.getFunctionMetadata();
@@ -101,6 +105,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
           "EMBEDDED_UNSUPPORTED",
           `Embedded mutation replication cannot invoke internal mutation ${name}.`,
         );
+      if ("forward" in transport) return await run.forwarded(guarded, authored, transport.forward);
       return await run.replay(guarded, name, authored, transport.replay);
     },
   });
@@ -128,6 +133,40 @@ export class Mutation {
 
   /** A run no device made: its collaborative writes placed under each field's hosted writer. */
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
+    return (await this.#hosted(ctx, authored)).result;
+  }
+
+  /** {@link ForwardLaw} */
+  async forwarded(
+    ctx: Ctx,
+    authored: Record<string, unknown>,
+    { replicaId, replicaRoot, shown }: Forward,
+  ): Promise<Forwarded> {
+    const { result, capture, writes } = await this.#hosted(ctx, authored);
+    const value = result === undefined ? null : result;
+    const refused = this.#refusal(value, capture);
+    if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
+    const named = new Set(shown);
+    const held = writes.filter(({ ref }) => named.has(ref));
+    if (held.length === 0) return { value, shown: [] };
+    const identity = await Identities.of(ctx);
+    const placed = await ctx.runQuery(this.installation.component.protocol.shown, {
+      ...(identity === undefined ? {} : { identity }),
+      replicaId,
+      replicaRoot,
+      fields: held.map(({ ref }) => ref),
+    });
+    const values = new Map(held.map(({ ref, written }) => [ref, written]));
+    return {
+      value,
+      shown: placed.map(({ field, seq }) => ({ field, seq, value: values.get(field) ?? null })),
+    };
+  }
+
+  async #hosted(
+    ctx: Ctx,
+    authored: Record<string, unknown>,
+  ): Promise<{ result: unknown; capture: Capture; writes: readonly Written[] }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
     try {
@@ -142,7 +181,7 @@ export class Mutation {
         });
       await this.#version(ctx, run.capture);
       await this.#detach(ctx, run.capture);
-      return result;
+      return { result, capture: run.capture, writes };
     } catch (error) {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
       throw (await new Meter(ctx).refuse(error)) ?? error;

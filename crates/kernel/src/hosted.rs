@@ -43,6 +43,8 @@ pub(crate) struct Asked {
     mapped: bool,
     request: Option<u32>,
     receipt: Option<(String, String)>,
+    /// docs/spec/sync/push.yaml, Forward
+    forward: bool,
 }
 
 impl Asked {
@@ -54,6 +56,7 @@ impl Asked {
             mapped: false,
             request: None,
             receipt: None,
+            forward: false,
         }
     }
 
@@ -83,6 +86,10 @@ impl Asked {
 
     pub(crate) fn receipt(&self) -> Option<&(String, String)> {
         self.receipt.as_ref()
+    }
+
+    pub(crate) const fn forward(&self) -> bool {
+        self.forward
     }
 
     /// The call sent with `args`, its local ids swapped for hosted ones.
@@ -174,7 +181,11 @@ impl Hosted {
     /// The replicated mutation `call`, which the deployment answers behind the pushes queued up
     /// to commit sequence `barrier`.
     pub(crate) fn defer(&mut self, call: u32, path: String, args: Value, barrier: i64) {
-        self.deferred.push((Asked::new(call, path, args), barrier));
+        let asked = Asked {
+            forward: true,
+            ..Asked::new(call, path, args)
+        };
+        self.deferred.push((asked, barrier));
         self.barriers.push_back((call, barrier));
         self.barred.insert(call);
         self.stirred = true;
@@ -286,6 +297,7 @@ impl Hosted {
             mapped: false,
             request: None,
             receipt,
+            forward: false,
         });
         self.stirred = true;
     }

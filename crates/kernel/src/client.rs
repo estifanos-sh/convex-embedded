@@ -244,6 +244,7 @@ impl Client {
             args: object.clone(),
             request: asked.request(),
             receipt: asked.receipt().cloned(),
+            forward: asked.forward(),
         };
         self.mutations.insert(call, asked);
         self.wait(Input::Call {
@@ -572,7 +573,7 @@ impl Client {
                     return self.unaddressable(outbox, watches);
                 };
                 if let Some(asked) = self.mutations.remove(&call) {
-                    return self.mutated(asked, answer, outbox);
+                    return self.mutated(asked, answer, outbox, watches);
                 }
                 let answer = match (self.actions.remove(&call), answer) {
                     (Some(path), Ok(Answered::Action(end))) => {
@@ -641,9 +642,24 @@ impl Client {
         asked: Asked,
         answer: Result<Answered, RemoteError>,
         outbox: &mut Outbox,
+        watches: &mut Watches,
     ) {
         let call = asked.call();
         match answer {
+            Ok(Answered::Mutation(remote::ActionEnd::Answered(
+                remote::sync::FunctionResult::Value(value),
+            ))) if asked.forward() => {
+                let Some((value, shown)) = forwarded(value) else {
+                    let failure = Failure::coded(
+                        "EMBEDDED_INVARIANT",
+                        "the deployment answered a forwarded call with no forwarded answer",
+                    );
+                    return outbox.settle(call, CoreAnswer::Failed { failure });
+                };
+                let at = watches.reshow(&shown, outbox);
+                let value = value.encode();
+                outbox.settle_at(call, CoreAnswer::Returned { value }, at);
+            }
             Ok(Answered::Unanswered { sent, .. }) if self.closing => {
                 let end = if sent {
                     Ok(remote::ActionEnd::Lost)
@@ -696,6 +712,30 @@ pub(crate) fn uploaded(
         }),
         (_, failure) => Err(failure.map_or_default(|failure| failure.message)),
     }
+}
+
+/// docs/spec/sync/push.yaml, Forward
+fn forwarded(answer: Value) -> Option<(Value, Vec<(String, Value)>)> {
+    let Value::Object(mut answer) = answer else {
+        return None;
+    };
+    let Some(Value::Array(placed)) = answer.remove("shown") else {
+        return None;
+    };
+    let value = answer.remove("value")?;
+    let mut shown = Vec::with_capacity(placed.len());
+    for placed in placed {
+        let Value::Object(mut placed) = placed else {
+            return None;
+        };
+        let (Some(Value::String(field)), Some(value)) =
+            (placed.remove("field"), placed.remove("value"))
+        else {
+            return None;
+        };
+        shown.push((field, value));
+    }
+    Some((value, shown))
 }
 
 fn answered(answer: Result<Answered, RemoteError>) -> CoreAnswer {

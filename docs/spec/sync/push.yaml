@@ -58,3 +58,28 @@ Untyped:
     deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping a `rejected` revision.
   from: [Stub, principles.NoLoss, principles.Typed]
   checked: [untyped]
+
+Forward:
+  rule: >-
+    A replicated mutation the deployment decides (mutations/online.yaml, Deployment) goes as one
+    `embedded:push` `forward` call naming its function, its arguments, its replica and root, and
+    every field the device holds a shown value of (fields/disclosure.yaml, Shown), and is sent and
+    answered as a hosted mutation is, under its request id: the deployment runs it as the
+    application's own call (fields/hosted.yaml, Write), its value held to the function's return
+    validator, its failure the call's, and answers its value with `{field, seq, value}` for each
+    named field its write placed, the field's value at the seq its write placed it, which a run
+    compiled on the field's head holds as written. A write discloses that value once, no feed, pin
+    or capability following it (owner's ruling, 2026-11-01), and only to the identity its replica
+    is bound to (mutations/admission.yaml, Bound): any other answers no field. The deployment keeps
+    no fact of which replica wrote a field and needs none: an identity whose call writes a field
+    could write it as a record at base 0 (mutations/admission.yaml, Based).
+  from:
+    [
+      Batch,
+      mutations/admission.Bound,
+      mutations/admission.Based,
+      fields/disclosure.Shown,
+      principles.Authorization,
+      principles.Convex,
+    ]
+  checked: [basezero]
