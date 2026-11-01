@@ -20,7 +20,7 @@ use crate::{
     fields::Mark,
     protocol,
     pull::{Capability, Disclosed, PullMerge},
-    push::{Pin, Pinned, ReplicaId},
+    push::{Pin, Pinned, RecordAnswer, ReplicaId},
     snapshot::{Opened, Snapshot, SnapshotPage},
     sync::{FunctionResult, QueryId, SubscriberId, Value},
     ChangedRow, ConvexArgs, RemoteError, RemoteResult, RemoteTick,
@@ -299,24 +299,45 @@ impl Feeds {
     pub(crate) fn followed(&self, references: &[(String, u64)]) -> Vec<(String, String, String)> {
         references
             .iter()
-            .filter_map(|(reference, _)| {
-                let feed = self.held.get(reference.as_str())?;
-                let live = feed.follows || self.due.contains(reference);
-                let sealed = feed
-                    .capability
-                    .as_ref()
-                    .is_some_and(|capability| capability.seq > 0);
-                (live && sealed).then(|| {
-                    let place = &feed.place;
-                    (place.table.clone(), place.row.clone(), place.field.clone())
-                })
+            .filter_map(|(reference, _)| self.follows(reference))
+            .map(|feed| {
+                let place = &feed.place;
+                (place.table.clone(), place.row.clone(), place.field.clone())
             })
             .collect()
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Follow
+    pub(crate) fn unfollowed<'r>(
+        &'r self,
+        answer: &'r RecordAnswer,
+        counter: u64,
+    ) -> impl Iterator<Item = (String, u64)> + 'r {
+        answer
+            .heads
+            .iter()
+            .filter(|(reference, _)| self.follows(reference).is_none())
+            .map(move |(reference, _)| (reference.clone(), counter))
+    }
+
+    fn follows(&self, reference: &str) -> Option<&Feed> {
+        let feed = self.held.get(reference)?;
+        let live = feed.follows || self.due.contains(reference);
+        let sealed = feed
+            .capability
+            .as_ref()
+            .is_some_and(|capability| capability.seq > 0);
+        (live && sealed).then_some(feed)
     }
 
     /// Whether a field waits for its snapshot.
     pub(crate) fn owed(&self) -> bool {
         !self.due.is_empty()
+    }
+
+    /// How many fields wait for their snapshot.
+    pub(crate) fn owing(&self) -> usize {
+        self.due.len()
     }
 
     /// The page whose store subscription was `from` is held under `to`: its hold named the page

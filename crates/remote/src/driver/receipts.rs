@@ -28,11 +28,15 @@ pub(crate) type Heads = Vec<(u64, Option<Failure>)>;
 
 type Placed = (u64, Heads, f64);
 
+/// A field's reference, and whether it holds the record's write (docs/spec/fields/disclosure.yaml,
+/// Follow): otherwise only the record's Head waits there.
+type Key = (String, bool);
+
 #[derive(Default)]
 pub(crate) struct Receipts {
     restored: Option<(String, ReplicaId)>,
-    asking: BTreeMap<String, Wait>,
-    placed: BTreeMap<String, Placed>,
+    asking: BTreeMap<Key, Wait>,
+    placed: BTreeMap<Key, Placed>,
 }
 
 impl Receipts {
@@ -40,25 +44,33 @@ impl Receipts {
         &mut self,
         session: &mut Session,
         unfollowed: Vec<(String, u64)>,
+        headed: Vec<(String, u64)>,
     ) -> RemoteResult<()> {
         self.restore(session)?;
-        if unfollowed.is_empty() {
-            return Ok(());
+        if !unfollowed.is_empty() {
+            let marks = unfollowed
+                .iter()
+                .map(|(reference, _)| (reference.clone(), true))
+                .collect::<Vec<_>>();
+            session
+                .store
+                .write(move |store| Ok(store.fields().placing(&marks)?))?;
         }
-        let marks = unfollowed
-            .iter()
-            .map(|(reference, _)| (reference.clone(), true))
-            .collect::<Vec<_>>();
-        session
-            .store
-            .write(move |store| Ok(store.fields().placing(&marks)?))?;
-        for (reference, counter) in unfollowed {
-            self.placed.remove(&reference);
+        let waits = unfollowed
+            .into_iter()
+            .map(|(reference, counter)| ((reference, true), counter))
+            .chain(
+                headed
+                    .into_iter()
+                    .map(|(reference, counter)| ((reference, false), counter)),
+            );
+        for (key, counter) in waits {
+            self.placed.remove(&key);
             if let Some(Wait {
                 asked: Some(subscriber),
                 ..
             }) = self.asking.insert(
-                reference,
+                key,
                 Wait {
                     counter,
                     asked: None,
@@ -68,6 +80,12 @@ impl Receipts {
             }
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Follow
+    pub(crate) fn headed(&self) -> usize {
+        self.asking.keys().filter(|(_, held)| !held).count()
+            + self.placed.keys().filter(|(_, held)| !held).count()
     }
 
     fn restore(&mut self, session: &mut Session) -> RemoteResult<()> {
@@ -92,7 +110,7 @@ impl Receipts {
             .into_iter()
             .map(|(reference, counter)| {
                 (
-                    reference,
+                    (reference, true),
                     Wait {
                         counter,
                         asked: None,
@@ -115,7 +133,7 @@ impl Receipts {
             .store
             .read(|store| Ok(store.fields().replica()?.base))?;
         let mut answered = Vec::new();
-        for (reference, wait) in &self.asking {
+        for (key, wait) in &self.asking {
             let Some(subscriber) = wait.asked else {
                 continue;
             };
@@ -139,10 +157,10 @@ impl Receipts {
                         .into_iter()
                         .map(|entry| Self::head(entry, base))
                         .collect::<RemoteResult<Heads>>()?;
-                    answered.push((reference.clone(), heads));
+                    answered.push((key.clone(), heads));
                 }
                 Value::String(swept) if swept == "swept" => {
-                    answered.push((reference.clone(), Vec::new()));
+                    answered.push((key.clone(), Vec::new()));
                 }
                 _ => {
                     return Err(RemoteError::protocol(
@@ -151,12 +169,12 @@ impl Receipts {
                 }
             }
         }
-        for (reference, heads) in answered {
-            if let Some(wait) = self.asking.remove(&reference) {
+        for (key, heads) in answered {
+            if let Some(wait) = self.asking.remove(&key) {
                 if let Some(subscriber) = wait.asked {
                     session.base.unsubscribe(subscriber);
                 }
-                self.placed.insert(reference, (wait.counter, heads, at));
+                self.placed.insert(key, (wait.counter, heads, at));
             }
         }
         Ok(())
@@ -191,7 +209,7 @@ impl Receipts {
         let base = session
             .store
             .read(|store| Ok(store.fields().replica()?.base))?;
-        for (reference, wait) in &mut self.asking {
+        for ((reference, _), wait) in &mut self.asking {
             if wait.asked.is_some() {
                 continue;
             }
@@ -229,13 +247,21 @@ impl Receipts {
             .placed
             .iter()
             .filter(|(_, (_, _, at))| *at <= through)
-            .map(|(reference, (counter, heads, _))| (reference.clone(), *counter, heads.clone()))
+            .map(|(key, (counter, heads, _))| (key.clone(), *counter, heads.clone()))
             .collect::<Vec<_>>();
         if due.is_empty() {
             return Ok(None);
         }
-        for (reference, ..) in &due {
-            self.placed.remove(reference);
+        for (key, ..) in &due {
+            self.placed.remove(key);
+        }
+        let due = due
+            .into_iter()
+            .filter(|((_, held), ..)| *held)
+            .map(|((reference, _), counter, heads)| (reference, counter, heads))
+            .collect::<Vec<_>>();
+        if due.is_empty() {
+            return Ok(Some(RemoteTick::default()));
         }
         let marks = due
             .iter()

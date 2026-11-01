@@ -685,10 +685,10 @@ fn unheld(dir: &Path) -> Result<bool, String> {
         .count();
     held &= report(
         "P2",
-        "head wait: a field not held, its pin released",
+        "head wait: a field not held, its pin released and its receipt asked",
         "frames naming it",
         count(named),
-        1,
+        2,
     );
     held &= report(
         "P2",

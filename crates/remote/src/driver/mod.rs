@@ -1383,7 +1383,11 @@ impl RemoteDriver {
             .replica()
             .is_some_and(|replica| self.rows.retiring(replica.as_str()));
         Ok(RemotePending {
-            inflight: self.pushes.inflight() + self.pushes.pinning() + self.pulls.feeds.unpinned(),
+            inflight: self.pushes.inflight()
+                + self.pushes.pinning()
+                + self.pulls.feeds.unpinned()
+                + self.pulls.feeds.owing()
+                + self.receipts.headed(),
             mutations: durable.mutations,
             refused,
             scope: waiting
@@ -1499,7 +1503,8 @@ impl RemoteDriver {
         let owned = self.pushes.owned();
         self.pulls.feeds.own(&mut self.session, owned)?;
         let unfollowed = self.pushes.unfollowed();
-        self.receipts.wait(&mut self.session, unfollowed)?;
+        let headed = self.pushes.headed();
+        self.receipts.wait(&mut self.session, unfollowed, headed)?;
         self.receipts.take(&mut self.session)?;
         let settled = self.pushes.settled();
         tick.merge(self.pulls.feeds.drain(&mut self.session, &settled)?);

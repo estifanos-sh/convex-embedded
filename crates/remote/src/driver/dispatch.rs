@@ -237,6 +237,8 @@ pub(crate) struct PushLane {
     owned: Vec<(String, Capability, u64)>,
     /// docs/spec/fields/disclosure.yaml, Follow
     unfollowed: Vec<(String, u64)>,
+    /// docs/spec/fields/disclosure.yaml, Follow
+    headed: Vec<(String, u64)>,
     /// The fields of each record the settles since the last call answered, and those a Head'ed
     /// one's run queued beyond them, which the feeds wake for and release on.
     settled: BTreeSet<String>,
@@ -251,6 +253,10 @@ impl PushLane {
 
     pub(crate) fn unfollowed(&mut self) -> Vec<(String, u64)> {
         std::mem::take(&mut self.unfollowed)
+    }
+
+    pub(crate) fn headed(&mut self) -> Vec<(String, u64)> {
+        std::mem::take(&mut self.headed)
     }
 
     fn unfollowed_by<'a>(
@@ -397,6 +403,7 @@ impl PushLane {
                     tick.merge(written);
                     self.owned.extend(answer.owned(sent.counter));
                     self.unfollowed.extend(Self::unfollowed_by(&answer, sent));
+                    self.headed.extend(feeds.unfollowed(&answer, sent.counter));
                     if answer.outcome != Outcome::Clock {
                         self.settled.extend(sent.fields.iter().cloned());
                         self.settled

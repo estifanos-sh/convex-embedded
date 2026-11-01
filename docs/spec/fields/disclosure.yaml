@@ -127,17 +127,19 @@ Follow:
     writes, excluding fields the push started, each at the seq its entry stands on, kept on its
     receipt so a resend answers them alike. The push pins each there where none is held, so no
     field the device waits in is collected under it whatever became of its own pin, and hands no
-    capability for it. The device waits for that entry only in a field it follows under a page's
-    capability, takes each pin up, keeps it as the field's own pin while a page discloses the
-    field, and releases it otherwise. A push takes its pins after its records, so a field whose pin
+    capability for it. The device waits for that entry in a field it follows under a page's
+    capability; in any other it asks the entry's Receipt, keeping no state of it in the store, until
+    it is placed and every page the device holds has answered past it, so a page disclosing the field
+    before the placement is not the device's last word on its own write. It takes each pin up, keeps
+    it as the field's own pin while a page discloses the field, and releases it otherwise. A push takes its pins after its records, so a field whose pin
     the same push released holds none, and the device takes up no pin of it from the answer.
   from: [Capability, fields/feeds.HeldFields, fields/pins.Carried, fields/base.Empty]
-  checked: [unread]
+  checked: [unread, blocks]
 
 Receipt:
   rule: >-
     A device asks, under its replica's id, whether the newest record it waits on without a follow
-    in a field it writes was placed, one field a subscription: the deployment answers nothing while
+    in a field it writes, or whose Head entry it waits for there (Follow), was placed, one field a subscription: the deployment answers nothing while
     it is queued, else that it was placed, with the Head entry the batch wrote in place of each
     record of the replica at or below it in the field that its push answered merged, or `swept`
     once none of those stands (its placement swept below the floor, or no record of the replica at
