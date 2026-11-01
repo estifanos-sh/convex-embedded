@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use sequence::{Entry, Failure};
-use storage::WIRE_ENDPOINT_PULL;
+use storage::{StorageError, WIRE_ENDPOINT_PULL};
 
 use super::{
     feeds::Feeds,
@@ -23,10 +23,10 @@ struct Wait {
     asked: Option<SubscriberId>,
 }
 
-#[derive(Clone)]
-pub(crate) struct Headed(pub Option<Failure>);
+/// The device counter of each record the batch Head'ed in place of a merged one, with its refusal.
+pub(crate) type Heads = Vec<(u64, Option<Failure>)>;
 
-type Placed = (u64, Option<Headed>, f64);
+type Placed = (u64, Heads, f64);
 
 #[derive(Default)]
 pub(crate) struct Receipts {
@@ -108,6 +108,12 @@ impl Receipts {
         let Some(at) = session.results_ts else {
             return Ok(());
         };
+        if self.asking.values().all(|wait| wait.asked.is_none()) {
+            return Ok(());
+        }
+        let base = session
+            .store
+            .read(|store| Ok(store.fields().replica()?.base))?;
         let mut answered = Vec::new();
         for (reference, wait) in &self.asking {
             let Some(subscriber) = wait.asked else {
@@ -121,49 +127,62 @@ impl Receipts {
             };
             match Fields::exact(value, "placed answer", &["placed"])?.required("placed")? {
                 Value::Null => session.base.settle(subscriber),
-                placement @ Value::Object(_) => {
-                    let mut placement = Fields::exact(placement, "placement", &["seq", "head"])?;
-                    placement.count("seq")?;
-                    let head = match placement.present("head") {
-                        None => None,
-                        Some(Value::Bytes(bytes)) => Some(Headed(
-                            Entry::decode(&bytes)
-                                .map_err(|refusal| {
-                                    RemoteError::Protocol(format!(
-                                        "embedded:pull receipt's Head entry: {refusal}"
-                                    ))
-                                })?
-                                .refused,
-                        )),
-                        Some(_) => {
-                            return Err(RemoteError::protocol(
-                                "embedded:pull receipt's Head entry is not bytes",
-                            ))
-                        }
+                placed @ Value::Object(_) => {
+                    let Value::Array(entries) =
+                        Fields::exact(placed, "placement", &["heads"])?.required("heads")?
+                    else {
+                        return Err(RemoteError::protocol(
+                            "embedded:pull receipt's Head entries are not an array",
+                        ));
                     };
-                    answered.push((reference.clone(), head));
+                    let heads = entries
+                        .into_iter()
+                        .map(|entry| Self::head(entry, base))
+                        .collect::<RemoteResult<Heads>>()?;
+                    answered.push((reference.clone(), heads));
                 }
                 Value::String(swept) if swept == "swept" => {
-                    answered.push((reference.clone(), None));
+                    answered.push((reference.clone(), Vec::new()));
                 }
                 _ => {
                     return Err(RemoteError::protocol(
-                        "embedded:pull answered a receipt that is neither a seq nor swept",
+                        "embedded:pull answered a receipt that is neither placed nor swept",
                     ))
                 }
             }
         }
-        for (reference, head) in answered {
+        for (reference, heads) in answered {
             if let Some(wait) = self.asking.remove(&reference) {
                 if let Some(subscriber) = wait.asked {
                     session.base.unsubscribe(subscriber);
                 }
-                self.placed.insert(reference, (wait.counter, head, at));
+                self.placed.insert(reference, (wait.counter, heads, at));
             }
         }
         Ok(())
     }
 
+    /// A Head entry the receipt answered, as the record it was written for: its counter as the
+    /// device keeps it, and its refusal.
+    fn head(entry: Value, base: u64) -> RemoteResult<(u64, Option<Failure>)> {
+        let Value::Bytes(bytes) = entry else {
+            return Err(RemoteError::protocol(
+                "embedded:pull receipt's Head entry is not bytes",
+            ));
+        };
+        let entry = Entry::decode(&bytes).map_err(|refusal| {
+            RemoteError::Protocol(format!("embedded:pull receipt's Head entry: {refusal}"))
+        })?;
+        let Some((_, counter)) = entry.head_of else {
+            return Err(RemoteError::protocol(
+                "embedded:pull receipt's Head entry names no record",
+            ));
+        };
+        Ok((counter + base, entry.refused))
+    }
+
+    /// A placing record is answered, so its replica cannot rotate (docs/spec/sync/reclaim.yaml,
+    /// Rotate) and the base read here is the one its push went under.
     pub(crate) fn ask(&mut self, session: &mut Session) -> RemoteResult<()> {
         if self.asking.values().all(|wait| wait.asked.is_some()) {
             return Ok(());
@@ -176,12 +195,17 @@ impl Receipts {
             if wait.asked.is_some() {
                 continue;
             }
+            let counter = wait.counter.checked_sub(base).ok_or_else(|| {
+                StorageError::Invariant(format!(
+                    "a placing record of {reference} below its replica's base"
+                ))
+            })?;
             let args = Object::default()
                 .text("kind", "placed")
                 .value("runtime", session.config.runtime.value())
                 .text("replicaId", replica.as_str())
                 .text("field", reference)
-                .value("counter", count(wait.counter.saturating_sub(base)))
+                .value("counter", count(counter))
                 .request();
             wait.asked = Some(
                 session
@@ -205,7 +229,7 @@ impl Receipts {
             .placed
             .iter()
             .filter(|(_, (_, _, at))| *at <= through)
-            .map(|(reference, (counter, head, _))| (reference.clone(), *counter, head.clone()))
+            .map(|(reference, (counter, heads, _))| (reference.clone(), *counter, heads.clone()))
             .collect::<Vec<_>>();
         if due.is_empty() {
             return Ok(None);

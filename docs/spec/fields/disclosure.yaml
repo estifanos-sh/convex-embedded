@@ -136,14 +136,17 @@ Follow:
 
 Receipt:
   rule: >-
-    A device asks, under its replica's id, where each record it waits on without a follow was
-    placed in a field it writes, one field a subscription: the deployment answers the seq of the
-    record's placement, with the Head entry the batch wrote in its place when it wrote one,
-    nothing while it is queued, or `swept` once neither stands (its placement
-    swept below the floor, or no record of the replica at that counter wrote the field). It reads
-    no other row, names no value, size, floor or capability, and answers a fabricated record as a
-    swept one.
-  from: [Follow, principles.Authorization, principles.Events, principles.Cost]
+    A device asks, under its replica's id, whether the newest record it waits on without a follow
+    in a field it writes was placed, one field a subscription: the deployment answers nothing while
+    it is queued, else that it was placed, with the Head entry the batch wrote in place of each
+    record of the replica at or below it in the field that its push answered merged, or `swept`
+    once none of those stands (its placement swept below the floor, or no record of the replica at
+    that counter wrote the field); a field's records are placed in their counters' order. A Head
+    entry is kept past the floor until the replica's release point passes its record
+    (storage/component/records.md, Release), which stays below every record its device still waits
+    on, so a device that asks after the floor passed still archives the write. It names no seq,
+    value, size, floor or capability, and answers a fabricated record as a swept one.
+  from: [Follow, principles.Authorization, principles.Events, principles.Cost, principles.NoLoss]
   checked: [basezero]
 
 Manifest:

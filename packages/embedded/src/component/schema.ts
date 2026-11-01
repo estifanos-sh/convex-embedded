@@ -420,10 +420,22 @@ export default defineSchema({
     hex: v.string(),
     counter: v.number(),
     seq: v.number(),
-    head: v.optional(v.bytes()),
   })
     .index("by_field_and_hex_and_counter", ["field", "hex", "counter"])
     .index("by_field_and_seq", ["field", "seq"]),
+  /**
+   * The Head entry a batch wrote in place of a replica's record its push answered merged, kept
+   * past the floor until the replica's release point passes the record (`Release`), so its
+   * device's receipt archives the write whenever it asks.
+   */
+  replaced: defineTable({
+    field: v.string(),
+    hex: v.string(),
+    counter: v.number(),
+    entry: v.bytes(),
+  })
+    .index("by_field_and_hex_and_counter", ["field", "hex", "counter"])
+    .index("by_hex_and_counter", ["hex", "counter"]),
   /**
    * Each replica's pin of each field its device holds (`sequenced/pins.ts`): the seq every record
    * the device may still push of the field stands at or above. A field's floor never passes the

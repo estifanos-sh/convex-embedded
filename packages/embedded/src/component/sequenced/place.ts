@@ -119,8 +119,14 @@ export class Place {
         hex: record.hex,
         counter: record.counter,
         seq,
-        ...(row.head === undefined ? {} : { head: row.entry }),
       });
+      if (record.merged && row.head !== undefined)
+        await this.ctx.db.insert("replaced", {
+          field: doc.field,
+          hex: record.hex,
+          counter: record.counter,
+          entry: row.entry,
+        });
       if (entry === undefined) continue;
       await Named.release(this.ctx.db, entry);
       await this.ctx.db.delete(entry);

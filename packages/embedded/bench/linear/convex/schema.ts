@@ -77,6 +77,14 @@ export default defineEmbeddedSchema({
    * The `page` workload's rows: a collaborative text only some hold, so a page of them asks the
    * store which rows hold it before its handler reads one.
    */
+  /**
+   * The `basezero` check's late notes (`linear/convex/lates.ts`): a searched text whose versions
+   * the deployment refuses while it holds a poison mark, so its batch Heads a record its push
+   * answered merged.
+   */
+  lates: replicatedTable({ n: v.number(), note: v.optional(e.text()) })
+    .index("by_n", ["n"])
+    .searchIndex("search_note", { searchField: "note" }),
   cards: replicatedTable({
     n: v.number(),
     note: v.optional(e.text()),

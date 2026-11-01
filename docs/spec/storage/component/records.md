@@ -40,3 +40,5 @@ on it.
 A push moving its replica's release point (the lowest counter the device names, on the admission row)
 carries it on its first queue row, and the batch placing that row deletes the replica's records below
 it as its meter allows, later moves taking the rest, so a push spends nothing on it but that point.
+The Head entries kept for the replica's records below it (`replaced`, fields/disclosure.yaml,
+Receipt) go with them.

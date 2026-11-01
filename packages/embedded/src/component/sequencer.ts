@@ -1332,31 +1332,25 @@ export const feed = query({
 /** {@link Receipt} */
 export const placed = query({
   args: { replicaId: v.string(), field: v.string(), counter: v.number() },
-  returns: v.union(
-    v.null(),
-    v.object({ seq: v.number(), head: v.optional(v.bytes()) }),
-    v.literal("swept"),
-  ),
+  returns: v.union(v.null(), v.object({ heads: v.array(v.bytes()) }), v.literal("swept")),
   handler: async (ctx, { replicaId, field, counter }) => {
     const hex = Writer.replica(replicaId).hex;
-    const placement = await ctx.db
-      .query("placements")
+    const exact = (table: "placements" | "queue") =>
+      ctx.db
+        .query(table)
+        .withIndex("by_field_and_hex_and_counter", (q) =>
+          q.eq("field", field).eq("hex", hex).eq("counter", counter),
+        )
+        .first();
+    if ((await exact("queue")) !== null) return null;
+    const heads = await ctx.db
+      .query("replaced")
       .withIndex("by_field_and_hex_and_counter", (q) =>
-        q.eq("field", field).eq("hex", hex).eq("counter", counter),
+        q.eq("field", field).eq("hex", hex).lte("counter", counter),
       )
-      .first();
-    if (placement !== null)
-      return {
-        seq: placement.seq,
-        ...(placement.head === undefined ? {} : { head: placement.head }),
-      };
-    const queued = await ctx.db
-      .query("queue")
-      .withIndex("by_field_and_hex_and_counter", (q) =>
-        q.eq("field", field).eq("hex", hex).eq("counter", counter),
-      )
-      .first();
-    return queued === null ? "swept" : null;
+      .collect();
+    if (heads.length > 0) return { heads: heads.map(({ entry }) => entry) };
+    return (await exact("placements")) === null ? "swept" : { heads: [] };
   },
 });
 
@@ -1762,8 +1756,8 @@ export const kept = query({
 });
 
 /**
- * The field's counts: its pages live, written and reused, its text copy's shape, its floor and
- * the lowest pin any replica holds of it.
+ * The field's counts: its pages live, written and reused, its text copy's shape, its floor, the
+ * lowest pin any replica holds of it and the lowest placement kept.
  */
 export const stats = query({
   args: { field: v.string() },
@@ -1775,6 +1769,7 @@ export const stats = query({
       level: v.union(v.null(), v.number()),
       floor: v.number(),
       pin: v.union(v.null(), v.number()),
+      placed: v.union(v.null(), v.number()),
       dropped: v.number(),
       root: v.bytes(),
     }),
@@ -1793,6 +1788,13 @@ export const stats = query({
         (
           await ctx.db
             .query("pins")
+            .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+            .first()
+        )?.seq ?? null,
+      placed:
+        (
+          await ctx.db
+            .query("placements")
             .withIndex("by_field_and_seq", (q) => q.eq("field", field))
             .first()
         )?.seq ?? null,

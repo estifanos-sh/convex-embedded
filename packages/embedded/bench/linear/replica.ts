@@ -78,6 +78,18 @@ export class Replica implements ReplicaPort {
   /** Each `retained` event the client's ticks published: a revision a settled write archived. */
   readonly retained: Attributes[] = [];
 
+  readonly #waiters: {
+    readonly events: readonly Attributes[];
+    readonly count: number;
+    readonly resolve: () => void;
+  }[] = [];
+
+  /** Resolves once `events` (`settled` or `retained`) holds `count` events. */
+  holding(events: readonly Attributes[], count: number): Promise<void> {
+    if (events.length >= count) return Promise.resolve();
+    return new Promise((resolve) => this.#waiters.push({ events, count, resolve }));
+  }
+
   /**
    * The push calls the deployment failed untyped (`embedded:push failed: ...`), and the last push
    * error a tick reported (`push.error`): such a failure, or a settle that failed.
@@ -97,6 +109,10 @@ export class Replica implements ReplicaPort {
         this.settled.push(event.attributes);
       else if (event.name === "retained" && event.attributes !== undefined)
         this.retained.push(event.attributes);
+    for (const waiter of this.#waiters.filter(({ events, count }) => events.length >= count)) {
+      this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
+      waiter.resolve();
+    }
     const add = (key: string, value: number) =>
       this.split.set(key, (this.split.get(key) ?? 0) + value);
     add(`${span.name}.count`, 1);

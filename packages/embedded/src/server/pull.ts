@@ -133,11 +133,7 @@ const pullReturnsValidator = v.union(
     ),
   }),
   v.object({
-    placed: v.union(
-      v.null(),
-      v.object({ seq: v.number(), head: v.optional(v.bytes()) }),
-      v.literal("swept"),
-    ),
+    placed: v.union(v.null(), v.object({ heads: v.array(v.bytes()) }), v.literal("swept")),
   }),
   v.object({
     snapshots: v.array(

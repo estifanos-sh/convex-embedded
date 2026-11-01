@@ -82,6 +82,7 @@ const CLEARED = [
   "queue",
   "records",
   "placements",
+  "replaced",
   "logPages",
   "versions",
   "tracks",

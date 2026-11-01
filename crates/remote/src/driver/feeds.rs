@@ -11,7 +11,7 @@ use value::Limits;
 use super::{
     dispatch::{local_id_of, PushLane},
     ops::Waiter,
-    receipts::Headed,
+    receipts::Heads,
     session::{capability_refusal, capability_refused, function_result_error, Session},
     subscription::Disclosure,
 };
@@ -624,17 +624,18 @@ impl Feeds {
         };
         // A field at seq 0 has nothing to follow: its start runs every page holding its row
         // again, which discloses the seq it reached.
-        let Some(capability) = feed
+        if feed
             .capability
             .as_ref()
-            .filter(|capability| capability.seq > 0)
-        else {
+            .is_none_or(|capability| capability.seq == 0)
+        {
             return;
-        };
+        }
         if feed.follows || self.due.contains(reference) {
             return;
         }
-        if feed.seq == 0 && !feed.ready && capability.seq > 0 {
+        // docs/spec/fields/feeds.yaml, Snapshot
+        if feed.seq == 0 {
             self.owe(reference.to_owned());
         } else {
             self.subscribe(reference);
@@ -711,10 +712,10 @@ impl Feeds {
     pub(crate) fn let_go(
         &mut self,
         session: &mut Session,
-        unfollowed: Vec<(String, u64, Option<Headed>)>,
+        unfollowed: Vec<(String, u64, Heads)>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        for (reference, counter, head) in unfollowed {
+        for (reference, counter, heads) in unfollowed {
             let known = self
                 .held
                 .get(reference.as_str())
@@ -737,9 +738,7 @@ impl Feeds {
                         reference: Arc::from(name),
                     }
                 };
-                let heads = head.map(|Headed(refused)| (counter, refused));
-                let (released, archived) =
-                    store.fields().let_go(&place.field(), heads.as_slice())?;
+                let (released, archived) = store.fields().let_go(&place.field(), &heads)?;
                 Ok(Some((released.then_some(place), archived)))
             })?;
             let Some((released, archived)) = released else {

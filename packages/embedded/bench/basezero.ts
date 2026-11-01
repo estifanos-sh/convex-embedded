@@ -20,6 +20,13 @@ const set = makeFunctionReference<"mutation">("cards:note");
 const tag = makeFunctionReference<"mutation">("cards:tag");
 const tagged = makeFunctionReference<"mutation">("cards:tagged");
 const stats = makeFunctionReference<"query">("sequencer:stats");
+const lateSeed = makeFunctionReference<"mutation">("lates:seed");
+const lateHeld = makeFunctionReference<"query">("lates:held");
+const lateOne = makeFunctionReference<"query">("lates:one");
+const lateSet = makeFunctionReference<"mutation">("lates:set");
+
+/** The mark whose versions the deployment refuses in a late note (`linear/convex/embedded.ts`). */
+const POISON = "\u2620";
 
 /** Writes device A makes past the first while it waits for the floor to pass seq 0. */
 const ROUNDS = 6;
@@ -283,11 +290,88 @@ export class BasezeroCheck {
       failures.push(`headed: B showed ${JSON.stringify(after)} from its write on`);
     const headed = { deployed, archived: archived.length, shown };
 
+    const offline = (device: Replica) =>
+      bounded(
+        "B offline",
+        device.replication(({ status }) => status !== "online").then(() => true),
+      );
+    stage = "late";
+    const nLate = n + 1;
+    const lateId = String(await hosted.mutation(lateSeed, { n: nLate }));
+    const lateField = Lineage.ref("lates", lateId, "note");
+    await bounded(
+      "B to hold the late note",
+      b.until<unknown>(lateHeld, { n: nLate }, (answer) => answer !== null),
+    );
+    const holdLate = b.watch<unknown>(lateHeld, { n: nLate }, () => undefined);
+    const lateWrite = async (name: string, device: Replica, value: string) => {
+      try {
+        await device.mutation(lateSet, { n: nLate, note: value });
+      } catch (error) {
+        failures.push(`late: ${name}'s write of ${JSON.stringify(value)} threw ${String(error)}`);
+      }
+    };
+    const latePlaced = (value: string) =>
+      bounded(
+        `the late note ${JSON.stringify(value)} placed`,
+        new Promise<true>((resolve) => {
+          const stop = live.onUpdate(lateOne, { n: nLate }, (answer) => {
+            if (note(answer) === value) {
+              stop();
+              resolve(true);
+            }
+          });
+        }),
+      );
+    b.network.cut();
+    await offline(b);
+    await lateWrite("A", a, "hello");
+    await latePlaced("hello");
+    const at =
+      ((await hosted.query(stats, { field: lateField })) as { seq: number } | null)?.seq ?? 0;
+    await lateWrite("B", b, `world${POISON}`);
+    const beforeLate = b.retained.length;
+    const answered = b.holding(b.settled, b.settled.length + 1);
+    b.network.raise();
+    await bounded(
+      "B's push answered",
+      answered.then(() => true),
+    );
+    holdLate();
+    await b.close();
+    const unarchived = b.retained.length === beforeLate;
+    let swept = false;
+    let lateWritten = "hello";
+    for (let round = 0; !swept && round < 2 * ROUNDS; round += 1) {
+      lateWritten = `${lateWritten}!`;
+      await lateWrite("A", a, lateWritten);
+      await latePlaced(lateWritten);
+      const placed = (
+        (await hosted.query(stats, { field: lateField })) as { placed: number | null } | null
+      )?.placed;
+      swept = placed !== null && placed !== undefined && placed > at + 1;
+    }
+    if (!swept) failures.push(`late: B's placement was not swept after ${2 * ROUNDS} writes`);
+    await b.open(true);
+    await bounded(
+      "B to archive its write the batch Head'ed",
+      b.holding(b.retained, beforeLate + 1).then(() => true),
+    );
+    const lateCase = {
+      unarchived,
+      swept,
+      archived: b.retained.length - beforeLate,
+      stats: await hosted.query(stats, { field: lateField }),
+    };
+    if (!unarchived) failures.push("late: B archived its write before it closed, so swept nothing");
+
     await Promise.all([a.destroy(), b.destroy(), live.close()]);
     clearTimeout(guard);
 
     for (const failure of failures) console.error(`basezero: ${failure}`);
-    console.log(`basezero: ${JSON.stringify({ ...counts, headed })}`);
+    console.log(
+      `basezero: ${JSON.stringify({ ...counts, headed, late: { ...lateCase, stats: undefined } })}`,
+    );
     const row: Row = {
       browser: "node",
       scale,
@@ -303,7 +387,7 @@ export class BasezeroCheck {
       browser: "node",
       rows: [row],
       scale,
-      counts: { ...counts, headed },
+      counts: { ...counts, headed, late: lateCase },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

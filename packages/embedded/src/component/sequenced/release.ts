@@ -15,7 +15,10 @@ import type { Release as ReleaseLaw } from "../../../../../docs/spec/storage/com
 export class Release {
   constructor(private readonly db: MutationCtx["db"]) {}
 
-  /** Delete as many of `hex`'s rows below `released` as `meter` leaves room for. */
+  /**
+   * Delete as many of `hex`'s rows below `released` as `meter` leaves room for, and the Head
+   * entries kept for its records there (`replaced`), each placed, so never queued.
+   */
   async run(hex: string, released: number, meter: Meter): Promise<void> {
     const room = await meter.room(Number.POSITIVE_INFINITY);
     const dead = await this.db
@@ -33,5 +36,10 @@ export class Release {
     const stop = queued.findIndex((entry) => entry !== null);
     const taken = stop < 0 ? dead : dead.slice(0, stop);
     await Promise.all(taken.map((record) => this.db.delete(record._id)));
+    const replaced = await this.db
+      .query("replaced")
+      .withIndex("by_hex_and_counter", (q) => q.eq("hex", hex).lt("counter", released))
+      .take(await meter.room(Number.POSITIVE_INFINITY));
+    await Promise.all(replaced.map((row) => this.db.delete(row._id)));
   }
 }

@@ -404,8 +404,14 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
         hex: record.hex,
         counter: record.counter,
         seq,
-        ...(row.head === undefined ? {} : { head: row.entry }),
       });
+      if (record.merged && row.head !== undefined)
+        await db.insert("replaced", {
+          field: doc.field,
+          hex: record.hex,
+          counter: record.counter,
+          entry: row.entry,
+        });
       if (entry !== undefined) await db.delete(entry);
     }
     if (rows.length === 0) return head.signals;

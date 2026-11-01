@@ -27,7 +27,7 @@ const CURED = "~cured";
  * The versions function the component calls by handle: `embedded.version`, refusing every version
  * of a title whose text holds `POISON` or `TYPED` while its `run` does not end with `CURED`, as an
  * application's own data failure, so the `handles` check holds one searched row whose placements
- * fail while other rows place.
+ * fail while other rows place, and every version of a late note holding `POISON` (`basezero`).
  */
 export const version = internalMutationGeneric({
   args: {
@@ -39,6 +39,8 @@ export const version = internalMutationGeneric({
     replace: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<string | null> => {
+    if (args.table === "lates" && args.text.includes(POISON))
+      throw new Error(`late ${args.id} is poisoned: its versions fail`);
     const id = ctx.db.normalizeId("titles", args.id);
     const row = args.table === "titles" && id !== null ? await ctx.db.get(id) : null;
     if (typeof row?.run === "string" && !row.run.endsWith(CURED)) {

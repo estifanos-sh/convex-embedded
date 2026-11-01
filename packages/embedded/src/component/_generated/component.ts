@@ -1368,7 +1368,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { counter: number; field: string; replicaId: string },
-        null | { head?: ArrayBuffer; seq: number } | "swept",
+        null | { heads: Array<ArrayBuffer> } | "swept",
         Name
       >;
       prepare: FunctionReference<
@@ -1673,6 +1673,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           floor: number;
           level: null | number;
           pin: null | number;
+          placed: null | number;
           root: ArrayBuffer;
           seq: number;
         },
