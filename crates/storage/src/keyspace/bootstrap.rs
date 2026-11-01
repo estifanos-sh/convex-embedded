@@ -191,6 +191,7 @@ pub(crate) fn manifest() -> Vec<String> {
         "file_arenas=blob.0,blob.1;record=xxh64lo32-le+payload;chunk={}",
         crate::arena::CHUNK
     ));
+    manifest.push("log=frame-synced-through".to_owned());
     manifest.extend(
         [
             "active_generation=published-pointer",

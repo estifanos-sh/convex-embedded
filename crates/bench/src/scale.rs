@@ -46,6 +46,8 @@ mod auth;
 mod chains;
 #[cfg(not(target_arch = "wasm32"))]
 mod composite;
+#[cfg(not(target_arch = "wasm32"))]
+mod corrupt;
 mod costs;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod deleted;

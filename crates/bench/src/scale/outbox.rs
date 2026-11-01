@@ -13,6 +13,7 @@
 //!   (docs/spec/storage/durability.md, Fence).
 //! - `stale`: `n` and `10n` applied calls an older outbox file still holds live: an open queues
 //!   none again (`Stale`); a copy emptied first queues each, showing the damage left them live.
+//! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
 use super::store::{stale as probe, Damage};
@@ -132,9 +133,17 @@ pub(crate) fn run() -> ExitCode {
         revived.0,
         revived.1,
     );
-    match (grown(1_000), fenced(), stale(n)) {
-        (Ok(grown), Ok(fenced), Ok(stale)) if torn && grown && fenced && stale => ExitCode::SUCCESS,
-        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+    let corrupt = super::corrupt::run(&std::env::temp_dir().join("device-harness"));
+    match (grown(1_000), fenced(), stale(n), corrupt) {
+        (Ok(grown), Ok(fenced), Ok(stale), Ok(corrupt))
+            if torn && grown && fenced && stale && corrupt =>
+        {
+            ExitCode::SUCCESS
+        }
+        (Err(error), _, _, _)
+        | (_, Err(error), _, _)
+        | (_, _, Err(error), _)
+        | (_, _, _, Err(error)) => {
             eprintln!("outbox: {error}");
             ExitCode::FAILURE
         }

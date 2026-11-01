@@ -11,7 +11,8 @@ const WINDOW: usize = 64 * 1024;
 
 /// One generation of the commit log. Opening it replays the checksum-valid prefix of frames with
 /// consecutive sequences, then cuts off whatever follows, durably, so a later append can never
-/// land in front of a stale frame that would parse as its successor.
+/// land in front of a stale frame that would parse as its successor; a failed frame a later one
+/// vouches for is `Corrupt` (docs/spec/storage/end.md, Torn).
 pub(crate) struct Log {
     file: Arc<dyn File>,
     end: u64,
@@ -22,6 +23,8 @@ pub(crate) struct Log {
     /// durable, so every fence after one sync, until the next commit, is answered by it. Nothing
     /// while an earlier log's writes are owed a sync ([`Self::inherit`]).
     synced: Option<u64>,
+    /// The sequence of the first frame no completed sync covered, which every frame records.
+    durable: u64,
     /// The window every frame is encoded in, kept from one commit to the next.
     window: Vec<u8>,
 }
@@ -40,12 +43,7 @@ impl Window {
             return Ok(None);
         }
         let from = usize::try_from(at - self.start).unwrap_or(usize::MAX);
-        let mut length = [0; 4];
-        length.copy_from_slice(&self.bytes[from..from + 4]);
-        let Some(whole) = usize::try_from(u32::from_le_bytes(length))
-            .ok()
-            .and_then(|payload| payload.checked_add(HEADER))
-        else {
+        let Some(whole) = frame::spans(&self.bytes[from..]) else {
             return Ok(None);
         };
         if !self.fill(file, at, whole, size)? {
@@ -99,8 +97,22 @@ impl Log {
         };
         let mut end = 0;
         let mut next = first;
+        let mut durable = first;
         while let Some(bytes) = window.frame(file.as_ref(), end, size)? {
-            let Some((ops, length)) = frame::decode(bytes, next) else {
+            let Some((ops, length, synced)) = frame::decode(bytes, next) else {
+                let spans = frame::spans(bytes).unwrap_or(usize::MAX) as u64;
+                if Self::covered(
+                    &mut window,
+                    file.as_ref(),
+                    end.saturating_add(spans),
+                    next,
+                    size,
+                )? {
+                    return Err(Error::corrupt(
+                        "log frame",
+                        format!("frame {next} of {name} fails, and the next one's sync covered it"),
+                    ));
+                }
                 break;
             };
             for op in ops {
@@ -108,6 +120,7 @@ impl Log {
             }
             end += length as u64;
             next += 1;
+            durable = durable.max(synced);
         }
         drop(window);
         // Bytes an earlier run wrote may still be in the page cache alone, so the first fence
@@ -123,8 +136,22 @@ impl Log {
             held: end,
             next,
             synced,
+            durable,
             window: Vec::new(),
         })
+    }
+
+    fn covered(
+        window: &mut Window,
+        file: &dyn File,
+        at: u64,
+        failed: u64,
+        size: u64,
+    ) -> Result<bool, Error> {
+        let Some(bytes) = window.frame(file, at, size)? else {
+            return Ok(false);
+        };
+        Ok(frame::decode(bytes, failed + 1).is_some_and(|(_, _, synced)| synced > failed))
     }
 
     /// Appends `ops` as one frame. A failed write answers `Withdrawn` once its frame is cut, and
@@ -163,7 +190,7 @@ impl Log {
     }
 
     fn frame(&self, out: &mut Vec<u8>, ops: &[Op], size: usize) -> Result<(), Error> {
-        let mut header = frame::header(size, self.next);
+        let mut header = frame::header(size, self.next, self.durable);
         let mut sum = Running::new();
         sum.feed(&header[8..]);
         out.reserve((HEADER + size).min(WINDOW));
@@ -235,6 +262,7 @@ impl Log {
         }
         self.file.sync().map_err(|_| Error::Indeterminate)?;
         self.synced = Some(self.end);
+        self.durable = self.next;
         Ok(())
     }
 

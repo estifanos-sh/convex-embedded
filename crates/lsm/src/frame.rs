@@ -1,6 +1,7 @@
-//! The log frame: `[payload length u32][checksum u32][sequence u64][payload]`, the checksum covering
-//! the sequence and the payload. A payload is its operations, each `[kind u8][key length varint]
-//! [key]` and, for a write, `[value length varint][value]`.
+//! The log frame: `[payload length u32][checksum u32][sequence u64][synced u64][payload]`, the
+//! checksum covering the sequence, the synced mark and the payload (docs/spec/storage/end.md,
+//! Torn). A payload is its operations, each `[kind u8][key length varint][key]` and, for a write,
+//! `[value length varint][value]`.
 
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use crate::segment::Keyed;
 use crate::version::Copied;
 use crate::Error;
 
-pub(crate) const HEADER: usize = 16;
+pub(crate) const HEADER: usize = 24;
 const WRITE: u8 = 1;
 const DELETE: u8 = 2;
 const RANGE: u8 = 3;
@@ -81,13 +82,19 @@ pub(crate) fn size(ops: &[Op]) -> usize {
         .sum()
 }
 
-/// The header of a frame whose payload is `size` bytes and carries `sequence`, its checksum
-/// field zero until the payload is checksummed.
-pub(crate) fn header(size: usize, sequence: u64) -> [u8; HEADER] {
+/// The header of a frame whose payload is `size` bytes and carries `sequence` and `synced`, its
+/// checksum field zero until the payload is checksummed.
+pub(crate) fn header(size: usize, sequence: u64, synced: u64) -> [u8; HEADER] {
     let mut header = [0; HEADER];
     header[0..4].copy_from_slice(&length(size).to_le_bytes());
     header[8..16].copy_from_slice(&sequence.to_le_bytes());
+    header[16..24].copy_from_slice(&synced.to_le_bytes());
     header
+}
+
+pub(crate) fn spans(bytes: &[u8]) -> Option<usize> {
+    let size = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
+    usize::try_from(size).ok()?.checked_add(HEADER)
 }
 
 /// Appends `op` to `out` up to its second field (a write's value, a range's upper bound), and
@@ -107,8 +114,8 @@ pub(crate) fn head<'a>(out: &mut Vec<u8>, op: &'a Op) -> Option<&'a [u8]> {
 }
 
 /// The frame at the start of `bytes` when it is whole, carries `sequence`, and checks: its
-/// operations and its length. Anything else ends the log.
-pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Framed<'_>>, usize)> {
+/// operations, its length and its synced mark. Anything else ends the log.
+pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Framed<'_>>, usize, u64)> {
     let header = bytes.get(..HEADER)?;
     let size = usize::try_from(u32::from_le_bytes(header[0..4].try_into().ok()?)).ok()?;
     let checksum = u32::from_le_bytes(header[4..8].try_into().ok()?);
@@ -119,7 +126,8 @@ pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Framed<'_>>, us
     {
         return None;
     }
-    ops(frame).ok().map(|ops| (ops, end))
+    let synced = u64::from_le_bytes(header[16..24].try_into().ok()?);
+    ops(frame).ok().map(|ops| (ops, end, synced))
 }
 
 /// The operations of a frame whose checksum held, so its varints are read lax.

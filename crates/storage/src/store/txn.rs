@@ -17,7 +17,7 @@ pub(crate) struct Txn<'a> {
     pub(super) driver: Source<'a>,
     pub(super) identity_key: &'a Guarded<std::sync::Arc<str>>,
     /// The operation lock, which a snapshot read does not take.
-    _guard: Option<MutexGuard<'a, ()>>,
+    _guard: Option<MutexGuard<'a, super::core::Found>>,
     pub(super) depth: Cell<u32>,
 }
 

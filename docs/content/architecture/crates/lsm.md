@@ -86,11 +86,11 @@ Why the device store is this engine at all, and not the SQLite-based store it re
 
 ## How it works
 
-**Commit.** A transaction buffers its writes in an overlay. `commit` appends them to the log as
-one frame (`[length][checksum][sequence][payload]`, checksum the low 32 bits of XXH64) and inserts
-them into the memtable, a skip list whose readers take no lock. A commit is durable only when it
-asks to be or when `flush` or `close` syncs the log; the store asks for durability on the commits
-its laws name.
+**Commit.** A transaction buffers its writes in an overlay. `commit` appends them to the log as one
+frame (`[length][checksum][sequence][synced][payload]`, checksum the low 32 bits of XXH64) and
+inserts them into the memtable, a skip list whose readers take no lock. A commit is durable only
+when it asks to be or when `flush` or `close` syncs the log; the store asks for durability on the
+commits its laws name.
 
 **Maintenance.** Past `backlog` bytes of log, the memtable is frozen and a fresh log begins.
 Maintenance then folds the frozen memtable into a new segment, in steps of at most `STEP` bytes,
@@ -107,11 +107,13 @@ reads without the engine's state or work locks (pinning clones one `Arc` under a
 
 **Recovery.** `open` deletes every file the newest manifest does not name, opens the segments it
 names, replays the frozen log if there is one, then the live log's checksum-valid prefix of
-consecutive frames, and cuts the rest.
+consecutive frames, and cuts the rest. A failed frame whose successor records a sync that covered
+it is not a torn tail: the open answers `Corrupt`, and the store empties and reopens.
 
 ## Formats
 
-- **Log frame**: length, checksum, sequence, then write, delete and range-delete ops.
+- **Log frame**: length, checksum, sequence, the first frame no completed sync had covered, then
+  write, delete and range-delete ops.
 - **Segment**: 4 KiB blocks with a restart every 16 entries, each stored as one [LZ4 block](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) behind
   its packed length, checksum and size, then a table of the block index,
   range deletions, a blocked Bloom filter (10 bits a key, over the keys the owner's

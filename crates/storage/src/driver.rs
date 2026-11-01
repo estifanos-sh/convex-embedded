@@ -89,6 +89,7 @@ pub(crate) struct Driver {
     pages: Pages,
     generation: AtomicI64,
     ended: AtomicBool,
+    corrupt: AtomicBool,
     /// Whether a commit returns only once it is durable: a FULL commit.
     full: AtomicBool,
     /// The budget in frames of the step the last commit's wake handed out, until a host takes it:
@@ -313,6 +314,7 @@ impl Driver {
             pages: Pages::default(),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
+            corrupt: AtomicBool::new(false),
             full: AtomicBool::new(false),
             due: AtomicU64::new(0),
             outbox: Guarded::new(outbox),
@@ -527,8 +529,8 @@ impl Driver {
         Ok(())
     }
 
-    /// An engine error, ending the instance when the engine ended: a failed sync, not a
-    /// withdrawn write.
+    /// An engine error, ending the instance when the engine ended (a failed sync, not a
+    /// withdrawn write) or found its bytes corrupt (docs/spec/storage/end.md, Corrupt).
     #[cold]
     #[inline(never)]
     pub(crate) fn failed(&self, error: lsm::Error) -> StorageError {
@@ -538,7 +540,22 @@ impl Driver {
         ) {
             self.ended.store(true, Ordering::Release);
         }
-        engine(error)
+        self.found(engine(error))
+    }
+
+    /// docs/spec/storage/end.md, Corrupt.
+    #[cold]
+    #[inline(never)]
+    fn found(&self, error: StorageError) -> StorageError {
+        if matches!(error, StorageError::Engine(lsm::Error::Corrupt { .. })) {
+            self.corrupt.store(true, Ordering::Release);
+            self.ended.store(true, Ordering::Release);
+        }
+        error
+    }
+
+    pub(crate) fn corrupt(&self) -> bool {
+        self.corrupt.load(Ordering::Acquire)
     }
 
     /// One unit of the engine's close: the first captures the target and syncs the log to it, each
@@ -797,7 +814,7 @@ impl Driver {
             let done = work(&mut keys);
             keys.names_flush();
             *self.spare.lock() = keys.spare();
-            return done;
+            return done.map_err(|error| self.found(error));
         }
         let mut alone = self.engine.transaction();
         let mut keys = Keys::new(
@@ -835,7 +852,7 @@ impl Driver {
             }
             Err(_) => self.names.lock().rollback(),
         }
-        committed
+        committed.map_err(|error| self.found(error))
     }
 
     /// The engine's current version, pinned: every read of the snapshot answers that one state,
@@ -855,7 +872,7 @@ impl Driver {
         let mut keys = Keys::reading(snapshot, &self.names, &self.pages, self.generation(), spare);
         let out = work(&mut keys);
         *self.spare.lock() = keys.spare();
-        let out = out?;
+        let out = out.map_err(|error| self.found(error))?;
         if snapshot.staged() {
             return Err(StorageError::Invariant(
                 "a snapshot read staged a write".to_owned(),

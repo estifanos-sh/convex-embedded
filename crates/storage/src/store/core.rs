@@ -12,14 +12,24 @@ use crate::keyspace::marks::Mark;
 use crate::keyspace::table::Table;
 use crate::types::IdentityState;
 
-fn path_lock(path: &str) -> Arc<Guarded<()>> {
+/// docs/spec/storage/end.md, Corrupt: held under the path's lock, so it outlives an ended
+/// instance for as long as the core holds it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Found {
+    #[default]
+    Sound,
+    Corrupt,
+    Refused,
+}
+
+fn path_lock(path: &str) -> Arc<Guarded<Found>> {
     let key = lock_key(path);
     let mut locks = super::PATH_LOCKS.lock();
     locks.retain(|_, lock| lock.strong_count() > 0);
     if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
         return existing;
     }
-    let new_lock = Arc::new(Guarded::new(()));
+    let new_lock = Arc::new(Guarded::new(Found::Sound));
     locks.insert(key, Arc::downgrade(&new_lock));
     new_lock
 }
@@ -44,12 +54,15 @@ pub(super) fn lock_key(path: &str) -> String {
     path.to_owned()
 }
 
-/// Whether `error` says the store holds what this build cannot read: another layout's bytes, or
-/// none an engine store holds. The outbox's own refusal is not one: it never reaches the store.
+/// Whether `error` says the store holds what this build cannot read: another layout's bytes,
+/// none an engine store holds, or bytes a checksum or structure check refused. The outbox's own
+/// refusal is not one: it never reaches the store.
 fn unreadable(error: &StorageError) -> bool {
     matches!(
         error,
-        StorageError::Layout(_) | StorageError::IncompatibleStore(_)
+        StorageError::Layout(_)
+            | StorageError::IncompatibleStore(_)
+            | StorageError::Engine(lsm::Error::Corrupt { .. })
     )
 }
 
@@ -120,6 +133,13 @@ impl EmbeddedStore {
         let operation_lock = path_lock(path);
         #[cfg(not(target_arch = "wasm32"))]
         let owner_lease = owner_lease(path, &path_key)?;
+        let found = std::mem::take(&mut *operation_lock.lock());
+        if found == Found::Refused {
+            return Err(StorageError::IncompatibleStore(
+                "the store was found corrupt again after an open emptied it".to_owned(),
+            ));
+        }
+        let empty = empty || found == Found::Corrupt;
         if empty {
             let _guard = operation_lock.lock();
             Driver::wipe(path)?;
@@ -141,6 +161,7 @@ impl EmbeddedStore {
                 commit_seq_key: Guarded::new(commit_seq_key(&path_key, identity_key)),
                 path_key: path_key.clone(),
                 operation_lock: Arc::clone(&operation_lock),
+                emptied: wiped,
                 #[cfg(not(target_arch = "wasm32"))]
                 owner_lease: Guarded::new(owner_lease.clone()),
                 tables: Guarded::new(FxHashMap::default()),
@@ -224,6 +245,14 @@ impl EmbeddedStore {
             // Released while the lease still holds the path, so no instance opened after this
             // close has a commit sequence to lose.
             self.release();
+            drop(txn);
+            if self.driver.corrupt() {
+                *self.operation_lock.lock() = if self.emptied {
+                    Found::Refused
+                } else {
+                    Found::Corrupt
+                };
+            }
             #[cfg(not(target_arch = "wasm32"))]
             drop(self.owner_lease.lock().take());
         }
@@ -247,8 +276,9 @@ impl EmbeddedStore {
     ///
     /// Only an unwinding artifact catches here: where a panic aborts (the browser module), it
     /// traps, and the host that owns the instance answers in its place.
-    /// Whether the instance ended: a durable sync failed or a job panicked, and every later job
-    /// answers `EMBEDDED_STORE_ENDED` until its owner reopens the path.
+    /// Whether the instance ended: a durable sync failed, a job panicked or the store was found
+    /// corrupt, and every later job answers `EMBEDDED_STORE_ENDED` until its owner reopens the
+    /// path.
     #[must_use]
     pub fn ended(&self) -> bool {
         self.driver.ended()

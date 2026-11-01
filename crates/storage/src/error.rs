@@ -116,7 +116,9 @@ impl StorageError {
             Self::Inadmissible(..) | Self::Exceeded(_) => "EMBEDDED_INADMISSIBLE",
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
-            Self::IncompatibleStore(_) | Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
+            Self::IncompatibleStore(_)
+            | Self::Layout(_)
+            | Self::Engine(lsm::Error::Corrupt { .. }) => "EMBEDDED_STORE_INCOMPATIBLE",
             _ => "EMBEDDED_STORAGE",
         }
     }
@@ -179,7 +181,7 @@ impl StorageError {
     #[inline(never)]
     pub(crate) fn with_rollback(self, rollback: Result<(), Self>) -> Self {
         match (self, rollback) {
-            (error, Ok(())) => error,
+            (error, Ok(())) | (error @ Self::Engine(lsm::Error::Corrupt { .. }), Err(_)) => error,
             (Self::CommitIndeterminate(source), Err(rb)) => {
                 Self::CommitIndeterminate(Box::new(source.with_rollback(Err(rb))))
             }

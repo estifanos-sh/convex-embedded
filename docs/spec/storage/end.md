@@ -14,6 +14,21 @@ instance with the same keys, and gives it what the host asked and has not withdr
 token providers, replication options, watches, routed once the pack installs), so the host serves on
 with no step of its own; the reopened store decides whether the commit landed.
 
+## Corrupt
+
+A checksum or structure failure the engine raises at any time (a segment block a read or a merge
+meets, an arena record, a log frame at open) ends the instance as an unreadable store does at open:
+that call answers `EMBEDDED_STORE_INCOMPATIBLE`, later calls `EMBEDDED_STORE_ENDED`, and the core's
+reopen deletes the store's files first, its outbox kept and replayed (storage/outbox.md, Recovery).
+Once: damage met again in an instance whose open emptied the store refuses the next open
+`EMBEDDED_STORE_INCOMPATIBLE`.
+
+## Torn
+
+Each log frame records the first frame no completed sync had covered when it was written. A frame
+that fails where the next one records a sync that covered it is corrupt (Corrupt); any other failed
+frame is a torn tail, cut with what follows.
+
 ## Watches
 
 Restored watches publish on from the ended instance's commit sequence, and a held settlement waits for
@@ -49,5 +64,6 @@ abandons the store and fails its pages.
 
 ## Events
 
-An instance ends only by an event (failed sync, panic or trap, a throwing turn, its owner's close);
+An instance ends only by an event (failed sync, corrupt bytes, panic or trap, a throwing turn, its
+owner's close);
 a slow store is waited for, and one that stops with no event hangs.

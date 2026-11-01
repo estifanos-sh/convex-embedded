@@ -20,5 +20,6 @@ compile time, so a codec change moves the identity and `--check` refuses a stale
 
 ## Emptied
 
-A store of another layout, or bytes holding no store, is emptied at open; its outbox carries every
+A store of another layout, bytes holding no store, or bytes a checksum refuses (end.md, Corrupt),
+is emptied at open; its outbox carries every
 unsent write (storage/outbox.md), and nothing else survives.

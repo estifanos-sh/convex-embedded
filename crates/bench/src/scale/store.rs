@@ -2299,3 +2299,272 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
     )?)?;
     Ok((intact, emptied))
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum Flaw {
+    Block,
+    Frame,
+    Tail,
+    Arena,
+}
+
+pub(super) struct Recovery {
+    pub(super) answered: Option<&'static str>,
+    pub(super) opens: u64,
+    pub(super) held: u64,
+    pub(super) applied: u64,
+    pub(super) refused: bool,
+    pub(super) work: lsm::counted::Tally,
+}
+
+fn slot(path: &str, name: &str) -> Result<(String, Vec<u8>), StorageError> {
+    for at in 0..48 {
+        let file = if at == 0 {
+            path.to_owned()
+        } else {
+            format!("{path}-{at}")
+        };
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let named = bytes
+            .get(4..8)
+            .and_then(|len| <[u8; 4]>::try_from(len).ok())
+            .and_then(|len| usize::try_from(u32::from_le_bytes(len)).ok())
+            .and_then(|len| bytes.get(8..8 + len));
+        if named == Some(name.as_bytes()) {
+            return Ok((file, bytes));
+        }
+    }
+    Err(StorageError::Invariant(format!("no slot names {name}")))
+}
+
+fn slots(path: &str, prefix: &str) -> Vec<String> {
+    (0..48)
+        .filter_map(|at| {
+            let file = if at == 0 {
+                path.to_owned()
+            } else {
+                format!("{path}-{at}")
+            };
+            let bytes = std::fs::read(&file).ok()?;
+            let len =
+                usize::try_from(u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?)).ok()?;
+            bytes
+                .get(8..8 + len)
+                .filter(|name| name.starts_with(prefix.as_bytes()))
+                .map(|_| file)
+        })
+        .collect()
+}
+
+fn flip(file: &str, bytes: &mut [u8], at: usize) -> Result<(), StorageError> {
+    let byte = bytes.get_mut(at).ok_or_else(|| {
+        StorageError::Invariant("the probe's damage lies past the file".to_owned())
+    })?;
+    *byte ^= 0xff;
+    std::fs::write(file, bytes).map_err(|error| io(&error))
+}
+
+const SLOT: usize = 4096;
+
+fn arena(path: &str) -> Result<(), StorageError> {
+    for name in ["store.blob.0", "store.blob.1"] {
+        let (file, mut bytes) = slot(path, name)?;
+        if bytes.len() > SLOT + 8 {
+            return flip(&file, &mut bytes, SLOT + 6);
+        }
+    }
+    Err(StorageError::Invariant(
+        "no arena holds a record".to_owned(),
+    ))
+}
+
+fn file(store: &EmbeddedStore, at: usize) -> Result<u64, StorageError> {
+    upload(store, at)?;
+    let id = crate::fixture::minted("_storage", at);
+    let meta = store
+        .file()
+        .read(&id)?
+        .ok_or_else(|| StorageError::Invariant("the stored file is gone".to_owned()))?;
+    Ok(store
+        .file()
+        .body(&meta.sha256)?
+        .ok_or_else(|| StorageError::Invariant("the stored file has no body".to_owned()))?
+        .content)
+}
+
+fn chunk(store: &EmbeddedStore, content: u64) -> Result<bool, StorageError> {
+    let mut out = vec![0; storage::CHUNK_ROOM];
+    store
+        .file()
+        .read_chunk(content, 0, &mut out, &mut |_, _| {})
+}
+
+fn carried(carried: &[storage::Carried], prefix: &str) -> u64 {
+    carried
+        .iter()
+        .filter(|call| call.id.starts_with(prefix))
+        .count() as u64
+}
+
+fn damage(
+    dir: &Path,
+    written: &str,
+    store: EmbeddedStore,
+    flaw: Flaw,
+    image: &str,
+) -> Result<String, StorageError> {
+    let path = if matches!(flaw, Flaw::Frame | Flaw::Tail) {
+        let image = fresh(dir, image);
+        for entry in std::fs::read_dir(Path::new(written).parent().unwrap_or(dir))
+            .map_err(|error| io(&error))?
+        {
+            let entry = entry.map_err(|error| io(&error))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(rest) = name.strip_prefix("store") {
+                std::fs::copy(entry.path(), format!("{image}{rest}"))
+                    .map_err(|error| io(&error))?;
+            }
+        }
+        store.close()?;
+        image
+    } else {
+        store.close()?;
+        written.to_owned()
+    };
+    drop(store);
+    match flaw {
+        Flaw::Frame | Flaw::Tail => {
+            let logs = slots(&path, "store.log.");
+            let (file, mut bytes) = logs
+                .iter()
+                .map(|log| std::fs::read(log).map(|bytes| (log.clone(), bytes)))
+                .filter_map(Result::ok)
+                .max_by_key(|(_, bytes)| bytes.len())
+                .ok_or_else(|| StorageError::Invariant("the image holds no log".to_owned()))?;
+            let mut frames = Vec::new();
+            let mut at = SLOT;
+            while let Some(len) = bytes
+                .get(at..at + 4)
+                .and_then(|len| <[u8; 4]>::try_from(len).ok())
+                .map(u32::from_le_bytes)
+                .filter(|&len| len > 0)
+            {
+                frames.push(at);
+                at += 24 + len as usize;
+            }
+            let target = match flaw {
+                Flaw::Tail => frames.last(),
+                _ => frames.get(frames.len() / 2),
+            }
+            .copied()
+            .ok_or_else(|| StorageError::Invariant("the log holds no frame".to_owned()))?;
+            flip(&file, &mut bytes, target + 24)?;
+        }
+        Flaw::Arena => arena(&path)?,
+        Flaw::Block => {}
+    }
+    Ok(path)
+}
+
+/// The core's close and reopen of an ended instance, played with the instance still held.
+pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageError> {
+    let label = match flaw {
+        Flaw::Block => "block",
+        Flaw::Frame => "frame",
+        Flaw::Tail => "tail",
+        Flaw::Arena => "arena",
+    };
+    let written = fresh(dir, &format!("scale-corrupt-{label}-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&written)?;
+    let open =
+        |path: &str| EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now);
+    let store = open(&written)?;
+    store.migration().prepare(&notes())?;
+    let content = file(&store, 0)?;
+    for at in 0..n {
+        put(&store, &format!("held{at}"), at)?;
+        store.wal().fence_write()?;
+    }
+    for at in 0..n {
+        let mutation = format!("done{at}");
+        let seq = put(&store, &mutation, n + at)?;
+        applied(&store, &mutation, seq)?;
+        store.wal().fence_write()?;
+    }
+    let path = damage(
+        dir,
+        &written,
+        store,
+        flaw,
+        &format!("scale-corrupt-{label}-{n}-image"),
+    )?;
+    let mut before = storage::FILES.read();
+    let mut opens = 1;
+    let mut answered = None;
+    let mut store = open(&path)?;
+    let met = match flaw {
+        Flaw::Block => {
+            for segment in slots(&path, "store.segment.") {
+                let mut bytes = std::fs::read(&segment).map_err(|error| io(&error))?;
+                for at in (SLOT..bytes.len()).step_by(512) {
+                    bytes[at] ^= 0xff;
+                }
+                std::fs::write(&segment, &bytes).map_err(|error| io(&error))?;
+            }
+            store.outbox().carry().err()
+        }
+        Flaw::Arena => chunk(&store, content).err(),
+        Flaw::Frame | Flaw::Tail => None,
+    };
+    if let Some(error) = met {
+        answered = Some(error.code());
+        if !store.ended() {
+            return Err(StorageError::Invariant(
+                "the damage did not end the instance".to_owned(),
+            ));
+        }
+        store.close_step().ok();
+        let ended = store;
+        before = storage::FILES.read();
+        store = open(&path)?;
+        drop(ended);
+        opens += 1;
+    }
+    let calls = store.outbox().carry()?;
+    let after = storage::FILES.read();
+    let work =
+        before
+            .iter()
+            .zip(after)
+            .fold(lsm::counted::Tally::default(), |sum, (before, after)| {
+                let done = after.since(*before);
+                lsm::counted::Tally {
+                    writes: sum.writes + done.writes,
+                    bytes: sum.bytes + done.bytes,
+                    syncs: sum.syncs + done.syncs,
+                    reads: sum.reads + done.reads,
+                    fetched: sum.fetched + done.fetched,
+                    ..sum
+                }
+            });
+    store.migration().prepare(&notes())?;
+    let content = file(&store, 1)?;
+    arena(&path)?;
+    let again = chunk(&store, content).is_err() && store.ended();
+    store.close_step().ok();
+    let refused = again
+        && open(&path)
+            .err()
+            .is_some_and(|error| error.code() == "EMBEDDED_STORE_INCOMPATIBLE");
+    drop(store);
+    Ok(Recovery {
+        answered,
+        opens,
+        held: carried(&calls, "held"),
+        applied: carried(&calls, "done"),
+        refused,
+        work,
+    })
+}

@@ -64,7 +64,7 @@ pub use views::{doc::Built, maintenance::MaintenanceStep, FieldAt};
 #[cfg(not(target_arch = "wasm32"))]
 use lease::owner_lease;
 
-static PATH_LOCKS: LazyLock<Guarded<FxHashMap<String, Weak<Guarded<()>>>>> =
+static PATH_LOCKS: LazyLock<Guarded<FxHashMap<String, Weak<Guarded<core::Found>>>>> =
     LazyLock::new(|| Guarded::new(FxHashMap::default()));
 static COMMIT_SEQ_CACHE: LazyLock<Guarded<FxHashMap<String, i64>>> =
     LazyLock::new(|| Guarded::new(FxHashMap::default()));
@@ -120,7 +120,8 @@ pub struct EmbeddedStore {
     selector_key: String,
     commit_seq_key: Guarded<String>,
     path_key: String,
-    operation_lock: Arc<Guarded<()>>,
+    operation_lock: Arc<Guarded<core::Found>>,
+    emptied: bool,
     #[cfg(not(target_arch = "wasm32"))]
     owner_lease: Guarded<Option<Arc<lease::OwnerLease>>>,
     tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
