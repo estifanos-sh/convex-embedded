@@ -11,6 +11,7 @@ import {
 } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { changeValidator } from "../component/model";
+import { namedValidator } from "../component/sequenced/lineage";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
@@ -158,6 +159,8 @@ export const replayValidator = v.object({
    * the transaction, which its settle reads (`Tops.stood`).
    */
   stood: stoodValidator,
+  /** The pairs the call found for the minted ids of `ahead` and the arguments, which the run takes. */
+  named: v.array(namedValidator),
 });
 export type Replay = Infer<typeof replayValidator>;
 

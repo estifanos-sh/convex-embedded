@@ -4,9 +4,10 @@ import { Pointer } from "../lib/pointer";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import type { IdReference } from "../schema/id";
+import type { Named } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
-import type { Lineage } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Lineage, Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
@@ -29,7 +30,7 @@ export class Lineages {
    */
   readonly #read = new Map<string, string>();
   readonly #found = new Map<string, string | null>();
-  readonly #lineaged = new Map<string, string>();
+  readonly #lineaged = new Map<string, string | null>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -49,22 +50,7 @@ export class Lineages {
    * naming no row, as Convex answers an id of a row it does not hold.
    */
   async bind(args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const pending = new Map<string, { table: string; lineage: string }>();
-    const note = (text: string) => {
-      const table = Minted.owner(text);
-      if (table !== undefined && this.installation.tableNames.includes(table))
-        pending.set(text, { table, lineage: text });
-    };
-    const visit = (held: unknown): void => {
-      if (typeof held === "string") note(held);
-      else if (Array.isArray(held)) for (const item of held) visit(item);
-      else
-        for (const [key, item] of Object.entries(record(held) ?? {})) {
-          note(key);
-          visit(item);
-        }
-    };
-    visit(args);
+    const pending = this.#mints(args);
     for (const id of this.#minted.keys()) pending.delete(id);
     const found = await this.#look([...pending.values()]);
     const hosted = new Map(this.#minted);
@@ -146,9 +132,13 @@ export class Lineages {
         : await this.ctx.runQuery(this.installation.component.sequencer.lineages, {
             rows: pending.map(({ table: owner, id }) => ({ table: owner, id })),
           });
-    pending.forEach(({ table: owner, id }, index) =>
-      this.#lineaged.set(`${owner}\u0000${id}`, found[index] ?? id),
-    );
+    pending.forEach(({ table: owner, id }, index) => {
+      const lineage = found[index];
+      this.#lineaged.set(
+        `${owner}\u0000${id}`,
+        lineage === undefined || lineage === id ? null : lineage,
+      );
+    });
     return ({ table: owner, id }) => {
       const key = `${owner}\u0000${id}`;
       return this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
@@ -169,6 +159,7 @@ export class Lineages {
         .filter(
           ({ table: owner, id }) =>
             !local.has(id) &&
+            !this.#found.has(`${owner}\u0000${id}`) &&
             (owner.startsWith("_") || this.ctx.db.normalizeId(owner, id) === null),
         )
         .map(({ table: owner, id }) => ({ table: owner, lineage: id })),
@@ -180,9 +171,51 @@ export class Lineages {
     });
   }
 
+  /** Looks up at once each minted id `values` hold that no lookup answered yet ({@link Shared}). */
+  async find(values: unknown): Promise<void> {
+    await this.#look([...this.#mints(values).values()]);
+  }
+
+  /** The pairs found for the minted ids `value` holds, which a push hands the run naming them. */
+  pairs(value: unknown): Named[] {
+    return [...this.#mints(value).values()].flatMap(({ table, lineage }) => {
+      const id = this.#found.get(`${table}\u0000${lineage}`);
+      return typeof id === "string" ? [{ table, id, lineage }] : [];
+    });
+  }
+
+  /** Takes the pairs an earlier record's lookups found ({@link Shared}). */
+  hand(pairs: readonly Named[]): void {
+    for (const { table, id, lineage } of pairs) {
+      this.#found.set(`${table}\u0000${lineage}`, id);
+      this.#lineaged.set(`${table}\u0000${id}`, lineage);
+    }
+  }
+
+  /** Forgets each id no lookup found, which a later insert may name; a found pair never moves. */
   clear(): void {
-    this.#found.clear();
-    this.#lineaged.clear();
+    for (const [key, found] of this.#found) if (found === null) this.#found.delete(key);
+    for (const [key, lineage] of this.#lineaged) if (lineage === null) this.#lineaged.delete(key);
+  }
+
+  #mints(held: unknown): Map<string, { table: string; lineage: string }> {
+    const out = new Map<string, { table: string; lineage: string }>();
+    const note = (text: string) => {
+      const table = Minted.owner(text);
+      if (table !== undefined && this.installation.tableNames.includes(table))
+        out.set(text, { table, lineage: text });
+    };
+    const visit = (value: unknown): void => {
+      if (typeof value === "string") note(value);
+      else if (Array.isArray(value)) for (const item of value) visit(item);
+      else
+        for (const [key, item] of Object.entries(record(value) ?? {})) {
+          note(key);
+          visit(item);
+        }
+    };
+    visit(held);
+    return out;
   }
 
   async #look(

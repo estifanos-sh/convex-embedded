@@ -149,6 +149,7 @@ export class Run {
       false,
       ctx.runQuery,
     );
+    if (replay !== undefined) this.capture.lineages.hand(replay.named);
     const pushed = replay?.pushed;
     this.schedules = new Allocations(
       pushed?.schedules ?? [],

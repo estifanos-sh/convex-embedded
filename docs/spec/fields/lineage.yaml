@@ -40,3 +40,12 @@ Uninserted:
     A lineage no replay has inserted stays as it is in the deployment's render, never refused: the
     replay inserting it runs first.
   from: [Rendered, principles.NoLoss]
+
+Shared:
+  rule: >-
+    A push looks each lineage id up once: before a record runs, the call finds at once each minted
+    id its arguments and read-ahead name that no lookup of the call found yet, and hands the run the
+    pairs for them, so the call reads an id's `mints` page once, not once a record; an id no lookup
+    found is looked up again, since a later record may insert it.
+  from: [Rendered, principles.Cost]
+  checked: [inserts]

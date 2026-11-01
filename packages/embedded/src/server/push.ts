@@ -49,6 +49,7 @@ import {
 import { Heads } from "./heads";
 import { Identities } from "./identities";
 import { Lineages } from "./lineage";
+import type { Named } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
@@ -289,6 +290,7 @@ export class Push {
      * record of the call reads it again.
      */
     const settled = new Set<string>();
+    const lineages = new Lineages(ctx, this.installation);
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
       if (push === undefined) break;
@@ -354,9 +356,12 @@ export class Push {
         continue;
       }
       const { args, ...rest } = pushed;
-      const authored = await new Lineages(ctx, this.installation).bind(recordOf(args) ?? {});
+      const reads = predicted ? (prepared.reads[at - prepared.from] ?? []) : [];
+      lineages.clear();
+      await lineages.find([args, reads]);
+      const authored = await lineages.bind(recordOf(args) ?? {});
       const unsettled = (read: Read) => stood(read).filter((top) => !settled.has(Push.#top(top)));
-      const run = (ahead: Read) => ({
+      const run = (ahead: Read, named: readonly Named[]) => ({
         ...authored,
         [Transport.FIELD]: {
           replay: {
@@ -370,6 +375,7 @@ export class Push {
             wake: !woken,
             ahead,
             stood: unsettled(ahead),
+            named,
           },
         },
       });
@@ -379,13 +385,16 @@ export class Push {
        * those reads back too. A segment's first record was checked before its read-ahead.
        */
       const ahead: Read = [];
-      let used = DocumentSize.value([run(ahead)]);
-      for (const row of predicted ? (prepared.reads[at - prepared.from] ?? []) : []) {
-        used += DocumentSize.value([row, unsettled([row])]) - DocumentSize.value([[]]);
+      const named = new Map(lineages.pairs(args).map((pair) => [pair.lineage, pair]));
+      let used = DocumentSize.value([run(ahead, [...named.values()])]);
+      for (const row of reads) {
+        const pairs = lineages.pairs(row).filter(({ lineage }) => !named.has(lineage));
+        used += DocumentSize.value([row, unsettled([row]), pairs]) - DocumentSize.value([[]]);
         if (used > LIMITS.functionArgumentBytes) break;
         ahead.push(row);
+        for (const pair of pairs) named.set(pair.lineage, pair);
       }
-      const argument = run(ahead);
+      const argument = run(ahead, [...named.values()]);
       const standing = unsettled(ahead);
       const carried = new Set(ahead.flatMap(({ fields }) => fields.map(({ ref }) => ref)));
       const reserved = prepared.pages[at - prepared.from] ?? [];
