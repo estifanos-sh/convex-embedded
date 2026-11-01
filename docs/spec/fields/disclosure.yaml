@@ -25,7 +25,12 @@ Failed:
 Again:
   rule: >-
     On the deployment a handler's first read of an unbuilt field ends the run, which reruns with it
-    built, reading up to there as the run before did, its one `paginate` included; a field only the
+    built, reading up to there as the run before did, its one `paginate` included. The run's passes
+    read one snapshot and write nothing, so they share their reads: a pass's n-th ask of a row, a
+    query, a nested call or a field's render answers what an earlier pass's n-th same ask read, a
+    pass reads nothing more once its run is to go again, and a rerun reads anew only past where the
+    pass before ended; the run counts toward a page's limits what one pass reads
+    (runtime/limits/transactions.yaml, Query). A field only the
     returned result holds, read by settling it or returned unread (Returned), ends no run: once the
     handler returned, every row of its table the run read renders again with it built or disclosed,
     as a rerun's would, and the result settles. On the device a run reruns only where the store

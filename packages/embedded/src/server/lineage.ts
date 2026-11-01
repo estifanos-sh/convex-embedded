@@ -28,6 +28,7 @@ export class Lineages {
    * value back names the same rows, so reordering them looks nothing up again.
    */
   readonly #read = new Map<string, string>();
+  readonly #found = new Map<string, string | null>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -64,17 +65,12 @@ export class Lineages {
     };
     visit(args);
     for (const id of this.#minted.keys()) pending.delete(id);
-    const found =
-      pending.size === 0
-        ? []
-        : await this.ctx.runQuery(this.installation.component.sequencer.named, {
-            rows: [...pending.values()],
-          });
+    const found = await this.#look([...pending.values()]);
     const hosted = new Map(this.#minted);
-    [...pending.keys()].forEach((id, at) => {
-      const named = found[at];
+    for (const [id, { table }] of pending) {
+      const named = found.get(`${table}\u0000${id}`);
       if (typeof named === "string") hosted.set(id, named);
-    });
+    }
     if (hosted.size === 0) return args;
     const rewrite = (held: unknown): unknown => {
       if (typeof held === "string") return hosted.get(held) ?? held;
@@ -165,29 +161,46 @@ export class Lineages {
     if (references.length === 0) return value;
     const local = this.#minted;
     // A hosted id names its own row: only an id a replica minted is looked up, once.
-    const pending = [
-      ...new Map(
-        references
-          .filter(
-            ({ table: owner, id }) =>
-              !local.has(id) &&
-              (owner.startsWith("_") || this.ctx.db.normalizeId(owner, id) === null),
-          )
-          .map((reference) => [`${reference.table}\u0000${reference.id}`, reference]),
-      ).values(),
-    ];
-    const found =
-      pending.length === 0
-        ? []
-        : await this.ctx.runQuery(this.installation.component.sequencer.named, {
-            rows: pending.map(({ table: owner, id }) => ({ table: owner, lineage: id })),
-          });
-    const answered = new Map(pending.map(({ id }, index) => [id, found[index] ?? null]));
+    const found = await this.#look(
+      references
+        .filter(
+          ({ table: owner, id }) =>
+            !local.has(id) &&
+            (owner.startsWith("_") || this.ctx.db.normalizeId(owner, id) === null),
+        )
+        .map(({ table: owner, id }) => ({ table: owner, lineage: id })),
+    );
     return Lineages.#rewrite(field, value, references, ({ table: owner, id }) => {
-      const hosted = local.get(id) ?? answered.get(id) ?? id;
+      const hosted = local.get(id) ?? found.get(`${owner}\u0000${id}`) ?? id;
       this.#read.set(`${owner}\u0000${hosted}`, id);
       return hosted;
     });
+  }
+
+  clear(): void {
+    this.#found.clear();
+  }
+
+  async #look(
+    rows: readonly { table: string; lineage: string }[],
+  ): Promise<ReadonlyMap<string, string | null>> {
+    const pending = [
+      ...new Map(
+        rows
+          .filter(({ table, lineage }) => !this.#found.has(`${table}\u0000${lineage}`))
+          .map((row) => [`${row.table}\u0000${row.lineage}`, row]),
+      ).values(),
+    ];
+    if (pending.length > 0) {
+      const found = await this.ctx.runQuery(this.installation.component.sequencer.named, {
+        rows: pending,
+      });
+      pending.forEach(({ table, lineage }, at) => {
+        const named = found[at];
+        this.#found.set(`${table}\u0000${lineage}`, typeof named === "string" ? named : null);
+      });
+    }
+    return this.#found;
   }
 
   #references(table: string, field: string, value: unknown) {

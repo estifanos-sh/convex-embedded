@@ -15,6 +15,8 @@ import type { Capability, Started, Zero } from "../../../../docs/spec/fields/dis
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Span } from "../../../../docs/spec/sync/pages.yaml";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Again, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import { memberKey } from "./capture";
 
 /** {@link Carried} */
 export type Opened = ArrayBuffer;
@@ -58,6 +60,20 @@ export interface Source {
   ): Promise<ReadonlyMap<string, Row>>;
 }
 
+/** One field of a row as a read building, returning ({@link Returned}) or neither answered it. */
+interface Answered {
+  built?: Held | null;
+  returned?: Held | null;
+  bare?: Held | null;
+}
+
+type Shown = keyof Answered;
+
+interface Rendered {
+  lineage: string;
+  readonly fields: Map<string, Answered>;
+}
+
 /** A read waiting for the render call in flight to answer. */
 interface Ask {
   readonly table: string;
@@ -90,6 +106,8 @@ export class Heads implements Source {
   #flying = false;
   readonly #meter: Meter;
   #spent: Partial<Usage> = {};
+  /** {@link Again} */
+  readonly #rendered = new Map<string, Rendered>();
   /**
    * The caller's identity, read at the first render: a run that renders no field observes none,
    * so Convex caches it for every caller ({@link Span}).
@@ -137,7 +155,7 @@ export class Heads implements Source {
         if (first === undefined) continue;
         const rowIds = [...new Set(asks.flatMap(({ rowIds }) => rowIds))];
         try {
-          const out = await this.#render(
+          const out = await this.#answer(
             first.table,
             rowIds,
             first.built,
@@ -151,6 +169,71 @@ export class Heads implements Source {
       }
     }
     this.#flying = false;
+  }
+
+  async #answer(
+    table: string,
+    rowIds: readonly string[],
+    built: readonly string[],
+    returned: readonly string[],
+    partial: boolean,
+  ): Promise<ReadonlyMap<string, Row>> {
+    const fields = [...(this.installation.kinds.get(table)?.keys() ?? [])];
+    const shown = Heads.#shown(built, returned);
+    const asks = new Map<string, { built: string[]; returned: string[]; rowIds: string[] }>();
+    for (const rowId of rowIds) {
+      const held = this.#rendered.get(memberKey(table, rowId));
+      const lacking =
+        held === undefined
+          ? fields
+          : fields.filter((field) => held.fields.get(field)?.[shown(field)] === undefined);
+      if (held !== undefined && lacking.length === 0) continue;
+      const ask = {
+        built: lacking.filter((field) => shown(field) === "built"),
+        returned: lacking.filter((field) => shown(field) === "returned"),
+      };
+      const key = JSON.stringify(ask);
+      const group = asks.get(key) ?? { ...ask, rowIds: [] };
+      group.rowIds.push(rowId);
+      asks.set(key, group);
+    }
+    for (const ask of asks.values()) {
+      const out = await this.#render(table, ask.rowIds, ask.built, ask.returned, partial);
+      const took = Heads.#shown(ask.built, ask.returned);
+      for (const [rowId, row] of out) {
+        const key = memberKey(table, rowId);
+        const held = this.#rendered.get(key) ?? { lineage: row.lineage, fields: new Map() };
+        held.lineage = row.lineage;
+        const answered = new Map(row.fields.map((field) => [field.field, field]));
+        for (const field of fields) {
+          const each = held.fields.get(field) ?? {};
+          each[took(field)] = answered.get(field) ?? null;
+          held.fields.set(field, each);
+        }
+        this.#rendered.set(key, held);
+      }
+      if (out.size < ask.rowIds.length) break;
+    }
+    const out = new Map<string, Row>();
+    for (const rowId of rowIds) {
+      const held = this.#rendered.get(memberKey(table, rowId));
+      if (held === undefined) continue;
+      const each = fields.map((field) => held.fields.get(field)?.[shown(field)]);
+      if (each.some((entry) => entry === undefined)) continue;
+      const answer = each.filter((entry): entry is Held => entry !== undefined && entry !== null);
+      out.set(rowId, { lineage: held.lineage, fields: answer });
+    }
+    return out;
+  }
+
+  static #shown(
+    this: void,
+    built: readonly string[],
+    returned: readonly string[],
+  ): (field: string) => Shown {
+    const builds = new Set(built);
+    const returns = new Set(returned);
+    return (field) => (builds.has(field) ? "built" : returns.has(field) ? "returned" : "bare");
   }
 
   async #render(

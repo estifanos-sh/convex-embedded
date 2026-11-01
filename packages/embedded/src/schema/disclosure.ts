@@ -255,6 +255,11 @@ export class Disclosure {
     return this.#returned;
   }
 
+  /** Whether the run goes again, so its pass reads no further ({@link Again}). */
+  get rerun(): boolean {
+    return this.#stale;
+  }
+
   /** The collaborative fields of row `rowId` of `table` the handler read or returned, sorted. */
   disclosed(table: string, rowId: string): string[] {
     const fields = new Set(this.#rowRead.get(table)?.get(rowId));

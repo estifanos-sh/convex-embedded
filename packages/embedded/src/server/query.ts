@@ -7,7 +7,6 @@ import {
   redacted,
 } from "../lib/error";
 import { record } from "../lib/record";
-import type { Lineages } from "./lineage";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
   FunctionReference,
@@ -29,7 +28,7 @@ import {
 } from "convex/values";
 
 import { pullMergeValidator } from "../component/model";
-import { hashValue, omitFields } from "../lib/hash";
+import { canonicalJson, hashValue, omitFields } from "../lib/hash";
 import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
@@ -37,7 +36,9 @@ import { currentRuntime } from "../contract/wire";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
+import { Asked } from "./asked";
 import { Capture, memberKey } from "./capture";
+import { Lineages } from "./lineage";
 import { Heads } from "./heads";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
@@ -50,8 +51,9 @@ import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
-import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Again, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Lean } from "../../../../docs/spec/sync/pages.yaml";
+import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
@@ -374,7 +376,7 @@ class QueryRun {
   ): Promise<Ran> {
     const { installation } = this;
     let capture: Capture | undefined;
-    const pages: Capture["pages"] = new Map();
+    const asked = new Asked(new Lineages(ctx, installation));
     const paged: Capture["paged"] = { documentsRead: 0, bytesRead: 0 };
     const heads = new Heads(ctx, installation, transport?.carry);
     const meter = new Meter(ctx);
@@ -391,10 +393,16 @@ class QueryRun {
       // A pass's native `paginate` stays spent in the transaction the next pass runs in.
       run.journaled = capture?.journaled ?? false;
       capture = run;
-      run.pages = pages;
+      run.asked = asked;
       run.paged = paged;
       run.seek = transport?.boundary;
       run.measure = transport?.measure;
+      const shared = (
+        reference: Reference<"query">,
+        args: Record<string, unknown>,
+        options: Nested,
+      ): Promise<unknown> =>
+        run.call(called(reference, args, options), () => runQuery(ctx, reference, args, options));
       const appCtx = {
         ...ctx,
         db: run,
@@ -402,25 +410,29 @@ class QueryRun {
           installation,
           run.lineages,
           transport === undefined
-            ? (reference, args, options) => runQuery(ctx, reference, args, options)
-            : (reference, args, options) => disclosedRevisions(ctx, run, reference, args, options),
+            ? shared
+            : (reference, args, options) =>
+                disclosedRevisions(shared, run, reference, args, options),
           transport === undefined
             ? undefined
             : async (reference, args, options) => {
+                const name = getFunctionName(reference);
                 const nested = transported(
-                  await runQuery(
-                    ctx,
-                    Transport.reference<"query">(getFunctionName(reference)),
-                    withTransport(args, {
-                      installation: transport.installation,
-                      stack,
-                      ...(transport.page === undefined ? {} : { page: transport.page }),
-                      ...(transport.built === undefined
-                        ? {}
-                        : { built: [...transport.built, ...(transport.returned ?? [])] }),
-                      ...(transport.carry === undefined ? {} : { carry: transport.carry }),
-                    }),
-                    options,
+                  await run.call(called(reference, args, options), () =>
+                    runQuery(
+                      ctx,
+                      Transport.reference<"query">(name),
+                      withTransport(args, {
+                        installation: transport.installation,
+                        stack,
+                        ...(transport.page === undefined ? {} : { page: transport.page }),
+                        ...(transport.built === undefined
+                          ? {}
+                          : { built: [...transport.built, ...(transport.returned ?? [])] }),
+                        ...(transport.carry === undefined ? {} : { carry: transport.carry }),
+                      }),
+                      options,
+                    ),
                   ),
                 );
                 if (nested.embeddedResult === "ineligible") {
@@ -442,8 +454,6 @@ class QueryRun {
     let value: unknown;
     let disclosure: Disclosure;
     try {
-      // A run that reads a field it did not build goes again with it built: what it read up to
-      // there it reads again the same, so its one paginated read is the one `pages` holds.
       ({ value, disclosure } = await Disclosure.run(
         pass,
         built(transport?.built ?? []),
@@ -461,6 +471,8 @@ class QueryRun {
     } catch (thrown) {
       // A run past a Convex limit is refused typed, naming the limit, as a write is.
       return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
+    } finally {
+      await asked.close();
     }
     if (capture === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
@@ -468,10 +480,11 @@ class QueryRun {
   }
 
   /**
-   * Refuses a page's run whose handler read past `PAGE_LIMITS` itself, between `from` and `to`
-   * beside what `rendered` spent and its paginated read yielded (`paged`), with Convex's text for
-   * the first limit it crossed, as the device's meter refuses its run
-   * (`crates/kernel/src/handlers/meter.rs`, `Meter::pages`).
+   * Refuses a page's run whose handler read past `PAGE_LIMITS` itself ({@link PageLimits}), between
+   * `from` and `to` beside what `rendered` spent and its paginated read yielded (`paged`), with
+   * Convex's text for the first limit it crossed, as the device's meter refuses its run
+   * (`crates/kernel/src/handlers/meter.rs`, `Meter::pages`). Its passes share their reads, so
+   * that is what one pass read ({@link Again}).
    */
   static #held(
     this: void,
@@ -665,6 +678,18 @@ async function runQuery(
   });
 }
 
+function called(
+  reference: Reference<"query">,
+  args: Record<string, unknown>,
+  options: Nested,
+): string {
+  return canonicalJson({
+    call: componentPath(reference) ?? getFunctionName(reference),
+    args,
+    options,
+  });
+}
+
 function ineligibleQuery(message: string) {
   return hostedError("EMBEDDED_DEFINITION", message);
 }
@@ -838,7 +863,11 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
  * it holds the rows it reads.
  */
 async function disclosedRevisions(
-  ctx: GenericQueryCtx<GenericDataModel>,
+  read: (
+    reference: Reference<"query">,
+    args: Record<string, unknown>,
+    options: Nested,
+  ) => Promise<unknown>,
   capture: Capture,
   reference: Reference<"query">,
   args: Record<string, unknown>,
@@ -846,8 +875,8 @@ async function disclosedRevisions(
 ): Promise<unknown> {
   const path = componentPath(reference) ?? "";
   const listed = path.endsWith("/rev/list");
-  if (!listed && !path.endsWith("/rev/get")) return await runQuery(ctx, reference, args, options);
-  const answered = await runQuery(ctx, reference, { ...args, disclose: true }, options);
+  if (!listed && !path.endsWith("/rev/get")) return await read(reference, args, options);
+  const answered = await read(reference, { ...args, disclose: true }, options);
   const held = record(answered);
   const revisions = listed ? (Array.isArray(held?.page) ? held.page : []) : held ? [held] : [];
   const bare = revisions.map((revision: unknown) => {

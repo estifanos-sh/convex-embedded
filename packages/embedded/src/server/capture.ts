@@ -23,6 +23,7 @@ import { TableNumber } from "../lib/table";
 import { Numbers } from "./numbers";
 import type { Row, Source } from "./heads";
 import { Lineages } from "./lineage";
+import { Asked } from "./asked";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
@@ -32,6 +33,7 @@ import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import type { Versioned as VersionedRule } from "../../../../docs/spec/search/hosted.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
+import type { Again } from "../../../../docs/spec/fields/disclosure.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -66,23 +68,17 @@ export class Capture implements HostedWriter, Reader {
   private readonly nested = new Map<string, QueryRow>();
   /** Every row `captured` and `nested` hold, in the order the query first read it. */
   readonly #members: string[] = [];
-  /** The ids inside collaborative values: hosted as the handler sees them, lineage in groups. */
-  readonly lineages: Lineages;
   /**
-   * Rows read in this transaction, by table and id. One replay reads the same row for its
-   * witness, its handler, its merge write, and its change set; each read is a database round
-   * trip and counts against the transaction's reads, so a row is read once and kept as this
-   * capture's patch, replace or delete leaves it; an insert's row, whose `_creationTime` only
-   * Convex knows, is read again.
+   * Rows read in this transaction, by table and id, and what the query's passes asked ({@link
+   * Again}). One replay reads the same row for its witness, its handler, its merge write, and its
+   * change set; each read is a database round trip and counts against the transaction's reads, so
+   * a row is read once and kept as this capture's patch, replace or delete leaves it; an insert's
+   * row, whose `_creationTime` only Convex knows, is read again.
    */
-  private readonly rows = new Map<string, GenericDocument | null>();
+  asked: Asked;
+  readonly #asks = new Map<string, number>();
   /** What a captured query's reads depend on, for the pages that hold it. */
   readonly reads: Reads | undefined;
-  /**
-   * The page each paginated read of a query's runs answered, by what it asked: Convex answers one
-   * paginated read per function, and a query whose handler runs again reads its first run's page.
-   */
-  pages = new Map<string, PaginationResult<GenericDocument>>();
   /**
    * The documents and bytes the run's paginated read yielded, which count toward Convex's limits
    * alone, never a page's own (`PAGE_LIMITS`), as on the device (`Meter::paged`).
@@ -120,9 +116,14 @@ export class Capture implements HostedWriter, Reader {
   ) {
     this.real = ctx.db;
     this.meter = new Meter(ctx);
-    this.lineages = new Lineages(ctx, installation);
+    this.asked = new Asked(new Lineages(ctx, installation));
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;
+  }
+
+  /** The ids inside collaborative values: hosted as the handler sees them, lineage in groups. */
+  get lineages(): Lineages {
+    return this.asked.lineages;
   }
 
   get placements(): Installation["placements"] {
@@ -229,8 +230,8 @@ export class Capture implements HostedWriter, Reader {
    * settlement's) reads it again; a row whose stored form is unknown is read again.
    */
   #wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
-    if (row === undefined) this.rows.delete(memberKey(table, id));
-    else this.rows.set(memberKey(table, id), row);
+    if (row === undefined) this.asked.rows.delete(memberKey(table, id));
+    else this.asked.rows.set(memberKey(table, id), row);
   }
 
   async replace(
@@ -268,11 +269,32 @@ export class Capture implements HostedWriter, Reader {
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     if (this.writes === undefined) this.page();
-    const held = this.pages.get(key);
-    if (held !== undefined) return held;
-    const page = await read();
-    this.pages.set(key, page);
-    return page;
+    return await this.asked.page(this.#nth(key), read);
+  }
+
+  async documents(key: string, read: () => Promise<GenericDocument[]>): Promise<GenericDocument[]> {
+    return await this.asked.documents(this.#nth(key), read);
+  }
+
+  stream(key: string, open: () => AsyncIterator<GenericDocument>): AsyncGenerator<GenericDocument> {
+    return this.asked.stream(this.#nth(key), open);
+  }
+
+  async call(key: string, read: () => Promise<unknown>): Promise<unknown> {
+    return await this.asked.call(this.#nth(key), read);
+  }
+
+  #nth(key: string): string {
+    this.#live();
+    const asked = this.#asks.get(key) ?? 0;
+    this.#asks.set(key, asked + 1);
+    return `${asked}\u0000${key}`;
+  }
+
+  /** {@link Again} */
+  #live(): void {
+    if (this.disclosure?.rerun === true)
+      throw hostedError("EMBEDDED_INVARIANT", "A pass read on after its run was to go again.");
   }
 
   /**
@@ -304,10 +326,11 @@ export class Capture implements HostedWriter, Reader {
   /** The row as the deployment holds it, read once per transaction until this capture writes it. */
   async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);
-    const cached = this.rows.get(key);
+    const cached = this.asked.rows.get(key);
     if (cached !== undefined) return cached === null ? null : Value.clone(cached);
+    this.#live();
     const current = await this.real.get(table, id);
-    this.rows.set(key, current);
+    this.asked.rows.set(key, current);
     return current === null ? null : Value.clone(current);
   }
 
@@ -509,7 +532,8 @@ export class Capture implements HostedWriter, Reader {
   /** A nested mutation may have moved a collaborative field; its row and value are read again. */
   clearMaterialized(): void {
     this.overlays.clear();
-    this.rows.clear();
+    this.asked.rows.clear();
+    this.lineages.clear();
   }
 
   async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {
