@@ -1,5 +1,5 @@
 /**
- * The index ranges `sequencer.render` reads a field of `n` and `10n` rows a replica inserted, past a
+ * The index ranges `sequencer.render` reads a row of `n` and `10n` rows a replica inserted, past a
  * render of none, by index (docs/spec/storage/component/heads.md, Ranged).
  */
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -31,11 +31,18 @@ export interface Rendered {
   readonly ranges: number;
   readonly fixed: number;
   readonly perField: number;
+  readonly perRow: number;
   readonly by: Record<string, number>;
 }
 
 export class RenderCost {
-  static async render(this: void, n: number, fields: Fields, carry: boolean): Promise<Rendered> {
+  static async render(
+    this: void,
+    n: number,
+    fields: Fields,
+    shown: Fields,
+    carry: boolean,
+  ): Promise<Rendered> {
     const deployment = new Deployment();
     await deployment.run("stamp", async (ctx: MutationCtx) => {
       await ctx.db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID, resetting: false });
@@ -69,7 +76,7 @@ export class RenderCost {
         render,
         {
           rows: ids.map((rowId) => ({ table: TABLE, rowId, fields })),
-          built: fields.map(({ field }) => field),
+          built: shown.map(({ field }) => field),
           ...(carry
             ? { carry: { writer: Writer.replica("reader").bytes.slice().buffer, ids: [] } }
             : {}),
@@ -77,7 +84,7 @@ export class RenderCost {
       );
     const { spent: none } = await call([]);
     const { result, spent } = await call(rowIds);
-    const rendered = result.rows.length * fields.length;
+    const rendered = result.rows.length * shown.length;
     return {
       rows: n,
       answered: result.rows.length,
@@ -90,6 +97,10 @@ export class RenderCost {
       perField: +((spent.databaseQueries - none.databaseQueries) / Math.max(1, rendered)).toFixed(
         3,
       ),
+      perRow: +(
+        (spent.databaseQueries - none.databaseQueries) /
+        Math.max(1, result.rows.length)
+      ).toFixed(3),
       by: RenderCost.#by(spent, none),
     };
   }
@@ -105,20 +116,21 @@ export class RenderCost {
   static async lines(this: void): Promise<{ lines: string[]; flat: boolean }> {
     const [n, m] = [500, 5_000];
     const lines: string[] = [];
-    for (const [name, fields, carry] of [
-      ["a text", TITLE, false],
-      ["a text and a list", TAGGED, false],
-      ["a text and a list, carried", TAGGED, true],
+    for (const [name, fields, shown, carry] of [
+      ["a text", TITLE, TITLE, false],
+      ["a text and a list", TAGGED, TAGGED, false],
+      ["a text and a list, carried", TAGGED, TAGGED, true],
+      ["a text shown, a list not", TAGGED, TITLE, false],
     ] as const) {
       const [few, many] = [
-        await RenderCost.render(n, fields, carry),
-        await RenderCost.render(m, fields, carry),
+        await RenderCost.render(n, fields, shown, carry),
+        await RenderCost.render(m, fields, shown, carry),
       ];
       lines.push(
         ...[few, many].map((cost) => `render ${JSON.stringify({ fields: name, ...cost })}`),
       );
       lines.push(
-        `gate ${JSON.stringify({ item: "R1", gate: `render ranges a field (${name}) (TS)`, unit: "index ranges a rendered field reads", n, m, at: few.perField, atM: many.perField, bound: "<= 1x", pass: few.answered === n && many.perField <= few.perField })}`,
+        `gate ${JSON.stringify({ item: "R1", gate: `render ranges a row (${name}) (TS)`, unit: "index ranges a rendered row reads", n, m, at: few.perRow, atM: many.perRow, bound: "<= 1x", pass: few.answered === n && many.perRow <= few.perRow })}`,
       );
     }
     return {

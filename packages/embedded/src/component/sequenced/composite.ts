@@ -36,7 +36,6 @@ import { Log } from "./log";
 import { Rows } from "./rows";
 import { Overlay } from "./overlay";
 import { Reach } from "./reach";
-import { Rendered } from "./rendered";
 import type { Place } from "./shown";
 import { Retention } from "./retention";
 import { Sweeps } from "./sweeps";
@@ -465,7 +464,6 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       ...(doc.mark === undefined ? {} : { prev: doc.mark }),
       rows: Rows.rooted(rows, root),
     });
-    if (doc.seq === 0 && seq > 0) await Rendered.started(db, doc);
     if (doc._id === undefined) await Writes.zero(db, doc.field, kind);
     const rope =
       version === undefined

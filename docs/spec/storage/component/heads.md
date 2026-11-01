@@ -37,11 +37,10 @@ the budget is read whole from its head.
 
 ## Ranged
 
-A row's heads are adjacent, by name, on one index: a read of the fields a page shows takes them in
-the fewest ranges of it that hold no other declared field of the row, one range a row whose every
-field it shows, so it costs an index query a row, not one a field, and re-runs for exactly the
-fields it shows. That range is the row's whole read when the fields it shows are all of the row's
-and one has a head, which names the row's lineage (Head, storage/component/rendered.md, Hosted).
+A row's heads are adjacent on one index, and a hosted read takes all of them in one range whatever
+fields it shows, so it costs an index query a row and reruns when any field of the row moves, as a
+Convex query reading a document does (storage/component/rendered.md, Rerun). Above Convex's 4,096
+ranges a transaction, a read stops on that limit.
 
 ## Tracks
 

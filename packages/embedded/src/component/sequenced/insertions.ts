@@ -2,7 +2,6 @@ import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import type { MutationCtx } from "../server";
 import { Lineage } from "./lineage";
-import { Rendered } from "./rendered";
 
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
@@ -75,10 +74,7 @@ export class Insertions extends Lineage {
         else await this.db.patch("mints", held._id, { rows: [...held.rows, ...entries] });
       }),
     );
-    const rendered = new Rendered(this.db);
-    for (const { table, id, ordinal, lineage } of rows) {
+    for (const { table, id, ordinal, lineage } of rows)
       await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
-      await rendered.mint(table, id, lineage);
-    }
   }
 }

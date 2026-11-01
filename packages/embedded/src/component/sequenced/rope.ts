@@ -13,7 +13,7 @@ import type { Root as RootLaw } from "../../../../../docs/spec/storage/component
 export type Root = Infer<typeof ropeValidator>;
 
 /** One field's rendered document. */
-export type Node = Extract<Doc<"rendered">, { part: number }>;
+export type Node = Doc<"rendered">;
 
 /**
  * A node's content: a leaf's scalars, or an interior node's children, their scalar counts and
@@ -269,7 +269,7 @@ export class Rope {
       .query("rendered")
       .withIndex("by_ref_and_part", (q) => q.eq("ref", this.ref))
       .collect())
-      if ("part" in node && !this.#slots.has(node.part) && !this.#gone.has(node.part))
+      if (!this.#slots.has(node.part) && !this.#gone.has(node.part))
         this.#slots.set(node.part, Rope.#stored(node));
     this.#whole = true;
   }
@@ -635,7 +635,7 @@ export class Rope {
       .query("rendered")
       .withIndex("by_ref_and_part", (q) => q.eq("ref", ref).eq("part", part))
       .unique();
-    if (node === null || !("part" in node)) throw missing();
+    if (node === null) throw missing();
     return node;
   }
 

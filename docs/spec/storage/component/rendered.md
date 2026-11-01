@@ -5,8 +5,7 @@ What a hosted read of a row renders (`rendered`), and how hosted reads read fiel
 ## Copy
 
 For a field of any kind but text, `rendered` holds its `fieldRef`, head seq and value under its row's
-table, hosted id and field name; for a row a replica inserted, whatever its fields, the lineage id it
-minted.
+table, hosted id and field name.
 
 ## Json
 
@@ -42,21 +41,13 @@ Each edit, a stretch of members or a value replaced, is found by commas along on
 shapes skipping children that cannot hold it: a batch writes what it changed and a logarithmic path,
 never the value whole.
 
-## Filed
-
-A minted row's insert files its lineage, and a field's first move past seq 0 (a batch's or a hosted
-write's) files its start (name and `fieldRef`) under its row, of any kind, never rewritten; no push
-reads them, so only their field's placements and hosted reads meet them.
-
 ## Hosted
 
-A hosted read (a query, a page run) reads a batch of rows a call, each row's lineage and starts in one
-range of `rendered`, and the head of each field the run shows. A row whose every field the run shows
-and that holds a head of one of them reads no range of `rendered`: its lineage is the one its heads
-keep (storage/component/heads.md, Head), each head's `field` the `Lineage.ref` of it, a field it shows
-with no head has not started, and its heads answer its starts (a head past seq 0 is a started field,
-its `field` the `fieldRef`), for every starter takes a field's ref from its row's lineage, and the
-transaction filing a start moves the head the read already holds.
+A hosted read (a query, a page run) reads a batch of rows a call, each row's heads in one range
+(storage/component/heads.md, Ranged). Its lineage is the one its heads keep (storage/component/heads.md,
+Head), its hosted id where they keep none, and for a row holding no head the one its insertion
+carries (fields/lineage.yaml, Carried); a field it declares with no head has not started, and a head
+past seq 0 is a started field, its `field` the `fieldRef`.
 
 ## Built
 
@@ -83,5 +74,5 @@ its head.
 
 ## Rerun
 
-A page whose run read a field reruns whenever the field's sequencer moves it; otherwise the field moves
-it only at its start.
+A page whose run read a row reruns whenever any collaborative field of the row moves, as a Convex
+query reading a document reruns when any field of it changes.

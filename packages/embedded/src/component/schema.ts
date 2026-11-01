@@ -65,31 +65,19 @@ export default defineSchema({
    * (`sequenced/rendered.ts`): a field's value as a string (a text's own, any other value's Convex
    * JSON) in the nodes of a tree (`sequenced/rope.ts`), each a leaf of its scalars or an interior
    * node naming its children's parts, scalar counts and JSON shapes, its root held by the field's head
-   * and the nodes below it here; for a row a replica inserted, the lineage id it minted; and,
-   * for each field whose head has moved past seq 0, its start (`start`, the field's name), written
-   * once by the transaction that moves it. A row's lineage and starts are one index range no later
-   * placement writes, so a read that builds none of a row's fields meets no batch but a field's
-   * start.
+   * and the nodes below it here.
    */
-  rendered: defineTable(
-    v.union(
-      v.object({ table: v.string(), rowId: v.string(), lineage: v.string() }),
-      v.object({ table: v.string(), rowId: v.string(), start: v.string(), ref: v.string() }),
-      v.object({
-        table: v.string(),
-        rowId: v.string(),
-        field: v.string(),
-        part: v.number(),
-        ref: v.string(),
-        text: v.optional(v.string()),
-        parts: v.optional(v.array(v.number())),
-        counts: v.optional(v.array(v.number())),
-        shapes: v.optional(v.array(v.number())),
-      }),
-    ),
-  )
-    .index("by_table_and_rowid_and_field_and_part", ["table", "rowId", "field", "part"])
-    .index("by_ref_and_part", ["ref", "part"]),
+  rendered: defineTable({
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    part: v.number(),
+    ref: v.string(),
+    text: v.optional(v.string()),
+    parts: v.optional(v.array(v.number())),
+    counts: v.optional(v.array(v.number())),
+    shapes: v.optional(v.array(v.number())),
+  }).index("by_ref_and_part", ["ref", "part"]),
   /**
    * A text's id index, one for every version: a row is one bucket of a
    * writer's clocks at one level (`sequenced/segments.ts`) as the version `from` left it, every

@@ -110,6 +110,7 @@ import type {
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Ranged } from "../../../../docs/spec/storage/component/heads.md";
+import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md";
 
 // The sequencer's functions: the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
@@ -981,10 +982,9 @@ export const disclose = query({
  * at 0, its kind's empty value, which discloses nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A
  * required field with no head yet stands at seq 0, and has a capability once the deployment holds a
  * secret, which the first field to start makes; an optional one no write has started is absent, and
- * left out ({@link Absent}). Each row reads the heads of the fields it shows in one index range,
- * which every placement that moves a field rewrites, and its lineage and starts in one more no
- * batch writes unless those heads are the whole row's and name its lineage ({@link Ranged}): so a page re-runs when a field its run read moves, and for no other field but its
- * start, and for a page read's replica (`carry`) each built field's open ({@link Carried}). It
+ * left out ({@link Absent}). Each row reads all its heads in one index range ({@link Ranged}),
+ * so a page reruns when any field of a row it read moves ({@link Rerun}), and for a page read's
+ * replica (`carry`) each built field's open ({@link Carried}). It
  * renders the rows in waves ({@link Grown}), a wave's rows and a row's fields together, and
  * answers the prefix it took: past the first, it stops once the transaction cannot hold back its
  * costliest row so far (`short`, Convex's text for the limit that row would cross), or before the row
@@ -1028,6 +1028,7 @@ export const render = query({
     ]);
     const rendered = new Rendered(ctx.db);
     const heads = new Fields(ctx.db);
+    const lineages = new Lineage(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const builds = new Set(built);
     const shows = new Set([...built, ...(returned ?? [])]);
@@ -1036,45 +1037,24 @@ export const render = query({
         ? undefined
         : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids, capabilities };
     const shownRow = async ({ table, rowId, fields }: (typeof rows)[number]) => {
-      const showing = fields.filter(({ field }) => shows.has(field));
-      const whole = showing.length === fields.length;
-      const [found, starts] = await Promise.all([
-        heads.shown(
-          table,
-          rowId,
-          fields.map(({ field }) => field),
-          shows,
-        ),
-        whole ? undefined : rendered.row(table, rowId),
-      ]);
-      const named = showing.map(({ field }) => found.get(field)).find((head) => head !== undefined);
-      const lineage = named?.lineage ?? rowId;
-      const own =
-        whole &&
-        named !== undefined &&
-        showing.every(({ field }) => {
-          const head = found.get(field);
-          return head === undefined || head.field === Lineage.ref(table, lineage, field);
-        });
-      const held =
-        starts ??
-        (own ? { lineage, started: new Map<string, string>() } : await rendered.row(table, rowId));
-      const headed = new Map(showing.map(({ field }) => [field, found.get(field) ?? null]));
+      const found = await heads.named(table, rowId);
+      const lineage =
+        found.size === 0
+          ? ((await lineages.of([{ table, id: rowId }]))[0] ?? rowId)
+          : ([...found.values()][0]?.lineage ?? rowId);
       const shown = (
         await Promise.all(
           fields.map(async ({ field, kind, optional }) => {
-            const started = held.started.get(field);
-            if (!shows.has(field) && started !== undefined)
-              return { entry: { field, ref: started } };
-            const head = headed.get(field);
+            const head = found.get(field);
+            const started = head !== undefined && head.seq > 0;
+            if (!shows.has(field) && started) return { entry: { field, ref: head.field } };
             const store =
-              head === undefined || head === null
+              head === undefined
                 ? undefined
                 : new Store(ctx.db, head.field, "", head.seq, undefined, Store.carried(head));
             const text = Texts.of(kind) !== undefined;
             const read: { ref: string; seq: number; value?: Shown["value"] } | undefined =
               head === undefined ||
-              head === null ||
               store === undefined ||
               (text ? head.roots === undefined : head.rendered === undefined)
                 ? undefined
@@ -1085,13 +1065,11 @@ export const render = query({
                     : await rendered.shown(head);
             if (
               optional === true &&
-              started === undefined &&
-              (shows.has(field)
-                ? read === undefined
-                : !(await new Fields(ctx.db).has(table, rowId, field)))
+              !started &&
+              (shows.has(field) ? read === undefined : head === undefined)
             )
               return undefined;
-            const ref = read?.ref ?? Lineage.ref(table, held.lineage ?? rowId, field);
+            const ref = read?.ref ?? Lineage.ref(table, lineage, field);
             const seq = read?.seq ?? 0;
             return {
               entry: {
@@ -1108,7 +1086,7 @@ export const render = query({
           }),
         )
       ).filter((field) => field !== undefined);
-      return { lineage: held.lineage ?? rowId, shown };
+      return { lineage, shown };
     };
     const answered = [];
     let most: Partial<Usage> = {};
