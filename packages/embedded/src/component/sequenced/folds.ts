@@ -20,8 +20,8 @@ import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.y
 import type { Floored, RecordFloor } from "../../../../../docs/spec/fields/pins.yaml";
 
 /**
- * A record's place among its writer's: the oldest it may fold (`since`) and its own counter; at a
- * field its device did not name (`head`), every earlier one canonical lacks ({@link Deployment}).
+ * A record's place among its writer's: the oldest it may fold (`since`) and its own counter; `head`
+ * at a field its device did not name ({@link Deployment}).
  */
 export interface Span {
   readonly since: number;
@@ -208,7 +208,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     };
   }
 
-  /** The seq `seq` stands at; under a `base` past 0, version 0 stands only while the floor is 0 ({@link Floored}). */
+  /** {@link Floored} */
   async #stood(seq: number, base: number): Promise<number> {
     if (seq > 0 || base === 0) return await this.tops.seq(seq);
     const floor = await new Floors(this.db).of(this.field);
@@ -248,14 +248,12 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return low;
   }
 
-  /** Whether canonical(`stand`) lacks the writer's `record`: queued, or placed past `stand`. */
   async #lacked(writer: Writer, record: Doc<"records">, stand: number): Promise<boolean> {
     const queued = await this.db
       .query("queue")
       .withIndex("by_record", (q) => q.eq("record", record._id))
       .first();
-    // A record neither queued nor placed was placed past 0 and below the floor, its placement
-    // swept.
+    // Neither queued nor placed: placed past 0 and below the floor, its placement swept.
     return queued !== null || ((await this.#placed(writer, record.counter)) ?? 1) > stand;
   }
 

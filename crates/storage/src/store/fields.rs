@@ -1365,9 +1365,7 @@ impl Txn<'_> {
     /// events, state and records leave the store, with its text's terms in the search indexes
     /// over it, and the after-images of its refused writes stay. A field one of this replica's
     /// records is still pending in is kept, and answers `false`: it is released once they
-    /// resolve. `let_go` releases a field a page discloses, or one held under no capability, once
-    /// each record pending in it is answered, resolving them (docs/spec/fields/disclosure.yaml,
-    /// Follow).
+    /// resolve; under `let_go`, once they are answered (docs/spec/fields/disclosure.yaml, Follow).
     pub(crate) fn fields_release(
         &self,
         field: &Field<'_>,

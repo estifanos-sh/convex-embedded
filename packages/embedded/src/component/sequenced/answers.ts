@@ -67,7 +67,6 @@ export const receiptValidator = v.object({
   effects: v.optional(effectsValidator),
   error: v.optional(errorValidator),
   heads: v.optional(v.array(headedValidator)),
-  /** The fields its push started, which its answer follows ({@link Follow}). */
   started: v.optional(v.array(v.string())),
 });
 export type Receipt = Infer<typeof receiptValidator>;

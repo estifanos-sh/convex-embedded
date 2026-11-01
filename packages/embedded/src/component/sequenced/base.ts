@@ -239,10 +239,7 @@ export class Base {
     };
   }
 
-  /**
-   * `record`'s `B` of `field` at 0, sealed for `writer`: a field its read-ahead found no head of,
-   * which another push started since ({@link Empty}).
-   */
+  /** {@link Empty}, for a field another push started after this record's read-ahead. */
   async zero(
     field: string,
     kind: Kind | undefined,

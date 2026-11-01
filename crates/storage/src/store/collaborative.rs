@@ -235,7 +235,6 @@ impl Txn<'_> {
         Ok(held)
     }
 
-    /// The `fieldRef` of `table`'s row `row`'s field `field`, from the row's lineage.
     fn fields_reference(
         &self,
         table: &str,

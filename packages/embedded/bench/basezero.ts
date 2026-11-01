@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Lineage } from "../src/component/sequenced/lineage";
@@ -11,6 +11,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Empty } from "../../../docs/spec/fields/base.yaml";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
+import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
 const one = makeFunctionReference<"query">("cards:one");
@@ -20,16 +21,21 @@ const stats = makeFunctionReference<"query">("sequencer:stats");
 /** Writes device A makes past the first while it waits for the floor to pass seq 0. */
 const ROUNDS = 6;
 
-/** How the field B first writes offline stood on the deployment when B wrote it. */
-type Case = "absent" | "collected";
+/**
+ * How the field B first writes offline stood on the deployment when B wrote it, and who inserted
+ * its row: B (`absent`), a hosted client (`collected`) or A (`pulled`), so B names the field from
+ * its own minted lineage, the hosted id and the lineage its pull carried.
+ */
+type Case = "absent" | "collected" | "pulled";
 
 /**
  * The `basezero` product check: {@link Empty} and {@link Based}. Two Node devices hold a card whose
  * optional note no write has set. B goes offline; A sets the note, its first version the write's
- * own (`absent`), or first sets it empty, so a version 0 is held, and writes on until the floor
- * passes 0 (`collected`). B, offline, then sets the note, a write at base 0 under no capability,
- * and comes back: the write is admitted and merges, so the deployment's note holds both writers'
- * text, B archives no revision, and both devices converge on the deployment's note.
+ * own (`absent`, `pulled`), or first sets it empty, so a version 0 is held, and writes on until
+ * the floor passes 0 (`collected`). B, offline, then sets the note, a write at base 0 under no
+ * capability, and comes back: the write is admitted and merges, so once A shows it placed
+ * ({@link Lag}) the deployment's note holds both writers' text, B archives no revision, and both
+ * devices converge on the deployment's note. What B shows from its write on is counted.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.basezero.json` and exits 1 when red.
@@ -48,6 +54,7 @@ export class BasezeroCheck {
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
+    const live = new ConvexClient(url);
     const a = new Replica(join(stores, `basezero-${run}`, "a.db"), url);
     const b = new Replica(join(stores, `basezero-${run}`, "b.db"), url);
     await Promise.all([a.open(true), b.open(true)]);
@@ -80,13 +87,18 @@ export class BasezeroCheck {
     await idle(a, "A online");
     await idle(b, "B online");
 
-    const counts: Record<Case, unknown> = { absent: undefined, collected: undefined };
-    const first = 2 ** 41 + Number.parseInt(run, 16) * 2;
-    for (const [index, held] of (["absent", "collected"] as const).entries()) {
+    const counts: Record<Case, unknown> = {
+      absent: undefined,
+      collected: undefined,
+      pulled: undefined,
+    };
+    const first = 2 ** 41 + Number.parseInt(run, 16) * 3;
+    for (const [index, held] of (["absent", "collected", "pulled"] as const).entries()) {
       stage = held;
       const n = first + index;
-      const lineage = String(await b.mutation(seed, { n }));
-      await idle(b, "B's card to land");
+      const seeding = held === "absent" ? b : held === "pulled" ? a : undefined;
+      const lineage = String(await (seeding ?? hosted).mutation(seed, { n }));
+      if (seeding !== undefined) await idle(seeding, "the card to land");
       const field = Lineage.ref("cards", lineage, "note");
       for (const device of [a, b])
         await bounded(
@@ -103,13 +115,25 @@ export class BasezeroCheck {
         await write("A", a, { n, note: "" });
         await idle(a, "A's empty note to land");
       }
+      const placed = async (what: string) => {
+        let stop: (() => void) | undefined;
+        await bounded(
+          what,
+          new Promise<true>((resolve) => {
+            stop = live.onUpdate(one, { n }, (answer) => {
+              if (note(answer) === written) resolve(true);
+            });
+          }),
+        );
+        stop?.();
+      };
       await write("A", a, { n, note: written });
-      await idle(a, "A's note to land");
+      await placed("A's note placed");
       let floor = 0;
       for (let round = 0; held === "collected" && floor === 0 && round < ROUNDS; round += 1) {
         written = `${written}!`;
         await write("A", a, { n, note: written });
-        await idle(a, "A's next note to land");
+        await placed("A's next note placed");
         floor = ((await hosted.query(stats, { field })) as { floor: number } | null)?.floor ?? 0;
       }
       if (held === "collected" && floor === 0)
@@ -117,10 +141,25 @@ export class BasezeroCheck {
       const retained = b.retained.length;
       const kept = a.retained.length;
       const settled = b.settled.length;
+      const shown: unknown[] = [];
+      const stop = b.watch<unknown>(
+        one,
+        { n },
+        (answer) => {
+          if (shown.at(-1) !== note(answer)) shown.push(note(answer));
+        },
+        undefined,
+        () => {
+          if (shown.at(-1) !== "(loading)") shown.push("(loading)");
+        },
+      );
       await write("B", b, { n, note: "world" });
       b.network.raise();
       await idle(b, "B's offline note to settle");
-      await idle(a, "A after B's note");
+      await bounded(
+        "A to show B's note placed",
+        a.until<unknown>(one, { n }, (answer) => String(note(answer)).includes("world")),
+      );
       const deployed = note(await hosted.query(one, { n }));
       const merged =
         typeof deployed === "string" &&
@@ -142,6 +181,7 @@ export class BasezeroCheck {
           )) === undefined
         )
           failures.push(`${held}: ${name} never showed ${JSON.stringify(deployed)}`);
+      stop();
       const archived = b.retained.slice(retained);
       if (archived.length > 0)
         failures.push(
@@ -154,10 +194,11 @@ export class BasezeroCheck {
         floor,
         archived: archived.length,
         outcomes,
+        shown,
         stats: await hosted.query(stats, { field }),
       };
     }
-    await Promise.all([a.destroy(), b.destroy()]);
+    await Promise.all([a.destroy(), b.destroy(), live.close()]);
     clearTimeout(guard);
 
     for (const failure of failures) console.error(`basezero: ${failure}`);

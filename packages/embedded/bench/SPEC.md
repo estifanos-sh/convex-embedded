@@ -315,12 +315,15 @@ Empty; and a signed-in device whose token expires and whose fresh tokens the dep
 until it runs signed out sends no push while refused, `onChange` reports signed out, and once
 signed in again every write lands with no record answered `unbound`, rejected or out of order,
 docs/spec/sync/auth/switch.yaml, Refused, `bench/forged.ts`), `basezero` (two devices hold a
-card whose optional note no write set; one goes offline, the other sets the note, its first version
-the write's own, or sets it empty and writes on until the floor passes seq 0; the offline device
-then sets the note, starting the field it holds absent, and comes back: its write at base 0 under
-no capability is admitted and merges, the deployment's note holding both texts, no revision
-archived, and both devices showing the deployment's note, docs/spec/fields/base.yaml, Empty and
-docs/spec/fields/disclosure.yaml, Absent, `bench/basezero.ts`), `collect` (a
+card, inserted by the one that goes offline, a hosted client or the other, whose optional note no
+write set; the online one sets the note, its first version the write's own, or sets it empty and
+writes on until the floor passes seq 0; the offline device then sets the note, starting the field
+it holds absent under the reference it derives from the card's lineage, and comes back: its write
+at base 0 under no capability is admitted and merges, so once the other device shows it placed the
+deployment's note holds both texts, no revision is archived, both devices show the deployment's
+note, and what the writer showed meanwhile is counted, docs/spec/fields/base.yaml, Empty,
+docs/spec/fields/disclosure.yaml, Absent and docs/spec/fields/sequencer.yaml, Lag,
+`bench/basezero.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
 `bench/collect.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the

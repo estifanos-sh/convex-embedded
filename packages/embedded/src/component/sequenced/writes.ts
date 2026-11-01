@@ -71,7 +71,7 @@ export class Writes extends Fields {
     await this.ensure();
   }
 
-  /** Write `field`'s empty version at seq 0, which it keeps for good ({@link First}). */
+  /** {@link First} */
   static async zero(
     this: void,
     db: MutationCtx["db"],

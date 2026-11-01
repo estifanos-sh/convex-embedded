@@ -85,7 +85,7 @@ export class Replicas {
     return follow.length === 0 ? answered : { ...answered, follow };
   }
 
-  /** The fields `record` writes that its answer follows, each at its write's base ({@link Follow}). */
+  /** {@link Follow} */
   static followed(
     this: void,
     record: Record,
@@ -100,7 +100,6 @@ export class Replicas {
     });
   }
 
-  /** The fields the push of a resent record started, as its receipt keeps them. */
   get started(): readonly string[] {
     return this.receipt?.started ?? [];
   }

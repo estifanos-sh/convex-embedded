@@ -14,14 +14,15 @@ Deployment:
     overrides, then the writer's records that canonical(S) lacks, folded once each in counter order
     at its own floor: merged as authored, Head'ed as its Head entry, `none` or rejected not at all;
     `B` stands at least on the newest base of what it folds. They are those since `since` and any
-    before it that its device let go at its answer while still queued: the write of a field it holds
-    no meta for, which its run made (disclosure.yaml, Forwarded).
+    before it that its device let go at its answer while still queued: a write of a field it holds
+    no meta for, which its run made (disclosure.yaml, Forwarded), or one its answer did not follow
+    (disclosure.yaml, Follow).
   from: [Device, fields/merge.Merged]
 
 Empty:
   rule: >-
     At S = 0, `B` is the field's version 0, which every field keeps empty for good
-    (storage/component/versions.md, First), with the writer's records since `since` folded on: a
+    (storage/component/versions.md, First), with the writer's records it lacks folded on: a
     record at base 0 reads the same whether or not the floor has passed 0, and its read shows
     nothing of the field another writer wrote.
   from: [Device, Deployment, principles.Deterministic, principles.Authorization]

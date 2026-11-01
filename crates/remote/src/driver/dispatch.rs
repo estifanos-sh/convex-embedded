@@ -247,8 +247,6 @@ impl PushLane {
         std::mem::take(&mut self.owned)
     }
 
-    /// The fields merged or Head'ed records settled since the last call write that their answer
-    /// handed no capability for, each with the record's counter.
     pub(crate) fn unfollowed(&mut self) -> Vec<(String, u64)> {
         std::mem::take(&mut self.unfollowed)
     }

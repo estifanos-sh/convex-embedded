@@ -86,8 +86,7 @@ export class Tops {
 
   /**
    * `row`, or `null` when the field holds no version: one a reset cleared, or one its deleted row's
-   * pass collected while a record of it stands unreleased. Version 0 stands for a `seq` past it only
-   * while the floor does not ({@link Floored}, {@link First}).
+   * pass collected while a record of it stands unreleased ({@link Floored}).
    */
   async version(seq: number): Promise<Doc<"versions"> | null> {
     const below = await this.#below(seq);
