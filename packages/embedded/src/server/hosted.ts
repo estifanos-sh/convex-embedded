@@ -10,7 +10,7 @@ import type {
 import { errorMessage, hostedError } from "../lib/error";
 import { Expression } from "./expression";
 
-import { jsonToConvex, type JSONValue } from "convex/values";
+import { ConvexError, jsonToConvex, type JSONValue } from "convex/values";
 
 import { canonicalJson } from "../lib/hash";
 import { Filter } from "../client/filter";
@@ -338,10 +338,19 @@ export class ProjectedQuery implements HostedQuery {
       continueCursor,
       ...scan.split(rows.length, (row) => key(row).encode()),
     });
-    // A pinned page ends at its pin, or at the last row its transaction could render.
+    let idle: GenericDocument | undefined;
+    // A pinned page ends at its pin, or at the last row its transaction could render; when it
+    // could render none, at the last row read before the first it kept.
     const pinned = async (at: Position): Promise<PaginationResult<GenericDocument>> => {
       const rendered = await this.capture.projectRows(this.table, rows, true);
-      const last = rendered.length < rows.length ? rows[rendered.length - 1] : undefined;
+      const cut = rendered.length < rows.length;
+      const last = rendered.length > 0 ? rows[rendered.length - 1] : cut ? idle : undefined;
+      if (cut && last === undefined)
+        throw new ConvexError({
+          code: "EMBEDDED_INADMISSIBLE",
+          refusal: "limitExceeded",
+          message: "A page's first row could not be rendered within one transaction.",
+        });
       rows.length = rendered.length;
       return page(false, (last === undefined ? at : key(last)).encode());
     };
@@ -356,7 +365,7 @@ export class ProjectedQuery implements HostedQuery {
           rows.push(row);
           if (end === undefined && rows.length >= options.numItems)
             return page(false, key(row).encode());
-        }
+        } else if (rows.length === 0) idle = row;
         // Convex reads no further row once a page that is not full spent a limit, whether or not
         // the range holds one (`IndexRange::start_next`), so neither does its stream here.
         if (scan.spent) return page(false, key(row).encode());

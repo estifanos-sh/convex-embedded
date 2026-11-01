@@ -26,6 +26,8 @@ const store = makeFunctionReference<"mutation">("attachments:store");
 const stored = makeFunctionReference<"query">("attachments:list");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const standing = makeFunctionReference<"query">("sequencer:standing");
+const create = makeFunctionReference<"mutation">("notes:create");
+const text = makeFunctionReference<"query">("notes:text");
 const titled = makeFunctionReference<"query">("titles:paged");
 const titles = makeFunctionReference<"mutation">("titles:seedMany");
 const titleIds = makeFunctionReference<"query">("titles:ids");
@@ -266,6 +268,20 @@ export class PagedCheck {
         { run: `${run}:titles` },
         bounded,
       );
+      stage = "second fielded list";
+      const predictedBefore = wire.noted("opens predicted");
+      const secondFrom = Date.now() / 1000;
+      const second = await PagedCheck.whole(
+        device,
+        wire,
+        titled,
+        { run: `${run}:fartitles` },
+        bounded,
+      );
+      windows["second fielded list"] = [secondFrom, Date.now() / 1000];
+      const predictedOpens = wire.noted("opens predicted") - predictedBefore;
+      if (predictedOpens === 0)
+        failures.push("the second fielded list's first open carried no prediction");
       stage = "far fielded list";
       const farFielded = await PagedCheck.whole(
         remote,
@@ -276,14 +292,44 @@ export class PagedCheck {
       );
       stage = "block list";
       const noted = await PagedCheck.whole(device, wire, paragraphs, { paper: note }, bounded);
+      stage = "text opens";
+      const readings: Json[] = [];
+      for (const id of [await hosted.mutation(create, {}), await hosted.mutation(create, {})]) {
+        const before = wire.noted("opens predicted");
+        const opens = wire.noted("opens");
+        await bounded(
+          "text open",
+          device.until<unknown>(text, { id }, (found) => found !== undefined),
+        );
+        readings.push({
+          opens: wire.noted("opens") - opens,
+          predicted: wire.noted("opens predicted") - before,
+        });
+      }
+      const together = [await hosted.mutation(create, {}), await hosted.mutation(create, {})];
+      const togetherBefore = far.noted("opens predicted");
+      await bounded(
+        "concurrent text opens",
+        Promise.all(
+          together.map((id) => remote.until<unknown>(text, { id }, (found) => found !== undefined)),
+        ),
+      );
+      readings.push({
+        concurrent: together.length,
+        predicted: far.noted("opens predicted") - togetherBefore,
+      });
+      if (readings[1] !== undefined && record(readings[1]) && readings[1].predicted === 0)
+        failures.push("the second text open carried no prediction");
       await remote.close();
       hop.close();
       phases = {
+        "text opens": readings,
         "note open": local,
         [`note open, ${LAG} ms each way`]: lagged,
         "whole list": whole,
         [`whole list, ${LAG} ms each way`]: farWhole,
         "fielded list": fielded,
+        "second fielded list": { ...second, "opens predicted": predictedOpens },
         [`fielded list, ${LAG} ms each way`]: farFielded,
         "block list": noted,
       };
@@ -871,6 +917,10 @@ class Wire {
     this.answeredAt = undefined;
   }
 
+  noted(label: string): number {
+    return this.counts.get(label) ?? 0;
+  }
+
   note(label: string, value: number): void {
     this.counts.set(label, (this.counts.get(label) ?? 0) + value);
   }
@@ -958,6 +1008,15 @@ class Wire {
         const held = this.pages.get(page) ?? { opens: 0, carried: 0, pinned: 0, bytes: 0 };
         held.opens += 1;
         if (open.end !== undefined) held.pinned += 1;
+        const { predicted } = open;
+        if (record(predicted)) {
+          const fields = (name: string) => {
+            const named = predicted[name];
+            return Array.isArray(named) ? named.length : 0;
+          };
+          this.note("opens predicted", 1);
+          this.note("predicted fields", fields("built") + fields("returned"));
+        }
         this.pages.set(page, held);
       }
       this.ask(

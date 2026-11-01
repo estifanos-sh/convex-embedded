@@ -2176,6 +2176,7 @@ impl RowsLane {
         self.entries.clear();
         self.ends.clear();
         self.lasts.clear();
+        self.kin.clear();
         self.fresh.clear();
         self.pendings.clear();
         self.landed.clear();
