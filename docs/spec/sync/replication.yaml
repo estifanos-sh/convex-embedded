@@ -10,19 +10,29 @@ Identity:
 Mismatch:
   rule: >-
     A deployment of another wire contract, or one release apart (its `embedded:pull` refuses the
-    identity read or names no such function), ends replication once with
-    `EMBEDDED_PROTOCOL_MISMATCH`, its data the two sides' contract digests; only the host's next
-    `start` or the network coming back up reads the identity again.
-  from: [sync/contracts.Identities, principles.Typed, principles.Events]
+    identity read or names no such function), met by the identity read or by any later round trip
+    it refuses so, reports replication `error` with `EMBEDDED_PROTOCOL_MISMATCH`, its data the two
+    sides' contract digests. Only the embedded lanes stop (pages, pushes, feeds, uploads and
+    snapshots); the session stays open and its identity read subscribed, so its next answer (a
+    deploy or rollback re-running it, a reconnect, a `start`) that accepts this build's contract
+    attaches the device, with no clock.
+  from:
+    [
+      sync/contracts.Identities,
+      sync/hosted.Session,
+      principles.Convex,
+      principles.Typed,
+      principles.Events,
+    ]
   checked: [mismatch]
 
 Waiting:
   rule: >-
-    Until accepted, every answer waiting on the deployment is that error (queries/watches.yaml,
-    Mismatch), and committed writes stay in the outbox, counted in flight, for a store a build of the
-    deployment's contract opens.
-  from: [Mismatch, principles.NoLoss]
-  checked: [mismatch]
+    Until accepted, hosted answers read the store as offline (queries/watches.yaml, Mismatch), and
+    committed writes stay in the store and the outbox, counted in flight, for the attach or for a
+    store a build of the deployment's contract opens.
+  from: [Mismatch, principles.NoLoss, principles.Deterministic]
+  checked: [mismatch, epochs]
 
 Ended:
   rule: An ended store is no mismatch; the core reopens it and replicates on the new instance.
@@ -35,8 +45,8 @@ Terminal:
     again on the reconnect backoff, as Convex's client reconnects
     only for its socket. An answer of the deployment's the device cannot take (a protocol error, a
     refusal no retry changes) or a fault of the driver's own ends replication with its typed code,
-    reported once in the status and answered by every answer waiting on the deployment, as a
-    mismatch is; local reads and writes go on and committed writes stay in the outbox, counted in
+    reported once in the status and answered by every answer waiting on the deployment
+    (queries/watches.yaml, Terminal); local reads and writes go on and committed writes stay in the outbox, counted in
     flight. Only the host's next `start` or the network coming back up meets the deployment again.
   from: [Mismatch, Waiting, Ended, principles.Convex, principles.Events, principles.NoLoss]
   checked: [terminal]

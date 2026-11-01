@@ -25,12 +25,20 @@ Connected:
 
 Mismatch:
   rule: >-
-    On `EMBEDDED_PROTOCOL_MISMATCH`, or any failure that ends replication (sync/replication.yaml,
-    Terminal), every hosted watch (a replicated function's, never a device-only
-    one's, which reads the store alone), and every watch, call and mutation of the deployment's own,
-    answers that error, never the store's rows, until an identity is accepted.
+    On `EMBEDDED_PROTOCOL_MISMATCH` (sync/replication.yaml, Mismatch), every hosted watch and query
+    call answers as offline (Online), from the store, until an identity is accepted; every watch,
+    call, mutation and action of the deployment's own runs on the session as online.
+  from: [Online, principles.Convex, principles.Deterministic]
+  checked: [mismatch, epochs]
+
+Terminal:
+  rule: >-
+    On any other failure that ends replication (sync/replication.yaml, Terminal), every hosted
+    watch (a replicated function's, never a device-only one's, which reads the store alone), and
+    every watch, call and mutation of the deployment's own, answers that error, never the store's
+    rows, until an identity is accepted.
   from: [principles.Typed, principles.Deterministic]
-  checked: [mismatch]
+  checked: [terminal]
 
 Call:
   rule: >-

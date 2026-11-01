@@ -6,16 +6,19 @@ import { makeFunctionReference } from "convex/server";
 
 import { EmbeddedError } from "../src/lib/error";
 import { record, text } from "../src/lib/record";
+import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { Replica } from "./linear/replica";
 import type { Speaks } from "./linear/tamper";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
+import type { Mismatch, Waiting } from "../../../docs/spec/sync/replication.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
 const kept = makeFunctionReference<"query">("sequencer:kept");
 const unpin = makeFunctionReference<"mutation">("sequencer:unpin");
+const pull = makeFunctionReference<"query">("embedded:pull");
 
 const MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH";
 
@@ -26,18 +29,21 @@ type Counts = { connects: number; identities: number };
 /** What one direction of the check observed. */
 interface Observed {
   speaks: Speaks;
-  code: string | undefined;
-  data: unknown;
-  answersBeforeError: number;
-  queryCode: string | undefined;
-  deployedQueryCode: string | undefined;
-  deployedMutationCode: string | undefined;
+  errors: string[];
+  heldRows: number;
+  queryRows: number | string;
+  deployedQuery: string;
+  deployedMutation: string;
   statusCode: string | undefined;
+  data: unknown;
   inflightMutations: number;
   heldByDeployment: number;
   mismatched: Counts;
   reconnected: Counts;
   reconnectCode: string | undefined;
+  deployed: Counts;
+  deployedCode: string | undefined;
+  keptRows: number;
   landed: boolean;
   mismatchedMs: number;
   failures: string[];
@@ -45,23 +51,26 @@ interface Observed {
 
 /**
  * The `mismatch` product check: {@link Identities} (a device against a deployment of another
- * wire contract), Principles 1, 3, 4, 5 and 8 on one device, in each direction: the device built
+ * wire contract), {@link Mismatch} and {@link Waiting}, in each direction: the device built
  * against another contract (`device`: every contract id it sends names a foreign one, which the
- * deployment refuses), and the deployment built against another (`deployment`: the identity
- * answer the device receives is the refusal such a deployment answers it with). Both are what the
- * wire carries for a client and a deployment one release apart, whichever side is newer
- * (`linear/tamper.ts`, `Speaks`).
+ * deployment refuses), the deployment built against another (`deployment`: the identity answer
+ * the device receives is the refusal such a deployment answers it with), and one release apart
+ * (`older`: Convex's untyped `ArgumentValidationError`) (`linear/tamper.ts`, `Speaks`).
  *
- * 1. `refusal`: the device opens a held query: it answers `EMBEDDED_PROTOCOL_MISMATCH` once, with
- *    the expected and received contracts, after one connection and one identity read, and no rows
- *    before it; a query call answers the same, as do a watch of a query and a mutation of the
- *    deployment's alone, and replication reads `error` with the code.
+ * 0. `held`: the device lands the run's rows on a build of the deployment's contract.
+ * 1. `refusal`: reopened against the other contract, the held query answers every row and never
+ *    an error, a query call answers them too, a watch and a mutation of the deployment's own
+ *    answer, and replication reads `error` with the code and both contracts, after one connection
+ *    and one identity read.
  * 2. `write`: a replicated mutation commits on the device and stays queued there, unsent: the
- *    deployment holds none of it, and replication counts it in flight; nothing reconnects for it.
- * 3. `reconnect`: the network drops and returns: that event, and nothing else, connects once more
- *    and reads the identity once more, refused again.
- * 4. `update`: the store opens on a build of the deployment's contract: the kept write lands on the
- *    deployment, and the held query answers every row.
+ *    deployment holds none of it, and replication counts it in flight.
+ * 3. `reconnect`: the network drops and returns: that connects once more and reads the identity
+ *    once more, which answers the mismatch again.
+ * 4. `deploy`: the deployment comes to the device's contract, its identity read answering anew
+ *    with no network event (`Tamper.deploy`): the device reads `online` and lands the kept write,
+ *    connecting no more; `device` once more, since its page reads sent under the foreign contract
+ *    stay refused where a real deploy would run them again.
+ * 5. `update`: the store opens on a build of the deployment's contract and answers every row.
  */
 export class MismatchCheck {
   constructor(private readonly setting: Setting) {}
@@ -99,12 +108,11 @@ export class MismatchCheck {
     const { url, scale, stores, guardMs } = this.setting;
     let phase = "seed";
     const counts: Counts = { connects: 0, identities: 0 };
-    const errors: unknown[] = [];
-    const answers: Row[][] = [];
+    const errors: string[] = [];
     const guard = setTimeout(
       () =>
         verdict.fail(
-          `the mismatch check (${speaks}) stalled past its guard at ${phase}: ${answers.length} answers, ${errors.length} errors, ${JSON.stringify(counts)}, ${JSON.stringify(device.state())}`,
+          `the mismatch check (${speaks}) stalled past its guard at ${phase}: ${errors.length} errors, ${JSON.stringify(counts)}, ${JSON.stringify(device.state())}`,
         ),
       guardMs,
     );
@@ -126,48 +134,54 @@ export class MismatchCheck {
         identified();
       }
     };
-    let device = new Replica(path, url, { speaks, taps: { sent } });
+    const args = { run };
+    const all = (answer: unknown): boolean => Array.isArray(answer) && answer.length === scale;
+
+    phase = "held";
+    let device = new Replica(path, url, { taps: { sent } });
+    await device.open(true);
+    await new Promise<void>((resolve) => {
+      device.watch(rows, args, (answer) => {
+        if (all(answer)) resolve();
+      });
+    });
+    await device.idle();
+    await device.close();
+    counts.connects = 0;
+    counts.identities = 0;
 
     phase = "refusal";
     const started = performance.now();
+    device = new Replica(path, url, { speaks, taps: { sent } });
     await device.open(true);
-    const args = { run };
-    let refused = (): void => {};
-    const refusal = new Promise<void>((resolve) => (refused = resolve));
-    const stop = device.watch<Row[]>(
+    const stop = device.watch(
       rows,
       args,
-      (answer) => answers.push(answer),
-      (error) => {
-        errors.push(error);
-        refused();
-      },
+      () => {},
+      (error) => errors.push(code(error)),
     );
-    await refusal;
-    const answersBeforeError = answers.length;
-    const [first] = errors;
-    const code = first instanceof EmbeddedError ? first.code : undefined;
-    const data = first instanceof EmbeddedError ? first.data : undefined;
-    const queryCode = await device.query(rows, args).then(
-      () => undefined,
-      (error: unknown) => (error instanceof EmbeddedError ? error.code : String(error)),
+    await device.replication((state) => state.status === "error");
+    const heldRows = ((await device.until(rows, args, all)) as Row[]).length;
+    const queryRows = await device.query(rows, args).then(
+      (answer) => (answer as Row[]).length,
+      (error: unknown) => code(error),
     );
     let unwatch = (): void => {};
-    const deployedQueryCode = await new Promise<string | undefined>((resolve) => {
+    const deployedQuery = await new Promise<string>((resolve) => {
       unwatch = device.watch(
         kept,
         { field: run },
-        () => {},
-        (error) => resolve(error instanceof EmbeddedError ? error.code : String(error)),
+        () => resolve("answered"),
+        (error) => resolve(code(error)),
       );
     });
     unwatch();
-    const deployedMutationCode = await device.mutation(unpin, { replicaId: run }).then(
-      () => undefined,
-      (error: unknown) => (error instanceof EmbeddedError ? error.code : String(error)),
+    const deployedMutation = await device.mutation(unpin, { replicaId: run }).then(
+      () => "answered",
+      (error: unknown) => code(error),
     );
-    await device.replication((state) => state.status === "error");
     const statusCode = replicationCode(device.state());
+    const data = replicationData(device.state());
 
     phase = "write";
     await device.mutation(seed, { run: side, count: 1 });
@@ -175,7 +189,6 @@ export class MismatchCheck {
     const heldByDeployment = ((await hosted.query(rows, { run: side })) as Row[]).length;
     const mismatched = { ...counts };
     const mismatchedMs = Math.round(performance.now() - started);
-    const errorsBeforeReconnect = errors.length;
 
     phase = "reconnect";
     const reread = new Promise<void>((resolve) => (identified = resolve));
@@ -183,36 +196,40 @@ export class MismatchCheck {
     await device.online(true);
     await reread;
     await device.replication((state) => state.status === "error");
-    const reconnected = { connects: counts.connects, identities: counts.identities };
+    const reconnected = { ...counts };
     const reconnectCode = replicationCode(device.state());
+
+    phase = "deploy";
+    const answer: unknown = await hosted.query(pull, {
+      request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
+    });
+    await device.deploy(answer);
+    await device.mutation(unpin, { replicaId: run });
+    await device.idle();
+    const deployed = { ...counts };
+    const deployedCode = replicationCode(device.state());
+    const keptRows = ((await hosted.query(rows, { run: side })) as Row[]).length;
     stop();
     await device.close();
 
     phase = "update";
     device = new Replica(path, url, { taps: { sent } });
     await device.open(true);
-    const landed = await device.until<Row[]>(rows, args, (answer) => answer.length === scale);
-    await device.idle();
-    const keptRows = (await hosted.query(rows, { run: side })) as Row[];
+    const landed = all(await device.until(rows, args, all));
     await device.close();
     await device.destroy();
     clearTimeout(guard);
 
     const failures = [
-      ...(code === MISMATCH ? [] : [`the watch answered ${String(first)}, not ${MISMATCH}`]),
-      ...(errorsBeforeReconnect === 1
+      ...(errors.length === 0 ? [] : [`the held query answered ${errors.join(", ")}`]),
+      ...(heldRows === scale ? [] : [`the held query answered ${heldRows} rows, not ${scale}`]),
+      ...(queryRows === scale ? [] : [`a query call answered ${queryRows}`]),
+      ...(deployedQuery === "answered"
         ? []
-        : [`the watch answered the mismatch ${errorsBeforeReconnect} times, not once`]),
-      ...(answersBeforeError === 0
+        : [`a watch of the deployment's query answered ${deployedQuery}`]),
+      ...(deployedMutation === "answered"
         ? []
-        : [`the watch answered ${answersBeforeError} values before its error`]),
-      ...(queryCode === MISMATCH ? [] : [`a query call answered ${queryCode}`]),
-      ...(deployedQueryCode === MISMATCH
-        ? []
-        : [`a watch of the deployment's query answered ${deployedQueryCode}`]),
-      ...(deployedMutationCode === MISMATCH
-        ? []
-        : [`a mutation of the deployment's answered ${deployedMutationCode}`]),
+        : [`a mutation of the deployment's answered ${deployedMutation}`]),
       ...(statusCode === MISMATCH ? [] : [`replication reads error ${statusCode}`]),
       ...(inflightMutations >= 1 ? [] : ["the kept write is not counted in flight"]),
       ...(heldByDeployment === 0 ? [] : ["the deployment holds a write sent while mismatched"]),
@@ -229,27 +246,43 @@ export class MismatchCheck {
       ...(reconnectCode === MISMATCH
         ? []
         : [`after the reconnect replication reads ${reconnectCode}`]),
-      ...(keptRows.length === 1 ? [] : [`the kept write landed ${keptRows.length} rows, not 1`]),
+      ...(deployed.connects - reconnected.connects <= (speaks === "device" ? 1 : 0)
+        ? []
+        : [`the deploy connected ${deployed.connects - reconnected.connects} times`]),
+      ...(deployedCode === undefined ? [] : [`after the deploy replication reads ${deployedCode}`]),
+      ...(keptRows === 1 ? [] : [`the kept write landed ${keptRows} rows, not 1`]),
+      ...(landed ? [] : ["the updated store did not answer every row"]),
     ];
     return {
       speaks,
-      code,
-      data,
-      answersBeforeError,
-      queryCode,
-      deployedQueryCode,
-      deployedMutationCode,
+      errors,
+      heldRows,
+      queryRows,
+      deployedQuery,
+      deployedMutation,
       statusCode,
+      data,
       inflightMutations,
       heldByDeployment,
       mismatched,
       reconnected,
       reconnectCode,
-      landed: landed.length === scale,
+      deployed,
+      deployedCode,
+      keptRows,
+      landed,
       mismatchedMs,
       failures,
     };
   }
+}
+
+function code(error: unknown): string {
+  return error instanceof EmbeddedError ? error.code : String(error);
+}
+
+function replicationData(state: unknown): unknown {
+  return record(record(record(state)?.replication)?.error)?.data;
 }
 
 function replicationCode(state: unknown): string | undefined {

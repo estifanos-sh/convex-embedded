@@ -53,11 +53,14 @@ deployment:
   ([the CAS model](/architecture/cas)).
 - **Another package version.** A device and the deployment replicate only while both were built
   from the same wire contract, which the package version decides. Until the package is released,
-  any version may change it. A device whose contract differs from the deployment's stops
-  replicating with `EMBEDDED_PROTOCOL_MISMATCH`: every query that waits on the deployment answers
-  that error, local reads and writes go on, and committed writes stay queued, counted in
-  `inflightMutations`, until a build of the deployment's contract opens the store
-  (`docs/spec/sync/replication.yaml`, Mismatch, Waiting).
+  any version may change it. A device whose contract differs from the deployment's reads as
+  offline: replication reports `error` with `EMBEDDED_PROTOCOL_MISMATCH`, every replicated query
+  answers from the store, the deployment's own queries, mutations and actions keep running, and
+  committed writes stay queued, counted in `inflightMutations`. The socket stays open, so the deploy
+  (or rollback) that brings the deployment back to the device's contract attaches it with no
+  reload, as does a build of the deployment's contract opening the store
+  (`docs/spec/sync/replication.yaml`, Mismatch, Waiting). Deploy first, then ship clients: writes
+  made during a long mismatch replay as plain calls when the update empties the store (below).
 
 When a deployment first serves a new wire contract, its component clears the replication state the
 older contract wrote, keeping every collaborative field's value; a device of the new release opens

@@ -15,6 +15,9 @@ pub enum RemoteError {
         message: String,
         data: Option<Box<value::Value>>,
     },
+    /// The store's records are another contract's, deployment's or replica's: no deploy changes it.
+    #[error("remote deployment mismatch: {0}")]
+    Foreign(String),
     /// The resident driver ended with this error or panic while the caller's command was queued.
     #[error("remote driver exited: {}", .0.message)]
     Exited(crate::RemoteExit),
@@ -44,7 +47,7 @@ impl RemoteError {
         Self::Protocol(message.to_owned())
     }
 
-    /// A mismatch the device decides itself, with no deployment's data to carry.
+    /// The deployment answered another wire contract, with no data of its refusal to carry.
     #[cold]
     #[inline(never)]
     pub(crate) const fn mismatch(message: String) -> Self {
@@ -52,6 +55,12 @@ impl RemoteError {
             message,
             data: None,
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) const fn foreign(message: String) -> Self {
+        Self::Foreign(message)
     }
 
     /// The data a refusal carried, for the failure the application reads it from.
@@ -82,7 +91,7 @@ impl RemoteError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Storage(error) => error.code(),
-            Self::DeploymentMismatch { .. } => "EMBEDDED_PROTOCOL_MISMATCH",
+            Self::DeploymentMismatch { .. } | Self::Foreign(_) => "EMBEDDED_PROTOCOL_MISMATCH",
             Self::Closed => "EMBEDDED_CLOSED",
             Self::Offline(_) => "EMBEDDED_OFFLINE",
             Self::Exited(exit) => exit.code,
@@ -128,6 +137,8 @@ pub enum Ending {
     Transient,
     Terminal,
     Reset,
+    /// docs/spec/sync/replication.yaml, Mismatch
+    Mismatch,
 }
 
 impl Ending {
@@ -135,6 +146,7 @@ impl Ending {
     pub fn of(error: &RemoteError) -> Self {
         match error {
             RemoteError::Epoch => Self::Reset,
+            RemoteError::DeploymentMismatch { .. } => Self::Mismatch,
             RemoteError::Exited(exit) => exit.ending,
             RemoteError::Transport(_)
             | RemoteError::Auth(_)
@@ -153,7 +165,7 @@ impl Ending {
             }
             RemoteError::Storage(_)
             | RemoteError::Command(_)
-            | RemoteError::DeploymentMismatch { .. }
+            | RemoteError::Foreign(_)
             | RemoteError::InvalidConfig(_)
             | RemoteError::Protocol(_) => Self::Terminal,
         }

@@ -267,6 +267,7 @@ impl Uploads {
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let own = matches!(self.step, Step::Posting { op: posting, .. } if posting == op);
+        let hold = hold && !session.ops.mismatched;
         let settled = session
             .store
             .settle(posted, reply, own && hold, session.clock.now_ms())?;

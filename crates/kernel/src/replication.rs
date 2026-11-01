@@ -43,6 +43,8 @@ pub(crate) struct Replication {
     /// docs/spec/sync/replication.yaml, Failing
     failing: Option<Failure>,
     terminal: Option<Failure>,
+    /// docs/spec/sync/replication.yaml, Mismatch
+    mismatched: Option<Failure>,
     connections: u32,
     status: Option<Status>,
 }
@@ -75,6 +77,10 @@ impl Replication {
         self.owed = true;
         self.progress = true;
         self.pending = None;
+    }
+
+    fn ended(&self) -> Option<&Failure> {
+        self.terminal.as_ref().or(self.mismatched.as_ref())
     }
 
     fn held(&self) -> Option<&Failure> {
@@ -388,6 +394,7 @@ impl Core {
             match exit.ending {
                 Ending::Reset => self.reset_under(),
                 Ending::Transient => self.replication.fail(failure),
+                Ending::Mismatch => self.mismatch(failure),
                 Ending::Terminal if self.replication.terminal.is_none() => self.end(failure),
                 Ending::Terminal => {}
             }
@@ -409,6 +416,9 @@ impl Core {
             Read::Accepted(accepted) => {
                 self.read_ended(authenticated);
                 self.negotiated(provider, std::slice::from_ref(&accepted));
+                if self.replication.mismatched.take().is_some() {
+                    self.hosted.stir();
+                }
                 let replication = &mut self.replication;
                 replication.failing = None;
                 if replication.attach == Attach::Reading {
@@ -431,7 +441,9 @@ impl Core {
         }
         let ending = Ending::of(&error);
         let failure = Failure::from(error);
-        if ending == Ending::Terminal {
+        if ending == Ending::Mismatch {
+            self.mismatch(failure);
+        } else if ending == Ending::Terminal {
             if self.replication.terminal.is_none() {
                 self.end(failure);
             }
@@ -462,6 +474,14 @@ impl Core {
         self.replication.terminal = Some(failure);
         self.hosted.refused();
         self.restart();
+    }
+
+    /// docs/spec/sync/replication.yaml, Mismatch, Waiting
+    fn mismatch(&mut self, failure: Failure) {
+        if self.replication.mismatched.as_ref() != Some(&failure) {
+            self.replication.mismatched = Some(failure);
+            self.hosted.stir();
+        }
     }
 
     /// After the turn: records the partition an attached session stands in, lets an ended client
@@ -533,8 +553,8 @@ impl Core {
         let unreached = self.unreached(attached);
         let (phase, failure) = if closed {
             (ReplicationPhase::Closed, None)
-        } else if let Some(terminal) = &replication.terminal {
-            (ReplicationPhase::Error, Some(terminal))
+        } else if let Some(ended) = replication.ended() {
+            (ReplicationPhase::Error, Some(ended))
         } else if !online {
             (ReplicationPhase::Offline, None)
         } else if let Some(held) = replication.held() {
@@ -553,7 +573,7 @@ impl Core {
         };
         // docs/spec/queries/watches.yaml, Connected
         let link = if closed
-            || replication.terminal.is_some()
+            || replication.ended().is_some()
             || replication.held().is_some()
             || replication.fault.is_some()
         {

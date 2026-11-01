@@ -213,17 +213,18 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `open`: {@link Order}: a first page's read goes before the close of another page answers,
  *   the snapshot of the body it discloses opens beside its hold, and the body shows after two
  *   round trips (`open.ts`).
- * - `mismatch`: {@link Identities} (a deployment of another wire contract), in both
- *   directions: every held query and query call answers `EMBEDDED_PROTOCOL_MISMATCH`, a write is
- *   kept unsent, one connection and one identity read per connection event, and the write lands
- *   once the store opens on a build of the deployment's contract (`mismatch.ts`).
+ * - `mismatch`: {@link Identities} (a deployment of another wire contract), in each
+ *   direction: replication reads `EMBEDDED_PROTOCOL_MISMATCH` while every held query and query
+ *   call answers the store and the deployment's own functions run, a write is kept unsent, one
+ *   connection and one identity read per connection event, and a deploy of the device's contract
+ *   attaches it with no reconnect and lands the write (`mismatch.ts`).
  * - `reset`: {@link Begin}, {@link Slices}, {@link Ended}: the component's stamp names another wire contract;
  *   a fresh device begins the reset once and holds its identity read until it ends, the reset runs
  *   in counted slices, a hosted watch answers no mix of old and reset state, every collaborative
  *   field reads empty and every plain column stands, the search finds no title, and a held reset
  *   refuses hosted calls `EMBEDDED_PROTOCOL_MISMATCH` until a device begins it again (`reset.ts`).
  * - `epochs`: a store meeting an identity answer of another contract keeps every row and each watch
- *   answers the mismatch; the calls a device makes while its reset reopens its store all answer and
+ *   answers the store; the calls a device makes while its reset reopens its store all answer and
  *   land; a push sent again from an earlier epoch is refused and its write lands once
  *   (`epochs.ts`).
  * - `foreign`: a store synced with one deployment opened against another empties and replays its

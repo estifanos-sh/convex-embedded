@@ -840,7 +840,11 @@ impl RemoteDriver {
             Command::Pull { local_progress } => {
                 self.require_attempts_resolved()?;
                 self.session.need()?;
-                if local_progress && !self.fenced && !self.authenticating {
+                if local_progress
+                    && !self.fenced
+                    && !self.authenticating
+                    && !self.session.ops.mismatched
+                {
                     tick.merge(self.uploads.drain(&mut self.session)?);
                 }
                 self.downloads.pulled();
@@ -946,7 +950,9 @@ impl RemoteDriver {
         let ends = self.abandon_actions(&closed);
         self.session.effects.extend(ends);
         self.hosted.ended(&mut self.session);
-        if ended.is_err() {
+        let mismatched = matches!(&ended, Err(exit) if exit.ending == crate::Ending::Mismatch);
+        self.session.ops.mismatched |= mismatched;
+        if ended.is_err() && !mismatched {
             // The client started in this one's place waits for the backoff, as a reconnect does.
             let session = &mut self.session;
             session
@@ -1049,6 +1055,17 @@ impl RemoteDriver {
                     self.session.ops.park(subscriber, waiter, stamp);
                     self.answer(call, Ok(Answered::Failing(cause)));
                     continue;
+                }
+                if let Some(mismatch) = Session::mismatched(results.get(&subscriber)) {
+                    let stamp = results.stamp(&subscriber).unwrap_or_default();
+                    self.session.ops.park(subscriber, waiter, stamp);
+                    self.session.ops.mismatched = true;
+                    self.answer(call, Err(mismatch));
+                    continue;
+                }
+            } else if identity {
+                if let Some(mismatch) = Session::mismatched(results.get(&subscriber)) {
+                    return Err(mismatch);
                 }
             }
             if identity && self.session.epoch_moved(results.get(&subscriber))? {
@@ -1164,6 +1181,7 @@ impl RemoteDriver {
                 }
                 let answer = answer.map(|(accepted, _)| accepted);
                 if answer.is_ok() {
+                    self.session.ops.mismatched = false;
                     self.session.resend()?;
                 }
                 self.attach = if answer.is_ok() {
@@ -1204,14 +1222,17 @@ impl RemoteDriver {
     /// bring the pages in line, land the page writes they staged, and release what settled.
     fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.require_attempts_resolved()?;
-        if !self.authenticating {
+        let mismatched = self.session.ops.mismatched;
+        if !self.authenticating && !mismatched {
             self.lanes(tick)?;
         }
         self.unreachable();
         for query in self.rows.undetected() {
             self.pulls.feeds.unpark(query);
         }
-        self.pulls.feeds.follow(&mut self.session)?;
+        if !mismatched {
+            self.pulls.feeds.follow(&mut self.session)?;
+        }
         tick.sent += self.session.flush()?;
         self.tick_release(tick)
     }

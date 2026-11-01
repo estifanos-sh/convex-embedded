@@ -14,6 +14,7 @@ import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Mismatch } from "../../../docs/spec/queries/watches.yaml";
+import type { Waiting } from "../../../docs/spec/sync/replication.yaml";
 import type { Carried, Epoch, Pushed } from "../../../docs/spec/sync/reset.md";
 
 const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
@@ -40,8 +41,9 @@ type Kinds = { run: string; text: string };
  *    watches (one paginated) and meets an identity answer naming another wire contract and an
  *    epoch it never read, as a deployment rolled to another build answers (`tamper.ts`,
  *    `rotated`; a running session reads its identity once, so the store opens again): replication reads
- *    `error` `EMBEDDED_PROTOCOL_MISMATCH`, each watch answers that error, and the store keeps both
- *    rows; disarmed, the device goes online and idle with them.
+ *    `error` `EMBEDDED_PROTOCOL_MISMATCH`, each watch answers the store, never that error
+ *    ({@link Waiting}), and the store keeps both rows; disarmed, the device goes online and idle
+ *    with them.
  * 2. `carried`: the deployment's state is reset while the device is offline, and the device comes
  *    online while a device-only action it runs sleeps, so its reopen waits for it: every replicated
  *    mutation, query call and mutation of the deployment's it makes meanwhile answers, none
@@ -133,16 +135,24 @@ export class EpochsCheck {
     a = device("a", "rotated");
     await a.open(true);
     const errors = { rows: [] as string[], page: [] as string[] };
+    const answered = { rows: -1, page: false };
+    let watched = (): void => {};
     a.watch(
       rows,
       { run },
-      () => {},
+      (answer) => {
+        answered.rows = (answer as Kinds[]).length;
+        watched();
+      },
       (error) => errors.rows.push(code(error)),
     );
     a.watch(
       page,
       { paper, paginationOpts: { numItems: 10, cursor: null } },
-      () => {},
+      () => {
+        answered.page = true;
+        watched();
+      },
       (error) => errors.page.push(code(error)),
     );
     await bounded(
@@ -151,13 +161,12 @@ export class EpochsCheck {
     );
     const replicationCode = text(record(record(record(a.state())?.replication)?.error)?.code);
     await bounded(
-      "each watch to answer the mismatch",
+      "each watch to answer the store",
       new Promise<true>((resolve) => {
-        const check = () => {
-          if (errors.rows.includes(MISMATCH) && errors.page.includes(MISMATCH)) resolve(true);
-          else setTimeout(check, 10);
+        watched = () => {
+          if (answered.rows >= 0 && answered.page) resolve(true);
         };
-        check();
+        watched();
       }),
     );
     const mismatched = await a.query(issue, { id: kept }).then(
@@ -167,6 +176,7 @@ export class EpochsCheck {
     const rotated = {
       replication: replicationCode,
       watches: { ...errors },
+      answered: { ...answered },
       mismatched,
       local: false,
       replicated: 0,
@@ -187,7 +197,7 @@ export class EpochsCheck {
     if (!rotated.local) failures.push(`${stage}: the store lost its device-only row`);
     if (rotated.replicated !== 1)
       failures.push(`${stage}: the store holds ${rotated.replicated} replicated rows, not 1`);
-    if (!errors.rows.includes(MISMATCH) || !errors.page.includes(MISMATCH))
+    if (errors.rows.length > 0 || errors.page.length > 0)
       failures.push(`${stage}: the watches answered ${JSON.stringify(errors)}`);
 
     stage = "carried";

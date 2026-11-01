@@ -94,9 +94,25 @@ export class Tamper {
   private refusedBind = false;
   /** An identity answer arrived in a transition whose last chunk has not (`delivered`). */
   private identifying = false;
+  /** The query id the device last read its identity under. */
+  private identity: number | undefined;
+  /** The identity answer `deploy` hands the device in the next transition it receives. */
+  private deployed: { answer: unknown } | undefined;
+
+  /**
+   * A deploy that brings the deployment to this device's contract, as `mismatch` meets one: no
+   * side speaks another contract from now on, and the next transition the device receives
+   * carries `answer` for its identity read, as Convex re-runs every subscribed query on a deploy
+   * and sends the one whose answer moved.
+   */
+  deploy(answer: unknown): void {
+    this.speaks = null;
+    this.deployed = { answer };
+  }
 
   /** `text` as the deployment receives it, or nothing when it never leaves the device. */
   sent(text: string): string | undefined {
+    this.identity = identified(text) ?? this.identity;
     if (this.poison !== null) return this.poisoned(text, this.poison);
     if (this.breaks === "pushes" && pushes(text)) {
       this.tampered += 1;
@@ -132,6 +148,22 @@ export class Tamper {
 
   /** `text` as the device receives it. */
   frame(text: string): string {
+    if (this.deployed !== undefined && this.identity !== undefined) {
+      const frame = record(JSON.parse(text));
+      if (frame?.type === "Transition" && Array.isArray(frame.modifications)) {
+        const answer = this.deployed.answer;
+        this.deployed = undefined;
+        this.tampered += 1;
+        frame.modifications.push({
+          type: "QueryUpdated",
+          queryId: this.identity,
+          value: answer,
+          logLines: [],
+          journal: null,
+        });
+        return JSON.stringify(frame);
+      }
+    }
     if (this.speaks === "deployment" || this.speaks === "older") return this.refuse(text);
     if (this.speaks === "device") return this.swap(text);
     if (this.speaks === "rotated") return this.rotate(text);
@@ -351,6 +383,22 @@ function ended(frame: Record<string, unknown> | undefined): boolean {
       !("resetting" in value)
     );
   });
+}
+
+/** The query id `text` adds an identity read under, if it does. */
+function identified(text: string): number | undefined {
+  if (!text.includes("identity")) return undefined;
+  const frame = record(JSON.parse(text));
+  if (frame?.type !== "ModifyQuerySet" || !Array.isArray(frame.modifications)) return undefined;
+  let found: number | undefined;
+  for (const modification of frame.modifications) {
+    const change = record(modification);
+    const args = Array.isArray(change?.args) ? record(change.args[0]) : undefined;
+    if (change?.type !== "Add" || change.udfPath !== "embedded:pull") continue;
+    if (record(args?.request)?.kind === "identity" && typeof change.queryId === "number")
+      found = change.queryId;
+  }
+  return found;
 }
 
 /** Whether `text` is a call of `embedded:push`. */

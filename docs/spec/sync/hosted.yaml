@@ -5,7 +5,8 @@ Session:
     Every deployment function runs on the core's replication session, the one socket an application
     opens to its deployment, numbered by one Convex session the store instance keeps for its life and
     its reopening takes over; a mutation whose driver ended before its answer is resent under the same
-    session and request id, which the deployment runs once.
+    session and request id, which the deployment runs once. The session outlives a protocol mismatch
+    (replication.yaml, Mismatch).
   from: [principles.Convex]
 
 Unwritten:

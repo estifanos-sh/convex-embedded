@@ -149,6 +149,8 @@ pub struct Operations {
     pub(crate) stale: usize,
     /// The reconnect clock, which outlives the client that armed it.
     pub(crate) reconnect: Reconnect,
+    /// docs/spec/sync/replication.yaml, Mismatch
+    pub(crate) mismatched: bool,
 }
 
 impl Operations {

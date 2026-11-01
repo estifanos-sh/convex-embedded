@@ -199,6 +199,9 @@ class DeviceHost implements ThreadHost {
       case "speaks":
         this.tamper.speaks = asked.speaks;
         return this.reply(asked.id, this.tamper.tampered);
+      case "deploy":
+        this.tamper.deploy(asked.answer);
+        return this.reply(asked.id, this.tamper.tampered);
       case "online":
         await this.opened.remote.network(asked.online);
         return this.reply(asked.id, null);

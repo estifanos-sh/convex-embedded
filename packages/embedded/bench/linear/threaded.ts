@@ -19,6 +19,8 @@ export type Asked =
   | { readonly op: "tamper"; readonly id: number; readonly breaks: Breaks | null }
   /** Builds a side against another wire contract, or neither on `null` (`tamper.ts`). */
   | { readonly op: "speaks"; readonly id: number; readonly speaks: Speaks | null }
+  /** Builds neither side against another contract, and hands the device `answer` (`Tamper.deploy`). */
+  | { readonly op: "deploy"; readonly id: number; readonly answer: unknown }
   /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
   | { readonly op: "online"; readonly id: number; readonly online: boolean }
   /** Withholds every download as `downloads` says, and garbles each upload while `garbles`. */
@@ -240,6 +242,11 @@ export class Threaded {
   /** Builds `speaks` against another wire contract, or neither on `null`. */
   async speaks(speaks: Speaks | null): Promise<void> {
     await this.ask((id) => ({ id, op: "speaks", speaks }));
+  }
+
+  /** Builds neither side against another contract from a deploy that answers `answer`. */
+  async deploy(answer: unknown): Promise<void> {
+    await this.ask((id) => ({ answer, id, op: "deploy" }));
   }
 
   /** Hands the core the network's change, answered once the core took it. */

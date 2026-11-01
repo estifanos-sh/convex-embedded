@@ -819,6 +819,14 @@ impl Session {
         Ok(())
     }
 
+    /// docs/spec/sync/replication.yaml, Mismatch
+    pub(crate) fn mismatched(result: Option<&FunctionResult>) -> Option<RemoteError> {
+        match Self::identity_answer(result?) {
+            Err(error @ RemoteError::DeploymentMismatch { .. }) => Some(error),
+            Ok(_) | Err(_) => None,
+        }
+    }
+
     /// docs/spec/sync/replication.yaml, Failing
     pub(crate) fn failing(result: Option<&FunctionResult>) -> Option<RemoteMutationCause> {
         let result = result?;

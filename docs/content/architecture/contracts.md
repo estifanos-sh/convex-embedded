@@ -63,10 +63,12 @@ frame bytes or the bytecode changes, and never for a comment or formatting.
 
 - **Wire.** The device's first request on a session is `embedded:pull` with `kind: "identity"`,
   carrying its wire identity; a deployment serving another refuses with
-  `EMBEDDED_PROTOCOL_MISMATCH`, which the core treats as terminal for the connection: every query
-  that reads the deployment's copy answers that error, writes stay queued on the device, and only
-  a new `start` or the network coming back up reads the identity again. Every push, page and pull
-  request carries the identity again.
+  `EMBEDDED_PROTOCOL_MISMATCH`, met by that read or any later round trip. The core stops only the
+  embedded lanes: every query that reads the deployment's copy answers from the store as offline,
+  writes stay queued on the device, and the deployment's own functions run on the open session,
+  whose identity read stays subscribed, so a deploy, a reconnect or a `start` that answers it with
+  this build's contract attaches the device. Every push, page and pull request carries the
+  identity again.
 - **Storage.** `Artifact.decode` compares the artifact's `bindingContractId` and `contractId` with
   the package's before using it, and refuses with `EMBEDDED_RUNTIME`.
 - **Mobile.** `MobileRuntime.open` (React Native) compares the bridge, wire and storage
