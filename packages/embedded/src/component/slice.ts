@@ -1,3 +1,5 @@
+import type { TransactionMetrics } from "convex/server";
+
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Meter, WARNING } from "./meter";
@@ -42,6 +44,7 @@ export class Slice {
   #work = 0;
   #next = 0;
   #mark: Usage | undefined;
+  #metrics: TransactionMetrics | undefined;
   readonly #tallies = new Map<string, Tally>();
 
   constructor(
@@ -83,7 +86,8 @@ export class Slice {
 
   async begin(): Promise<void> {
     this.#next = 0;
-    this.#mark = await this.meter.used();
+    this.#metrics = await this.meter.metrics();
+    this.#mark = Meter.usage(this.#metrics);
   }
 
   async admits(need: Partial<Usage>, work = 0): Promise<boolean> {
@@ -91,6 +95,13 @@ export class Slice {
     if (this.#moved && this.#work + this.#next > Slice.WORK) return false;
     const reserve = Meter.plus(this.#held, need);
     return (await this.meter.shortfall(reserve)) === undefined;
+  }
+
+  /** {@link admits} against the metrics {@link begin} read, with no syscall. */
+  holds(need: Partial<Usage>): boolean {
+    if (!this.#moved || this.#metrics === undefined) return false;
+    if (this.#work + Slice.ROW * (need.documentsWritten ?? 0) > Slice.WORK) return false;
+    return Meter.short(this.#metrics, Meter.plus(this.#held, need)) === undefined;
   }
 
   async run<T>(

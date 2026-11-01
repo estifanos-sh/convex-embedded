@@ -183,6 +183,9 @@ class Sent {
  * 3. `standing`: a device whose identity read answered `current` stays open while the operator's
  *    stamp says a reset runs again: the refusal of its next write is the only event it sees, and it
  *    reads its identity again once, revives the reset, and its write lands after.
+ * 4. `deployed`: a device reads the deployment mismatched, built against a contract it does not
+ *    speak, until a deploy of its own contract answers its identity read `resetting`: it begins
+ *    the reset once, reading nothing more and writing nothing, and the reset runs to the stamp.
  *
  * Between them, `survivor`: a device offline across a reset writes on a list item read before it;
  * the write replays on the restored list, whose ids were minted again, and is kept as one rejected
@@ -484,6 +487,24 @@ export class ResetCheck {
     await standingDevice.destroy();
     const standingRows = (await hosted.query(rows, { run: standingRun })) as Kinds[];
 
+    phase = "deployed";
+    const deployedSent = new Sent();
+    const deployed = device("deployed", {
+      speaks: "deployment",
+      taps: { sent: deployedSent.tap },
+    });
+    await deployed.open(true);
+    await deployed.reach((state) => state.protocol === "mismatched");
+    await deployed.speaks(null);
+    const redeployed = ResetCheck.current(live);
+    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    diagnose = () =>
+      `: the deployed device sent ${deployedSent.identities} identity reads and ${deployedSent.resets} resets, and is ${JSON.stringify(deployed.state())}`;
+    phase = "deployed reset";
+    await redeployed;
+    diagnose = () => "";
+    await deployed.destroy();
+
     phase = "declared";
     const declaredRun = `${run}:declared`;
     await hosted.mutation(seed, { run: declaredRun, n: 5, text: WORD });
@@ -668,6 +689,10 @@ export class ResetCheck {
       `the standing device read its identity ${standingSent.identities} times, not once on opening and once for the reset begun under it`,
     );
     check(
+      deployedSent.identities === 1 && deployedSent.resets === 1,
+      `the device mismatched before the deploy read its identity ${deployedSent.identities} times and began ${deployedSent.resets} resets, not once each`,
+    );
+    check(
       standingRows.length === 1 && standingRows[0]?.text === WORD,
       `the standing device's write made during the reset left ${JSON.stringify(standingRows)}`,
     );
@@ -791,6 +816,7 @@ export class ResetCheck {
         placed: heldSlices.map((slice) => ResetCheck.placed(slice)),
       },
       standing: { sent: { identities: standingSent.identities, resets: standingSent.resets } },
+      deployed: { sent: { identities: deployedSent.identities, resets: deployedSent.resets } },
       check: { pass: failures.length === 0, failures },
     };
     console.log(`check reset: ${JSON.stringify({ ...report, rows: undefined })}`);

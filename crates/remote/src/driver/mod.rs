@@ -370,6 +370,8 @@ pub struct RemoteDriver {
     /// it is sent again on the identity read's next answer or the next connect
     /// (docs/spec/sync/reset.md, Begin).
     reset_refused: bool,
+    /// The identity read last answered `resetting` (docs/spec/sync/reset.md, Begin).
+    reset_answered: bool,
     /// Whether rows applied settlements wrote may still wait to leave the device: set by every
     /// settlement, and from the start, since a store reopened may hold some.
     settled_waiting: bool,
@@ -410,6 +412,7 @@ impl RemoteDriver {
             authenticating: false,
             held: Vec::new(),
             reset_refused: false,
+            reset_answered: false,
             settled_waiting: true,
             scope_written: false,
             ended: None,
@@ -1070,7 +1073,7 @@ impl RemoteDriver {
             );
             if identity && Session::resetting(results.get(&subscriber)) {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
-                let first = !parked || matches!(waiter, Waiter::Epoch);
+                let first = !std::mem::replace(&mut self.reset_answered, true) || !parked;
                 let waiter = if matches!(waiter, Waiter::Epoch) {
                     Waiter::Stamp
                 } else {
@@ -1082,6 +1085,9 @@ impl RemoteDriver {
                     self.session.reset()?;
                 }
                 continue;
+            }
+            if identity {
+                self.reset_answered = false;
             }
             if let Waiter::Identity { call } = waiter {
                 if let Some(cause) = Session::failing(results.get(&subscriber)) {

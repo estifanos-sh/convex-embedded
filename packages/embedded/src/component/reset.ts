@@ -133,14 +133,34 @@ export class Reset {
           await ctx.db.delete("heads", head._id);
         });
       }
-      for (const table of CLEARED.slice(2))
-        for await (const doc of Reset.#query(ctx.db, table)) {
+      for (const table of CLEARED.slice(2)) {
+        const rows = Reset.#query(ctx.db, table)[Symbol.asyncIterator]();
+        for (let next = await rows.next(); !next.done;) {
+          const doc = next.value;
           if (!(await Reset.#searched(slice, search, doc))) return await this.#defer(slice);
           await slice.begin();
-          const need = Reset.#gone(doc);
-          if (!(await slice.admits(need))) return await this.#defer(slice);
-          await slice.run("delete", need, async () => await ctx.db.delete(table, doc._id));
+          const gone = [doc];
+          let need = Reset.#gone(doc);
+          let read: Partial<Usage> = {};
+          for (next = await rows.next(); !next.done; next = await rows.next()) {
+            read = Meter.plus(read, Slice.again(Store.size({ ...next.value })));
+            const more = Meter.plus(need, Reset.#gone(next.value));
+            if (!Reset.#plain(next.value) || !slice.holds(Meter.plus(more, read))) break;
+            need = more;
+            gone.push(next.value);
+          }
+          let taken = gone.length;
+          while (!(await slice.admits(need))) {
+            if (taken === 1) return await this.#defer(slice);
+            taken = Math.ceil(taken / 2);
+            need = gone.slice(0, taken).reduce((sum, row) => Meter.plus(sum, Reset.#gone(row)), {});
+          }
+          await slice.run("delete", Meter.plus(need, read), async () => {
+            for (const row of gone.slice(0, taken)) await ctx.db.delete(table, row._id);
+          });
+          if (taken < gone.length) return await this.#next();
         }
+      }
       await slice.begin();
       const restoring = Meter.plus(Slice.again(Store.size(row)), {
         documentsWritten: 1,
@@ -352,6 +372,10 @@ export class Reset {
     if (header !== null && header.tried === "") return undefined;
     const value = await kept.render(head);
     return value === undefined ? undefined : { value, held: header !== null };
+  }
+
+  static #plain(this: void, doc: Doc<Cleared>): boolean {
+    return !("search" in doc) || doc.search === undefined || !("field" in doc);
   }
 
   /**

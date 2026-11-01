@@ -26,7 +26,9 @@ been canceled or gone, rerunning as that job's state moves.
 
 ## Begin
 
-On its identity read's first such answer, and on each `stalled` one after, a device sends
+On its identity read's first such answer, the first after any that did not say so (a deployment
+not yet of its contract, a failure, a state not reset), as a deploy rotating the contract answers a
+read that waited on it, and on each `stalled` one after, a device sends
 `embedded:push` `reset`, which begins the reset or reschedules its slice, and keeps its identity
 read subscribed until it answers otherwise, when the last slice moves the stamp: a `resetting`
 answer after a `stalled` one is the slice its own call scheduled running. A `reset` the deployment
@@ -189,7 +191,9 @@ head written before its rows were counted; any other step that a slice which has
 cannot hold back ends that slice failed, and the reset reads `stalled` (Identity): no slice that
 moved nothing schedules the next. Every write fits a fresh slice: the largest field a restore writes
 and one write stay under the line, which the reset check measures. Each kind of step reports, once
-a slice, what its steps were admitted on beside what they spent, which the reset check holds, and no step runs again smaller.
+a slice, what its steps were admitted on beside what they spent, which the reset check holds, and no step runs again smaller. A delete step takes, of the rows its table's read reaches, as many as
+the slice holds by the metrics its last step read and those rows, so the slice reads its metrics
+once a run of rows, never once a row.
 
 ## Work
 
