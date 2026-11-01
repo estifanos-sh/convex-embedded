@@ -288,7 +288,11 @@ export class Txn {
         this.#written.add(id);
         this.#undo.push(() => table.docs.set(id, held));
       },
-      replace: async (id: string, value: Record<string, Value>) => {
+      replace: async (
+        ...ref: [string, Record<string, Value>] | [string, string, Record<string, Value>]
+      ) => {
+        const id = ref[ref.length - 2] as string;
+        const value = ref[ref.length - 1] as Record<string, Value>;
         const table = tables.table(id.split("|")[0] as string);
         const held = table.docs.get(id);
         if (held === undefined) throw new Error(`replace of no document ${id}`);

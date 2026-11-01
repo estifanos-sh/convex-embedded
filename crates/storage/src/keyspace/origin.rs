@@ -15,7 +15,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::OriginRecord;
+use crate::types::{OriginRecord, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED};
 
 fn record_decode(
     identity_key: String,
@@ -171,6 +171,23 @@ impl Keys<'_> {
             );
         })?;
         hash.transpose()
+    }
+
+    /// Whether the record is held and no migration quarantined or discarded it.
+    pub(crate) fn origin_live(
+        &mut self,
+        identity: &str,
+        kind: i64,
+        record_key: &[u8],
+    ) -> Result<bool, StorageError> {
+        let key = self.origin_key(self.generation, identity, kind, record_key);
+        let mut live = false;
+        self.read_with(key?, &mut |bytes| {
+            live = Values::new(bytes)
+                .int()
+                .is_ok_and(|flags| flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) == 0);
+        })?;
+        Ok(live)
     }
 
     /// The payload of a record whose payload is one byte string (a push envelope's), read from

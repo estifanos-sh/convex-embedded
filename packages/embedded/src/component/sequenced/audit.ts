@@ -5,6 +5,7 @@ import type { Doc, MutationCtx } from "../server";
 import type { Head } from "./fields";
 import { Kinds } from "./kinds";
 import { Rendered } from "./rendered";
+import { Rope } from "./rope";
 import { Store } from "./store";
 import { Texts } from "./texts";
 import type { Audited } from "../../../../../docs/spec/sync/drift.yaml";
@@ -31,12 +32,13 @@ export class Audit {
     if (head === null) return null;
     const checked = await this.#check(head);
     if (checked === null) return null;
-    await this.#record(head, checked.drift, repair && !checked.drift.match);
-    if (repair && !checked.drift.match) await this.#repair(head, checked.json);
+    const fix = repair && !checked.drift.match && (await this.#fits(head, checked.json));
+    await this.#record(head, checked.drift, fix);
+    if (fix) await this.#repair(head, checked.json);
     return checked.drift;
   }
 
-  async step(work: Auditing): Promise<Work | null> {
+  async step(work: Auditing): Promise<Auditing | null> {
     const meter = new Meter(this.ctx);
     let after = work.after;
     let moved = false;
@@ -49,8 +51,11 @@ export class Audit {
       } else {
         const checked = await this.#check(head);
         if (checked !== null) {
-          await this.#record(head, checked.drift, work.repair && !checked.drift.match);
-          if (work.repair && !checked.drift.match) await this.#repair(head, checked.json);
+          const fix = work.repair && !checked.drift.match && (await this.#fits(head, checked.json));
+          if (work.repair && !checked.drift.match && !fix && moved)
+            return { ...work, ...(after === undefined ? {} : { after }) };
+          await this.#record(head, checked.drift, fix);
+          if (fix) await this.#repair(head, checked.json);
         }
       }
       after = head.field;
@@ -62,15 +67,32 @@ export class Audit {
   static need(this: void, head: Head, repair: boolean): Partial<Usage> {
     const stored = head.stored ?? { rows: 0, bytes: 0 };
     const shown = head.shown ?? { rows: 0, bytes: 0 };
+    const again = repair ? shown : { rows: 0, bytes: 0 };
     const reads = {
       databaseQueries: stored.rows + 4,
-      documentsRead: stored.rows + 2,
-      bytesRead: stored.bytes,
+      documentsRead: stored.rows + again.rows + 2,
+      bytesRead: stored.bytes + again.bytes,
     };
-    const writes = repair
-      ? { documentsWritten: 2 * shown.rows + 4, bytesWritten: 2 * shown.bytes }
-      : {};
-    return Meter.plus(Meter.plus(Meter.STEP, reads), writes);
+    return Meter.plus(Meter.STEP, reads);
+  }
+
+  async #fits(head: Head, json: string): Promise<boolean> {
+    const { table, rowId, name } = head;
+    if (table === undefined || rowId === undefined || name === undefined) return false;
+    const grown = Rope.grown(
+      { table, rowId, field: name },
+      head.field,
+      new TextEncoder().encode(json).length,
+      1,
+      0,
+    );
+    const shown = head.shown ?? { rows: 0, bytes: 0 };
+    return await new Meter(this.ctx).reserve(
+      Meter.plus(Meter.STEP, {
+        documentsWritten: shown.rows + grown.rows + 2,
+        bytesWritten: grown.bytes,
+      }),
+    );
   }
 
   async #check(head: Head): Promise<{ drift: Drift; json: string } | null> {

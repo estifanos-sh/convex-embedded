@@ -18,6 +18,8 @@ import { Tag } from "../../src/sequence/v2/tag";
 import { Hashes } from "../../src/sequence/v2/view";
 import { Values } from "../../src/sequence/values";
 import type { Id, MutationCtx } from "../../src/component/server";
+import type { Audited } from "../../../../docs/spec/sync/drift.yaml";
+import { Audit } from "../../src/component/sequenced/audit";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
 import { Bytes } from "../../src/component/sequenced/bytes";
@@ -590,6 +592,115 @@ export class Kinds3 {
     return result;
   }
 
+  /** {@link Audited} over the head, a corrupted copy and a pass in slices. */
+  async audit(): Promise<Record<string, unknown>> {
+    const place = { table: "kinds", rowId: "k1", field: "value" };
+    const clean = await this.deployment.run("audit", (ctx: MutationCtx) =>
+      new Audit(ctx).field(FIELD, false),
+    );
+    const nodes = await this.deployment.run(
+      "audit nodes",
+      async (ctx: MutationCtx) =>
+        (
+          await ctx.db
+            .query("rendered")
+            .withIndex("by_ref_and_part", (q) => q.eq("ref", FIELD).gt("part", 0))
+            .collect()
+        ).length,
+    );
+    await this.deployment.run("audit corrupt", async (ctx: MutationCtx) => {
+      const leaves = (
+        await ctx.db
+          .query("rendered")
+          .withIndex("by_ref_and_part", (q) => q.eq("ref", FIELD).gt("part", 0))
+          .collect()
+      ).filter((doc) => "part" in doc && doc.text !== undefined && doc.text !== "");
+      const leaf = leaves[Math.floor(leaves.length / 2)];
+      if (leaf !== undefined && "text" in leaf && leaf.text !== undefined)
+        await ctx.db.patch(leaf._id, { text: `\u0001${leaf.text.slice(1)}` });
+      else {
+        const head = await new Writes(ctx.db).row(FIELD);
+        if (head?.rendered?.text !== undefined && head.rendered.text !== "")
+          await ctx.db.patch(head._id, {
+            rendered: { ...head.rendered, text: `\u0001${head.rendered.text.slice(1)}` },
+          });
+      }
+    });
+    const found = await this.deployment.run("audit found", (ctx: MutationCtx) =>
+      new Audit(ctx).field(FIELD, false),
+    );
+    const doc = await this.deployment.run("audit head", (ctx: MutationCtx) =>
+      new Writes(ctx.db).row(FIELD),
+    );
+    const need = doc.result === null ? undefined : Audit.need(doc.result, true);
+    const repaired = await this.deployment.run("audit repair", (ctx: MutationCtx) =>
+      new Audit(ctx).field(FIELD, true),
+    );
+    const again = await this.deployment.run("audit again", (ctx: MutationCtx) =>
+      new Audit(ctx).field(FIELD, false),
+    );
+    const rows = await this.deployment.run(
+      "audit rows",
+      async (ctx: MutationCtx) => (await ctx.db.query("audits").collect()).length,
+    );
+    await this.head();
+    const spent = repaired.spent;
+
+    await this.deployment.run("audit fakes", async (ctx: MutationCtx) => {
+      for (const field of ["a|fake", "z|fake"])
+        await ctx.db.insert("heads", Writes.empty(field, undefined, place));
+    });
+    const slices: (string | null)[] = [];
+    let work: { pass: "audit"; repair: boolean; after?: string } | null = {
+      pass: "audit",
+      repair: true,
+    };
+    while (work !== null && slices.length < 10) {
+      const current: { pass: "audit"; repair: boolean; after?: string } = work;
+      const out = await this.deployment.run("audit slice", async (ctx: MutationCtx) => {
+        let calls = 0;
+        const meta = {
+          getTransactionMetrics: async () => {
+            const metrics = await ctx.meta.getTransactionMetrics();
+            calls += 1;
+            if (calls <= 2) return metrics;
+            return Object.fromEntries(
+              Object.entries(metrics).map(([name, metric]) => [
+                name,
+                { used: metric.used, remaining: -1 },
+              ]),
+            );
+          },
+        };
+        return await new Audit({ ...ctx, meta } as MutationCtx).step(current);
+      });
+      slices.push(out.result === null ? null : (out.result.after ?? ""));
+      work = out.result === null ? null : { ...current, ...out.result };
+    }
+    return {
+      nodes: nodes.result,
+      cleanMatch: clean.result?.match ?? null,
+      foundMatch: found.result?.match ?? null,
+      foundAt: found.result?.at ?? null,
+      repairedMatch: again.result?.match ?? null,
+      rows: rows.result,
+      bounded:
+        need !== undefined &&
+        spent.documentsRead <= (need.documentsRead ?? 0) &&
+        spent.bytesRead <= (need.bytesRead ?? 0) &&
+        spent.databaseQueries <= (need.databaseQueries ?? 0),
+      need,
+      spent: {
+        documentsRead: spent.documentsRead,
+        bytesRead: spent.bytesRead,
+        databaseQueries: spent.databaseQueries,
+        documentsWritten: spent.documentsWritten,
+        bytesWritten: spent.bytesWritten,
+      },
+      slices,
+    };
+  }
+
   /**
    * `writers` devices each type `steps` mutations of kind `name`, drawn from `seed`, pushing every
    * `every` records and learning the head before their next; every device must end on the head.
@@ -617,6 +728,26 @@ export class Kinds3 {
     let thrown: string | undefined;
     const pushed = simulation.devices.map(() => 0);
     const pushes = simulation.devices.map(() => 0);
+    const grow = Number(process.env.EMBEDDED_AUDIT_GROW ?? 0);
+    if (name === "tree")
+      for (let done = 0; done < grow; done += 40) {
+        simulation.write(0, (value) => [
+          ...(Array.isArray(value) ? value : []),
+          ...Array.from({ length: 40 }, (_, at) => ({
+            v: (done + at) % 100,
+            children: [
+              { v: 1, children: [] },
+              { v: 2, children: [{ v: 3, children: [] }] },
+            ],
+          })),
+        ]);
+        const device = simulation.devices[0] as Device;
+        await simulation.push(0, pushed[0] ?? 0);
+        await simulation.sequence();
+        simulation.learn(0);
+        await simulation.pins();
+        pushed[0] = device.inflight.length;
+      }
     try {
       for (let step = 0; step < steps; step++) {
         const w = draw() % writers;
@@ -653,8 +784,13 @@ export class Kinds3 {
         error instanceof Error ? (error.stack ?? error.message).slice(0, 3000) : String(error);
     }
     const head = thrown === undefined ? await simulation.head() : undefined;
+    const audited = head === undefined ? undefined : await simulation.audit();
     const agreed =
       head !== undefined &&
+      audited?.cleanMatch !== false &&
+      audited?.repairedMatch !== false &&
+      audited?.rows === 0 &&
+      audited.bounded === true &&
       simulation.devices.every(
         (device) =>
           Values.equal(device.field.value(), head.value) &&
@@ -676,6 +812,7 @@ export class Kinds3 {
       ...simulation.outcomes,
       reclaimed: simulation.reclaimed,
       thrown: thrown ?? null,
+      audited: audited ?? null,
       agreed,
     };
   }

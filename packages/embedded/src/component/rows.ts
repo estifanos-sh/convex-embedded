@@ -2,7 +2,6 @@ import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import type { Usage } from "../lib/limit";
-import { Writer } from "../sequence/id";
 import { api } from "./_generated/api";
 import { Meter } from "./meter";
 import { Collection } from "./collection";
@@ -70,7 +69,7 @@ export const hold = mutation({
     const pages = new Pages(ctx);
     const era = await pages.era();
     if (era !== scope.era) return { era, groups: [], pinned: [] };
-    const writer = Writer.replica(scope.replicaId).hex;
+    const writer = Retired.writer(scope.replicaId);
     if (await new Retired(ctx.db).has(writer))
       return { era, groups: groups.map(() => "closed" as const), pinned: [] };
     const { granted, secret } = await new Grants(ctx).redeem(scope, groups);
@@ -254,7 +253,7 @@ export const remove = mutation({
   handler: async (ctx, { handles, ...selection }) => {
     await Stamp.admit(ctx);
     await new Owed(ctx, handles).check();
-    await Retired.write(ctx.db, Writer.replica(selection.replicaId).hex);
+    await Retired.write(ctx.db, Retired.writer(selection.replicaId));
     await new Pass(ctx).start({ pass: "release", selection });
     await ctx.scheduler.runAfter(0, api.sequencer.unpin, {
       replicaId: selection.replicaId,

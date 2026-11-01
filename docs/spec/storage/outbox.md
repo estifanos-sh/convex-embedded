@@ -137,7 +137,7 @@ Each fence records in the store, after ordering the outbox and before the log's 
 position: its current file's epoch and the end of its frames. An open that reads the outbox behind
 that position (an older file, the newer one's header or region damaged, or frames ending before
 the recorded end, one damaged in the middle) settles each live call whose push the store does not
-hold, since the sync that made the position durable made that call's commit or settlement durable
+hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
 too; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
 replays what the older file holds live (Twice).
 

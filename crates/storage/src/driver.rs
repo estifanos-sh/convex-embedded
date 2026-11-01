@@ -508,10 +508,7 @@ impl Driver {
         let settled = self.keys(&mut |keys| {
             let mut settled = Vec::new();
             for (id, identity) in &calls {
-                if keys
-                    .origin_bytes_read(identity, OriginKind::PushEnvelope as i64, id.as_bytes())?
-                    .is_none()
-                {
+                if !keys.origin_live(identity, OriginKind::PushEnvelope as i64, id.as_bytes())? {
                     settled.push(id.clone());
                 }
             }
