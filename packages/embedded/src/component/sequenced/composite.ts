@@ -47,7 +47,7 @@ import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Line } from "../../../../../docs/spec/fields/sequencer.yaml";
-import type { Frame } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Frame, Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Lazy } from "../../../../../docs/spec/storage/component/trees.md";
 
 /** A record a batch places, and its queue entry: none for a hosted write's or a push's start. */
@@ -329,7 +329,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * Place `waiting` at `doc`'s head, as many as `meter` leaves room for, each merged on its
    * writer's branch or as its Head; then the drops the floor allows as one entry of the
    * deployment's, the purge, one version, one log page and the head row. A hosted write's record
-   * leaves no queue entry, and moves no floor but by its mutation's floor pass (`sequencer.write`);
+   * leaves no queue entry, its writer no root's ({@link Pairs}), and moves no floor but by its
+   * mutation's floor pass (`sequencer.write`);
    * the pages its compile read (`pages`, by key) are not read again ({@link Unplaceable}). Answers
    * the loads a signal ran a placement again for. See {@link Line}.
    */
@@ -349,7 +350,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       version === undefined
         ? Kinds.empty(db, doc.field, kind)
         : await new Kinds(db, doc.field, kind).open(version, pages);
-    await Composite.#reclaim(db, head, waiting);
+    if (!hosted) await Composite.#reclaim(db, head, waiting);
     await head.fetch(
       waiting.flatMap(({ record, refused }) =>
         refused === undefined ? Composite.#paths(record) : [],

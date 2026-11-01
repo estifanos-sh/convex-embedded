@@ -10,7 +10,7 @@ import { decodeRoots } from "../sequence/v2/roots";
 import type { Kind } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import type { Planned } from "./plan";
-import type { Doc, MutationCtx } from "./server";
+import type { Doc, Id, MutationCtx } from "./server";
 import { Bytes } from "./sequenced/bytes";
 import type { Head } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
@@ -43,7 +43,7 @@ export type Working =
   | { readonly step: "keep"; readonly head: Doc<"heads"> }
   | { readonly step: "plan"; readonly header: Header }
   | { readonly step: "start" }
-  | { readonly step: "create" | "place"; readonly write: Plans; readonly searched: boolean };
+  | { readonly step: "create" | "place"; readonly write: Write; readonly searched: boolean };
 
 /** Microseconds of Convex's execution per unit, fitted to the reset check's slices. */
 const RATE = {
@@ -66,6 +66,8 @@ export interface Shared {
 
 /** A write of a kept value's plan, as its row holds it. */
 export type Plans = Doc<"plans">;
+
+export type Write = Omit<Plans, "_id" | "_creationTime"> & { readonly _id?: Plans["_id"] };
 
 /**
  * The collaborative values a reset carries across the state it clears ({@link KeptLaw},
@@ -154,7 +156,7 @@ export class Kept {
     this: void,
     header: Header,
     head: Head | null,
-    write: Plans,
+    write: Write,
     searched: boolean,
     shared: Shared | undefined,
   ): Partial<Usage> | undefined {
@@ -180,7 +182,8 @@ export class Kept {
         Store.size({ field: header.ref, floor: 0 }) +
         Kept.#ancestry(writer),
     };
-    const plan = Slice.again(Store.size(write));
+    const held = write._id === undefined ? 0 : 1;
+    const plan = held === 0 ? {} : Slice.again(Store.size(write));
     const written = {
       documentsWritten:
         stored.rows +
@@ -190,14 +193,15 @@ export class Kept {
         Math.ceil(stored.rows / Store.CHUNK) +
         rope.rows +
         levels +
-        3,
+        2 +
+        held,
       bytesWritten:
         stored.bytes +
         added +
         (Math.ceil(added / BUDGET) + Kept.#TREES + Segments.LEVELS + levels) *
           Kept.#opened(header.ref) +
         rope.bytes +
-        Store.size(write) +
+        held * Store.size(write) +
         stored.rows * DocumentSize.id(LIMITS.longestId) +
         Store.size({ table: "", rowId: "", start: "", ref: header.ref }),
     };
@@ -428,18 +432,22 @@ export class Kept {
       .withIndex("by_part_and_tried", (q) => q.eq("part", 0).gt("tried", attempt));
   }
 
-  /** The value `header` keeps. */
-  async read(header: Header): Promise<Value> {
+  /** The value `header` keeps, and the rows holding it: its header and parts. */
+  async read(header: Header): Promise<{ readonly value: Value; readonly rows: Id<"kept">[] }> {
     const parts = await this.ctx.db
       .query("kept")
       .withIndex("by_ref_and_part", (q) => q.eq("ref", header.ref).gt("part", 0))
       .collect();
     const parsed: JSONValue = JSON.parse(parts.map((part) => part.json).join(""));
-    return jsonToConvex(parsed);
+    return { value: jsonToConvex(parsed), rows: [header._id, ...parts.map((part) => part._id)] };
   }
 
-  /** Delete the value kept for `ref`, if any. */
-  async drop(ref: string): Promise<void> {
+  /** Delete the value kept for `ref`, if any: its `rows` when this slice read them. */
+  async drop(ref: string, rows?: readonly Id<"kept">[]): Promise<void> {
+    if (rows !== undefined) {
+      for (const row of rows) await this.ctx.db.delete("kept", row);
+      return;
+    }
     for await (const part of this.ctx.db
       .query("kept")
       .withIndex("by_ref_and_part", (q) => q.eq("ref", ref)))
@@ -458,6 +466,10 @@ export class Kept {
   /** The writes of `ref`'s plan not yet placed, in order. */
   planned(ref: string): AsyncIterable<Plans> {
     return this.ctx.db.query("plans").withIndex("by_ref_and_write", (q) => q.eq("ref", ref));
+  }
+
+  async holding(): Promise<boolean> {
+    return (await this.ctx.db.query("plans").first()) !== null;
   }
 
   /** Whether `ref`'s value has a plan whose writes are not all placed. */
@@ -515,7 +527,7 @@ export class Kept {
   async place(
     header: Header,
     kind: Kind,
-    write: Plans,
+    write: Write,
     handles: Handles | undefined,
     head: Head | null,
     search: Searched | undefined,
@@ -530,7 +542,7 @@ export class Kept {
       write.minted,
       handles,
     );
-    await this.ctx.db.delete("plans", write._id);
+    if (write._id !== undefined) await this.ctx.db.delete("plans", write._id);
     return runs;
   }
 

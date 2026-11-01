@@ -45,8 +45,8 @@ refused.
 
 The reset is metered mutations, each deleting what its meter allows and scheduling the next until no
 cleared table holds a row and no value is kept to place but those unplaced, finding the rest by the
-same read, with no cursor but a plan one slice hands the next (Planned). One slice runs at a time: the stamp names
-the slice it scheduled last by its row and a count, and a slice it no longer names, scheduled under a
+same read, with no cursor but a plan one slice hands the next (Planned). One slice runs at a time: the slice
+scheduled last is named by its stamp's row and a count (Job), and a slice no longer named, scheduled under a
 stamp since written again (an operator's import), ends having done nothing, so no two slices run
 together and none waits on another's conflict.
 
@@ -132,8 +132,9 @@ kind holding its plain members renders, with its `_id`; a nested cell with its k
 of the keys its leaves take (a text's leaf at its insert's first scalar and each 256th clock, a mark's
 two leaves, a set's member, each item and each member it names or its kind declares, and each
 directory entry a placement files: its sibling list's, its run's and each container of each item); the
-plan is held (`plans`) until its last write is placed. A value is planned once: a slice that cannot
-hold its plan's writes hands them to the next slice, which holds them first.
+plan is held (`plans`) until its last write is placed, but for a plan of one write, which the slice
+making it places, holding no row. A value is planned once: a slice that cannot hold its plan's
+writes, or place its one, hands them to the next slice, which holds them first.
 
 ## Unplaced
 
@@ -158,7 +159,7 @@ Opaque), is refused, and ends a rejected revision with its code kept on its devi
 
 ## Cost
 
-Every step of a slice starts only while the slice holds back, past the writes of `Meter.STEP`, the reset's row it reads to end the slice, and under the line at
+Every step of a slice starts only while the slice holds back, past the writes of `Meter.STEP`, the reset's row and the slice's (Job) it reads to end the slice, and what an earlier step owes, and under the line at
 which Convex warns of a transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of
 each), what a count read before it says it spends, never what a step before it spent, each row
 a write deletes, patches or replaces read again as Convex reads it: a delete the row it read; a keep its field's rendered copy, which its head counts (storage/component/heads.md, Head: `shown`, a
@@ -178,11 +179,13 @@ its splices adds to the rendered copy and reads on its path, and each node it re
 read again, which no count says before the write, so at most the rendered copy its head counts
 (`shown`) once more, its admission, floor and ancestry,
 its head and version each at most its head and what its leaves add (a field its first write starts reads no row of
-its own, and writes its head and rendered root once each, at most a page beside its header's names and what its leaves add), its log row, rendered start, its plan's
-row, read again as it goes, and its retirement entries, and for a searched text a nested call's load (`Meter.CALL`) with the
-version it replaces and the one it writes, each at most the kept value; a searched text's versions,
-each with its mark a whole document read and deleted twice over, as many a call as the slice holds
-beside the call's range and load. Each step holds back too what is read before the next step's
+its own, no admission, track, mark or version: none stands for a field the reset cleared, and writes its head and rendered root once each, at most a page beside its header's names and what its leaves add), its log row, rendered start, its plan's
+row when one holds it, read again as it goes, and its retirement entries, and for a searched text a nested call's load (`Meter.CALL`) with the
+version it replaces and the one it writes, each at most the kept value; a searched text's marks, each
+a whole document read and deleted, beside their range, and owed until the call retiring their
+versions runs: each version a whole document read and deleted, and the call's load once a call,
+one call a table for every field the slice takes marks of, which the slice runs before it ends or
+when a step it would admit finds the slice short of what is owed. Each step holds back too what is read before the next step's
 count is: its loop's next row and the one Convex's stream reads past it, and two rows a count is
 read from, each a whole document. A slice's first keep runs whatever it costs,
 the deletion of its searched text's versions before it moving the slice only when one was left,
@@ -234,7 +237,10 @@ the versions in `embeddedSearch_<table>`, unread by any index, for the applicati
 
 ## Job
 
-The stamp names the scheduled slice (`job`), telling a stalled reset apart.
+A row beside the stamp names the scheduled slice (`job`) and its count, telling a stalled reset
+apart, so the stamp changes only as the reset begins, starts restoring and ends: a call reading only
+the stamp (Refused) runs again at those, never once a slice; an identity read, which reads the job,
+reruns as that job's state moves (Identity).
 
 ## Refused
 

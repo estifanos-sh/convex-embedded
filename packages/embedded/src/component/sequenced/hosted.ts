@@ -23,6 +23,7 @@ import { Standing } from "./standing";
 import { Texts } from "./texts";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 import type { Carried } from "../../../../../docs/spec/storage/component/heads.md";
+import type { Cost } from "../../../../../docs/spec/sync/reset.md";
 
 /**
  * The writes of mutations no device ran (internal, scheduled, cron): each field's hosted writer
@@ -186,8 +187,8 @@ export class Hosted {
   /**
    * Place a record this writer authored as edits of its own (`changes`, minting `minted` ids from
    * `clock`) at the head `doc`, or as the field's first when no row holds it: a restore's write,
-   * sized to fit when it was planned (`Plan`).
-   * Answers the placements a signal ran again.
+   * sized to fit when it was planned (`Plan`): a field with no head has no admission row
+   * ({@link Cost}). Answers the placements a signal ran again.
    */
   async place(
     ctx: MutationCtx,
@@ -197,7 +198,7 @@ export class Hosted {
     minted: number,
     handles: Handles | undefined,
   ): Promise<number> {
-    const admission = await this.#admission(ctx.db);
+    const admission = doc._id === undefined ? null : await this.#admission(ctx.db);
     if (admission !== null && admission.clock !== clock)
       throw new EmbeddedInvariantError("sequencer: a planned write off its writer's clock");
     const counter = (admission?.readyThrough ?? -1) + 1;

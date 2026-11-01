@@ -9,6 +9,7 @@ import type {
   Adopted,
   Declared as DeclaredLaw,
   Epoch,
+  Job,
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
 
@@ -145,8 +146,8 @@ export class Stamp {
   }
 
   /**
-   * Schedules the next slice, naming it on the stamp beside `declared`, the fields a release's
-   * `reset` call handed, when one did.
+   * Schedules the next slice, naming it beside the stamp ({@link Job}), and writes `declared`, the
+   * fields a release's `reset` call handed, on the stamp when one did.
    */
   static async start(
     this: void,
@@ -157,28 +158,38 @@ export class Stamp {
   ): Promise<void> {
     const row = await ctx.db.query("contracts").first();
     if (row === null) return;
-    const slice = (row.slice ?? 0) + 1;
+    const held = await ctx.db.query("slices").first();
+    const slice = (held?.stamp === row._id ? held.slice : 0) + 1;
     const job = await ctx.scheduler.runAfter(0, internal.steps.reset, {
       stamp: row._id,
       slice,
       ...(handles === undefined ? {} : { handles }),
       ...(handed === undefined ? {} : { handed }),
     });
-    await ctx.db.patch("contracts", row._id, {
-      job,
-      slice,
-      ...(declared === undefined ? {} : { declared }),
-    });
+    const named = { stamp: row._id, job, slice };
+    if (held === null) await ctx.db.insert("slices", named);
+    else await ctx.db.replace("slices", held._id, named);
+    if (declared !== undefined) await ctx.db.patch("contracts", row._id, { declared });
+  }
+
+  static async progress(
+    this: void,
+    db: QueryCtx["db"],
+    stamp: Id<"contracts">,
+  ): Promise<Doc<"slices"> | null> {
+    const progress = await db.query("slices").first();
+    return progress?.stamp === stamp ? progress : null;
   }
 
   /**
-   * Whether the reset runs with no slice to run next: the one the stamp names failed, was
+   * Whether the reset runs with no slice to run next: the one named beside the stamp failed, was
    * canceled, or is gone. A query reading it is run again when that slice's state moves.
    */
   static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
     const row = await db.query("contracts").first();
     if (row === null || !row.resetting) return false;
-    const job = row.job === undefined ? null : await db.system.get(row.job);
+    const progress = await Stamp.progress(db, row._id);
+    const job = progress === null ? null : await db.system.get(progress.job);
     return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
   }
 

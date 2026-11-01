@@ -12,6 +12,7 @@ import type { Fresh, Head } from "./fields";
 import type { Handles, Searched } from "./handles";
 import type { Collect, Versions } from "../../../../../docs/spec/search/versions.yaml";
 import type { Written } from "../../../../../docs/spec/mutations/commit/timestamps.yaml";
+import type { Searched as SearchedLaw } from "../../../../../docs/spec/sync/reset.md";
 
 type Mark = Doc<"searchMarks">;
 
@@ -44,14 +45,15 @@ export class Search {
    * transaction reads them, settling the version nearest below it in the same
    * transaction (D). A placement that finds the row gone writes and settles nothing: its delete
    * owes the settlement. One whose transaction already wrote the field's version rewrites that
-   * version (`#rewrite`).
+   * version (`#rewrite`). A field's `first` version, which a restore's write starting it places,
+   * has none to rewrite or settle.
    */
-  async place(doc: Head | Fresh, text: string): Promise<void> {
+  async place(doc: Head | Fresh, text: string, first = false): Promise<void> {
     if (doc.search === undefined) return;
-    if (await this.#rewrite(doc.field, doc.search, text)) return;
+    if (!first && (await this.#rewrite(doc.field, doc.search, text))) return;
     const db = this.ctx.db;
     const snap = this.ctx.meta.getSnapshotTs();
-    const below = await Search.nearest(db, doc.field, snap + 1n);
+    const below = first ? null : await Search.nearest(db, doc.field, snap + 1n);
     const version = await this.#version(doc.search, text, { drop: below?.version });
     if (version === null) return;
     await db.insert("searchMarks", {
@@ -98,7 +100,7 @@ export class Search {
     const current = await this.#current(field);
     let owed = current === null;
     if (current !== null) {
-      await this.#retire(search, [current.version]);
+      await this.#retire(search.table, [current.version]);
       await db.delete("searchMarks", current._id);
       for await (const duty of db
         .query("searchDuties")
@@ -145,11 +147,65 @@ export class Search {
     // The versions go before their marks: a refused handle (`moved`) then leaves both standing.
     if (marks.length > 0)
       await this.#retire(
-        search,
+        search.table,
         marks.map(({ version }) => version),
       );
     for (const mark of marks) await db.delete("searchMarks", mark._id);
     return marks.length < take;
+  }
+
+  /** {@link SearchedLaw}: a mark taken with its version, and the version {@link OWED}. */
+  static readonly TAKEN: Partial<Usage> = {
+    databaseQueries: 3,
+    documentsRead: 4,
+    documentsWritten: 2,
+    bytesRead: 2 * LIMITS.documentBytes,
+    bytesWritten: 2 * LIMITS.documentBytes,
+  };
+
+  /** The call retiring a table's versions: its load, and the reads and writes it takes past them. */
+  static readonly CALLED: Partial<Usage> = Meter.plus(Meter.CALL, {
+    documentsRead: 4,
+    documentsWritten: 2,
+    bytesRead: LIMITS.documentBytes,
+    bytesWritten: LIMITS.documentBytes,
+  });
+
+  static readonly OWED: Partial<Usage> = {
+    databaseQueries: 2,
+    documentsRead: 2,
+    documentsWritten: 1,
+    bytesRead: LIMITS.documentBytes,
+    bytesWritten: LIMITS.documentBytes,
+  };
+
+  readonly #owed = new Map<string, string[]>();
+
+  /** How many more of `table`'s versions the call retiring those owed takes, or none is open. */
+  room(table: string): number | undefined {
+    const owed = this.#owed.get(table)?.length ?? 0;
+    return owed === 0 ? undefined : LIMITS.arrayItems - owed;
+  }
+
+  /** Delete the first `count` marks of `field`, owing their versions to {@link retired}. */
+  async take(field: string, search: Searched, count: number): Promise<number> {
+    const marks = await this.ctx.db
+      .query("searchMarks")
+      .withIndex("by_field_and_ts", (q) => q.eq("field", field))
+      .take(count);
+    const owed = this.#owed.get(search.table) ?? [];
+    this.#owed.set(search.table, owed);
+    for (const mark of marks) {
+      owed.push(mark.version);
+      await this.ctx.db.delete("searchMarks", mark._id);
+    }
+    return marks.length;
+  }
+
+  async retired(): Promise<void> {
+    for (const [table, versions] of this.#owed)
+      if (versions.length > 0) await this.#retire(table, versions);
+    this.#owed.clear();
   }
 
   /**
@@ -183,7 +239,7 @@ export class Search {
   }
 
   async #apply(search: Searched, settlement: Settlement): Promise<void> {
-    if (settlement.drop !== null) await this.#retire(search, [settlement.drop]);
+    if (settlement.drop !== null) await this.#retire(search.table, [settlement.drop]);
     for (const mark of settlement.release)
       if ((await this.ctx.db.get("searchMarks", mark)) !== null)
         await this.ctx.db.delete("searchMarks", mark);
@@ -378,7 +434,7 @@ export class Search {
     return written;
   }
 
-  async #retire({ table }: Searched, versions: string[]): Promise<void> {
+  async #retire(table: string, versions: string[]): Promise<void> {
     if (this.handles !== undefined) await this.#call(this.handles.retire, { table, versions });
   }
 

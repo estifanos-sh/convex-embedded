@@ -7,6 +7,7 @@ import {
   EmbeddedInvariantError,
 } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { type Header, Kept } from "./kept";
 import { Meter } from "./meter";
@@ -23,11 +24,13 @@ import { Slice } from "./slice";
 import { type Cleared, CLEARED, Stamp } from "./stamp";
 import type { Passed } from "../../../../docs/spec/search/handles.yaml";
 import type {
+  Cleared as ClearedLaw,
   Cost,
   Declared as DeclaredLaw,
   Kept as KeptLaw,
   Planned as PlannedLaw,
   Restored,
+  Searched,
   Slices,
   Undeclared,
   Unplaced,
@@ -57,6 +60,12 @@ export const handedValidator = v.object({
 });
 export type Handed = Infer<typeof handedValidator>;
 
+interface Planning {
+  readonly held: boolean;
+  readonly writes: readonly Planned[];
+  readonly rows: readonly Id<"kept">[] | undefined;
+}
+
 /**
  * The reset of the component's state to the wire contract this build speaks ({@link Slices}): metered slices, each a mutation that deletes what its meter allows and schedules the
  * next, until no table it clears holds a row. A slice that stops inside a table leaves the rest for
@@ -85,7 +94,9 @@ export class Reset {
   async step(stamp: Id<"contracts">, slice: number, handed?: Handed): Promise<void> {
     const ctx = this.ctx;
     const row = await ctx.db.query("contracts").first();
-    if (row?._id !== stamp || row.slice !== slice || !row.resetting) return;
+    if (row?._id !== stamp || !row.resetting) return;
+    const progress = await Stamp.progress(ctx.db, stamp);
+    if (progress?.slice !== slice) return;
     const metered = new Slice(new Meter(ctx), Store.size(row));
     try {
       await this.#slice(row, metered, handed);
@@ -99,80 +110,118 @@ export class Reset {
     const kept = new Kept(ctx);
     if (row.restoring !== CURRENT_WIRE_CONTRACT_ID) {
       const search = new Search(ctx, this.handles);
-      for await (const marker of ctx.db.query("detached")) {
-        const header = await kept.header(marker.field);
-        const head = await ctx.db
-          .query("heads")
-          .withIndex("by_field", (q) => q.eq("field", marker.field))
-          .unique();
-        if (head !== null && !(await Reset.#searched(slice, search, head)))
-          return await this.#defer(slice);
-        await slice.begin();
-        const need = Meter.plus(
-          Kept.dropping(header),
-          Meter.plus(Reset.#gone(head), Reset.#gone(marker)),
-        );
-        if (!(await slice.admits(need))) return await this.#defer(slice);
-        await slice.run("detached", need, async () => {
-          if (header !== null) await kept.drop(marker.field);
-          if (head !== null) await ctx.db.delete("heads", head._id);
-          await ctx.db.delete("detached", marker._id);
-        });
-      }
-      for await (const head of ctx.db.query("heads")) {
-        const header = head.table === undefined ? null : await kept.header(head.field);
-        if (!(await Reset.#searched(slice, search, head))) return await this.#defer(slice);
-        await slice.begin();
-        const need = Kept.keeping(head, header);
-        const admitted =
-          need !== undefined && (await slice.admits(need, Kept.work({ step: "keep", head })));
-        if (slice.moved && !admitted) return await this.#next();
-        await slice.run("keep", need ?? {}, async () => {
-          const keeping = await this.#keepable(kept, head, header);
-          if (keeping !== undefined) await kept.keep(head, Kept.json(keeping.value), keeping.held);
-          await ctx.db.delete("heads", head._id);
-        });
-      }
-      for (const table of CLEARED.slice(2)) {
-        const rows = Reset.#query(ctx.db, table)[Symbol.asyncIterator]();
-        for (let next = await rows.next(); !next.done;) {
-          const doc = next.value;
-          if (!(await Reset.#searched(slice, search, doc))) return await this.#defer(slice);
-          await slice.begin();
-          const gone = [doc];
-          let need = Reset.#gone(doc);
-          let read: Partial<Usage> = {};
-          for (next = await rows.next(); !next.done; next = await rows.next()) {
-            read = Meter.plus(read, Slice.again(Store.size({ ...next.value })));
-            const more = Meter.plus(need, Reset.#gone(next.value));
-            if (!Reset.#plain(next.value) || !slice.holds(Meter.plus(more, read))) break;
-            need = more;
-            gone.push(next.value);
-          }
-          let taken = gone.length;
-          while (!(await slice.admits(need))) {
-            if (taken === 1) return await this.#defer(slice);
-            taken = Math.ceil(taken / 2);
-            need = gone.slice(0, taken).reduce((sum, row) => Meter.plus(sum, Reset.#gone(row)), {});
-          }
-          await slice.run("delete", Meter.plus(need, read), async () => {
-            for (const row of gone.slice(0, taken)) await ctx.db.delete(table, row._id);
-          });
-          if (taken < gone.length) return await this.#next();
-        }
+      const cleared = await this.#clear(row, slice, kept, search);
+      await slice.settle();
+      if (!cleared) return;
+    }
+    await this.#restore(row, slice, kept, handed);
+  }
+
+  /** {@link ClearedLaw}: whether it ended, or scheduled the next slice. */
+  async #clear(row: Doc<"contracts">, slice: Slice, kept: Kept, search: Search): Promise<boolean> {
+    const ctx = this.ctx;
+    for await (const marker of ctx.db.query("detached")) {
+      const header = await kept.header(marker.field);
+      const head = await ctx.db
+        .query("heads")
+        .withIndex("by_field", (q) => q.eq("field", marker.field))
+        .unique();
+      if (head !== null && !(await Reset.#searched(slice, search, head))) {
+        await this.#defer(slice);
+        return false;
       }
       await slice.begin();
-      const restoring = Meter.plus(Slice.again(Store.size(row)), {
-        documentsWritten: 1,
-        bytesWritten: Store.size({ ...row, restoring: CURRENT_WIRE_CONTRACT_ID }),
-      });
-      await slice.run(
-        "restoring",
-        restoring,
-        async () =>
-          await ctx.db.patch("contracts", row._id, { restoring: CURRENT_WIRE_CONTRACT_ID }),
+      const need = Meter.plus(
+        Kept.dropping(header),
+        Meter.plus(Reset.#gone(head), Reset.#gone(marker)),
       );
+      if (!(await slice.admits(need))) {
+        await this.#defer(slice);
+        return false;
+      }
+      await slice.run("detached", need, async () => {
+        if (header !== null) await kept.drop(marker.field);
+        if (head !== null) await ctx.db.delete("heads", head._id);
+        await ctx.db.delete("detached", marker._id);
+      });
     }
+    for await (const head of ctx.db.query("heads")) {
+      const header = head.table === undefined ? null : await kept.header(head.field);
+      if (!(await Reset.#searched(slice, search, head))) {
+        await this.#defer(slice);
+        return false;
+      }
+      await slice.begin();
+      const need = Kept.keeping(head, header);
+      const admitted =
+        need !== undefined && (await slice.admits(need, Kept.work({ step: "keep", head })));
+      if (slice.moved && !admitted) {
+        await this.#next();
+        return false;
+      }
+      await slice.run("keep", need ?? {}, async () => {
+        const keeping = await this.#keepable(kept, head, header);
+        if (keeping !== undefined) await kept.keep(head, Kept.json(keeping.value), keeping.held);
+        await ctx.db.delete("heads", head._id);
+      });
+    }
+    for (const table of CLEARED.slice(2)) {
+      const rows = Reset.#query(ctx.db, table)[Symbol.asyncIterator]();
+      for (let next = await rows.next(); !next.done;) {
+        const doc = next.value;
+        if (!(await Reset.#searched(slice, search, doc))) {
+          await this.#defer(slice);
+          return false;
+        }
+        await slice.begin();
+        const gone = [doc];
+        let need = Reset.#gone(doc);
+        let read: Partial<Usage> = {};
+        for (next = await rows.next(); !next.done; next = await rows.next()) {
+          read = Meter.plus(read, Slice.again(Store.size({ ...next.value })));
+          const more = Meter.plus(need, Reset.#gone(next.value));
+          if (!Reset.#plain(next.value) || !slice.holds(Meter.plus(more, read))) break;
+          need = more;
+          gone.push(next.value);
+        }
+        let taken = gone.length;
+        while (!(await slice.admits(need))) {
+          if (taken === 1) {
+            await this.#defer(slice);
+            return false;
+          }
+          taken = Math.ceil(taken / 2);
+          need = gone.slice(0, taken).reduce((sum, row) => Meter.plus(sum, Reset.#gone(row)), {});
+        }
+        await slice.run("delete", Meter.plus(need, read), async () => {
+          for (const row of gone.slice(0, taken)) await ctx.db.delete(table, row._id);
+        });
+        if (taken < gone.length) {
+          await this.#next();
+          return false;
+        }
+      }
+    }
+    await slice.begin();
+    const restoring = Meter.plus(Slice.again(Store.size(row)), {
+      documentsWritten: 1,
+      bytesWritten: Store.size({ ...row, restoring: CURRENT_WIRE_CONTRACT_ID }),
+    });
+    await slice.run(
+      "restoring",
+      restoring,
+      async () => await ctx.db.patch("contracts", row._id, { restoring: CURRENT_WIRE_CONTRACT_ID }),
+    );
+    return true;
+  }
+
+  async #restore(
+    row: Doc<"contracts">,
+    slice: Slice,
+    kept: Kept,
+    handed: Handed | undefined,
+  ): Promise<void> {
+    const ctx = this.ctx;
     const declared = new Map<string, Map<string, Declared[number]>>();
     for (const field of row.declared ?? []) {
       const fields = declared.get(field.table) ?? new Map<string, Declared[number]>();
@@ -180,6 +229,7 @@ export class Reset {
       declared.set(field.table, fields);
     }
     const attempt = await Stamp.attempt(ctx.db);
+    let holding: boolean | undefined;
     for await (const header of kept.open(attempt)) {
       const { table, rowId, name } = header;
       const target = name === undefined ? undefined : declared.get(table ?? "")?.get(name);
@@ -198,13 +248,40 @@ export class Reset {
       }
       const search = target.searched ? { table, id: rowId, field: name } : undefined;
       let head: Head | null | undefined = await kept.head(header);
-      if (head === null && !(await kept.planning(header.ref))) {
+      let planning: Planning | undefined;
+      holding ??= await kept.holding();
+      if (head === null && !(holding && (await kept.planning(header.ref)))) {
         const planned = await this.#plan(slice, kept, header, attempt, target, handed);
         if (planned === "refused") continue;
         if (planned === undefined) return await this.#defer(slice);
-        if (planned !== "planned") return await this.#next(planned);
+        if (!("held" in planned)) return await this.#next(planned);
+        planning = planned;
+        holding ||= planned.held;
       }
-      for await (const write of kept.planned(header.ref)) {
+      const [unheld] = planning?.held === false ? planning.writes : [];
+      if (unheld !== undefined) {
+        const shared = await kept.shared();
+        await slice.begin();
+        const changes = Bytes.buffer(unheld.changes);
+        const write = { ...unheld, ref: header.ref, write: 0, changes };
+        const need = Kept.placing(header, null, write, search !== undefined, shared);
+        const work = Kept.work({ step: "create", write, searched: search !== undefined });
+        if (need === undefined || !(await slice.admits(need, work))) {
+          if (slice.moved)
+            return await this.#next({ ref: header.ref, writes: [{ ...unheld, changes }] });
+          throw new EmbeddedInvariantError("reset: a fresh slice holds back no write of a value");
+        }
+        await slice.run(
+          "create",
+          need,
+          async () =>
+            await kept.place(header, target.kind, write, this.handles, null, search, shared),
+          (runs) => ({ changes: unheld.changes.byteLength, runs }),
+        );
+        head = undefined;
+      }
+      const held = planning?.held ?? holding;
+      for await (const write of held ? kept.planned(header.ref) : []) {
         if (head === undefined) head = await kept.head(header);
         const doc = head;
         const shared = doc === null ? await kept.shared() : undefined;
@@ -242,12 +319,14 @@ export class Reset {
       await slice.begin();
       const dropping = Kept.dropping(header);
       if (!(await slice.admits(dropping))) return await this.#defer(slice);
-      await slice.run("drop", dropping, async () => await kept.drop(header.ref));
+      await slice.run("drop", dropping, async () => await kept.drop(header.ref, planning?.rows));
     }
     await ctx.db.replace("contracts", row._id, {
       wire: CURRENT_WIRE_CONTRACT_ID,
       resetting: false,
     });
+    for await (const progress of ctx.db.query("slices"))
+      await ctx.db.delete("slices", progress._id);
   }
 
   /** {@link PlannedLaw}, {@link Unplaced} */
@@ -258,7 +337,7 @@ export class Reset {
     attempt: string,
     target: Declared[number],
     handed: Handed | undefined,
-  ): Promise<"planned" | "refused" | Handed | undefined> {
+  ): Promise<Planning | "refused" | Handed | undefined> {
     const refusal = DocumentSize.refusal(header.bytes ?? 0);
     if (refusal !== undefined)
       return (await this.#refuse(slice, kept, header, attempt, "EMBEDDED_INADMISSIBLE", refusal))
@@ -268,6 +347,7 @@ export class Reset {
       handed?.ref === header.ref
         ? handed.writes.map((write) => ({ ...write, changes: Bytes.of(write.changes) }))
         : undefined;
+    let rows: Id<"kept">[] | undefined;
     if (planned === undefined) {
       await slice.begin();
       const need = Meter.plus(
@@ -278,7 +358,9 @@ export class Reset {
       planned = await slice.run("plan", need, async () => {
         try {
           const writer = new Hosted(header.ref, target.kind).writer;
-          return Plan.of(await kept.read(header), target.kind, writer, header.clock ?? 0);
+          const read = await kept.read(header);
+          rows = read.rows;
+          return Plan.of(read.value, target.kind, writer, header.clock ?? 0);
         } catch (error) {
           if (
             !(
@@ -293,7 +375,7 @@ export class Reset {
       });
     }
     if (planned === "refused") return "refused";
-    if (planned.length === 0) return "planned";
+    if (planned.length === 0) return { held: false, writes: planned, rows };
     const writes = planned;
     const held = Kept.writing(header.ref, writes);
     const past = Limit.METRICS.find((metric) => (held[metric] ?? 0) > (Slice.FRESH[metric] ?? 0));
@@ -308,6 +390,7 @@ export class Reset {
       ))
         ? "refused"
         : undefined;
+    if (writes.length === 1) return { held: false, writes, rows };
     await slice.begin();
     if (!(await slice.admits(held))) {
       if (!slice.moved)
@@ -318,7 +401,7 @@ export class Reset {
       };
     }
     await slice.run("hold", held, async () => await kept.plan(header.ref, writes));
-    return "planned";
+    return { held: true, writes, rows };
   }
 
   /** {@link Unplaced} */
@@ -379,9 +462,9 @@ export class Reset {
   }
 
   /**
-   * Whether the slice may delete `doc`, its versions gone first when it is a head or a settlement
-   * naming a searched copy, as many a call as the meter holds: a mark left once both are gone
-   * names a version already deleted.
+   * Whether the slice may delete `doc`, its marks gone first when it is a head or a settlement
+   * naming a searched copy ({@link Searched}): a mark left once both are gone names a version
+   * already deleted.
    */
   static async #searched(
     this: void,
@@ -393,20 +476,31 @@ export class Reset {
     const searched = doc.search;
     for (;;) {
       await slice.begin();
+      const room = search.room(searched.table);
+      const call = room === undefined ? Search.CALLED : {};
+      const range = { databaseQueries: 1 };
       const count = Math.min(
-        await slice.count(Search.MARK, Search.CLEAR),
-        Math.floor((Slice.WORK - Slice.CALL) / (Slice.ROW * (Search.MARK.documentsWritten ?? 1))),
+        await slice.count(Search.TAKEN, Meter.plus(range, call)),
+        room ?? LIMITS.arrayItems,
+        Math.floor((Slice.WORK - Slice.CALL) / (Slice.ROW * (Search.TAKEN.documentsWritten ?? 1))),
       );
-      if (count === 0) return false;
-      const need = Meter.plus(Search.CLEAR, Slice.times(Search.MARK, count));
-      if (!(await slice.admits(need, Slice.CALL + Slice.ROW * (need.documentsWritten ?? 0))))
+      const need = Meter.plus(Meter.plus(range, call), Slice.times(Search.TAKEN, count));
+      const work = (room === undefined ? Slice.CALL : 0) + Slice.ROW * (need.documentsWritten ?? 0);
+      if (count === 0 || !(await slice.admits(need, work, false))) {
+        if (await slice.settle()) continue;
         return false;
-      const done = await slice.seek(
+      }
+      const taken = await slice.seek(
         "versions",
         need,
-        async () => await search.clear(doc.field, searched, count),
+        async () => await search.take(doc.field, searched, count),
       );
-      if (done) return true;
+      if (taken > 0)
+        slice.owe(
+          Meter.plus(call, Slice.times(Search.OWED, taken)),
+          async () => await slice.seek("retire", slice.owed, async () => await search.retired()),
+        );
+      if (taken < count) return true;
     }
   }
 

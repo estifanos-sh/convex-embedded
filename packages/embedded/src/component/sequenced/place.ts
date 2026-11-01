@@ -241,7 +241,14 @@ export class Place {
     const seq = doc.seq + 1;
     const edits = decodeResolved(Bytes.of(record.changes));
     const row = await head.run((text) => Place.#place(text, record, edits, seq));
-    await this.#publish(doc, head, { seq, rows: [row] }, undefined, doc.droppedAt);
+    await this.#publish(
+      doc,
+      head,
+      { seq, rows: [row] },
+      undefined,
+      doc.droppedAt,
+      doc._id === undefined,
+    );
     return head.signals;
   }
 
@@ -345,6 +352,7 @@ export class Place {
     { seq, rows }: Placed,
     swept: number | undefined,
     droppedAt: number | undefined,
+    first = false,
   ): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
@@ -352,6 +360,7 @@ export class Place {
     store.stamp(seq);
     const roots = await head.run((text) => text.persist(store, new Hashes()));
     const carried = await store.carry(roots);
+    if (doc.search !== undefined) await head.view(roots);
     await store.flush();
     const text = head.text;
     const encoded = Bytes.buffer(encodeRoots(roots));
@@ -380,9 +389,11 @@ export class Place {
       ...(swept === undefined ? {} : { swept }),
       droppedAt,
     });
-    if (doc.search !== undefined) {
-      await head.view(roots);
-      await new Search(this.ctx, this.handles).place(doc, await head.read((read) => read.render()));
-    }
+    if (doc.search !== undefined)
+      await new Search(this.ctx, this.handles).place(
+        doc,
+        await head.read((read) => read.render()),
+        first,
+      );
   }
 }

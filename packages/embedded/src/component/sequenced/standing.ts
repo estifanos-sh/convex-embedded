@@ -387,7 +387,7 @@ export class Standing implements Outside {
           count -= 1;
           bytes -= size;
         }
-      const expiry = await this.#expiry(hex);
+      const expiry = this.version === 0 ? undefined : await this.#expiry(hex);
       if (from > 0) least = Math.min(least, expiry?.least ?? Number.POSITIVE_INFINITY);
       const expires =
         expiry !== undefined && expiry.pin <= from

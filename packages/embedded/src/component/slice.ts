@@ -53,11 +53,40 @@ export class Slice {
   ) {
     this.#held = Meter.plus(
       Meter.plus(Slice.HELD, Slice.AHEAD),
-      Slice.times(Slice.again(bytes), 2),
+      Slice.times(Slice.again(bytes), 3),
     );
   }
 
   readonly #held: Partial<Usage>;
+
+  #owed: Partial<Usage> = {};
+  #settle: (() => Promise<void>) | undefined;
+
+  get #reserve(): Partial<Usage> {
+    return Meter.plus(this.#held, this.#owed);
+  }
+
+  get owed(): Partial<Usage> {
+    return this.#owed;
+  }
+
+  /** Hold `owed` back until `settle`, a step spending it, runs ({@link Cost}). */
+  owe(owed: Partial<Usage>, settle: () => Promise<void>): void {
+    this.#owed = Meter.plus(this.#owed, owed);
+    this.#settle = settle;
+  }
+
+  async settle(): Promise<boolean> {
+    const settle = this.#settle;
+    if (settle === undefined) return false;
+    this.#settle = undefined;
+    const next = this.#next;
+    this.#next = 0;
+    await settle();
+    this.#owed = {};
+    this.#next = next;
+    return true;
+  }
 
   static rows(this: void, count: number): Partial<Usage> {
     return {
@@ -76,7 +105,7 @@ export class Slice {
   }
 
   async count(each: Partial<Usage>, beside: Partial<Usage>): Promise<number> {
-    return await this.meter.count(each, Meter.plus(this.#held, beside));
+    return await this.meter.count(each, Meter.plus(this.#reserve, beside));
   }
 
   /** Whether a step has moved the reset: a slice none has moved never schedules the next. */
@@ -90,18 +119,19 @@ export class Slice {
     this.#mark = Meter.usage(this.#metrics);
   }
 
-  async admits(need: Partial<Usage>, work = 0): Promise<boolean> {
+  async admits(need: Partial<Usage>, work = 0, settles = true): Promise<boolean> {
     this.#next = work > 0 ? work : Slice.ROW * (need.documentsWritten ?? 0);
     if (this.#moved && this.#work + this.#next > Slice.WORK) return false;
-    const reserve = Meter.plus(this.#held, need);
-    return (await this.meter.shortfall(reserve)) === undefined;
+    if ((await this.meter.shortfall(Meter.plus(this.#reserve, need))) === undefined) return true;
+    if (!settles || !(await this.settle())) return false;
+    return (await this.meter.shortfall(Meter.plus(this.#reserve, need))) === undefined;
   }
 
   /** {@link admits} against the metrics {@link begin} read, with no syscall. */
   holds(need: Partial<Usage>): boolean {
     if (!this.#moved || this.#metrics === undefined) return false;
     if (this.#work + Slice.ROW * (need.documentsWritten ?? 0) > Slice.WORK) return false;
-    return Meter.short(this.#metrics, Meter.plus(this.#held, need)) === undefined;
+    return Meter.short(this.#metrics, Meter.plus(this.#reserve, need)) === undefined;
   }
 
   async run<T>(
