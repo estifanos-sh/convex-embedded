@@ -775,6 +775,7 @@ impl Rejection {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
+    pub fields: Vec<(String, String)>,
 }
 
 pub(crate) enum RecordOrder {

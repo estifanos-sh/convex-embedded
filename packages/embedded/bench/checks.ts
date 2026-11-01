@@ -24,6 +24,7 @@ import { SwappedCheck } from "./swapped";
 import { RereadCheck } from "./reread";
 import { StaleCheck } from "./stale";
 import { BasezeroCheck } from "./basezero";
+import { LetgoCheck } from "./letgo";
 import { SpanCheck } from "./span";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
@@ -197,6 +198,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `forged`: forged pushes refused before their run, writing nothing (`forged.ts`).
  * - `basezero`: {@link Empty}: a device's offline first write of an optional field another device
  *   set since, its version 0 never held or collected, merges (`basezero.ts`).
+ * - `letgo`: a field of a row a device inserted offline is let go once its insert settles and
+ *   its record merges, in one session or reopened, so the deployment holds no pin of it (`letgo.ts`).
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
  *   copy already spent: the deployment answers it reclaimed, the device takes a fresh replica and
  *   pushes the rest, and nothing is lost or lands twice (`reclaim.ts`).
@@ -451,6 +454,7 @@ const SPECS: Record<string, Spec> = {
   swapped: { devices: 1, notes: 0, into: one },
   stale: { devices: 1, notes: 0, into: one },
   basezero: { devices: 2, notes: 0, into: one },
+  letgo: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   "hosted-list": { devices: 0, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
@@ -795,6 +799,8 @@ if (workload === "search") {
   await new StaleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "basezero") {
   await new BasezeroCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "letgo") {
+  await new LetgoCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (spanned) {
   await new SpanCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "collect") {

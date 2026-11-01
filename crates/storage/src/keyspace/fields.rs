@@ -135,14 +135,14 @@ impl Keys<'_> {
     /// Files every field of `table`'s row `from` under `to`: its meta, pages, run index, reclaim
     /// list, records and steps, each key keeping its tail, and each unresolved record naming the
     /// row naming it as `to`. A reclaim list's range names the pages it reaches by their whole
-    /// keys, so it moves with them.
+    /// keys, so it moves with them. Answers the names of the fields it moved.
     pub(crate) fn fields_rekey(
         &mut self,
         identity: &str,
         table: &str,
         from: &str,
         to: &str,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<String>, StorageError> {
         let row = |keys: &Self, space: Table, id: &str| -> Result<Key, StorageError> {
             Ok(id_field(
                 keys.table_named(keys.scoped(space, identity)?, table)?,
@@ -186,9 +186,9 @@ impl Keys<'_> {
                 _ => Ok(value),
             })?;
         }
-        for name in names {
-            if let Some((_, _, field)) = self.field_name_read(identity, &name)? {
-                self.field_name_write(identity, &name, (table, to, &field))?;
+        for name in &names {
+            if let Some((_, _, field)) = self.field_name_read(identity, name)? {
+                self.field_name_write(identity, name, (table, to, &field))?;
             }
         }
         counters.sort_unstable();
@@ -204,7 +204,7 @@ impl Keys<'_> {
             }
             self.field_record_write(identity, &unsent)?;
         }
-        Ok(())
+        Ok(names)
     }
 
     /// A reclaim list's entry with the range it names, when one of `reached`'s old prefixes

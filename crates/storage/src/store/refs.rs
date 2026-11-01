@@ -26,8 +26,15 @@ pub(super) struct Settled<'a> {
 }
 
 /// What one settled id's rekey hands back: the row's document taken out of the store, with its
-/// table's runtime, and the rows recorded as holding the minted id.
-type Rekeyed = (Option<(Arc<TableRuntime>, Doc)>, Vec<(String, String)>);
+/// table's runtime, the rows recorded as holding the minted id, and the names of its fields.
+type Rekeyed = (
+    Option<(Arc<TableRuntime>, Doc)>,
+    Vec<(String, String)>,
+    Vec<String>,
+);
+
+/// A rekey's commit, and each field it filed under a hosted id, by name, with that id.
+pub(crate) type Moved = (Option<CommitResult>, Vec<(String, String)>);
 
 impl Txn<'_> {
     /// The minted ids `bytes` hold of a row or file whose insert or upload may settle, each once.
@@ -199,24 +206,24 @@ impl Txn<'_> {
     /// deployment is filed, its minted id kept as its lineage: a row's document, mapping and head,
     /// pending change, revisions, collaborative fields and accepted base; a file's mapping,
     /// metadata and hold on its bytes. Every row recorded as holding a minted id then names the
-    /// hosted id instead. Answers the commit that did it, when it moved any.
-    pub(super) fn rekey(
-        &self,
-        settled: &[Settled<'_>],
-    ) -> Result<Option<CommitResult>, StorageError> {
+    /// hosted id instead. Answers the commit that did it, when it moved any, and the fields it
+    /// moved.
+    pub(super) fn rekey(&self, settled: &[Settled<'_>]) -> Result<Moved, StorageError> {
         let mut renamed: FxHashMap<String, String> = FxHashMap::default();
         let mut moved = Vec::new();
         let mut named = FxHashSet::default();
         let mut rows = Vec::new();
+        let mut fields = Vec::new();
         for row in settled {
             let rekeyed = if row.table == STORAGE {
                 self.rekey_file(row)?
             } else {
                 self.rekey_row(row)?
             };
-            let Some((doc, held)) = rekeyed else {
+            let Some((doc, held, filed)) = rekeyed else {
                 continue;
             };
+            fields.extend(filed.into_iter().map(|name| (name, row.hosted.to_owned())));
             moved.extend(doc.map(|(runtime, doc)| (runtime, row.hosted, doc)));
             named.extend(held);
             renamed.insert(row.minted.to_owned(), row.hosted.to_owned());
@@ -228,7 +235,7 @@ impl Txn<'_> {
             }
         }
         if renamed.is_empty() {
-            return Ok(None);
+            return Ok((None, fields));
         }
         let rename = |value: &mut Value| value.rename(&|text| renamed.get(text).cloned());
         for (runtime, id, doc) in moved {
@@ -258,7 +265,7 @@ impl Txn<'_> {
         let mut tables: Vec<String> = rows.iter().map(|row| row.table.clone()).collect();
         tables.sort_unstable();
         tables.dedup();
-        self.write_commit(
+        let commit = self.write_commit(
             tables,
             rows,
             Vec::new(),
@@ -266,8 +273,8 @@ impl Txn<'_> {
                 source: CommitSource::Remote,
                 ..CommitOptions::default()
             },
-        )
-        .map(Some)
+        )?;
+        Ok((Some(commit), fields))
     }
 
     /// Files `row` under its hosted id, all but its document, which it answers taken out of the
@@ -289,12 +296,14 @@ impl Txn<'_> {
                 documents.delete(row.minted, texts)?;
             }
             keys.revisions_rekey(&identity, row.table, row.minted, row.hosted)?;
-            if fielded {
-                keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
-            }
-            Ok(Some(doc))
+            let names = if fielded {
+                keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?
+            } else {
+                Vec::new()
+            };
+            Ok(Some((doc, names)))
         })?;
-        let Some(doc) = rekeyed else {
+        let Some((doc, names)) = rekeyed else {
             return Ok(None);
         };
         if fielded {
@@ -306,7 +315,7 @@ impl Txn<'_> {
         drop(identity);
         self.origin_rekey(row)?;
         let held = self.refs_take(row.table, row.minted)?;
-        Ok(Some((doc.map(|doc| (runtime, doc)), held)))
+        Ok(Some((doc.map(|doc| (runtime, doc)), held, names)))
     }
 
     /// Files the file `file` names under its hosted id: its mapping, its metadata and its hold on
@@ -338,7 +347,11 @@ impl Txn<'_> {
         if !rekeyed {
             return Ok(None);
         }
-        Ok(Some((None, self.refs_take(STORAGE, file.minted)?)))
+        Ok(Some((
+            None,
+            self.refs_take(STORAGE, file.minted)?,
+            Vec::new(),
+        )))
     }
 
     /// Writes `doc` under `id` with its plain fields as `rename` leaves them: as it is stored when

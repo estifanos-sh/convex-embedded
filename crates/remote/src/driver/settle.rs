@@ -26,8 +26,12 @@ pub(super) struct Settlement<'a> {
 impl Settlement<'_> {
     /// Settle the mutation and its record. A counter the deployment retired before the device
     /// held its answer settles as reclaimed: its outcome is not known here, and the rows the
-    /// next pull carries are the deployment's.
-    pub(super) fn write(&self, session: &Session) -> RemoteResult<RemoteTick> {
+    /// next pull carries are the deployment's. Answers, beside the tick, each field of a row the
+    /// settlement filed under its hosted id, by name, with that id.
+    pub(super) fn write(
+        &self,
+        session: &Session,
+    ) -> RemoteResult<(RemoteTick, Vec<(String, String)>)> {
         let code = match self.answer.outcome {
             Outcome::Merge | Outcome::Head | Outcome::None => None,
             Outcome::Rejected(code) => Some(code),
@@ -127,7 +131,7 @@ impl Settlement<'_> {
             rows: self.answer.authoritative.len(),
             mapped: self.mapped(code.is_none()),
         });
-        Ok(tick)
+        Ok((tick, settled.fields))
     }
 
     /// Each row an `applied` answer maps, by table and the local id its insert was allocated.

@@ -215,6 +215,18 @@ impl Feeds {
         !self.waiting.is_empty() || !self.behind.is_empty()
     }
 
+    /// docs/spec/storage/ids.md, Settled
+    pub(crate) fn rekey(&mut self, moved: Vec<(String, String)>) {
+        for (reference, hosted) in moved {
+            if let Some((install, _)) = self.installs.get_mut(&reference) {
+                install.place.row.clone_from(&hosted);
+            }
+            if let Some(feed) = self.held.get_mut(reference.as_str()) {
+                feed.place.row = hosted;
+            }
+        }
+    }
+
     /// Whether the feeds stand rebuilt from what the store holds.
     pub(crate) fn restored(&self) -> bool {
         self.partition.is_some()
@@ -794,29 +806,34 @@ impl Feeds {
             let name = reference.clone();
             let cap = capability.clone();
             let held = session.store.write(move |store| {
-                let place = if let Some(place) = known {
-                    place
+                let (place, disclosed) = if let Some(place) = known {
+                    let disclosed = store.fields().disclosed(&name)?;
+                    (place, disclosed)
                 } else {
                     let Some((table, row, field)) =
                         store.fields().place(counter, name.as_bytes())?
                     else {
                         return Ok(None);
                     };
-                    Place {
+                    let place = Place {
                         kind: store.fields().kind(&table, &field)?,
                         table,
                         row,
                         field,
                         reference: Arc::from(name),
-                    }
+                    };
+                    (place, false)
                 };
                 let held = store.fields().hold(&place.field(), cap.seq, cap.bytes())?;
-                Ok(Some((place, held)))
+                Ok(Some((place, disclosed, held)))
             })?;
-            let Some((place, (seq, ready))) = held else {
+            let Some((place, disclosed, (seq, ready))) = held else {
                 continue;
             };
             if let Some(feed) = self.held.get_mut(reference.as_str()) {
+                if !disclosed {
+                    self.draining.insert(reference.clone());
+                }
                 match &feed.capability {
                     Some(held) if held.seq >= capability.seq => {}
                     Some(_) => feed.capability = Some(capability),

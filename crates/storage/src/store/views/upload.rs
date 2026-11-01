@@ -100,6 +100,7 @@ impl Upload<'_> {
                     minted: local_storage_id,
                     hosted: convex_id,
                 }])?
+                .0
                 .map(Some)
                 .ok_or_else(|| {
                     StorageError::Invariant("a completed upload maps no file".to_owned())

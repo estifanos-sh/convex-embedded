@@ -1493,7 +1493,9 @@ impl RemoteDriver {
     /// Settle what the socket delivered, take up the feeds' answers and install what they could
     /// not continue, then let the push lane send its next batch.
     fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        let pushed = self.pushes.settle(&mut self.session, &self.pulls.feeds)?;
+        let pushed = self
+            .pushes
+            .settle(&mut self.session, &mut self.pulls.feeds)?;
         let owned = self.pushes.owned();
         self.pulls.feeds.own(&mut self.session, owned)?;
         let unfollowed = self.pushes.unfollowed();

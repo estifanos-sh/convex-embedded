@@ -496,8 +496,9 @@ impl Txn<'_> {
         for target in gone {
             self.refs_drop(&target.table, &target.local_document_id)?;
         }
-        projection.committed.extend(self.rekey(&settled)?);
-        Ok(RemoteSettlementWriteResult { projection })
+        let (committed, fields) = self.rekey(&settled)?;
+        projection.committed.extend(committed);
+        Ok(RemoteSettlementWriteResult { projection, fields })
     }
 
     #[inline(never)]

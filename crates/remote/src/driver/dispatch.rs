@@ -330,7 +330,7 @@ impl PushLane {
     pub(crate) fn settle(
         &mut self,
         session: &mut Session,
-        feeds: &Feeds,
+        feeds: &mut Feeds,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if !self.receive(session, &mut tick)? {
@@ -375,7 +375,7 @@ impl PushLane {
                     session
                         .store
                         .write(move |store| Ok(store.fields().settle(&record)?))
-                        .map(|()| RemoteTick::default())
+                        .map(|()| (RemoteTick::default(), Vec::new()))
                 }
                 Outcome::Merge
                 | Outcome::Head
@@ -392,7 +392,8 @@ impl PushLane {
                 .write(session),
             };
             match written {
-                Ok(written) => {
+                Ok((written, moved)) => {
+                    feeds.rekey(moved);
                     tick.merge(written);
                     self.owned.extend(answer.owned(sent.counter));
                     self.unfollowed.extend(Self::unfollowed_by(&answer, sent));
