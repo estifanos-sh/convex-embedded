@@ -1,7 +1,6 @@
 import type { GenericDocument } from "convex/server";
 
 import { Filter } from "../client/filter";
-import { Value } from "../client/value";
 import { canonicalJson } from "../lib/hash";
 import type { Again } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Capture, HostedReader } from "./capture";
@@ -55,7 +54,7 @@ export class Shared {
         const rows = async (
           read: Record<string, unknown>,
           fetch: () => Promise<GenericDocument[]>,
-        ) => (await capture.documents(asked(read), fetch)).map((row) => Value.clone(row));
+        ) => (await capture.documents(asked(read), fetch)).map((row) => ({ ...row }));
         const one = async (read: Record<string, unknown>) =>
           (
             await rows(read, async () => {
@@ -110,6 +109,6 @@ export class Shared {
     key: string,
     open: () => AsyncIterator<GenericDocument>,
   ): AsyncGenerator<GenericDocument> {
-    for await (const row of capture.stream(key, open)) yield Value.clone(row);
+    for await (const row of capture.stream(key, open)) yield { ...row };
   }
 }

@@ -1,3 +1,5 @@
+import { Value } from "../client/value";
+
 export class Watch {
   static callback<B extends object, R>(callback: (q: B) => R, log: unknown[]): (q: B) => R;
   static callback<B extends object, R>(
@@ -30,7 +32,7 @@ export class Watch {
         return (...args: unknown[]) => {
           log.push([
             String(key),
-            args.map((arg) => (arg === undefined ? { $undefined: null } : arg)),
+            args.map((arg) => (arg === undefined ? { $undefined: null } : Value.clone(arg))),
           ]);
           const made: unknown = Reflect.apply(member, target, args);
           return typeof made === "object" && made !== null ? Watch.#builder(made, log) : made;

@@ -451,7 +451,7 @@ class QueryRun {
               },
         ),
       };
-      return await this.handler(appCtx, await run.lineages.bind(authored));
+      return await this.handler(appCtx, await run.lineages.bind(Value.clone(authored)));
     };
     let value: unknown;
     let disclosure: Disclosure;

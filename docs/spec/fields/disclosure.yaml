@@ -39,7 +39,8 @@ Again:
 
 Lazy:
   rule: >-
-    An unread field is never built and, unless the result returns it (Returned), replicates as a
+    An unread field is never built, but where a run of the same query read it
+    (sync/pages.yaml, Predicted), and, unless the result returns it (Returned), replicates as a
     lazy manifest, so its edits rerun nothing and a page's work does not grow with it; no run counts
     a read field empty.
   from: [principles.Cost, principles.Deterministic]

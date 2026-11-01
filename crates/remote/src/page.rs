@@ -48,6 +48,8 @@ pub struct Open {
     pub args: Value,
     /// docs/spec/sync/pages.yaml, Order
     pub after: Option<Value>,
+    /// docs/spec/sync/pages.yaml, Predicted
+    pub predicted: Option<Value>,
     /// The row a local cursor stands after, for a later page no held page continues.
     pub boundary: Option<Value>,
     /// Where the device pinned the page's end: past a row, or at the end of the range.
@@ -63,6 +65,9 @@ impl Open {
             .value("args", self.args.clone());
         if let Some(after) = &self.after {
             open = open.value("after", after.clone());
+        }
+        if let Some(predicted) = &self.predicted {
+            open = open.value("predicted", predicted.clone());
         }
         if let Some(boundary) = &self.boundary {
             open = open.value("boundary", boundary.clone());
@@ -575,14 +580,16 @@ fn seam(answer: &mut ::value::Object, registered: &Value) {
     let Value::Object(page) = registered else {
         return;
     };
-    if !page.contains_key("order") {
+    if !answer.contains_key("base") {
         return;
     }
-    let seam = ["edge", "order", "built", "returned"]
+    let seam: ::value::Object = ["edge", "order", "built", "returned"]
         .into_iter()
         .filter_map(|name| Some((name.to_owned(), page.get(name)?.clone())))
         .collect();
-    answer.insert("seam".to_owned(), Value::Object(seam));
+    if !seam.is_empty() {
+        answer.insert("seam".to_owned(), Value::Object(seam));
+    }
 }
 
 fn registration_groups(registration: &mut Value) -> Option<&mut Value> {

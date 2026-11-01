@@ -64,6 +64,7 @@ import type {
   Cut,
   Hold,
   Lean,
+  Predicted,
   Rows as RowsRule,
   Span as SpanRule,
   Together,
@@ -81,6 +82,12 @@ const openingValidator = v.object({
     v.object({
       edge: pageInputValidator.fields.edge,
       order: pageInputValidator.fields.order,
+      built: pageInputValidator.fields.built,
+      returned: pageInputValidator.fields.returned,
+    }),
+  ),
+  predicted: v.optional(
+    v.object({
       built: pageInputValidator.fields.built,
       returned: pageInputValidator.fields.returned,
     }),
@@ -576,7 +583,7 @@ export class Page {
     return out;
   }
 
-  /** The pieces an open tiles its page into, read at `ctx`'s snapshot. */
+  /** The pieces an open tiles its page into, read at `ctx`'s snapshot ({@link Predicted}). */
   private async opened(ctx: Reader, request: Opening, carry: ArrayBuffer) {
     const args = record(request.args);
     if (args === undefined)
@@ -590,19 +597,18 @@ export class Page {
     ) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page reads at least one item.");
     }
-    let near: ArrayBuffer | undefined;
-    let order: Order | undefined;
-    let learned: Pick<Span, "built" | "returned" | "predicted"> = {};
     const before = cursor === null ? undefined : request.after;
-    if (before !== undefined) {
-      near = before.edge ?? undefined;
-      order = before.order;
-      learned = {
-        ...(before.built === undefined ? {} : { built: before.built }),
-        ...(before.returned === undefined ? {} : { returned: before.returned }),
-        predicted: true,
-      };
-    }
+    const near = before?.edge ?? undefined;
+    const order = before?.order;
+    const known = before ?? request.predicted;
+    const learned: Pick<Span, "built" | "returned" | "predicted"> =
+      known === undefined
+        ? {}
+        : {
+            ...(known.built === undefined ? {} : { built: known.built }),
+            ...(known.returned === undefined ? {} : { returned: known.returned }),
+            predicted: true,
+          };
     const boundary = cursor === null ? request.boundary : undefined;
     const span: Span = {
       query: request.functionName,
@@ -1415,8 +1421,8 @@ export class Page {
       ...(span.boundary === undefined ? {} : { boundary: span.boundary }),
       endCursor: span.end?.endCursor ?? null,
       ...this.bounds(span, order),
-      ...(span.built === undefined ? {} : { built: [...span.built] }),
-      ...(span.returned === undefined ? {} : { returned: [...span.returned] }),
+      ...(span.built === undefined || span.predicted ? {} : { built: [...span.built] }),
+      ...(span.returned === undefined || span.predicted ? {} : { returned: [...span.returned] }),
       ...(rows === undefined ? {} : { rows }),
       ...(pin === undefined ? {} : { pin }),
       members: [],

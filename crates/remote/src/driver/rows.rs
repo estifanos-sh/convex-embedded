@@ -129,6 +129,8 @@ struct PageWatch {
     taken: Option<u64>,
 }
 
+const PAGINATION: &str = "paginationOpts";
+
 /// The query a held page runs, as the replica opened it, and what the lane keeps of its own
 /// retained result: whether it has one and where a later page continues it. The result itself
 /// is the page's record in the store, and is held here only while a write carrying a newer one
@@ -313,9 +315,43 @@ impl HeldPage {
             .map(|end| (end.cursor.as_str(), end.last.as_deref()))
     }
 
+    /// The key [`Self::asks`] names alike: `function \0` the arguments but `paginationOpts`.
+    fn kin(&self) -> String {
+        Self::kin_of(self.function(), self.args())
+    }
+
+    fn kin_of(function: &str, args: &Value) -> String {
+        let mut key = format!("{function}\0");
+        match args {
+            Value::Object(fields) => storage::json::write(
+                &Value::Object(
+                    fields
+                        .iter()
+                        .filter(|(key, _)| *key != PAGINATION)
+                        .map(|(key, value)| (key.to_owned(), value.clone()))
+                        .collect(),
+                ),
+                &mut key,
+            ),
+            args => storage::json::write(args, &mut key),
+        }
+        key
+    }
+
+    /// docs/spec/sync/pages.yaml, Predicted
+    fn predicted(&self) -> Option<Value> {
+        let Some(Value::Object(seam)) = &self.seam else {
+            return None;
+        };
+        let predicted: ::value::Object = ["built", "returned"]
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), seam.get(name)?.clone())))
+            .collect();
+        (!predicted.is_empty()).then_some(Value::Object(predicted))
+    }
+
     /// Whether `args` asks this page's query, whatever page of it.
     fn asks(&self, function: &str, args: &Value) -> bool {
-        const PAGINATION: &str = "paginationOpts";
         self.function() == function
             && match (self.args(), args) {
                 (Value::Object(held), Value::Object(asked)) => {
@@ -334,7 +370,9 @@ impl HeldPage {
 /// cursor's boundary row when no held page ends there, or never, when its cursor names neither.
 /// A lone start names the endpoint whose holding would let it open after a page instead.
 enum Start {
-    First,
+    First {
+        predicted: Option<Value>,
+    },
     After {
         seam: Option<Value>,
         args: Value,
@@ -343,6 +381,7 @@ enum Start {
         args: Value,
         boundary: Option<Value>,
         wants: Endpoint,
+        predicted: Option<Value>,
     },
     Orphan,
 }
@@ -619,6 +658,10 @@ pub(crate) struct RowsLane {
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
     /// row its local cursor stands after.
     lasts: BTreeSet<(String, Arc<str>)>,
+    /// Each held page naming the fields its runs read, by [`HeldPage::kin`].
+    kin: BTreeSet<(String, Arc<str>)>,
+    /// The fields the last page held of each function named, by function.
+    last: BTreeMap<String, Value>,
     /// Held pages whose newest result the store's record does not hold yet.
     fresh: BTreeSet<Arc<str>>,
     /// Entries whose page the store refused, read whole again since and not yet landed.
@@ -790,6 +833,10 @@ impl RowsLane {
             self.pendings
                 .insert((page.function().to_owned(), Arc::clone(&page_id)));
             self.pend(&page.scope, true);
+        }
+        if let Some(predicted) = page.predicted() {
+            self.kin.insert((page.kin(), Arc::clone(&page_id)));
+            self.last.insert(page.function().to_owned(), predicted);
         }
         if let Some((cursor, last)) = page.end() {
             if !self.orphans.is_empty() {
@@ -1242,6 +1289,7 @@ impl RowsLane {
                 .remove(&(held.function().to_owned(), Arc::clone(page_id)));
             self.pend(&held.scope, false);
         }
+        self.kin.remove(&(held.kin(), Arc::clone(page_id)));
         if let Some((cursor, last)) = held.end() {
             self.ends.remove(&(
                 format!("{}\0{cursor}", held.function()),
@@ -1284,6 +1332,7 @@ impl RowsLane {
                     args: subscription.pull_args.clone(),
                     boundary: Some(cursor.boundary.clone()),
                     wants: Endpoint::Last(key),
+                    predicted: self.predicted(subscription),
                 };
             };
             let mut args = subscription.pull_args.clone();
@@ -1298,7 +1347,9 @@ impl RowsLane {
             .pointer("/paginationOpts/cursor")
             .and_then(Value::as_str)
         else {
-            return Start::First;
+            return Start::First {
+                predicted: self.predicted(subscription),
+            };
         };
         let key = format!("{function}\0{hosted}");
         let found = Self::marked(&self.ends, &key).find_map(asked);
@@ -1311,8 +1362,17 @@ impl RowsLane {
                 args: subscription.pull_args.clone(),
                 boundary: None,
                 wants: Endpoint::End(key),
+                predicted: self.predicted(subscription),
             },
         }
+    }
+
+    /// docs/spec/sync/pages.yaml, Predicted
+    fn predicted(&self, subscription: &RemoteSubscription) -> Option<Value> {
+        let kin = HeldPage::kin_of(&subscription.pull_fn, &subscription.pull_args);
+        let held = Self::marked(&self.kin, &kin)
+            .find_map(|page_id| self.pages.get(&**page_id)?.predicted());
+        held.or_else(|| self.last.get(&subscription.pull_fn).cloned())
     }
 
     /// Whether a held page of `subscription`'s query is still pending, so a page it continues may
@@ -2500,10 +2560,16 @@ impl RowsLane {
     /// boundary.
     fn begin(key: &Arc<str>, subscription: &Arc<RemoteSubscription>, start: Start) -> Opened {
         let pin = Self::pin(subscription);
-        let (after, own_args, boundary) = match start {
-            Start::First | Start::Orphan => (None, None, None),
-            Start::After { seam, args } => (seam, Some(args), None),
-            Start::Lone { args, boundary, .. } => (None, Some(args), boundary),
+        let (after, predicted, own_args, boundary) = match start {
+            Start::First { predicted } => (None, predicted, None, None),
+            Start::Orphan => (None, None, None, None),
+            Start::After { seam, args } => (seam, None, Some(args), None),
+            Start::Lone {
+                args,
+                boundary,
+                predicted,
+                ..
+            } => (None, predicted, Some(args), boundary),
         };
         let held = HeldPage {
             query: Arc::clone(subscription),
@@ -2520,6 +2586,7 @@ impl RowsLane {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             after,
+            predicted,
             boundary,
             end: subscription.end.clone(),
         }
