@@ -314,6 +314,8 @@ pub enum Effect {
     Cancel {
         op: OpId,
     },
+    /// docs/spec/sync/auth/switch.yaml, Refused
+    Refused,
     /// What a turn did that its host observes.
     Tick(RemoteTick),
     /// The latest result of each of the host's queries one transition moved, together: Convex's
@@ -817,6 +819,7 @@ impl RemoteDriver {
         tick.connected = Some(true);
         tick.reconnected = true;
         self.rows.reconnected(&self.pulls.scope);
+        self.pushes.rebind();
         if offline {
             self.retry();
         }

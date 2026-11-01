@@ -1276,6 +1276,19 @@ impl Core {
         }
     }
 
+    /// docs/spec/sync/auth/switch.yaml, Refused
+    fn signed_out(&mut self, session: Option<(u32, u32)>) {
+        let mut stage = stage(
+            &self.store,
+            &mut self.client,
+            &mut self.calls,
+            &mut self.outbox,
+            &mut self.watches,
+            &self.tally,
+        );
+        self.identity.refused(session, &mut stage);
+    }
+
     /// Takes one of the application's calls.
     fn order(&mut self, input: CoreInput) {
         if let CoreInput::Abandon { call } = &input {

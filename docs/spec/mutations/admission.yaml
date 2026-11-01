@@ -37,7 +37,8 @@ Unbound:
   rule: >-
     An `unbound` answer settles nothing on the device: the record and every one after it stay
     queued, no reset follows, and the replica's push lane sends nothing more until the session
-    authenticates again or its store leaves the partition, whose identity then pushes them.
+    authenticates again or opens a socket anew, or its store leaves the partition, whose identity
+    then pushes them.
   from: [Bound, sync/auth/switch.Ends, principles.NoLoss, principles.Events]
 
 Based:

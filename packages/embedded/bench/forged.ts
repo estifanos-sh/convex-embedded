@@ -54,8 +54,9 @@ interface Answer {
  * The `forged` product check, {@link Bound}, {@link Partitioned} and {@link Based}, as
  * `bench/SPEC.md` states it, and {@link Refused} and {@link Unbound} on one device: signed in, it
  * writes; its token expires and the deployment refuses each fresh one it is given until the
- * session runs signed out; it writes on, then signs in again. No push leaves it while refused, no
- * record is answered `unbound`, rejected or out of order (no reset), and every write lands.
+ * session runs signed out and `onChange` reports it; it writes on, then signs in again. No push
+ * leaves it while refused, no record is answered `unbound`, rejected or out of order, and every
+ * write lands.
  */
 export class ForgedCheck {
   constructor(private readonly setting: Setting) {}
@@ -452,7 +453,13 @@ export class ForgedCheck {
     raised: (mark: string) => Promise<boolean>,
     failures: string[],
   ) {
-    const seen = { authErrors: 0, refusedConnects: 0, pushesWhileRefused: 0, badTokens: 0 };
+    const seen = {
+      authErrors: 0,
+      refusedConnects: 0,
+      pushesWhileRefused: 0,
+      badTokens: 0,
+      changes: [] as boolean[],
+    };
     const wire: Wire = { batches: [], removed: [], outcomes: new Map() };
     let phase: "expiring" | "refused" | "good" = "expiring";
     let refusedFrom: number | undefined;
@@ -513,6 +520,8 @@ export class ForgedCheck {
     const signIn = () =>
       new Promise<boolean>((resolve) => {
         device.auth(token, (admitted) => {
+          seen.changes.push(admitted);
+          signal();
           if (admitted) resolve(true);
         });
       });
@@ -531,7 +540,10 @@ export class ForgedCheck {
     phase = "refused";
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, expires - Date.now() + 1_000)));
     const during = await write(WRITES);
-    await until("the deployment to refuse the session's tokens", () => seen.refusedConnects > 0);
+    await until(
+      "the deployment to refuse the session's tokens and onChange to report it",
+      () => seen.refusedConnects > 0 && seen.changes.at(-1) === false,
+    );
     during.push(...(await write(2 * WRITES)));
     const refusedThrough = wire.batches.length;
     phase = "good";
@@ -544,6 +556,8 @@ export class ForgedCheck {
     const outcomes = Object.fromEntries(wire.outcomes);
     if (seen.authErrors < 3)
       failures.push(`refused: the deployment refused ${seen.authErrors} tokens, not 3`);
+    if (seen.changes.join() !== "true,false,true")
+      failures.push(`refused: onChange reported ${seen.changes.join()}, not true,false,true`);
     if (seen.pushesWhileRefused > 0)
       failures.push(`refused: ${seen.pushesWhileRefused} pushes left the device while refused`);
     if (

@@ -341,6 +341,25 @@ impl Identity {
         Ok(())
     }
 
+    /// docs/spec/sync/auth/switch.yaml, Refused
+    pub(crate) fn refused(&mut self, session: Option<(u32, u32)>, stage: &mut Stage<'_>) {
+        let Some(provider) = session.and_then(|(provider, generation)| {
+            self.providers
+                .get(&provider)
+                .is_some_and(|entry| entry.generation == generation)
+                .then_some(provider)
+        }) else {
+            return;
+        };
+        if self
+            .providers
+            .get(&provider)
+            .is_some_and(|entry| entry.state == State::Admitted)
+        {
+            self.report(provider, false, stage);
+        }
+    }
+
     /// Notices a move of the store to another partition, whoever made it, or, with `refresh`, a
     /// change of the identity the partition holds. A move is judged for every provider and runs
     /// every watch again.
@@ -437,16 +456,20 @@ impl Identity {
         };
         let was = entry.state == State::Admitted;
         enter_state(&mut self.signing, provider, entry, State::Admitted);
-        let report = entry.source && entry.reported != Some(authenticated);
-        if report {
-            entry.reported = Some(authenticated);
-        }
         gate(&mut self.claims, provider, Gate::Admitted, stage);
         if reread && !was {
             let rereads = stage.watches.reread(Some(provider), stage.outbox);
             stage.tally.reread(rereads);
         }
-        if report {
+        self.report(provider, authenticated, stage);
+    }
+
+    fn report(&mut self, provider: u32, authenticated: bool, stage: &mut Stage<'_>) {
+        let Some(entry) = self.providers.get_mut(&provider) else {
+            return;
+        };
+        if entry.source && entry.reported != Some(authenticated) {
+            entry.reported = Some(authenticated);
             stage.outbox.effect(&CoreEffect::Identity {
                 provider,
                 authenticated,

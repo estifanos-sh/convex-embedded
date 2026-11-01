@@ -260,7 +260,7 @@ impl PushLane {
         self.retry.fired();
     }
 
-    /// The session authenticates again: records an `unbound` answer held go under its identity.
+    /// docs/spec/mutations/admission.yaml, Unbound
     pub(crate) fn rebind(&mut self) {
         self.unbound = false;
     }

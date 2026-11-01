@@ -280,6 +280,7 @@ impl Session {
     /// docs/spec/sync/auth/switch.yaml, Refused
     fn refuse(&mut self) {
         self.auth_refused = true;
+        self.effects.push(Effect::Refused);
         let lanes = self.ops.lanes().collect::<Vec<_>>();
         self.base.withhold(lanes);
     }

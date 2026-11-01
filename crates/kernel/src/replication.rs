@@ -334,6 +334,7 @@ impl Core {
             tick,
             connections,
             identities,
+            refused,
             exit,
             unsent,
         } = report;
@@ -395,6 +396,9 @@ impl Core {
         }
         for negotiation in identities {
             self.identified(negotiation);
+        }
+        if refused.is_some() {
+            self.signed_out(refused);
         }
         if exit.is_some() {
             self.hosted.ended();

@@ -46,5 +46,6 @@ Refused:
     Once the deployment refuses its tokens past Convex's confirmation attempts, the session runs
     signed out as Convex's client does: the deployment's own calls go on unauthenticated, but the
     push and upload lanes hold, sending nothing and withholding what a socket still owes, until
-    the session authenticates again or its store leaves the partition.
+    the session authenticates again or its store leaves the partition; the source `onChange` had
+    reported signed in reports signed out, as Convex's `onAuthChange(false)`.
   from: [Paused, Ends, mutations/admission.Partitioned, principles.Convex, principles.Events]

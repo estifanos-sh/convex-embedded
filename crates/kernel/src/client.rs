@@ -64,6 +64,7 @@ pub(crate) struct Report {
     pub(crate) tick: Option<RemoteTick>,
     pub(crate) connections: u32,
     pub(crate) identities: Vec<Negotiation>,
+    pub(crate) refused: Option<(u32, u32)>,
     pub(crate) exit: Option<Result<(), RemoteExit>>,
     /// The mutations the driver ended before sending, in the order they came.
     pub(crate) unsent: Vec<Asked>,
@@ -539,6 +540,10 @@ impl Client {
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Cancel { op } => CoreEffect::Cancel { op },
             Effect::Results(results) => return self.results(results, outbox, watches),
+            Effect::Refused => {
+                self.report.refused = self.provider;
+                return;
+            }
             Effect::Tick(tick) => {
                 watches.remote(&tick, outbox);
                 if tick.reconnected {

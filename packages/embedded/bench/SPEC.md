@@ -309,7 +309,8 @@ in one call is refused while both run; a record reading a note's text without wr
 base under no capability, the head's or a forged seal, is refused before its handler runs, while a
 read at an older seq under that seq's own capability, sent after the head moved twice past it,
 runs, Based; and a signed-in device whose token expires and whose fresh tokens the deployment
-refuses until it runs signed out sends no push while refused, and once signed in again every write
+refuses until it runs signed out sends no push while refused, `onChange`
+reports signed out, and once signed in again every write
 lands with no record answered `unbound`, rejected or out of order,
 docs/spec/sync/auth/switch.yaml, Refused, `bench/forged.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
