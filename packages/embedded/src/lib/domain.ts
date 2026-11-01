@@ -146,8 +146,6 @@ export class Keyed {
 
   /** A private random stream derived from the host's open seed. */
   static readonly DEVICE_ENTROPY = new Keyed("convex-embedded/device/entropy");
-  /** A component grant's signature. */
-  static readonly GRANT = new Keyed("convex-embedded/component/grant");
   /** The sealed base a replay's prepare hands its commit (protocol 4.2). */
   static readonly BASE_TOKEN = new Keyed("convex-embedded/ledger/base-token");
   /** A capability's seal. */
@@ -159,7 +157,6 @@ export class Keyed {
    */
   static readonly ALL: readonly (readonly [string, Keyed])[] = [
     ["DEVICE_ENTROPY", Keyed.DEVICE_ENTROPY],
-    ["GRANT", Keyed.GRANT],
     ["BASE_TOKEN", Keyed.BASE_TOKEN],
     ["CAPABILITY", Keyed.CAPABILITY],
     ["HANDLE", Keyed.HANDLE],

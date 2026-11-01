@@ -683,7 +683,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           era: number;
           groups: Array<{
             digest: string;
-            grant: string;
             pages: Array<{
               args: any;
               base: number;
@@ -727,7 +726,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           era: number;
-          groups: Array<Array<string> | "closed" | "refused">;
+          groups: Array<Array<string> | "closed">;
           pinned: Array<null | {
             code: "EMBEDDED_INVALID_ARGUMENT";
             refusal:
@@ -815,18 +814,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
       rotate: FunctionReference<"mutation", "internal", {}, number, Name>;
-      sign: FunctionReference<
-        "query",
-        "internal",
-        {
-          digests: Array<string>;
-          era: number;
-          identity?: string;
-          replicaId: string;
-        },
-        { era: number; grants: Array<string> | null },
-        Name
-      >;
     };
     sequencer: {
       ahead: FunctionReference<

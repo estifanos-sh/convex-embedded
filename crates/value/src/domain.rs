@@ -126,8 +126,6 @@ impl Domain {
 impl Keyed {
     /// A private random stream derived from the host's open seed.
     pub const DEVICE_ENTROPY: Self = Self::new(b"convex-embedded/device/entropy\0");
-    /// A component grant's signature.
-    pub const GRANT: Self = Self::new(b"convex-embedded/component/grant\0");
     /// The sealed base a replay's prepare hands its commit (protocol 4.2).
     pub const BASE_TOKEN: Self = Self::new(b"convex-embedded/ledger/base-token\0");
     /// A capability's seal.
@@ -139,7 +137,6 @@ impl Keyed {
     /// enumerate.
     pub const ALL: &[(&str, Self)] = &[
         ("DEVICE_ENTROPY", Self::DEVICE_ENTROPY),
-        ("GRANT", Self::GRANT),
         ("BASE_TOKEN", Self::BASE_TOKEN),
         ("CAPABILITY", Self::CAPABILITY),
         ("HANDLE", Self::HANDLE),

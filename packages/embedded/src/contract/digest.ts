@@ -124,7 +124,6 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "The topic a paginated read of an index range is named under.",
   },
-  grant: { path: "component/grant", hash: "hmac", about: "A component grant's signature." },
   asset: { path: "build/asset", hash: "sha256", about: "A built file's content name." },
   shell: { path: "build/shell", hash: "sha256", about: "The offline shell's build version." },
 

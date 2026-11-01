@@ -1151,6 +1151,10 @@ pub(super) struct Deployment {
     reasked: std::collections::BTreeSet<u64>,
     /// The bytes of the last acknowledgement's frame.
     acked: usize,
+    /// Each open's query and request, answered again once its hold answers: an open's pages land
+    /// with its read and are watched only once its result changes (docs/spec/sync/pages.yaml,
+    /// Detected).
+    opens: Vec<(u64, serde_json::Value)>,
     pub(super) blocks: u64,
     pub(super) allocated: u64,
 }
@@ -1178,6 +1182,7 @@ impl Deployment {
             answered: Vec::new(),
             reasked: std::collections::BTreeSet::new(),
             acked: 0,
+            opens: Vec::new(),
             blocks: 0,
             allocated: 0,
         }
@@ -1300,7 +1305,7 @@ impl Deployment {
 
     /// The pages an open answers and the group that registers them: the entry's first page and
     /// the pieces its split left.
-    fn group(&self, open: &serde_json::Value) -> (String, String) {
+    fn group(&self, open: &serde_json::Value, hash: &str) -> (String, String) {
         let at = open["args"]["n"].as_u64().unwrap_or(0);
         let at = usize::try_from(at).unwrap_or(0);
         let count = if self.pieced.contains(&at) {
@@ -1313,7 +1318,7 @@ impl Deployment {
             .collect::<Vec<_>>();
         (
             ats.iter()
-                .map(|at| Self::page(None, *at, "h", "x"))
+                .map(|at| Self::page(None, *at, hash, "x"))
                 .collect::<Vec<_>>()
                 .join(","),
             format!(
@@ -1347,6 +1352,21 @@ impl Deployment {
             })
             .collect::<Vec<_>>();
         holding(&held.join(","), request)
+    }
+
+    /// An open's answer: each entry's pages under `hash`, one group an entry.
+    fn opened(&self, request: &serde_json::Value, hash: &str) -> String {
+        let (pages, groups): (Vec<_>, Vec<_>) = request["opens"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|open| self.group(open, hash))
+            .unzip();
+        format!(
+            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
+            pages.join(","),
+            groups.join(",")
+        )
     }
 
     /// A re-run counted, and its page whole when re-runs are answered.
@@ -1383,20 +1403,8 @@ impl Deployment {
                     let request = &add["args"][0]["request"];
                     match request["kind"].as_str() {
                         Some("open") => {
-                            let (pages, groups): (Vec<_>, Vec<_>) = request["opens"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .map(|open| self.group(open))
-                                .unzip();
-                            updates.push((
-                                query,
-                                format!(
-                                    r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
-                                    pages.join(","),
-                                    groups.join(",")
-                                ),
-                            ));
+                            updates.push((query, self.opened(request, "h")));
+                            self.opens.push((query, request.clone()));
                         }
                         Some("watch") => {
                             let id = request["pageId"].as_str().unwrap_or("").to_owned();
@@ -1422,7 +1430,12 @@ impl Deployment {
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
-                    Some("hold") => self.hold(request),
+                    Some("hold") => {
+                        for (query, open) in std::mem::take(&mut self.opens) {
+                            again.push((query, self.opened(&open, "o")));
+                        }
+                        self.hold(request)
+                    }
                     Some("close") => {
                         let closed = request["pageIds"]
                             .as_array()

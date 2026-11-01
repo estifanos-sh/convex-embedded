@@ -244,7 +244,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       : null;
   }
 
-  /** A granted group's pages, each member hashed ({@link Lean}); none once `replaces` moved. */
+  /** A held group's pages, each member hashed ({@link Lean}); none once `replaces` moved. */
   async registered(
     scope: Scope,
     replaces: Id<"pages"> | undefined,
@@ -274,29 +274,26 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * Writes `pages`, the first over `replaces` when given, and answers their ids in order. A
-   * granted registration group writes once: a replay answers the pages it wrote while they stand.
+   * registration group, named by its `digest`, writes once: a replay answers the pages it wrote
+   * while they stand.
    */
   async write(
     this: Pages<MutationCtx>,
     scope: Scope,
     replaces: Id<"pages"> | undefined,
     pages: readonly PageInput[],
-    grant?: string,
+    digest: string,
   ): Promise<Id<"pages">[]> {
-    if (grant !== undefined) {
-      const redeemed = await this.ctx.db
-        .query("redemptions")
-        .withIndex("by_grant", (q) => q.eq("grant", grant))
-        .first();
-      if (redeemed !== null) {
-        // A registration read again after its pages closed (a reopen whose read came back the
-        // same) registers anew; one whose pages stand answers them, so a replay registers nothing.
-        const standing = await Promise.all(
-          redeemed.pages.map((id) => this.ctx.db.get("pages", id)),
-        );
-        if (standing.every((page) => page !== null)) return redeemed.pages;
-        await this.ctx.db.delete("redemptions", redeemed._id);
-      }
+    const redeemed = await this.ctx.db
+      .query("redemptions")
+      .withIndex("by_grant", (q) => q.eq("grant", digest))
+      .first();
+    if (redeemed !== null) {
+      // A registration read again after its pages closed (a reopen whose read came back the
+      // same) registers anew; one whose pages stand answers them, so a replay registers nothing.
+      const standing = await Promise.all(redeemed.pages.map((id) => this.ctx.db.get("pages", id)));
+      if (standing.every((page) => page !== null)) return redeemed.pages;
+      await this.ctx.db.delete("redemptions", redeemed._id);
     }
     const ids: Id<"pages">[] = [];
     for (const [index, input] of pages.entries()) {
@@ -320,8 +317,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       await this.#hold(id, members, buckets, existing !== null);
       ids.push(id);
     }
-    if (grant !== undefined)
-      await this.ctx.db.insert("redemptions", { grant, era: scope.era, pages: ids });
+    await this.ctx.db.insert("redemptions", { grant: digest, era: scope.era, pages: ids });
     return ids;
   }
 

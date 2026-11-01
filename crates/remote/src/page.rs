@@ -337,15 +337,11 @@ impl PageRead {
         .args(runtime, replica_id, era)
     }
 
-    /// Whether the deployment granted every group of pages the read registers: a read made before
-    /// it had a key carries no grant, and its pages land only once its hold answers.
+    /// Whether no group of pages the read registers closed since it was held: only then do its
+    /// pages land before its hold answers.
     #[must_use]
-    pub fn granted(&self) -> bool {
-        matches!(self.registration.get("groups"), Some(Value::Array(groups)) if groups.iter().all(|group| {
-            group.get("closed").is_none()
-                && (group.get("refused").is_some()
-                    || matches!(group.get("grant"), Some(Value::String(grant)) if !grant.is_empty()))
-        }))
+    pub fn whole(&self) -> bool {
+        matches!(self.registration.get("groups"), Some(Value::Array(groups)) if groups.iter().all(|group| group.get("closed").is_none()))
     }
 
     /// The page the read answered `index`th, as it is staged under `token` until its hold names
@@ -751,7 +747,7 @@ pub enum PageAnswer {
     Pending { page_id: String },
     /// The replica no longer holds the page.
     Closed { page_id: String },
-    /// The hold refused the page's registration group, which its grant does not sign: the group
+    /// The read refused the page's registration group, which the hold answers: the group
     /// holds nothing, and the other groups of the hold stand.
     Withheld {
         page_id: String,

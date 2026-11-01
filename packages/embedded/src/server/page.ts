@@ -129,11 +129,7 @@ const registrationValidator = v.object({
     replicaId: v.string(),
     era: v.number(),
   }),
-  /**
-   * One group an open or a re-run: closed, refused by the read itself, or its pages with the
-   * deployment's grant of the group at its place (`Grants`), so a hold refuses only a group its
-   * grant does not sign.
-   */
+  /** One group an open or a re-run: closed, refused by the read itself, or its pages. */
   groups: v.array(
     v.union(
       v.object({ closed: v.string() }),
@@ -141,7 +137,6 @@ const registrationValidator = v.object({
       v.object({
         replaces: v.optional(v.string()),
         pages: v.array(registeredValidator),
-        grant: v.string(),
       }),
     ),
   ),
@@ -333,15 +328,15 @@ type OpenRequest = Infer<typeof openValidator>;
 type Opening = Infer<typeof openingValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
 type Registration = Infer<typeof registrationValidator>;
-/** A registration group before the read signs it. */
-type Unsigned =
+/** A registration group as the read answers it. */
+type Group =
   | { closed: string }
   | { refused: string; code: string; refusal?: string }
   | { replaces?: string; pages: Registered[] };
 type PageResult = Infer<typeof pageResultValidator>;
 /**
  * One page a hold registered, in its read's order: its id, that it closed since the read, or the
- * refusal of its group, which its grant does not sign.
+ * refusal its read answered.
  */
 const heldValidator = v.union(
   v.object({ pageId: v.string() }),
@@ -688,7 +683,7 @@ export class Page {
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
-    const groups: Unsigned[] = [];
+    const groups: Group[] = [];
     const pages: PageResult[] = [];
     const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
     const carried = new Map<string, { seq: number; opened: Opened }>();
@@ -751,30 +746,10 @@ export class Page {
         pages.push(...answered);
       }
     }
-    const digests = groups.map((group, index) =>
-      "closed" in group || "refused" in group ? "" : Page.digest(scope, index, group),
-    );
-    const { era, grants } = await ctx.runQuery(rows.sign, { ...scope, digests });
-    if (era !== request.era) return { kind: "era", era };
-    if (grants === null) {
-      // No registration is granted before the deployment has a key, which the hold this answer
-      // asks for makes: the read answers each page closed, and the replica opens it again once
-      // the hold is answered.
-      const named = request.kind === "open" ? request.opens.map(() => "") : [request.pageId];
-      return {
-        pages: named.map((pageId) => ({ pageId, closed: true as const })),
-        registration: { scope, groups: named.map((closed) => ({ closed })) },
-        opened: [],
-      };
-    }
-    const sent = groups.map((group, index) =>
+    const sent = groups.map((group) =>
       "closed" in group || "refused" in group
         ? group
-        : {
-            ...group,
-            pages: group.pages.map(({ members: _held, ...page }) => page),
-            grant: grants[index] ?? "",
-          },
+        : { ...group, pages: group.pages.map(({ members: _held, ...page }) => page) },
     );
     const answer = {
       pages: await Page.carried(ctx, pages),
@@ -825,8 +800,8 @@ export class Page {
     };
   }
 
-  /** What a group's grant signs: the group at its place in its registration, under `scope`. */
-  private static digest(scope: Scope, index: number, group: Unsigned): string {
+  /** What a hold redeems once: the group at its place in its registration, under `scope`. */
+  private static digest(scope: Scope, index: number, group: Group): string {
     return hashValue(Domain.VALUE, { scope, index, group });
   }
 
@@ -873,12 +848,10 @@ export class Page {
     const groups = [];
     for (const [index, group] of registration.groups.entries()) {
       if ("closed" in group || "refused" in group) continue;
-      const { grant, ...unsigned } = group;
       groups.push({
-        digest: Page.digest(read, index, unsigned),
-        grant,
-        ...(unsigned.replaces === undefined ? {} : { replaces: unsigned.replaces }),
-        pages: unsigned.pages,
+        digest: Page.digest(read, index, group),
+        ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
+        pages: group.pages,
       });
     }
     const answered = await ctx.runMutation(this.installation.component.rows.hold, {
@@ -908,15 +881,9 @@ export class Page {
       const pageId = group.replaces ?? "";
       for (const [offset] of group.pages.entries())
         held.push(
-          answer === "refused"
-            ? {
-                pageId,
-                refused: "An embedded page registration does not match its grant.",
-                code: "EMBEDDED_INVALID_ARGUMENT",
-              }
-            : answer === "closed" || answer?.[offset] === undefined
-              ? { pageId, closed: true }
-              : { pageId: answer[offset] },
+          answer === "closed" || answer?.[offset] === undefined
+            ? { pageId, closed: true }
+            : { pageId: answer[offset] },
         );
     }
     return { held, pinned: answered.pinned };

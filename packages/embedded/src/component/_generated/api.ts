@@ -13,7 +13,6 @@ import type * as bounds from "../bounds.js";
 import type * as collection from "../collection.js";
 import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
-import type * as grants from "../grants.js";
 import type * as joins from "../joins.js";
 import type * as kept from "../kept.js";
 import type * as local from "../local.js";
@@ -105,7 +104,6 @@ const fullApi: ApiFromModules<{
   collection: typeof collection;
   contracts: typeof contracts;
   definitions: typeof definitions;
-  grants: typeof grants;
   joins: typeof joins;
   kept: typeof kept;
   local: typeof local;

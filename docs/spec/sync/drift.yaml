@@ -32,5 +32,5 @@ Rotated:
     `npx convex run --component embedded contracts:rotate`, begins a new epoch and draws a fresh
     secret, clearing nothing: every device meets another epoch at its next identity read (sync/reset.md,
     Epoch), and a deployment cloned by import stops sharing the original's epoch and secret, so no
-    capability, handle or grant one minted is the other's.
+    capability or handle one minted is the other's.
   from: [Marked, principles.Authorization]

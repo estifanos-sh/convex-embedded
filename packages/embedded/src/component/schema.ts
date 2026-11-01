@@ -549,13 +549,12 @@ export default defineSchema({
     ["join", "kind", "ordinal"],
   ),
 
-  /** The deployment's secret, which keys its grants of page registrations (`Grants`). */
+  /** The component's secret (`Secret`). */
   keys: defineTable({ secret: v.bytes() }),
 
   /**
-   * Each granted registration group a hold spent, and the pages it wrote, kept apart from the
-   * pages so closing one never makes its grant spendable again; collected with its era, whose
-   * rotation invalidates every grant read under it.
+   * Each registration group a hold wrote, by its digest (`grant`), and the pages it wrote, kept
+   * apart from the pages so a replay of the hold writes nothing; collected with its era.
    */
   redemptions: defineTable({
     grant: v.string(),

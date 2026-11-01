@@ -3,8 +3,7 @@ import type { Rotated } from "../../../../../docs/spec/sync/drift.yaml";
 
 /**
  * The component's secret, which keys every seal it hands out (capabilities, handles, base
- * tokens): the one `keys` row, which the grants of page registrations share under their own
- * domain. The first mutation that settles a record or starts a field makes it, so every field,
+ * tokens): the one `keys` row. The first mutation that settles a record or starts a field makes it, so every field,
  * receipt and seal finds it, and a read before any finds none and seals nothing.
  */
 export class Secret {

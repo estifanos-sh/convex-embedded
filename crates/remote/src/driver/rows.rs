@@ -673,8 +673,6 @@ pub(crate) struct RowsLane {
     /// entry left or went from since a sweep: a retained result nothing reads is deleted (`sweep`).
     filed: BTreeMap<ResultKey, usize>,
     unread: BTreeSet<String>,
-    /// Entries whose open the deployment did not grant, opened again since and not yet landed.
-    regranting: BTreeSet<Arc<str>>,
     /// The page request of the hold's own traffic on the wire, and the pass it belongs to; a
     /// reconcile asked for while one is under way runs once it ends.
     asking: Option<Asking>,
@@ -1201,7 +1199,6 @@ impl RowsLane {
             self.front.remove(key);
             self.orphans.remove(key);
             self.rereading.remove(key);
-            self.regranting.remove(key);
             self.pins.remove(key);
             self.repinning.remove(key);
             // The key stays named: pages of it that restore finds later close there.
@@ -1655,7 +1652,7 @@ impl RowsLane {
         self.page_key(self.renamed.get(page_id).map_or(page_id, String::as_str))
     }
 
-    /// Sends again the hold of a read a store closed before it answered, which the grant's
+    /// Sends again the hold of a read a store closed before it answered, which its group's
     /// redemption answers with the ids it named before, if it did (docs/spec/sync/pages.yaml,
     /// Staged). One read under another replica than `replica`, or at an era the lane has left,
     /// holds nothing it may name: its pages are let go of.
@@ -1939,7 +1936,6 @@ impl RowsLane {
         // A refused page's cleared part landing is not its rows landing.
         if !self.refusing.contains_key(page_id) {
             self.rereading.remove(&entry);
-            self.regranting.remove(&entry);
             if self.failed(&entry)
                 && !self
                     .entry_pages(&entry)
@@ -2186,7 +2182,6 @@ impl RowsLane {
         self.unlanded.clear();
         self.orphans.clear();
         self.rereading.clear();
-        self.regranting.clear();
         self.closing.clear();
         self.opening.clear();
         self.waiting = 0;
@@ -2942,7 +2937,7 @@ impl RowsLane {
     /// Holds what the read answered (`read`) as of `snapshot`, in the slot `asking` went in, or
     /// takes up the era it answered instead, and opens beside
     /// the hold the snapshot of each field it discloses that the device holds nothing of
-    /// (docs/spec/fields/feeds.yaml, Snapshot). An open's read the deployment granted that no
+    /// (docs/spec/fields/feeds.yaml, Snapshot). An open's read whose every group stands that no
     /// push answered since outdates lands at once (`land`); any other's pages land once the hold
     /// answers.
     fn register(
@@ -2955,7 +2950,7 @@ impl RowsLane {
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
         let read = PageRead::decode(read);
-        if !matches!(&read, Ok(Answered::Pages(read)) if read.granted()) {
+        if !matches!(&read, Ok(Answered::Pages(read)) if read.whole()) {
             self.unkeep(front);
         }
         let mut read = match read? {
@@ -2970,7 +2965,7 @@ impl RowsLane {
             *groups = read.groups()?;
         }
         // docs/spec/sync/pages.yaml, Staged
-        if matches!(asking.then, Then::Open { .. }) && read.granted() {
+        if matches!(asking.then, Then::Open { .. }) && read.whole() {
             return self.land(session, pulls, asking, read, snapshot, front);
         }
         let hold = read.hold(&session.config.runtime, asking.replica.as_str(), self.era)?;
@@ -4002,19 +3997,10 @@ impl RowsLane {
                     if self.forget(&page_id) {
                         self.superseded.push(Self::key(&page_id));
                     } else if held.primary() {
-                        // An open the deployment did not grant holds nothing. Only one read before
-                        // the deployment had a key goes ungranted, and the hold that answered it
-                        // made the key, which no write removes: that answer is the event the
-                        // entry opens again on, and reads granted. A second is no answer the
-                        // deployment gives, so the entry is withheld as a refused hold is.
-                        if self.regranting.insert(Arc::clone(&held.scope)) {
-                            self.reopen(Arc::clone(&held.scope));
-                        } else {
-                            let why = RemoteError::protocol(
-                                "embedded:page did not grant an open read under its own key",
-                            );
-                            self.withhold(Arc::clone(&held.scope), why.cause().into());
-                        }
+                        // A hold closes an open's group only for a retired writer, which no
+                        // read registers again: the entry is withheld as a refused hold is.
+                        let why = RemoteError::protocol("embedded:page closed an open read");
+                        self.withhold(Arc::clone(&held.scope), why.cause().into());
                     }
                     None
                 }

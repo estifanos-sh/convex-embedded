@@ -104,22 +104,25 @@ Hold:
     floor passing their seq reads: so a hold conflicts with no writer of a row or a field.
   from: []
 
-Signed:
+Redeemed:
   rule: >-
-    A hold's group carries the deployment's grant over the members the answer named; a group its grant
-    does not sign is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing, and the other groups are
-    held.
-  from: [Hold, principles.Authorization, principles.Typed]
+    A hold registers each group its read answered as the replica sends it back, under the caller's
+    scope, and writes a group once, named by its digest, so a replay answers the pages it wrote
+    while they stand. An open reads no component state: the hold is its era check, answering
+    `era` and registering nothing under a past one. A replica that forges a group registers no more
+    than a span or rows read under its own identity runs (Span, Rows), and its watch discloses only
+    what the query's run returns (Watch).
+  from: [Hold, Span, Rows, Watch, principles.Authorization, principles.Cost]
 
 Staged:
   rule: >-
-    An open's pages land when its read answers, each record keeping the grant it carries; the page
+    An open's pages land when its read answers, each record keeping the group it was read in; the page
     is watched, acknowledged, re-run or closed only once its hold names its id, and has not answered for
     Applied until then, after which it has answered at its read's time, or stands as Detected
     states. A store reopened before the
-    hold answered sends it again, which the grant's redemption answers alike.
+    hold answered sends it again, which the group's redemption answers alike.
   from:
-    [Hold, Signed, Applied, queries/watches.Settled, principles.Deterministic, principles.NoLoss]
+    [Hold, Redeemed, Applied, queries/watches.Settled, principles.Deterministic, principles.NoLoss]
   checked: [open, reread]
 
 Withheld:
@@ -127,7 +130,7 @@ Withheld:
     A refused hold or group registers nothing of what was refused. Its query reports the refusal
     once after the rows its read answered, its pages are released as a dropped query's, and it is
     asked again only on a reconnect or a rebase.
-  from: [Signed, Staged, principles.Events]
+  from: [Redeemed, Staged, principles.Events]
   checked: [withheld]
 
 Order:
