@@ -11,7 +11,11 @@
 //! - `fence`: one fence after a commit that wrote a row and a call, and one after an arena's
 //!   order: one sync (on Apple, one flush of the device's cache) whatever files it orders
 //!   (docs/spec/storage/durability.md, Fence).
+//! - `stale`: `n` and `10n` applied calls an older outbox file still holds live: an open queues
+//!   none again (`Stale`); a copy emptied first queues each, showing the damage left them live.
 use std::process::ExitCode;
+
+use super::store::{stale as probe, Damage};
 
 fn grown(n: usize) -> Result<bool, String> {
     let (small, large) = (
@@ -76,6 +80,41 @@ fn fenced() -> Result<bool, String> {
     Ok(pass)
 }
 
+fn stale(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let mut pass = true;
+    for (damage, name) in [(Damage::Header, "header"), (Damage::Frame, "frame")] {
+        let (small, large) = (
+            probe(&dir, n, damage).map_err(|error| error.to_string())?,
+            probe(&dir, 10 * n, damage).map_err(|error| error.to_string())?,
+        );
+        pass &= super::none(
+            "F4",
+            &format!("outbox stale {name}: applied calls queued again"),
+            "calls",
+            n as u64,
+            small.0,
+            large.0,
+        );
+        let held = (n as u64, 10 * n as u64);
+        let emptied = (small.1, large.1) == held;
+        println!(
+            "{}",
+            super::gate(
+                "F4",
+                &format!("outbox stale {name}, store emptied: applied calls queued again"),
+                "calls",
+                held,
+                (small.1, large.1),
+                "= n",
+                emptied
+            )
+        );
+        pass &= emptied;
+    }
+    Ok(pass)
+}
+
 pub(crate) fn run() -> ExitCode {
     let n = 1;
     let revived = match (storage::torn(n), storage::torn(10 * n)) {
@@ -93,9 +132,9 @@ pub(crate) fn run() -> ExitCode {
         revived.0,
         revived.1,
     );
-    match (grown(1_000), fenced()) {
-        (Ok(grown), Ok(fenced)) if torn && grown && fenced => ExitCode::SUCCESS,
-        (Err(error), _) | (_, Err(error)) => {
+    match (grown(1_000), fenced(), stale(n)) {
+        (Ok(grown), Ok(fenced), Ok(stale)) if torn && grown && fenced && stale => ExitCode::SUCCESS,
+        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
             eprintln!("outbox: {error}");
             ExitCode::FAILURE
         }

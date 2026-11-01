@@ -466,6 +466,14 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
         ("cursor".to_owned(), cursor.encode()),
     ];
     records.extend(migration());
+    records.push((
+        bootstrap::OUTBOX_KEY.to_owned(),
+        bootstrap::Synced {
+            epoch: 3,
+            end: 4096,
+        }
+        .encode(),
+    ));
     for full in BRANCHES {
         let policy = super::migration::policy::QueuePolicyCursor {
             origin: cursor.clone(),

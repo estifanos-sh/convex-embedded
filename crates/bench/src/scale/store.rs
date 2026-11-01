@@ -2128,3 +2128,174 @@ pub(crate) fn run(dir: &Path, reverse: bool) -> Result<(), StorageError> {
         ))
     }
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum Damage {
+    Header,
+    Frame,
+}
+
+fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "notes:put".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    let write = RunWrite::Insert {
+        table: NOTES.to_owned(),
+        id: note(at),
+        root: true,
+    };
+    stage(store, &write, "text", at)?;
+    Ok(store
+        .run()
+        .finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?
+        .commit_seq)
+}
+
+fn applied(store: &EmbeddedStore, mutation: &str, seq: i64) -> Result<(), StorageError> {
+    settle(
+        store,
+        mutation,
+        seq,
+        RemoteSettlementOutcome::Applied {
+            ids: Vec::new(),
+            dropped: Vec::new(),
+            schedules: Vec::new(),
+            projections: Vec::new(),
+            revisions: std::sync::Arc::from(Vec::new()),
+            committed_at: None,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn io(error: &std::io::Error) -> StorageError {
+    StorageError::Invariant(error.to_string())
+}
+
+fn newer(path: &str) -> Result<(String, Vec<u8>), StorageError> {
+    let epoch = |bytes: &[u8]| {
+        bytes
+            .get(12..20)
+            .and_then(|epoch| <[u8; 8]>::try_from(epoch).ok())
+            .map_or(0, u64::from_be_bytes)
+    };
+    let mut files = Vec::new();
+    for at in 0..2 {
+        let name = format!("{path}-outbox-{at}");
+        let bytes = std::fs::read(&name).map_err(|error| io(&error))?;
+        files.push((name, bytes));
+    }
+    files
+        .into_iter()
+        .max_by_key(|(_, bytes)| epoch(bytes))
+        .ok_or_else(|| StorageError::Invariant("the outbox is two files".to_owned()))
+}
+
+fn epoch(path: &str) -> Result<u64, StorageError> {
+    let (_, bytes) = newer(path)?;
+    Ok(bytes
+        .get(12..20)
+        .and_then(|epoch| <[u8; 8]>::try_from(epoch).ok())
+        .map_or(0, u64::from_be_bytes))
+}
+
+/// docs/spec/storage/outbox.md, Stale: the held calls an open, and an open emptied first, queue
+/// again after `damage` to the newer file, each settled after a compaction left it in the older.
+pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64), StorageError> {
+    let label = match damage {
+        Damage::Header => "header",
+        Damage::Frame => "frame",
+    };
+    let path = fresh(dir, &format!("scale-stale-{label}-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&notes())?;
+    let mut seqs = Vec::with_capacity(held);
+    for at in 0..held {
+        seqs.push(put(&store, &format!("held{at}"), at)?);
+    }
+    let first = epoch(&path)?;
+    let mut at = held;
+    while epoch(&path)? == first {
+        let mutation = format!("trip{at}");
+        let seq = put(&store, &mutation, at)?;
+        applied(&store, &mutation, seq)?;
+        at += 1;
+    }
+    for _ in 0..8 {
+        let mutation = format!("trip{at}");
+        let seq = put(&store, &mutation, at)?;
+        applied(&store, &mutation, seq)?;
+        at += 1;
+    }
+    for (at, seq) in seqs.into_iter().enumerate() {
+        applied(&store, &format!("held{at}"), seq)?;
+    }
+    store.wal().fence_write()?;
+    store.close()?;
+    drop(store);
+    let (name, mut bytes) = newer(&path)?;
+    let at = match damage {
+        Damage::Header => 0,
+        Damage::Frame => {
+            let region = bytes
+                .get(20..28)
+                .and_then(|region| <[u8; 8]>::try_from(region).ok())
+                .map_or(0, u64::from_be_bytes);
+            usize::try_from(36 + region + 8).unwrap_or(usize::MAX)
+        }
+    };
+    let byte = bytes.get_mut(at).ok_or_else(|| {
+        StorageError::Invariant("the probe's damage lies past the file".to_owned())
+    })?;
+    *byte ^= 0xff;
+    std::fs::write(&name, &bytes).map_err(|error| io(&error))?;
+    let copy = fresh(dir, &format!("scale-stale-{label}-{held}-emptied"));
+    for entry in
+        std::fs::read_dir(Path::new(&path).parent().unwrap_or(dir)).map_err(|error| io(&error))?
+    {
+        let entry = entry.map_err(|error| io(&error))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(rest) = name.strip_prefix("store") {
+            std::fs::copy(entry.path(), format!("{copy}{rest}")).map_err(|error| io(&error))?;
+        }
+    }
+    let replayed = |store: EmbeddedStore| -> Result<u64, StorageError> {
+        let carried = store.outbox().carry()?;
+        store.close()?;
+        Ok(carried
+            .iter()
+            .filter(|call| call.id.starts_with("held"))
+            .count() as u64)
+    };
+    let intact = replayed(EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?)?;
+    let emptied = replayed(EmbeddedStore::open_emptied(
+        &copy,
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?)?;
+    Ok((intact, emptied))
+}

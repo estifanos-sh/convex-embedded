@@ -175,6 +175,7 @@ impl EmbeddedStore {
     fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
         self.lock().validate_layout()?;
         if self.layout()? == Layout::Bootstrapped {
+            self.driver.outbox_trust()?;
             if let Some(state) =
                 self.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
             {

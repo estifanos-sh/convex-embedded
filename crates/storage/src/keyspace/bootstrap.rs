@@ -25,6 +25,7 @@ pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 pub(crate) const DEPLOYMENT_KEY: &str = "deployment";
 pub(crate) const EPOCH_KEY: &str = "epoch";
+pub(crate) const OUTBOX_KEY: &str = "outbox";
 
 /// Declares the plain-text states one bootstrap key holds: each is written and compared only as
 /// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
@@ -122,6 +123,29 @@ pub(crate) fn generations(generations: &[i64]) -> Vec<u8> {
         .into_bytes()
 }
 
+/// docs/spec/storage/outbox.md, Stale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Synced {
+    pub(crate) epoch: u64,
+    pub(crate) end: u64,
+}
+
+impl Synced {
+    pub(crate) fn encode(self) -> Vec<u8> {
+        let mut out = self.epoch.to_be_bytes().to_vec();
+        out.extend_from_slice(&self.end.to_be_bytes());
+        out
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let (epoch, end) = bytes.split_first_chunk::<8>()?;
+        Some(Self {
+            epoch: u64::from_be_bytes(*epoch),
+            end: u64::from_be_bytes(<[u8; 8]>::try_from(end).ok()?),
+        })
+    }
+}
+
 /// What a store's keyspace holds before it is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
@@ -188,6 +212,7 @@ pub(crate) fn manifest() -> Vec<String> {
             "deployment=deployment-metadata-value",
             "next_content=monotonic-content-id",
             "arenas=active-arena,live-bytes",
+            "outbox=synced-epoch,synced-end",
         ]
         .map(|line| format!("bootstrap:{line}")),
     );

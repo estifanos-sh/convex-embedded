@@ -971,6 +971,18 @@ impl Outbox {
         Ok(written)
     }
 
+    pub(crate) const fn position(&self) -> (u64, u64) {
+        (self.epoch, self.end)
+    }
+
+    pub(crate) fn calls(&self) -> Vec<(String, String)> {
+        self.calls
+            .iter()
+            .flatten()
+            .map(|call| (call.id.clone(), call.identity.clone()))
+            .collect()
+    }
+
     /// Whether the outbox holds `id` live.
     pub(crate) fn holds(&self, id: &str) -> bool {
         self.at.contains_key(id)

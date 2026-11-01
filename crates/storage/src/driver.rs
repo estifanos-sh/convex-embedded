@@ -4,9 +4,11 @@ use std::sync::Arc;
 use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
+use crate::keyspace::bootstrap::{Synced, OUTBOX_KEY};
 use crate::keyspace::names::Names;
 use crate::keyspace::{engine, Keys, Pages};
 use crate::outbox::{Frame, Outbox, RESERVE};
+use crate::types::OriginKind;
 
 #[cold]
 #[inline(never)]
@@ -93,6 +95,7 @@ pub(crate) struct Driver {
     /// every commit wakes the machine, so whatever committed, its debt is owed a queued step.
     due: AtomicU64,
     outbox: Guarded<Outbox>,
+    synced: Guarded<Synced>,
     setup: AtomicU8,
 }
 
@@ -313,6 +316,7 @@ impl Driver {
             full: AtomicBool::new(false),
             due: AtomicU64::new(0),
             outbox: Guarded::new(outbox),
+            synced: Guarded::new(Synced::default()),
             setup: AtomicU8::new(UNSET),
         })
     }
@@ -466,9 +470,57 @@ impl Driver {
             ));
         }
         let ordered = self.outbox.lock().order()? || ordered;
+        self.outbox_record()?;
         self.engine
             .flush(ordered)
             .map_err(|error| self.failed(error))
+    }
+
+    /// docs/spec/storage/outbox.md, Stale: called after the outbox's order, before the log's sync.
+    fn outbox_record(&self) -> Result<(), StorageError> {
+        let (epoch, end) = self.outbox.lock().position();
+        let position = Synced { epoch, end };
+        if !self.writable() || *self.synced.lock() == position {
+            return Ok(());
+        }
+        self.keys(&mut |keys| {
+            keys.bootstrap_write(OUTBOX_KEY, &position.encode());
+            Ok(())
+        })?;
+        *self.synced.lock() = position;
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Stale.
+    pub(crate) fn outbox_trust(&self) -> Result<(), StorageError> {
+        let Some(recorded) = self.keys(&mut |keys| keys.bootstrap_read(OUTBOX_KEY))? else {
+            return Ok(());
+        };
+        let recorded = Synced::decode(&recorded).ok_or_else(|| {
+            StorageError::IncompatibleStore("the outbox's synced position is corrupt".to_owned())
+        })?;
+        *self.synced.lock() = recorded;
+        let (epoch, end) = self.outbox.lock().position();
+        if (Synced { epoch, end }) >= recorded {
+            return Ok(());
+        }
+        let calls = self.outbox.lock().calls();
+        let settled = self.keys(&mut |keys| {
+            let mut settled = Vec::new();
+            for (id, identity) in &calls {
+                if keys
+                    .origin_bytes_read(identity, OriginKind::PushEnvelope as i64, id.as_bytes())?
+                    .is_none()
+                {
+                    settled.push(id.clone());
+                }
+            }
+            Ok(settled)
+        })?;
+        if !settled.is_empty() {
+            self.outbox_write(&[Frame::Settled(settled)], false)?;
+        }
+        self.fence(false)
     }
 
     fn live(&self) -> Result<(), StorageError> {
@@ -518,6 +570,7 @@ impl Driver {
         match phase {
             lsm::Phase::Open => {
                 if self.outbox.lock().order()? {
+                    self.outbox_record()?;
                     self.engine
                         .flush(true)
                         .map_err(|error| self.failed(error))?;
