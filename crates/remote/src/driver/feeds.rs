@@ -1194,7 +1194,7 @@ impl Feeds {
             return Ok(());
         };
         let named = std::mem::take(&mut page.named);
-        session
+        tick.named += session
             .store
             .write(move |store| Ok(store.id().name(&named)?))?;
         let reaches = page.capability.seq;
@@ -2014,7 +2014,7 @@ impl Feeds {
             }
         }
         let (mut opened, page, named) = Opened::decode(opened, &install.pending)?;
-        session
+        tick.named += session
             .store
             .write(move |store| Ok(store.id().name(&named)?))?;
         let hold = opened.hold.take();

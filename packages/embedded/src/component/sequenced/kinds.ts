@@ -2,6 +2,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
 import { Aliases } from "../../sequence/v2/aliases";
 import { Field } from "../../sequence/v2/field";
+import { FOLD } from "../../sequence/v2/integrate";
 import { type Key, type Page, Pages } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
 import { Hashes } from "../../sequence/v2/view";
@@ -80,26 +81,29 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   static readonly #unlisted = new Uint8Array([0, 0]);
 
   /**
-   * The field `version` holds, opened in part: no page read but those `pages` carries, unless
-   * `views`, when its directory's and every container's view pages are read whole first, a level
-   * of each tree at a time, and only its orders are read in part.
+   * The field `version` holds, opened in part through `store` (the shared tree's, or a fold's
+   * space over it): no page read but those `pages` carries, unless `views`, when its directory's
+   * and every container's view pages are read whole first, a level of each tree at a time, and
+   * its orders in part but for a fold's own pages, read whole: no `ids` row places what a fold
+   * minted.
    */
   async open(
     version: Version,
     pages?: ReadonlyMap<string, Page>,
     views = false,
+    store = new Store(this.db, this.field, "", version.seq, undefined, pages),
   ): Promise<Reach<D>> {
-    const store = new Store(this.db, this.field, "", version.seq, undefined, pages);
     const ids = new Ids(store, version.seq);
     if (views) {
       const directory = Field.directory(version.tops);
       await Kinds.#fetch(store, directory === undefined ? [] : [directory]);
+      const tops = Field.roots(store, version.tops).flatMap((held) => Store.tops(held));
       await Kinds.#fetch(
         store,
-        Field.roots(store, version.tops).flatMap((held) =>
-          Store.tops(held).filter((key) => key.position.tree !== "order"),
-        ),
+        tops.filter((key) => key.position.tree !== "order"),
       );
+      const own = (key: Key): boolean => key.position.tree === "order" && key.version >= FOLD;
+      await Kinds.#fetch(store, tops.filter(own), own);
     }
     return new Reach(store, ids, Field.lazy(this.kind, store, version.tops, version.lists, ids));
   }
@@ -108,11 +112,12 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     this: void,
     store: Store<D>,
     keys: readonly Key[],
+    below: (key: Key) => boolean = () => true,
   ): Promise<void> {
     let level = keys;
     while (level.length > 0) {
       const pages = await Promise.all(level.map((key) => store.fetch(key)));
-      level = pages.flatMap(Store.children);
+      level = pages.flatMap(Store.children).filter(below);
     }
   }
 

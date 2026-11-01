@@ -205,6 +205,9 @@ pub struct RemoteTick {
     /// Records of this replica a push answered whose entries a feed page or a snapshot placed:
     /// each may end the wait of a deferred mutation (docs/spec/mutations/online.yaml, Barrier).
     pub placed: usize,
+    /// Lineage pairs a feed page or a snapshot filed (docs/spec/storage/ids.md, Named): a value
+    /// rendered before them may name a row by the id another replica minted.
+    pub named: usize,
     pub sent: usize,
     pub store_jobs: usize,
     /// Longest hosted round trip among the settlements.
@@ -319,6 +322,7 @@ impl RemoteTick {
         self.push_failed += other.push_failed;
         self.push_rebases += other.push_rebases;
         self.placed += other.placed;
+        self.named += other.named;
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);

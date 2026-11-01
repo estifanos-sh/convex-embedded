@@ -5,6 +5,7 @@ import { Collect } from "../../sequence/v2/collect";
 import { FOLD } from "../../sequence/v2/integrate";
 import type { Edit } from "../../sequence/v2/ops";
 import { Tag } from "../../sequence/v2/tag";
+import { decodeRoots } from "../../sequence/v2/roots";
 import { type Roots as Tops2, Text } from "../../sequence/v2/text";
 import type { Doc, QueryCtx } from "../server";
 import { Ancestry } from "./ancestry";
@@ -19,7 +20,7 @@ import { Rows } from "./rows";
 import { Store } from "./store";
 import { Standing } from "./standing";
 import { Tops } from "./tops";
-import type { Held } from "./tracks";
+import { type Held, Tracks } from "./tracks";
 import type { Deployment } from "../../../../../docs/spec/fields/base.yaml";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -50,11 +51,11 @@ export interface Rendered {
   readonly value: Value;
 }
 
-/** A fold cursor a read resumes from: the records it folded, and its text, opened when read. */
-export interface Cursor<D extends QueryCtx["db"] = QueryCtx["db"]> {
+/** A fold cursor a read resumes from: its row, and the records it folded. */
+export interface Cursor {
   readonly key: string;
   readonly folded: number;
-  open(): Promise<Descent<D>>;
+  readonly row: Doc<"folds">;
 }
 
 /**
@@ -99,7 +100,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     writer: Writer,
     base: number,
     folds: readonly Folded[],
-    cursor?: Cursor<D>,
+    cursor?: Cursor,
     stand?: number,
   ): Promise<{
     readonly text: string;
@@ -126,7 +127,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     writer: Writer,
     base: number,
     folds: readonly Folded[],
-    cursor?: Cursor<D>,
+    cursor?: Cursor,
     stand?: number,
   ): Promise<{ readonly descent: Descent<D> }> {
     let held = this.#held;
@@ -141,7 +142,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       const opened =
         cursor === undefined
           ? await this.canonical(writer, base, this.space)
-          : { descent: await cursor.open(), ancestors: [] };
+          : { descent: await this.#resumed(cursor.row), ancestors: [] };
       held = { base, stand, cursor: cursor?.key, folded: start, moved: undefined, ...opened };
       this.#held = held;
       if (stand !== undefined) await held.descent.run((text) => Drops.expire(text, stand));
@@ -154,6 +155,20 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     }
     await Branch.#move(held, writer);
     return held;
+  }
+
+  /** The text a cursor holds: its own pages in its space, over the shared tree at its base. */
+  async #resumed(row: Doc<"folds">): Promise<Descent<D>> {
+    const version = await this.tops.at(row.base);
+    const store = new Store(this.db, this.field, row.space, version.seq, "");
+    return await Branch.open(
+      store,
+      decodeRoots(Buffers.of(row.roots)),
+      Tracks.decode(row.tracks),
+      row.rich === true,
+      new Ids(store, version.seq),
+      new Standing(this.db, this.field, version.seq),
+    );
   }
 
   /**

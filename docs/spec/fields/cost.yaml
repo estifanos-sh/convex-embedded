@@ -10,6 +10,6 @@ Linear:
 Cursor:
   rule: >-
     A call its meter cut hands its fold on to the writer's next call, so a drain folds each record
-    once: each text field's cursor stands on the base of the call's last record that wrote the
+    once: each field's cursor, of any kind, stands on the base of the call's last record that wrote the
     field and folds from that record's `since`, so it holds what that record's `B` holds.
   from: [fields/base.Deployment, fields/base.Flat, principles.Cost]

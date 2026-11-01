@@ -137,11 +137,12 @@ export default defineSchema({
     pages: v.array(v.union(v.id("orderPages"), v.id("viewPages"), v.id("ids"))),
   }).index("by_field_and_retiredAt", ["field", "retiredAt"]),
   /**
-   * A writer's fold cursor of a text: its `B` at `base` with
-   * its pending records `since..through` folded (`folded` of them, at floor `pin`), as a root in
-   * the page codec over its own space of rows (`space`, `fold:` and the row's id), which reads the
-   * shared tree's rows it did not change. A push call its meter cut writes it, and the next resumes
-   * from it.
+   * A writer's fold cursor of a field: its `B` at `base` with its pending records
+   * `since..through` folded (`folded` of them, at floor `pin`), as a text's roots in the page codec
+   * and its tracks, or any other kind's tops and lists (`roots`, `tracks`) and its kind, over its
+   * own space of rows (`space`, `fold:` and the row's id), which reads the shared tree's rows it did
+   * not change. A push call its meter cut writes it, and the next resumes from it without reading
+   * the field's head, which every batch writes.
    */
   folds: defineTable({
     field: v.string(),
@@ -155,6 +156,7 @@ export default defineSchema({
     roots: v.bytes(),
     tracks: v.bytes(),
     rich: v.optional(v.boolean()),
+    kind: v.optional(v.any()),
   })
     .index("by_field_and_writer", ["field", "writer"])
     .index("by_field_and_base", ["field", "base"]),

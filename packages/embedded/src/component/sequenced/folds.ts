@@ -1,20 +1,20 @@
-import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
+import { encodeRoots } from "../../sequence/v2/roots";
 import { Writer } from "../../sequence/id";
+import type { Kind } from "../../sequence/schema";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Hashes } from "../../sequence/v2/view";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Branch, type Cursor, type Folded } from "./branch";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
+import { Composite } from "./composite";
+import { Fields } from "./fields";
 import { Floors } from "./floors";
 import { Log } from "./log";
 import { Rows } from "./rows";
-import { Store } from "./store";
 import { Sweeps } from "./sweeps";
-import { Ids } from "./ids";
 import { Tops } from "./tops";
 import { Tracks } from "./tracks";
-import { Standing } from "./standing";
 import type { Deployment } from "../../../../../docs/spec/fields/base.yaml";
 import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.yaml";
 import type { Floored, RecordFloor } from "../../../../../docs/spec/fields/pins.yaml";
@@ -33,19 +33,19 @@ export interface Span {
  * A writer's `O` as a read takes it: the cursor it resumes from, the records past it, and its pin;
  * and `stand`, the floor, when the record stood below it.
  */
-export interface Resumed<D extends QueryCtx["db"]> {
+export interface Resumed {
   /** The seq `B` stands on: the base asked for, or the newest base of the records it folds. */
   readonly base: number;
-  readonly cursor: Cursor<D> | undefined;
+  readonly cursor: Cursor | undefined;
   readonly folds: Folded[];
   readonly pin: number;
   readonly stand?: number;
 }
 
 /**
- * A writer's fold cursor of a text ({@link CursorLaw}): its `B` at a base with its pending
- * records through a counter folded, as a root over the rows the fold changed, which live in the
- * writer's own space (`fold:<writer>`) at `FOLD` past that counter, every other row read from the
+ * A writer's fold cursor of a field ({@link CursorLaw}): its `B` at a base with its pending
+ * records through a counter folded, as tops over the rows the fold changed, which live in the
+ * cursor's own space (`fold:<id>`) at `FOLD` past that counter, every other row read from the
  * shared tree. A push call its meter cut writes it, so the next resumes from it and folds only its
  * own records: a drain folds each record into a cursor once, whatever the calls it is cut into.
  */
@@ -92,7 +92,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     base: number,
     span: Span | undefined,
     mates: readonly Folded[],
-  ): Promise<Resumed<D>> {
+  ): Promise<Resumed> {
     const from =
       span?.head === true
         ? { since: await this.#since(writer, span.since, base), counter: span.counter }
@@ -129,7 +129,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     base: number,
     span: Span | undefined,
     mates: readonly Folded[],
-  ): Promise<Resumed<D>> {
+  ): Promise<Resumed> {
     if (span === undefined) return { base, cursor: undefined, folds: [], pin: base };
     const succeeded = await this.#succeeded(writer, base);
     if (succeeded !== undefined) {
@@ -396,28 +396,13 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return low;
   }
 
-  #cursor(row: Doc<"folds">): Cursor<D> {
-    return {
-      key: `${row.base}:${row.since}:${row.through}`,
-      folded: row.folded,
-      open: async () => {
-        const store = new Store(this.db, this.field, row.space, FOLD + row.through, "");
-        const version = await this.tops.at(row.base);
-        return await Branch.open(
-          store,
-          decodeRoots(Bytes.of(row.roots)),
-          Tracks.decode(row.tracks),
-          row.rich === true,
-          new Ids(store, version.seq),
-          new Standing(this.db, this.field, version.seq),
-        );
-      },
-    };
+  #cursor(row: Doc<"folds">): Cursor {
+    return { key: `${row.base}:${row.since}:${row.through}`, folded: row.folded, row };
   }
 
   /**
    * The cursors a call its meter cut hands on (`sequencer.fold`), `records` in counter order: for
-   * each text field they wrote, the writer's cursor at the base of the last of them that wrote it,
+   * each field they wrote, the writer's cursor at the base of the last of them that wrote it,
    * folding from that record's `since` ({@link CursorLaw}). A later record's `since` may pass a
    * record of the writer's that this base lacks, whose items a fold from it would never hold.
    */
@@ -427,8 +412,6 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     writer: Writer,
     records: readonly Span[],
   ): Promise<void> {
-    // A record of any kind keeps its floor (`pin`); `Folds.write` passes by a field of another kind
-    // by its version, never its head, which every sequencer batch writes.
     const last = new Map<string, { readonly base: number; readonly since: number }>();
     for (const { counter, since } of records)
       for await (const row of ctx.db
@@ -447,10 +430,9 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * its cursor when it continues, folding only the records past it, else from canonical at `base`
    * into a space of its own, the old cursor's space handed to the field's collection
    * (`foldSpaces`), so a replacement writes one row whatever the old cursor holds. Only the pages
-   * the fold changed are written. A field of any other kind keeps no cursor (its `B` folds the
-   * writer's records whole, `Base`): its version holds no text's roots, and nothing is written; nor
-   * for a field that holds no version, whose deleted row's pass collected it under a record its
-   * device has yet to release (a resent receipt).
+   * the fold changed are written: a text's roots and tracks, or any other kind's tops and lists.
+   * Nothing is written for a field that holds no version, whose deleted row's pass collected it
+   * under a record its device has yet to release (a resent receipt).
    */
   static async write(
     this: void,
@@ -465,9 +447,15 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const tops = new Tops(db, field);
     const ancestry = new Ancestry(db);
     if (through < since || (await ancestry.of(writer)).length > 0) return;
-    if ((await tops.version(base))?.roots === undefined) return;
+    const version = await tops.version(base);
+    if (version === null) return;
     const fold = new Folds(db, field, tops, ancestry);
     const old = await fold.#row(writer);
+    const kind =
+      version.roots === undefined
+        ? (old?.kind ?? (await new Fields(db).row(field))?.kind)
+        : undefined;
+    if (version.roots === undefined && kind === undefined) return;
     const {
       base: standing,
       cursor,
@@ -497,13 +485,15 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         tracks: empty,
       }));
     const space = kept?.space ?? `fold:${id}`;
-    const branch = new Branch(db, field, space, tops, ancestry);
-    const { descent } = await branch.branch(writer, standing, folds, cursor, stand);
-    const store = descent.store;
-    store.stamp(FOLD + through);
-    const roots = await descent.run((text) => text.persist(store, new Hashes()));
-    const text = descent.text;
-    await store.flush();
+    let held: { roots: ArrayBuffer; tracks: ArrayBuffer; rich?: true; kind?: Kind };
+    if (kind === undefined) {
+      const branch = new Branch(db, field, space, tops, ancestry);
+      held = await Folds.#text(branch, writer, standing, folds, cursor, stand, through);
+    } else {
+      const composite = new Composite(db, field, kind, tops, ancestry);
+      const fold = await composite.write(writer, standing, folds, stand, cursor, space, through);
+      held = { roots: Bytes.buffer(fold.tops), tracks: Bytes.buffer(fold.lists), kind };
+    }
     await db.replace(id, {
       field,
       writer: writer.hex,
@@ -513,9 +503,31 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       through,
       folded: (cursor?.folded ?? 0) + folds.length,
       pin,
+      ...held,
+    });
+  }
+
+  /** A text's fold: its roots and the writer's overrides and marks. */
+  static async #text(
+    this: void,
+    branch: Branch<MutationCtx["db"]>,
+    writer: Writer,
+    standing: number,
+    folds: readonly Folded[],
+    cursor: Cursor | undefined,
+    stand: number | undefined,
+    through: number,
+  ): Promise<{ roots: ArrayBuffer; tracks: ArrayBuffer; rich?: true }> {
+    const { descent } = await branch.branch(writer, standing, folds, cursor, stand);
+    const store = descent.store;
+    store.stamp(FOLD + through);
+    const roots = await descent.run((text) => text.persist(store, new Hashes()));
+    const text = descent.text;
+    await store.flush();
+    return {
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode({ overrides: text.overrides.of(writer), marks: text.marks.of(writer) }),
       ...(text.rich === undefined ? {} : { rich: true }),
-    });
+    };
   }
 }

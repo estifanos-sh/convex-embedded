@@ -392,6 +392,12 @@ impl Watches {
     /// some collaborative fields travels without one, since it moves none of the row's keys.
     pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
         self.turned(tick);
+        // docs/spec/queries/watches.yaml, Kept
+        if tick.named > 0 {
+            for entry in self.watched.values_mut() {
+                entry.kept = None;
+            }
+        }
         if let Some(shown) = &mut self.shown {
             shown.extend(tick.shown.iter().cloned());
         }

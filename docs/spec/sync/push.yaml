@@ -19,6 +19,13 @@ Batch:
     array and `functionArgumentBytes` hold, naming the newest counter whose answer the device holds.
   from: [principles.Convex, principles.OnePath]
 
+Carried:
+  rule: >-
+    After its first, a call carries at most as many records as the last call answered and one
+    sequencer batch more: a call its transaction cuts answers the records it ran, and a device
+    authoring faster than the deployment places resends no more of its backlog than a call can take.
+  from: [Batch, principles.Cost]
+
 Serial:
   rule: >-
     One call is on the replica's session at a time: the next goes once the last is answered and no

@@ -13,7 +13,8 @@ Kept:
     A hosted watch's run that answered `undefined` while the deployment's copy had not answered it
     is kept: when that copy lands and nothing the run read moved since, the kept run answers, so a
     query runs once over the same reads, never a second time to answer what the first already
-    computed.
+    computed. A lineage pair filed since moves what its values rendered (storage/ids.md, Named),
+    so a kept run is dropped and the query runs again.
   from: [Online]
 
 Connected:

@@ -180,14 +180,12 @@ export class Base {
       span,
       batch.get(field) ?? [],
     );
-    if (cursor !== undefined)
-      throw new EmbeddedInvariantError("sequencer: a fold cursor of a field of another kind");
-    const { frame, value } = await composite.read(author, standing, folds, stand, whole);
+    const { frame, value } = await composite.read(author, standing, folds, stand, whole, cursor);
     return {
       base: standing,
       state: Bytes.buffer(frame),
       value,
-      folded: folds.length,
+      folded: (cursor?.folded ?? 0) + folds.length,
       pin,
       needs: pin,
     };

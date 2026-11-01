@@ -26,7 +26,7 @@ import { Hashes, ViewPage } from "../../sequence/v2/view";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Ancestry } from "./ancestry";
-import type { Folded } from "./branch";
+import type { Cursor, Folded } from "./branch";
 import { Bytes } from "./bytes";
 import type { Fresh, Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
@@ -44,6 +44,7 @@ import { Store } from "./store";
 import { Tops } from "./tops";
 import { Writes } from "./writes";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.yaml";
 import type { Unplaceable } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Line } from "../../../../../docs/spec/fields/sequencer.yaml";
@@ -56,6 +57,25 @@ interface Waiting {
   readonly entry?: Id<"queue">;
   /** Refused whole for this failure, as one whose placement alone crosses a limit is. */
   readonly refused?: Failure | undefined;
+}
+
+/** A `B` read, which a later batch-mate's read at the same base folds on from. */
+interface Held<D extends QueryCtx["db"]> {
+  readonly standing: number;
+  readonly stand: number | undefined;
+  readonly cursor: string | undefined;
+  folded: number;
+  readonly version: number;
+  /** The field, over the version's pages it read. */
+  readonly reach: Reach<D>;
+  /**
+   * The pages its frames wrote: a persist keeps the keys it wrote in the field's nodes, so a later
+   * frame of the same `B` names them, and carries them too.
+   */
+  readonly overlay: Overlay;
+  /** The writers it succeeded, nearest first, and the one their frames are moved into yet. */
+  readonly ancestors: readonly Writer[];
+  moved: Writer | undefined;
 }
 
 /**
@@ -71,24 +91,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   static readonly #later = Meter.plus(Meter.STEP, Meter.LINE);
 
   /** The last `B` read, which a later batch-mate's read at the same base folds on from. */
-  #held:
-    | {
-        readonly standing: number;
-        readonly stand: number | undefined;
-        folded: number;
-        readonly version: number;
-        /** The field, over the version's pages it read. */
-        readonly reach: Reach<D>;
-        /**
-         * The pages its frames wrote: a persist keeps the keys it wrote in the field's nodes, so a
-         * later frame of the same `B` names them, and carries them too.
-         */
-        readonly overlay: Overlay;
-        /** The writers it succeeded, nearest first, and the one their frames are moved into yet. */
-        readonly ancestors: readonly Writer[];
-        moved: Writer | undefined;
-      }
-    | undefined;
+  #held: Held<D> | undefined;
 
   constructor(
     private readonly db: D,
@@ -99,11 +102,12 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   ) {}
 
   /**
-   * `B` at `standing` with `folds`, the writer's records it lacks, in counter order: the newest
-   * version at or below it, the log stepped up to it (the writer's own entries placed as its own,
-   * every other applied), each fold placed at `FOLD` past its place. A record standing on the
-   * floor's state (`stand`, {@link Floored}) reads it with every override and
-   * own-authored-delete mark at or below the floor taken out, as the head takes them out.
+   * `B` at `standing` with `folds`, the writer's records it lacks, in counter order: from `cursor`
+   * when given (the writer's records it folded first), else the newest version at or below it, the
+   * log stepped up to it (the writer's own entries placed as its own, every other applied); each
+   * fold placed at `FOLD` past its place. A record standing on the floor's state (`stand`,
+   * {@link Floored}) reads it with every override and own-authored-delete mark at or below the
+   * floor taken out, as the head takes them out.
    */
   async read(
     writer: Writer,
@@ -111,45 +115,117 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     folds: readonly Folded[],
     stand: number | undefined,
     whole: boolean,
+    cursor?: Cursor,
   ): Promise<{ readonly frame: Uint8Array; readonly value: Value }> {
+    const held = await this.#branch(writer, standing, folds, stand, cursor);
+    return {
+      frame: await Composite.frame(held.version, held.reach, held.overlay, whole),
+      value: await held.reach.read((field) => field.value()),
+    };
+  }
+
+  /**
+   * The writer's fold cursor ({@link CursorLaw}): `read`'s `B` with `folds` folded on, its pages
+   * the fold changed written to `space` at `FOLD` past `through`, and its tops and lists.
+   */
+  async write(
+    this: Composite<MutationCtx["db"]>,
+    writer: Writer,
+    standing: number,
+    folds: readonly Folded[],
+    stand: number | undefined,
+    cursor: Cursor | undefined,
+    space: string,
+    through: number,
+  ): Promise<{ readonly tops: Uint8Array; readonly lists: Uint8Array }> {
+    const { reach } = await this.#branch(writer, standing, folds, stand, cursor, space);
+    const store = reach.store;
+    store.stamp(FOLD + through);
+    await reach.run((field) => field.stage(store, new Hashes()));
+    const tops = await reach.run((field) => field.persist(store, new Hashes()));
+    const lists = await reach.run((field) => field.lists());
+    await store.flush();
+    return { tops, lists };
+  }
+
+  async #branch(
+    writer: Writer,
+    standing: number,
+    folds: readonly Folded[],
+    stand: number | undefined,
+    cursor: Cursor | undefined,
+    space?: string,
+  ): Promise<Held<D>> {
     let held = this.#held;
+    const start = cursor?.folded ?? 0;
     if (
       held === undefined ||
       held.standing !== standing ||
       held.stand !== stand ||
-      held.folded > folds.length
+      held.cursor !== cursor?.key ||
+      held.folded > start + folds.length
     ) {
-      const kinds = new Kinds(this.db, this.name, this.kind);
-      const version = Kinds.version(await this.tops.row(standing));
-      const reach = await kinds.open(version, undefined, true);
-      const ancestors = await this.ancestry.of(writer);
-      for (const row of await new Log(this.db, this.name).rows(version.seq, standing))
-        await reach.run((field) => Composite.step(field, writer, row, ancestors));
-      if (stand !== undefined) await reach.run((field) => Composite.expire(field, stand));
+      const opened =
+        cursor === undefined
+          ? await this.#canonical(writer, standing, space)
+          : await this.#resumed(cursor.row);
+      if (stand !== undefined) await opened.reach.run((field) => Composite.expire(field, stand));
       held = {
         standing,
         stand,
-        folded: 0,
-        version: version.seq,
-        reach,
+        cursor: cursor?.key,
+        folded: start,
         overlay: new Overlay(),
-        ancestors,
         moved: undefined,
+        ...opened,
       };
       this.#held = held;
     }
-    const reach = held.reach;
-    for (const folded of folds.slice(held.folded)) {
+    for (const folded of folds.slice(held.folded - start)) {
       await Composite.#move(held, folded.writer ?? writer);
       const at = held.folded;
-      await reach.run((field) => Composite.fold(field, writer, folded, at));
+      await held.reach.run((field) => Composite.fold(field, writer, folded, at));
       held.folded++;
     }
     await Composite.#move(held, writer);
-    return {
-      frame: await Composite.frame(held.version, reach, held.overlay, whole),
-      value: await reach.read((field) => field.value()),
-    };
+    return held;
+  }
+
+  /**
+   * The newest version at or below `standing`, read through the shared tree or `space` over it,
+   * the log stepped up to it.
+   */
+  async #canonical(
+    writer: Writer,
+    standing: number,
+    space: string | undefined,
+  ): Promise<Pick<Held<D>, "version" | "reach" | "ancestors">> {
+    const version = Kinds.version(await this.tops.row(standing));
+    const store =
+      space === undefined ? undefined : new Store(this.db, this.name, space, version.seq, "");
+    const reach = await new Kinds(this.db, this.name, this.kind).open(
+      version,
+      undefined,
+      true,
+      store,
+    );
+    const ancestors = await this.ancestry.of(writer);
+    for (const row of await new Log(this.db, this.name).rows(version.seq, standing))
+      await reach.run((field) => Composite.step(field, writer, row, ancestors));
+    return { version: version.seq, reach, ancestors };
+  }
+
+  /** The field a cursor holds: its own pages in its space, over the shared tree at its base. */
+  async #resumed(row: Doc<"folds">): Promise<Pick<Held<D>, "version" | "reach" | "ancestors">> {
+    const version = Kinds.version(await this.tops.row(row.base));
+    const store = new Store(this.db, this.name, row.space, version.seq, "");
+    const reach = await new Kinds(this.db, this.name, this.kind).open(
+      { ...version, tops: Bytes.of(row.roots), lists: Bytes.of(row.tracks) },
+      undefined,
+      true,
+      store,
+    );
+    return { version: version.seq, reach, ancestors: [] };
   }
 
   /**
@@ -244,9 +320,10 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /**
    * `B` as the compile receives it: the version it stands on, its tops and lists once the pages it
    * changed are written to memory, and those pages, `u64(version) lp(tops) lp(lists) count (key ‖
-   * lp(page))*`. Every other page is the version's: carried too when `whole`, the `B` of a field
-   * its record writes, every page it read, so its compile reads none of them again in the push that
-   * read them; read by its key otherwise.
+   * lp(page))*`. Every other page is the version's or a fold cursor's: carried too when `whole`, the
+   * `B` of a field its record writes, every page it read, so its compile reads none of them again
+   * in the push that read them; read by its key otherwise, but a cursor's, which the compile's store
+   * of the shared tree does not reach.
    */
   static async frame<D extends QueryCtx["db"]>(
     this: void,
@@ -259,9 +336,10 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       const copy = field.clone();
       return { tops: copy.persist(overlay, new Hashes()), lists: copy.lists() };
     });
+    const fetched = reach.store.fetched();
     return Composite.#framed(version, tops, lists, [
       ...Composite.#encoded(overlay),
-      ...(whole ? reach.store.fetched() : []),
+      ...(whole ? fetched : fetched.filter(([key]) => key.version >= FOLD)),
     ]);
   }
 
