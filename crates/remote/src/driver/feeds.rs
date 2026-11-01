@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     feed::FeedPage,
+    fields::Mark,
     protocol,
     pull::{Capability, Disclosed, PullMerge},
     push::{Pin, Pinned, ReplicaId},
@@ -59,6 +60,8 @@ impl Place {
 struct Feed {
     place: Place,
     seq: u64,
+    /// The mark of `seq` an answer named (docs/spec/sync/drift.yaml, Marked).
+    mark: Option<Mark>,
     /// Whether the device reads the field at `seq`: one it created holds its log from its start,
     /// so its feed goes on from there rather than installing a snapshot.
     ready: bool,
@@ -381,6 +384,7 @@ impl Feeds {
                         kind: field.kind,
                     },
                     seq: field.seq,
+                    mark: None,
                     ready: field.ready,
                     capability: field.cap.map(|cap| Capability {
                         seq: field.due,
@@ -538,6 +542,7 @@ impl Feeds {
                         feed: Feed {
                             place,
                             seq,
+                            mark: None,
                             ready,
                             capability,
                             follows: false,
@@ -770,6 +775,7 @@ impl Feeds {
                     Feed {
                         place,
                         seq,
+                        mark: None,
                         ready,
                         capability: Some(capability),
                         follows: false,
@@ -930,7 +936,7 @@ impl Feeds {
                     .get(reference.as_str())
                     .filter(|feed| feed.tails.is_none())?;
                 let capability = feed.capability.as_ref()?;
-                let field = FeedPage::field(&reference, feed.seq, capability);
+                let field = FeedPage::field(&reference, feed.seq, feed.mark.as_ref(), capability);
                 Some((field, reference))
             })
             .collect::<Vec<_>>();
@@ -1039,6 +1045,10 @@ impl Feeds {
             }
             match slot {
                 FunctionResult::Value(Value::Null) => {}
+                // docs/spec/sync/drift.yaml, Marked
+                FunctionResult::Value(Value::String(answer)) if answer == "diverged" => {
+                    return Err(RemoteError::Epoch);
+                }
                 FunctionResult::Value(page) => {
                     self.answer(session, tick, reference, FeedPage::decode(page)?)?;
                     self.raised(reference);
@@ -1122,7 +1132,13 @@ impl Feeds {
             return Ok(());
         }
         let place = feed.place.clone();
-        let FeedPage { entries, heads, .. } = page;
+        let FeedPage {
+            entries,
+            heads,
+            seq: answered,
+            mark,
+            ..
+        } = page;
         let applied = session.store.write(move |store| {
             Ok(store
                 .fields()
@@ -1144,6 +1160,7 @@ impl Feeds {
                 tick.revisions(archived.reroots.iter().cloned());
                 if seq > feed.seq {
                     feed.seq = seq;
+                    feed.mark = mark.filter(|_| seq == answered);
                     if moved {
                         tick.row(feed.place.changed());
                     }
@@ -2058,6 +2075,7 @@ impl Feeds {
             .read(move |store| Ok(store.fields().seq(&place.field())?))?;
         if let Some(feed) = self.held.get_mut(reference.as_str()) {
             feed.seq = seq;
+            feed.mark = opened.mark.filter(|_| seq == opened.seq);
             if feed
                 .capability
                 .as_ref()

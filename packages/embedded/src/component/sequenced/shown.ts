@@ -3,6 +3,7 @@ import { type Infer, v } from "convex/values";
 import { capabilityValidator } from "./capabilities";
 import { namedValidator } from "./lineage";
 import type { Install } from "../../../../../docs/spec/fields/feeds.yaml";
+import type { Marked } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** A run of consecutive counters, `low` through `high`. */
 export const runValidator = v.object({ low: v.number(), high: v.number() });
@@ -18,9 +19,10 @@ export const snapshotPageValidator = v.object({
   done: v.boolean(),
 });
 
-/** {@link Install} */
+/** {@link Install}; `mark` is {@link Marked}'s. */
 export const shownValidator = v.object({
   seq: v.number(),
+  mark: v.optional(v.bytes()),
   root: v.bytes(),
   tops: v.bytes(),
   held: v.array(runValidator),

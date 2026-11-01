@@ -4,6 +4,7 @@ import type { Meter } from "../meter";
 import type { QueryCtx } from "../server";
 import type { Row } from "./fields";
 import type { Named } from "./lineage";
+import type { Marked } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** The log's pages: each holds one sequencer batch's entries, in seq order. */
 export class Log {
@@ -62,11 +63,15 @@ export class Log {
     limit: number,
     meter: Meter,
     named: (rows: readonly Row[]) => Promise<Named[]>,
-  ): Promise<{ rows: Row[]; named: Named[] }> {
+  ): Promise<{ rows: Row[]; named: Named[]; at?: ArrayBuffer; mark?: ArrayBuffer }> {
     const out: Row[] = [];
     const pairs = new Map<string, Named>();
     let bytes = 0;
+    let at: ArrayBuffer | undefined;
+    let mark: ArrayBuffer | undefined;
     for await (const page of this.#pages(after)) {
+      if (out.length === 0)
+        at = page.first <= after ? page.mark : page.first === after + 1 ? page.prev : undefined;
       const rows = page.rows.filter((row) => row.seq > after);
       const size = 2 * DocumentSize.measure(page, LIMITS.longestId);
       if (
@@ -75,12 +80,18 @@ export class Log {
       )
         break;
       out.push(...rows);
+      mark = page.mark;
       const found = await named(rows);
       for (const pair of found) pairs.set(pair.lineage, pair);
       bytes += size + DocumentSize.value(found);
       if (await meter.spent()) break;
     }
-    return { rows: out, named: [...pairs.values()] };
+    return {
+      rows: out,
+      named: [...pairs.values()],
+      ...(at === undefined ? {} : { at }),
+      ...(mark === undefined ? {} : { mark }),
+    };
   }
 
   /**
@@ -88,7 +99,20 @@ export class Log {
    * carries.
    */
   static page(this: void, field: string): number {
-    return DocumentSize.measure({ field, first: 0, last: 0, rows: [] }, LIMITS.longestId) + 32;
+    const mark = new ArrayBuffer(Log.MARK);
+    return (
+      DocumentSize.measure(
+        { field, first: 0, last: 0, mark, prev: mark, rows: [] },
+        LIMITS.longestId,
+      ) + 32
+    );
+  }
+
+  static readonly MARK = 16;
+
+  /** {@link Marked} */
+  static mark(this: void): ArrayBuffer {
+    return crypto.getRandomValues(new Uint8Array(Log.MARK)).buffer;
   }
 
   /** What `row` adds to its log page's document. */

@@ -1,5 +1,8 @@
 use crate::{codec::Number, sync::Value, RemoteError, RemoteResult};
 
+/// A placement's random mark (docs/spec/sync/drift.yaml, Marked).
+pub(crate) type Mark = [u8; 16];
+
 /// A function result's fields, taken one at a time and each read as the one type it holds, so a
 /// result decodes from the Convex value the sync protocol delivered, through this one reader.
 pub(crate) struct Fields {
@@ -147,6 +150,18 @@ impl Fields {
         match self.required(name)? {
             Value::Bytes(bytes) => bytes.try_into().map_err(|_| self.invalid(name, "32 bytes")),
             _ => Err(self.invalid(name, "32 bytes")),
+        }
+    }
+
+    /// A placement's mark the result may omit (docs/spec/sync/drift.yaml, Marked).
+    pub(crate) fn mark(&mut self, name: &str) -> RemoteResult<Option<Mark>> {
+        match self.present(name) {
+            None => Ok(None),
+            Some(Value::Bytes(bytes)) => bytes
+                .try_into()
+                .map(Some)
+                .map_err(|_| self.invalid(name, "16 bytes")),
+            Some(_) => Err(self.invalid(name, "16 bytes")),
         }
     }
 

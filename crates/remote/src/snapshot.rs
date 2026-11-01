@@ -3,7 +3,7 @@
 
 use crate::{
     codec::Object,
-    fields::Fields,
+    fields::{Fields, Mark},
     pull::Capability,
     push::{count, epoch, ReplicaId, RuntimeWireIdentity},
     sync::{ConvexError, FunctionResult, Value},
@@ -14,6 +14,8 @@ use crate::{
 pub(crate) struct Opened {
     pub hold: Option<String>,
     pub seq: u64,
+    /// The mark of `seq` (docs/spec/sync/drift.yaml, Marked).
+    pub mark: Option<Mark>,
     pub root: [u8; 32],
     pub tops: Vec<u8>,
     pub held: Vec<u64>,
@@ -161,6 +163,7 @@ impl Opened {
             &[
                 "hold",
                 "seq",
+                "mark",
                 "root",
                 "tops",
                 "held",
@@ -183,6 +186,7 @@ impl Opened {
         let opened = Self {
             hold: fields.present_string("hold")?,
             seq: fields.count("seq")?,
+            mark: fields.mark("mark")?,
             root: fields.digest("root")?,
             tops: fields.bytes("tops")?,
             held,

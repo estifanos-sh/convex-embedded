@@ -379,6 +379,8 @@ export default defineSchema({
     field: v.string(),
     first: v.number(),
     last: v.number(),
+    mark: v.bytes(),
+    prev: v.optional(v.bytes()),
     rows: v.array(
       v.object({
         seq: v.number(),

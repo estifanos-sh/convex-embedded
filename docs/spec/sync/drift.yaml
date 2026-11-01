@@ -9,3 +9,28 @@ Audited:
     whose read, or whose repair, the transaction cannot hold is reported `oversize` or left
     unrepaired, never cut short.
   from: [principles.Deterministic, principles.NoLoss]
+
+Marked:
+  rule: >-
+    Each placement that moves a field draws a random 16-byte mark, written on the field's head and
+    on its log page, which also carries the mark of the seq before its first (none past seq 0). A
+    feed answer names the mark of the seq it reaches and a snapshot's open the mark of its seq; the
+    device keeps the mark of the seq it holds a field at and its feed names it. A feed answers
+    `diverged` for a field whose head is below that seq, or whose mark there (its head's, or the
+    first log page's the feed reads) is not the one named: the deployment's state moved back under
+    the device, by a restore (`convex import --replace-all` of an earlier export) or an edit of the
+    component's tables, which no answer of a Quiet feed would show. Both are read with what the feed
+    already reads. The device meets `diverged` as another epoch (sync/reset.md, Epoch): it empties
+    its store and replays its outbox, each write decided by the deployment's run. A field the device
+    holds no mark of (at seq 0, or in a store reopened before its first feed answer) is checked by
+    its head alone.
+  from: [fields/feeds.Feed, fields/feeds.Quiet, principles.Deterministic, principles.NoLoss]
+
+Rotated:
+  rule: >-
+    `contracts:rotate`, an internal component mutation an operator runs with
+    `npx convex run --component embedded contracts:rotate`, begins a new epoch and draws a fresh
+    secret, clearing nothing: every device meets another epoch at its next identity read (sync/reset.md,
+    Epoch), and a deployment cloned by import stops sharing the original's epoch and secret, so no
+    capability, handle or grant one minted is the other's.
+  from: [Marked, principles.Authorization]

@@ -353,15 +353,19 @@ export class Place {
     const rich = text.rich !== undefined;
     await Tops.write(db, doc.field, seq, encoded, pages, rich);
     const tracks = await head.standing.persist(db, text);
+    const mark = Log.mark();
     await db.insert("logPages", {
       field: doc.field,
       first: doc.seq + 1,
       last: seq,
+      mark,
+      ...(doc.mark === undefined ? {} : { prev: doc.mark }),
       rows: Rows.rooted(rows, Texts.root(roots, rich)),
     });
     if (doc.seq === 0) await Rendered.started(db, doc);
     await Writes.move(db, doc, {
       seq,
+      mark,
       roots: encoded,
       carried,
       pages,

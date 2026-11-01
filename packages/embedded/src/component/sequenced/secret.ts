@@ -1,4 +1,5 @@
 import type { MutationCtx, QueryCtx } from "../server";
+import type { Rotated } from "../../../../../docs/spec/sync/drift.yaml";
 
 /**
  * The component's secret, which keys every seal it hands out (capabilities, handles, base
@@ -23,5 +24,13 @@ export class Secret {
     const secret = crypto.getRandomValues(new Uint8Array(Secret.BYTES));
     await db.insert("keys", { secret: secret.slice().buffer });
     return secret;
+  }
+
+  /** {@link Rotated}: a deployment that has minted none keeps none. */
+  static async rotate(this: void, db: MutationCtx["db"]): Promise<void> {
+    const key = await db.query("keys").first();
+    if (key === null) return;
+    const secret = crypto.getRandomValues(new Uint8Array(Secret.BYTES));
+    await db.replace("keys", key._id, { secret: secret.buffer });
   }
 }

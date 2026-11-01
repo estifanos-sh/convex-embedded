@@ -449,10 +449,13 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       root,
       carried,
     } = await Kinds.write(db, doc.field, head, seq, version?.pages ?? 0);
+    const mark = Log.mark();
     await db.insert("logPages", {
       field: doc.field,
       first: doc.seq + 1,
       last: seq,
+      mark,
+      ...(doc.mark === undefined ? {} : { prev: doc.mark }),
       rows: Rows.rooted(rows, root),
     });
     if (doc.seq === 0 && seq > 0) await Rendered.started(db, doc);
@@ -465,6 +468,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const stored = head.store.stored;
     await Writes.move(db, doc, {
       seq,
+      mark,
       tops: Bytes.buffer(written.tops),
       lists: Bytes.buffer(written.lists),
       root: Bytes.buffer(root),

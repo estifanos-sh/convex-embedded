@@ -7,7 +7,7 @@ use sequence::{Entry, Own};
 
 use crate::{
     codec::Object,
-    fields::Fields,
+    fields::{Fields, Mark},
     pull::Capability,
     push::{count, RuntimeWireIdentity},
     sync::Value,
@@ -24,6 +24,8 @@ pub(crate) struct FeedPage {
     pub entries: Vec<Entry>,
     pub heads: BTreeMap<u64, Own>,
     pub seq: u64,
+    /// The mark of `seq` (docs/spec/sync/drift.yaml, Marked).
+    pub mark: Option<Mark>,
     pub capability: Capability,
     pub kept: u64,
     /// The lineage pairs the entries introduce (docs/spec/storage/ids.md, Named).
@@ -31,13 +33,22 @@ pub(crate) struct FeedPage {
 }
 
 impl FeedPage {
-    pub(crate) fn field(field: &str, after: u64, capability: &Capability) -> Value {
-        Object::default()
+    pub(crate) fn field(
+        field: &str,
+        after: u64,
+        mark: Option<&Mark>,
+        capability: &Capability,
+    ) -> Value {
+        let named = Object::default()
             .text("field", field)
-            .value("after", count(after))
-            .value("seq", count(capability.seq))
-            .text("cap", &capability.cap)
-            .finish()
+            .value("after", count(after));
+        match mark {
+            Some(mark) => named.value("mark", Value::Bytes(mark.to_vec())),
+            None => named,
+        }
+        .value("seq", count(capability.seq))
+        .text("cap", &capability.cap)
+        .finish()
     }
 
     /// The feed of `fields`: as many entries of each as one Convex array holds, the deployment's
@@ -54,7 +65,15 @@ impl FeedPage {
         let mut fields = Fields::exact(
             value,
             "feed page",
-            &["entries", "heads", "seq", "capability", "kept", "named"],
+            &[
+                "entries",
+                "heads",
+                "seq",
+                "mark",
+                "capability",
+                "kept",
+                "named",
+            ],
         )?;
         let entries: Vec<Entry> = fields
             .array("entries")?
@@ -87,6 +106,7 @@ impl FeedPage {
             entries,
             heads,
             seq: fields.count("seq")?,
+            mark: fields.mark("mark")?,
             capability: Capability::decode(fields.required("capability")?)?,
             kept: fields.count("kept")?,
             named: crate::pull::named(fields.array("named")?)?,

@@ -54,6 +54,7 @@ const pullRequestValidator = v.union(
       v.object({
         field: v.string(),
         after: v.number(),
+        mark: v.optional(v.bytes()),
         seq: v.number(),
         cap: v.optional(v.string()),
       }),
@@ -109,10 +110,12 @@ const pullReturnsValidator = v.union(
     tails: v.array(
       v.union(
         v.null(),
+        v.literal("diverged"),
         v.object({
           entries: v.array(v.bytes()),
           heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
           seq: v.number(),
+          mark: v.optional(v.bytes()),
           capability: capabilityValidator,
           kept: v.number(),
           named: v.array(namedValidator),

@@ -3,9 +3,11 @@ import { v } from "convex/values";
 import { handedValidator, Reset } from "./reset";
 import { declaredValidator } from "./schema";
 import { Owed } from "./sequenced/owed";
+import { Secret } from "./sequenced/secret";
 import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
+import type { Rotated } from "../../../../docs/spec/sync/drift.yaml";
 
 /**
  * Where the component's state stands against this build's wire contract (`Stamp`), and
@@ -44,6 +46,17 @@ export const reset = mutation({
     await Stamp.begin(ctx, handles, declared);
     await Reset.revive(ctx, handles, declared);
     await new Owed(ctx, handles).check();
+    return null;
+  },
+});
+
+/** {@link Rotated} */
+export const rotate = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await ctx.db.insert("epochs", {});
+    await Secret.rotate(ctx.db);
     return null;
   },
 });

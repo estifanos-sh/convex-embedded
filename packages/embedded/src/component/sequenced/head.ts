@@ -4,6 +4,7 @@ import { searchValidator } from "./handles";
 import type { Author } from "../../../../../docs/spec/search/versions.yaml";
 import type { Carried as HeadPages } from "../../../../../docs/spec/storage/component/heads.md";
 import type { Root } from "../../../../../docs/spec/storage/component/rendered.md";
+import type { Marked } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** {@link Root} */
 export const ropeValidator = v.object({
@@ -17,7 +18,7 @@ export const ropeValidator = v.object({
 
 /**
  * A field's head row (`heads`), as `schema.ts` defines its table; `search` is {@link Author}'s,
- * `carried` {@link HeadPages}'s.
+ * `carried` {@link HeadPages}'s, `mark` {@link Marked}'s.
  */
 export const headFields = {
   field: v.string(),
@@ -64,6 +65,7 @@ export const headFields = {
   carried: v.optional(v.bytes()),
   root: v.optional(v.bytes()),
   rendered: v.optional(ropeValidator),
+  mark: v.optional(v.bytes()),
   /** A field's row and its name there: a hosted read of a row reads its fields' heads. */
   table: v.optional(v.string()),
   rowId: v.optional(v.string()),

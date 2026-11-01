@@ -98,6 +98,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 kind?: any;
                 last?: { seq: number; writer: string };
                 lists?: ArrayBuffer;
+                mark?: ArrayBuffer;
                 name?: string;
                 pages?: number;
                 prior: number;
@@ -256,6 +257,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     kind?: any;
                     last?: { seq: number; writer: string };
                     lists?: ArrayBuffer;
+                    mark?: ArrayBuffer;
                     name?: string;
                     pages?: number;
                     prior: number;
@@ -869,6 +871,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 kind?: any;
                 last?: { seq: number; writer: string };
                 lists?: ArrayBuffer;
+                mark?: ArrayBuffer;
                 name?: string;
                 pages?: number;
                 prior: number;
@@ -1110,6 +1113,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 kind?: any;
                 last?: { seq: number; writer: string };
                 lists?: ArrayBuffer;
+                mark?: ArrayBuffer;
                 name?: string;
                 pages?: number;
                 prior: number;
@@ -1194,6 +1198,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             after: number;
             cap?: string;
             field: string;
+            mark?: ArrayBuffer;
             seq: number;
           }>;
           identity?: string;
@@ -1201,11 +1206,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Array<
           | null
+          | "diverged"
           | {
               capability: { cap: string; seq: number };
               entries: Array<ArrayBuffer>;
               heads: Array<{ own: ArrayBuffer; seq: number }>;
               kept: number;
+              mark?: ArrayBuffer;
               named: Array<{ id: string; lineage: string; table: string }>;
               seq: number;
             }
@@ -1251,6 +1258,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 kind?: any;
                 last?: { seq: number; writer: string };
                 lists?: ArrayBuffer;
+                mark?: ArrayBuffer;
                 name?: string;
                 pages?: number;
                 prior: number;
@@ -1354,6 +1362,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               capability: { cap: string; seq: number };
               held: Array<{ high: number; low: number }>;
               hold?: string;
+              mark?: ArrayBuffer;
               named: Array<{ id: string; lineage: string; table: string }>;
               page: {
                 done: boolean;
@@ -1457,6 +1466,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     kind?: any;
                     last?: { seq: number; writer: string };
                     lists?: ArrayBuffer;
+                    mark?: ArrayBuffer;
                     name?: string;
                     pages?: number;
                     prior: number;
@@ -1770,6 +1780,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 kind?: any;
                 last?: { seq: number; writer: string };
                 lists?: ArrayBuffer;
+                mark?: ArrayBuffer;
                 name?: string;
                 pages?: number;
                 prior: number;

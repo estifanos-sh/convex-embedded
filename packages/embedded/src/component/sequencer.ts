@@ -97,6 +97,7 @@ import type {
   Wake as WakeLaw,
 } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Marked } from "../../../../docs/spec/sync/drift.yaml";
 import type { Based, Bound } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
 import type { Absent, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -1166,6 +1167,7 @@ const tailValidator = v.object({
   entries: v.array(v.bytes()),
   heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
   seq: v.number(),
+  mark: v.optional(v.bytes()),
   capability: capabilityValidator,
   kept: v.number(),
   named: v.array(namedValidator),
@@ -1179,7 +1181,8 @@ const tailValidator = v.object({
  * its own ({@link HeadLaw}), as the writer's later records fold it in their `B`, and `kept`, the
  * oldest seq the field keeps but for pins and queued records: a device whose pin stands below it
  * raises its pin, so a pin holds the floor at most one base behind where the field would keep it.
- * A field with nothing new answers `null` ({@link Quiet}).
+ * A field with nothing new answers `null` ({@link Quiet}), and one whose state moved back under the
+ * device `diverged` ({@link Marked}).
  */
 export const feed = query({
   args: {
@@ -1188,38 +1191,52 @@ export const feed = query({
       v.object({
         field: v.string(),
         after: v.number(),
+        mark: v.optional(v.bytes()),
         seq: v.number(),
         cap: v.optional(v.string()),
       }),
     ),
     ids: idFieldsValidator,
   },
-  returns: v.array(v.union(v.null(), tailValidator, Fieldwise.refusedValidator)),
+  returns: v.array(
+    v.union(v.null(), v.literal("diverged"), tailValidator, Fieldwise.refusedValidator),
+  ),
   handler: async (ctx, { identity, fields, ids }) => {
     await new Stamp(ctx.db).ensure();
     const capabilities = await Capabilities.open(ctx.db);
     const lineage = new Lineage(ctx.db);
-    return await Fieldwise.each(ctx, fields, async ({ field, after, seq, cap }) => {
+    return await Fieldwise.each(ctx, fields, async ({ field, after, mark, seq, cap }) => {
       capabilities.check(identity, field, seq, cap);
       const doc = await new Fields(ctx.db).row(field);
-      const { rows, named } =
-        doc !== null && doc.seq <= after
-          ? { rows: [], named: [] }
-          : await new Log(ctx.db, field).after(
-              after,
-              LIMITS.arrayItems,
-              new Meter(ctx),
-              async (page) =>
-                page.length > 0 && Lineage.typed(ids, doc)
-                  ? Lineage.named(
-                      ids,
-                      doc,
-                      await lineage.pairs(
-                        page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))),
-                      ),
-                    )
-                  : [],
-            );
+      if (doc !== null && doc.seq < after) return "diverged";
+      const {
+        rows,
+        named,
+        at,
+        mark: reaches,
+      } = doc !== null && doc.seq <= after
+        ? { rows: [], named: [], at: doc.mark, mark: doc.mark }
+        : await new Log(ctx.db, field).after(
+            after,
+            LIMITS.arrayItems,
+            new Meter(ctx),
+            async (page) =>
+              page.length > 0 && Lineage.typed(ids, doc)
+                ? Lineage.named(
+                    ids,
+                    doc,
+                    await lineage.pairs(
+                      page.flatMap((row) => Lineage.introduced(Bytes.of(row.entry))),
+                    ),
+                  )
+                : [],
+          );
+      if (
+        mark !== undefined &&
+        (doc?.seq === after || at !== undefined) &&
+        (at === undefined || !Bytes.equal(Bytes.of(mark), Bytes.of(at)))
+      )
+        return "diverged";
       const reached = rows.at(-1)?.seq ?? after;
       const newest = Math.max(reached, seq);
       const floors = new Floors(ctx.db);
@@ -1246,6 +1263,7 @@ export const feed = query({
           return [{ seq: row.seq, own: Bytes.buffer(own) }];
         }),
         seq: reached,
+        ...(reaches === undefined ? {} : { mark: reaches }),
         capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
         kept: doc === null ? 0 : await Retention.kept(ctx.db, doc, floor),
         named,
@@ -1337,6 +1355,7 @@ async function opening(
   const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
   return {
     seq: doc.seq,
+    ...(doc.mark === undefined ? {} : { mark: doc.mark }),
     root: Bytes.buffer(
       roots === undefined ? Kinds.root(doc) : Texts.root(roots, Texts.of(doc.kind) === "rich"),
     ),
