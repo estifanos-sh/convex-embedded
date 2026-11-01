@@ -103,7 +103,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return await this.#resume(writer, await this.#standing(newest), from, mates);
   }
 
-  /** The first of the writer's records `B` at `base` folds ({@link Deployment}). */
+  /** {@link Deployment} */
   async #since(writer: Writer, since: number, base: number): Promise<number> {
     const prior = await this.db
       .query("records")

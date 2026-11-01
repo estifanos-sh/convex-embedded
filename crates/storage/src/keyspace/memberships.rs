@@ -1,7 +1,8 @@
 //! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → the
 //! `fieldRef` of each collaborative field the page discloses of the row (docs/spec/fields/feeds.yaml,
-//! Durable), then of each it discloses lazily (docs/spec/fields/disclosure.yaml, Absent), and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds
-//! whether a subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
+//! Durable), then of each it discloses lazily (docs/spec/fields/disclosure.yaml, Absent), and
+//! `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
+//! subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
 //! subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the ordinal
 //! assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` → the next
 //! ordinal: a subscription is a 32-byte digest, which every membership would otherwise repeat. A
@@ -14,10 +15,10 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::types::RemoteMember;
 
-pub(crate) const NAMES: u8 = 0;
-
-/// A row a page holds, with the `fieldRef`s it discloses of it and those it discloses lazily.
+/// docs/spec/fields/disclosure.yaml, Absent
 type Disclosing = (RemoteMember, Vec<String>, Vec<String>);
+
+pub(crate) const NAMES: u8 = 0;
 const NEXT: u8 = 1;
 
 #[cold]
@@ -202,8 +203,7 @@ impl Keys<'_> {
         (0..count).map(|_| values.text()).collect()
     }
 
-    /// The `fieldRef`s `subscription` discloses of `member`, and those it discloses lazily: none
-    /// when it holds no such row.
+    /// The `fieldRef`s `subscription` discloses of `member`: none when it holds no such row.
     pub(crate) fn membership_disclosed(
         &self,
         identity: &str,
@@ -263,7 +263,7 @@ impl Keys<'_> {
     }
 
     /// The rows `subscription` holds that it discloses a collaborative field of, each with those
-    /// fields' `fieldRef`s, and those it discloses lazily.
+    /// fields' `fieldRef`s.
     pub(crate) fn membership_fields(
         &mut self,
         identity: &str,
