@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
-use sequence::{Answer, Capability, Entry, Kind, Own, Record, Writer};
+use sequence::{Answer, Capability, Entry, Failure, Kind, Own, Record, Writer};
 use value::Value;
 
 use super::scoped;
 use crate::fields::{Authored, Disclosed, Fed, Field, Pinned, Replica};
 use crate::keyspace::holders::Mark;
 use crate::store::StorageError;
+use crate::AuthoritativeApplyResult;
 
 scoped! {
     /// The device's collaborative fields under the sequenced protocol (`crate::fields`): what a
@@ -221,6 +222,16 @@ impl Fields<'_> {
         self.store.lock().fields_again(counters)
     }
 
+    /// docs/spec/fields/disclosure.yaml, Receipt
+    pub fn placing(&self, names: &[(String, bool)]) -> Result<(), StorageError> {
+        self.store.lock().fields_mark(Mark::Placing, names)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Receipt
+    pub fn receipts(&self) -> Result<Vec<(String, u64)>, StorageError> {
+        self.store.lock().fields_receipts()
+    }
+
     pub fn dropped(&self) -> Result<Vec<Disclosed>, StorageError> {
         self.store.lock().fields_marked(Mark::Dropped)
     }
@@ -295,12 +306,19 @@ impl Fields<'_> {
     /// Forgets a field no held page discloses any more: whether it left the store. One that this
     /// replica's records are still pending in stays until they resolve.
     pub fn release(&self, field: &Field<'_>) -> Result<bool, StorageError> {
-        self.store.lock().fields_release(field, false)
+        self.store
+            .lock()
+            .fields_release(field, None)
+            .map(|(released, _)| released)
     }
 
     /// docs/spec/fields/disclosure.yaml, Follow
-    pub fn let_go(&self, field: &Field<'_>) -> Result<bool, StorageError> {
-        self.store.lock().fields_release(field, true)
+    pub fn let_go(
+        &self,
+        field: &Field<'_>,
+        heads: &[(u64, Option<Failure>)],
+    ) -> Result<(bool, AuthoritativeApplyResult), StorageError> {
+        self.store.lock().fields_release(field, Some(heads))
     }
 
     /// docs/spec/mutations/delete.yaml, Gone

@@ -114,10 +114,14 @@ Follow:
     replica follows the field until the record resolves, then releases it unless a held page
     discloses it, and a field a later record of the push detached keeps the record's entry until the
     device resolves it. A field the record writes with no follow, which a held page discloses or the
-    device holds under no capability, resolves the record at its answer once no unanswered record
-    of the replica is pending there: the device lets the field go as started (Absent), so its
-    records' `since` and its release point move on, and runs again each page disclosing it, which
-    holds it anew at the seq it names. The follow tells a writer only whether its
+    device holds under no capability, keeps the record pending, its write shown, until its
+    placement's Receipt answers and every page the device holds has answered past it: a field a
+    held page then discloses under a capability resolves it as its feed or snapshot brings its
+    entry, and any other, once no unanswered record of the replica is pending there, resolves it,
+    first archiving as its device showed it a record answered merged that the batch Head'ed in its
+    place (mutations/revisions.yaml, Sequenced), and lets the field go as started (Absent), so its records' `since` and its release point move
+    on, and runs again each page disclosing it, which holds it anew at the seq it names. The
+    follow tells a writer only whether its
     own push started the field, which a page holding the row discloses anyway. A Head'ed record's
     answer also names `heads`: the fields its run queued a Head entry in beyond those the record
     writes, excluding fields the push started, each at the seq its entry stands on, kept on its
@@ -129,6 +133,18 @@ Follow:
     the same push released holds none, and the device takes up no pin of it from the answer.
   from: [Capability, fields/feeds.HeldFields, fields/pins.Carried, fields/base.Empty]
   checked: [unread]
+
+Receipt:
+  rule: >-
+    A device asks, under its replica's id, where each record it waits on without a follow was
+    placed in a field it writes, one field a subscription: the deployment answers the seq of the
+    record's placement, with the Head entry the batch wrote in its place when it wrote one,
+    nothing while it is queued, or `swept` once neither stands (its placement
+    swept below the floor, or no record of the replica at that counter wrote the field). It reads
+    no other row, names no value, size, floor or capability, and answers a fabricated record as a
+    swept one.
+  from: [Follow, principles.Authorization, principles.Events, principles.Cost]
+  checked: [basezero]
 
 Manifest:
   rule: >-

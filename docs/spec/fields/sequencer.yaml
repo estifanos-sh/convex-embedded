@@ -82,9 +82,10 @@ Lag:
     A record's entries are placed after the push that queued them commits, so between that commit
     and placement every client reading the field, a hosted Convex client's query included, sees it
     without them; a device that pushed the record reads idle only once they are placed in each
-    field its answer follows (sync/push.yaml, Settles), and sees the others placed as every client
-    does, its own write included (disclosure.yaml, Follow).
-  from: [Driver, sync/push.Settles, fields/disclosure.Follow]
+    field its answer follows (sync/push.yaml, Settles), and in each other shows its own write until
+    a page or feed it holds reaches the placement its receipt names (fields/disclosure.yaml, Receipt),
+    never the field without it.
+  from: [Driver, sync/push.Settles, fields/disclosure.Follow, fields/disclosure.Receipt]
 
 Bounds:
   rule: >-

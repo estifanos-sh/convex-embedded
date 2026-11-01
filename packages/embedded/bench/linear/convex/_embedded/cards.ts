@@ -10,6 +10,13 @@ export const { replicated, revisions } = new Module({
   component: components.embedded,
   schema,
   manifest: {
-    cards: { note: "mutation", one: "query", page: "query", seed: "mutation" },
+    cards: {
+      note: "mutation",
+      one: "query",
+      page: "query",
+      seed: "mutation",
+      tag: "mutation",
+      tagged: "mutation",
+    },
   },
 });

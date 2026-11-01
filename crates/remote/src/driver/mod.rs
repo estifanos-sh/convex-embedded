@@ -44,6 +44,7 @@ mod feeds;
 mod front;
 mod hosted;
 mod ops;
+mod receipts;
 pub(crate) mod rows;
 mod scope;
 pub(crate) mod session;
@@ -338,6 +339,7 @@ pub struct RemoteDriver {
     session: Session,
     pushes: PushLane,
     pulls: PullLane,
+    receipts: receipts::Receipts,
     rows: RowsLane,
     uploads: Uploads,
     downloads: Downloads,
@@ -390,6 +392,7 @@ impl RemoteDriver {
             session: Session::new(config, Store::new(store), entropy, now, operations)?,
             pushes: PushLane::default(),
             pulls: PullLane::default(),
+            receipts: receipts::Receipts::default(),
             rows: RowsLane::default(),
             uploads: Uploads::default(),
             downloads: Downloads::default(),
@@ -1265,6 +1268,10 @@ impl RemoteDriver {
             self.rows_fence_release();
         }
         tick.merge(self.queue_changed_results()?);
+        if self.placed(tick)? {
+            tick.merge(self.queue_changed_results()?);
+        }
+        self.receipts.ask(&mut self.session)?;
         if self.uploads.owed() && !self.fenced && !self.session.refused() {
             tick.merge(self.uploads.drain(&mut self.session)?);
         }
@@ -1297,6 +1304,26 @@ impl RemoteDriver {
             };
             tick.merge(self.complete_write(applied)?);
         }
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Receipt
+    fn placed(&mut self, tick: &mut RemoteTick) -> RemoteResult<bool> {
+        let through = self
+            .session
+            .results_ts
+            .and_then(|latest| self.rows.answered_through(latest))
+            .filter(|_| self.pulls.writes.pending.is_empty() && self.rows.quiet(&self.session));
+        let Some(released) =
+            self.receipts
+                .release(&mut self.session, &mut self.pulls.feeds, through)?
+        else {
+            return Ok(false);
+        };
+        tick.merge(released);
+        for page in self.pulls.feeds.stale() {
+            self.rows.stale(&page);
+        }
+        Ok(true)
     }
 
     /// Lifts the replay fence a lost page write set once the scope is written and every held
@@ -1470,7 +1497,8 @@ impl RemoteDriver {
         let owned = self.pushes.owned();
         self.pulls.feeds.own(&mut self.session, owned)?;
         let unfollowed = self.pushes.unfollowed();
-        tick.merge(self.pulls.feeds.let_go(&mut self.session, unfollowed)?);
+        self.receipts.wait(&mut self.session, unfollowed)?;
+        self.receipts.take(&mut self.session)?;
         let settled = self.pushes.settled();
         tick.merge(self.pulls.feeds.drain(&mut self.session, &settled)?);
         tick.merge(pushed);

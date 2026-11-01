@@ -60,6 +60,14 @@ const pullRequestValidator = v.union(
       }),
     ),
   }),
+  // docs/spec/fields/disclosure.yaml, Receipt
+  v.object({
+    kind: v.literal("placed"),
+    runtime: runtimeRequestValidator,
+    replicaId: v.string(),
+    field: v.string(),
+    counter: v.number(),
+  }),
   // One answer page of each snapshot a device opened through `embedded:push`.
   v.object({
     kind: v.literal("snapshot"),
@@ -122,6 +130,13 @@ const pullReturnsValidator = v.union(
         }),
         Fieldwise.refusedValidator,
       ),
+    ),
+  }),
+  v.object({
+    placed: v.union(
+      v.null(),
+      v.object({ seq: v.number(), head: v.optional(v.bytes()) }),
+      v.literal("swept"),
     ),
   }),
   v.object({
@@ -198,6 +213,11 @@ export class Pull {
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);
+    if (args.kind === "placed") {
+      const { replicaId, field, counter } = args;
+      const placed = await ctx.runQuery(component.sequencer.placed, { replicaId, field, counter });
+      return { placed };
+    }
     const identity = await Identities.of(ctx);
     if (args.kind === "feed") {
       const tails = await ctx.runQuery(component.sequencer.feed, {

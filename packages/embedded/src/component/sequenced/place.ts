@@ -119,6 +119,7 @@ export class Place {
         hex: record.hex,
         counter: record.counter,
         seq,
+        ...(row.head === undefined ? {} : { head: row.entry }),
       });
       if (entry === undefined) continue;
       await Named.release(this.ctx.db, entry);

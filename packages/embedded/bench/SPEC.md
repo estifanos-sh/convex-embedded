@@ -321,8 +321,11 @@ writes on until the floor passes seq 0; the offline device then sets the note, s
 it holds absent under the reference it derives from the card's lineage, and comes back: its write
 at base 0 under no capability is admitted and merges, so once the other device shows it placed the
 deployment's note holds both texts, no revision is archived, both devices show the deployment's
-note, and what the writer showed meanwhile is counted, docs/spec/fields/base.yaml, Empty,
-docs/spec/fields/disclosure.yaml, Absent and docs/spec/fields/sequencer.yaml, Lag,
+note, and from its write on the writer shows its own write until it shows the deployment's note,
+never loading or a note without it; last, its write of a note its run reads a plain tag into,
+which a hosted client set meanwhile, is Head'ed with no follow, and it archives exactly one
+revision, docs/spec/fields/base.yaml, Empty, docs/spec/fields/disclosure.yaml, Absent and Receipt,
+docs/spec/queries/watches.yaml, OwnWrites and docs/spec/fields/sequencer.yaml, Lag,
 `bench/basezero.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,

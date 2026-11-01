@@ -522,7 +522,7 @@ impl Txn<'_> {
             replica.writer = Some(to);
             replica.reclaimed = None;
             keys.field_replica_write(&identity, &replica)?;
-            for mark in [Mark::Unpinned, Mark::Pinning, Mark::Parked] {
+            for mark in [Mark::Unpinned, Mark::Pinning, Mark::Parked, Mark::Placing] {
                 keys.field_marks_clear(&identity, mark)?;
             }
             keys.field_pins_clear(&identity)
@@ -1301,6 +1301,36 @@ impl Txn<'_> {
         self.fields_run(&mut |_, keys, _| keys.field_marks(&identity, mark))
     }
 
+    /// docs/spec/fields/disclosure.yaml, Receipt
+    pub(crate) fn fields_receipts(&self) -> Result<Vec<(String, u64)>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |txn, keys, touched| {
+            let mut receipts = Vec::new();
+            for name in keys.field_marks(&identity, Mark::Placing)? {
+                let Some(place) = keys.field_name_read(&identity, &name)? else {
+                    keys.field_unmark(&identity, Mark::Placing, &name)?;
+                    continue;
+                };
+                let place = (place.0.as_str(), place.1.as_str(), place.2.as_str());
+                let prefix = Self::prefix(keys, &identity, place)?;
+                let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
+                    continue;
+                };
+                let mut newest = None;
+                for counter in held.counters((keys, &prefix))? {
+                    if keys
+                        .field_record_read(&identity, counter)?
+                        .is_some_and(|record| record.answered)
+                    {
+                        newest = Some(counter);
+                    }
+                }
+                receipts.extend(newest.map(|counter| (name, counter)));
+            }
+            Ok(receipts)
+        })
+    }
+
     pub(crate) fn fields_disclosed(&self, name: &str) -> Result<bool, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| keys.field_disclosed(&identity, name))
@@ -1369,29 +1399,53 @@ impl Txn<'_> {
     pub(crate) fn fields_release(
         &self,
         field: &Field<'_>,
-        let_go: bool,
-    ) -> Result<bool, StorageError> {
+        let_go: Option<&[(u64, Option<Failure>)]>,
+    ) -> Result<(bool, AuthoritativeApplyResult), StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
-        self.fields_run(&mut |txn, keys, touched| {
+        let mut late = Vec::new();
+        let released = self.fields_run(&mut |txn, keys, touched| {
+            late.clear();
             let prefix = Self::prefix(keys, &identity, place)?;
             let name = String::from_utf8_lossy(field.name);
             let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
                 return Ok(true);
             };
-            if let_go {
-                if held.meta().cap.is_some() && !keys.field_disclosed(&identity, &name)? {
+            if let Some(heads) = let_go {
+                let counters = held.counters((keys, &prefix))?;
+                if held.meta().cap.is_some() || counters.is_empty() {
                     return Ok(false);
                 }
-                let counters = held.counters((keys, &prefix))?;
+                let mut headed = Vec::new();
                 for counter in &counters {
-                    if !keys
+                    let Some(unsent) = keys
                         .field_record_read(&identity, *counter)?
-                        .is_some_and(|record| record.answered)
-                    {
+                        .filter(|record| record.answered)
+                    else {
                         return Ok(false);
+                    };
+                    if let Some((_, refused)) = heads.iter().find(|(head, _)| head == counter) {
+                        if unsent.kept.is_some() {
+                            headed.push((unsent, refused.clone()));
+                        }
                     }
                 }
+                let writer = keys.field_replica_read(&identity)?.writer;
+                let counters_headed: Vec<u64> = headed
+                    .iter()
+                    .map(|(unsent, _)| unsent.record.counter)
+                    .collect();
+                let images = held.images((keys, &prefix), writer, &counters_headed)?;
+                late.extend(
+                    headed
+                        .into_iter()
+                        .zip(images)
+                        .map(|((unsent, refused), image)| Late {
+                            unsent,
+                            image,
+                            refused,
+                        }),
+                );
                 for counter in counters {
                     Self::resolve(keys, &identity, counter)?;
                 }
@@ -1426,6 +1480,7 @@ impl Txn<'_> {
                 Mark::Followed,
                 Mark::Pinning,
                 Mark::Parked,
+                Mark::Placing,
             ] {
                 keys.field_unmark(&identity, mark, &name)?;
             }
@@ -1436,7 +1491,12 @@ impl Txn<'_> {
                 keys.delete_range(range.clone(), Prefix::end(range));
             }
             Ok(true)
-        })
+        })?;
+        let mut archived = AuthoritativeApplyResult::default();
+        for late in &late {
+            self.archive_late(late, place, &mut archived)?;
+        }
+        Ok((released, archived))
     }
 
     /// docs/spec/mutations/delete.yaml, Gone

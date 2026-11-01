@@ -16,6 +16,8 @@ pub(crate) enum Mark {
     Unpinned = 3,
     Pinning = 4,
     Parked = 5,
+    /// docs/spec/fields/disclosure.yaml, Receipt
+    Placing = 6,
 }
 
 impl Keys<'_> {

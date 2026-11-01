@@ -77,7 +77,11 @@ export default defineEmbeddedSchema({
    * The `page` workload's rows: a collaborative text only some hold, so a page of them asks the
    * store which rows hold it before its handler reads one.
    */
-  cards: replicatedTable({ n: v.number(), note: v.optional(e.text()) }).index("by_n", ["n"]),
+  cards: replicatedTable({
+    n: v.number(),
+    note: v.optional(e.text()),
+    tag: v.optional(v.string()),
+  }).index("by_n", ["n"]),
   /**
    * The `stored` check's nested files (`linear/convex/folders.ts`): storage ids in a record of a
    * union with plain strings, in an array of objects, and in an optional object.

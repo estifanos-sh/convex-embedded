@@ -100,7 +100,12 @@ import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Marked } from "../../../../docs/spec/sync/drift.yaml";
 import type { Based, Bound } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
-import type { Absent, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type {
+  Absent,
+  Capability,
+  Receipt,
+  Returned,
+} from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Ranged } from "../../../../docs/spec/storage/component/heads.md";
@@ -1277,6 +1282,37 @@ export const feed = query({
         named,
       };
     });
+  },
+});
+
+/** {@link Receipt} */
+export const placed = query({
+  args: { replicaId: v.string(), field: v.string(), counter: v.number() },
+  returns: v.union(
+    v.null(),
+    v.object({ seq: v.number(), head: v.optional(v.bytes()) }),
+    v.literal("swept"),
+  ),
+  handler: async (ctx, { replicaId, field, counter }) => {
+    const hex = Writer.replica(replicaId).hex;
+    const placement = await ctx.db
+      .query("placements")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        q.eq("field", field).eq("hex", hex).eq("counter", counter),
+      )
+      .first();
+    if (placement !== null)
+      return {
+        seq: placement.seq,
+        ...(placement.head === undefined ? {} : { head: placement.head }),
+      };
+    const queued = await ctx.db
+      .query("queue")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        q.eq("field", field).eq("hex", hex).eq("counter", counter),
+      )
+      .first();
+    return queued === null ? "swept" : null;
   },
 });
 

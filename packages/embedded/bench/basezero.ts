@@ -12,10 +12,13 @@ import type { Setting } from "./search";
 import type { Empty } from "../../../docs/spec/fields/base.yaml";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
 import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
+import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
 const one = makeFunctionReference<"query">("cards:one");
 const set = makeFunctionReference<"mutation">("cards:note");
+const tag = makeFunctionReference<"mutation">("cards:tag");
+const tagged = makeFunctionReference<"mutation">("cards:tagged");
 const stats = makeFunctionReference<"query">("sequencer:stats");
 
 /** Writes device A makes past the first while it waits for the floor to pass seq 0. */
@@ -35,7 +38,11 @@ type Case = "absent" | "collected" | "pulled";
  * the floor passes 0 (`collected`). B, offline, then sets the note, a write at base 0 under no
  * capability, and comes back: the write is admitted and merges, so once A shows it placed
  * ({@link Lag}) the deployment's note holds both writers' text, B archives no revision, and both
- * devices converge on the deployment's note. What B shows from its write on is counted.
+ * devices converge on the deployment's note. From its write on, B shows its own write until it
+ * shows the deployment's note, never loading or a note without it ({@link OwnWrites}). Last, B
+ * writes a note its run reads a plain tag into, which a hosted client set meanwhile, so its write
+ * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
+ * note.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.basezero.json` and exits 1 when red.
@@ -182,6 +189,11 @@ export class BasezeroCheck {
         )
           failures.push(`${held}: ${name} never showed ${JSON.stringify(deployed)}`);
       stop();
+      const after = shown.slice(shown.indexOf("world"));
+      if (after.length !== 2 || after[0] !== "world" || after[1] !== deployed)
+        failures.push(
+          `${held}: B showed ${JSON.stringify(after)} from its write on, not "world" then ${JSON.stringify(deployed)}`,
+        );
       const archived = b.retained.slice(retained);
       if (archived.length > 0)
         failures.push(
@@ -198,11 +210,84 @@ export class BasezeroCheck {
         stats: await hosted.query(stats, { field }),
       };
     }
+    stage = "headed";
+    const n = 2 ** 42 + Number.parseInt(run, 16);
+    await hosted.mutation(seed, { n });
+    for (const device of [a, b])
+      await bounded(
+        "the card's absent note",
+        device.until<unknown>(one, { n }, (answer) => note(answer) === null),
+      );
+    b.network.cut();
+    await bounded(
+      "B offline",
+      b.replication(({ status }) => status !== "online").then(() => true),
+    );
+    await write("A", a, { n, note: "hello" });
+    await bounded(
+      "A's note placed",
+      new Promise<true>((resolve) => {
+        const stop = live.onUpdate(one, { n }, (answer) => {
+          if (note(answer) === "hello") {
+            stop();
+            resolve(true);
+          }
+        });
+      }),
+    );
+    await hosted.mutation(tag, { n, tag: "!" });
+    const retained = b.retained.length;
+    const shown: unknown[] = [];
+    const stop = b.watch<unknown>(
+      one,
+      { n },
+      (answer) => {
+        if (shown.at(-1) !== note(answer)) shown.push(note(answer));
+      },
+      undefined,
+      () => {
+        if (shown.at(-1) !== "(loading)") shown.push("(loading)");
+      },
+    );
+    try {
+      await b.mutation(tagged, { n, note: "world" });
+    } catch (error) {
+      failures.push(`headed: B's tagged write threw ${String(error)}`);
+    }
+    b.network.raise();
+    await idle(b, "B's Head'ed note to settle");
+    const deployed = note(await hosted.query(one, { n }));
+    if (deployed !== "helloworld!")
+      failures.push(
+        `headed: the deployment's note is ${JSON.stringify(deployed)}, not "helloworld!"`,
+      );
+    for (const [name, device] of [
+      ["A", a],
+      ["B", b],
+    ] as const)
+      if (
+        (await bounded(
+          `${name} to show the deployment's note`,
+          device.until<unknown>(one, { n }, (answer) => note(answer) === deployed),
+        )) === undefined
+      )
+        failures.push(`headed: ${name} never showed ${JSON.stringify(deployed)}`);
+    stop();
+    const archived = b.retained.slice(retained);
+    if (archived.length !== 1)
+      failures.push(
+        `headed: B archived ${archived.length} revisions, not the one its Head'ed write keeps`,
+      );
+    const after = shown.slice(shown.indexOf("world"));
+    if (after.some((shown) => typeof shown !== "string" || !shown.includes("world")))
+      failures.push(`headed: B showed ${JSON.stringify(after)} from its write on`);
+    const headed = { deployed, archived: archived.length, shown };
+
     await Promise.all([a.destroy(), b.destroy(), live.close()]);
     clearTimeout(guard);
 
     for (const failure of failures) console.error(`basezero: ${failure}`);
-    console.log(`basezero: ${JSON.stringify(counts)}`);
+    console.log(`basezero: ${JSON.stringify({ ...counts, headed })}`);
     const row: Row = {
       browser: "node",
       scale,
@@ -218,7 +303,7 @@ export class BasezeroCheck {
       browser: "node",
       rows: [row],
       scale,
-      counts,
+      counts: { ...counts, headed },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

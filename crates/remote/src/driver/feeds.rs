@@ -11,6 +11,7 @@ use value::Limits;
 use super::{
     dispatch::{local_id_of, PushLane},
     ops::Waiter,
+    receipts::Headed,
     session::{capability_refusal, capability_refused, function_result_error, Session},
     subscription::Disclosure,
 };
@@ -710,10 +711,10 @@ impl Feeds {
     pub(crate) fn let_go(
         &mut self,
         session: &mut Session,
-        unfollowed: Vec<(String, u64)>,
+        unfollowed: Vec<(String, u64, Option<Headed>)>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        for (reference, counter) in unfollowed {
+        for (reference, counter, head) in unfollowed {
             let known = self
                 .held
                 .get(reference.as_str())
@@ -736,8 +737,19 @@ impl Feeds {
                         reference: Arc::from(name),
                     }
                 };
-                Ok(store.fields().let_go(&place.field())?.then_some(place))
+                let heads = head.map(|Headed(refused)| (counter, refused));
+                let (released, archived) =
+                    store.fields().let_go(&place.field(), heads.as_slice())?;
+                Ok(Some((released.then_some(place), archived)))
             })?;
+            let Some((released, archived)) = released else {
+                continue;
+            };
+            tick.rows_applied += archived.committed.len();
+            for commit in &archived.committed {
+                tick.committed(commit);
+            }
+            tick.revisions(archived.reroots.iter().cloned());
             if let Some(place) = released {
                 tick.row(place.changed());
                 self.left(&mut tick, &reference);

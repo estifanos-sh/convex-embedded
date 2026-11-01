@@ -45,6 +45,9 @@ export const WIRE_DECLARATION = {
       rerun: {
         fields: ["base", "era", "kind", "pageId", "replicaId", "runtime"],
       },
+      placed: {
+        fields: ["counter", "field", "kind", "replicaId", "runtime"],
+      },
     },
     push: {
       batch: {
@@ -76,7 +79,7 @@ export const WIRE_DECLARATION = {
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     discriminators: {
-      pull: ["identity", "feed", "snapshot", "watch", "open", "rerun"],
+      pull: ["identity", "feed", "snapshot", "watch", "open", "rerun", "placed"],
       push: ["batch", "upload", "uploaded", "open", "close"],
     },
   },

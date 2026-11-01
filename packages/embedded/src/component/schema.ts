@@ -420,6 +420,7 @@ export default defineSchema({
     hex: v.string(),
     counter: v.number(),
     seq: v.number(),
+    head: v.optional(v.bytes()),
   })
     .index("by_field_and_hex_and_counter", ["field", "hex", "counter"])
     .index("by_field_and_seq", ["field", "seq"]),

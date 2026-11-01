@@ -1377,6 +1377,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         >,
         Name
       >;
+      placed: FunctionReference<
+        "query",
+        "internal",
+        { counter: number; field: string; replicaId: string },
+        null | { head?: ArrayBuffer; seq: number } | "swept",
+        Name
+      >;
       prepare: FunctionReference<
         "query",
         "internal",

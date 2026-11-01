@@ -43,3 +43,29 @@ export const note = replicated.mutation({
     return null;
   },
 });
+
+/** Card `n`'s plain tag set to `tag`. */
+export const tag = replicated.mutation({
+  args: { n: v.number(), tag: v.string() },
+  handler: async (ctx, { n, tag }) => {
+    const card = await ctx.db
+      .query("cards")
+      .withIndex("by_n", (q) => q.eq("n", n))
+      .first();
+    if (card !== null) await ctx.db.patch(card._id, { tag });
+    return null;
+  },
+});
+
+/** Card `n`'s note set to `note` followed by its tag. */
+export const tagged = replicated.mutation({
+  args: { n: v.number(), note: v.string() },
+  handler: async (ctx, { n, note }) => {
+    const card = await ctx.db
+      .query("cards")
+      .withIndex("by_n", (q) => q.eq("n", n))
+      .first();
+    if (card !== null) await ctx.db.patch(card._id, { note: `${note}${card.tag ?? ""}` });
+    return null;
+  },
+});

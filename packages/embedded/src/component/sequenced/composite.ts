@@ -404,6 +404,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
         hex: record.hex,
         counter: record.counter,
         seq,
+        ...(row.head === undefined ? {} : { head: row.entry }),
       });
       if (entry !== undefined) await db.delete(entry);
     }
