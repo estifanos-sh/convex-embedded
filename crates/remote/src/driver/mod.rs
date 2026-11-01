@@ -1167,6 +1167,7 @@ impl RemoteDriver {
                         .identity_adopt(&accepted, deployment, !leaving)?;
                     Ok((accepted, moved))
                 });
+                self.session.ops.mismatched &= answer.is_err();
                 if leaving {
                     self.held.clear();
                     self.answer(
@@ -1181,7 +1182,6 @@ impl RemoteDriver {
                 }
                 let answer = answer.map(|(accepted, _)| accepted);
                 if answer.is_ok() {
-                    self.session.ops.mismatched = false;
                     self.session.resend()?;
                 }
                 self.attach = if answer.is_ok() {

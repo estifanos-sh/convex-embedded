@@ -268,9 +268,12 @@ export class Replica implements ReplicaPort {
     return this.opened.speaks(speaks);
   }
 
-  /** A deploy of this device's contract that answers its identity read `answer` (`Tamper.deploy`). */
-  deploy(answer: unknown): Promise<void> {
-    return this.opened.deploy(answer);
+  /** A deploy of this device's contract (`Tamper.deploy`), running its foreign queries again through `run`. */
+  deploy(
+    answer: unknown,
+    run: (udfPath: string, args: unknown) => Promise<unknown>,
+  ): Promise<void> {
+    return this.opened.deploy(answer, run);
   }
 
   /** Hands the core the network's change, as a browser's `online` and `offline` events do. */

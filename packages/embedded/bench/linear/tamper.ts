@@ -58,6 +58,13 @@ export type Breaks =
  */
 export type Speaks = "device" | "deployment" | "older" | "rotated" | "unstamped";
 
+/** A query the device added under `FOREIGN`, as it asked it of a deployment of the device's contract. */
+export interface Rerun {
+  queryId: number;
+  udfPath: string;
+  args: unknown;
+}
+
 /** A wire contract no build of this tree speaks. */
 export const FOREIGN = "0".repeat(64);
 
@@ -96,18 +103,25 @@ export class Tamper {
   private identifying = false;
   /** The query id the device last read its identity under. */
   private identity: number | undefined;
-  /** The identity answer `deploy` hands the device in the next transition it receives. */
-  private deployed: { answer: unknown } | undefined;
+  /** The queries added under `FOREIGN`, which a deploy runs again. */
+  private readonly added = new Map<number, Rerun>();
+  /** The answers `deploy` hands the device in the next transition it receives. */
+  private deployed: { answer: unknown; reruns: { queryId: number; value: unknown }[] } | undefined;
 
   /**
    * A deploy that brings the deployment to this device's contract, as `mismatch` meets one: no
    * side speaks another contract from now on, and the next transition the device receives
    * carries `answer` for its identity read, as Convex re-runs every subscribed query on a deploy
-   * and sends the one whose answer moved.
+   * and sends the ones whose answer moved: the identity read and `reruns`, those held under `FOREIGN`.
    */
-  deploy(answer: unknown): void {
+  deploy(answer: unknown, reruns: { queryId: number; value: unknown }[]): void {
     this.speaks = null;
-    this.deployed = { answer };
+    this.deployed = { answer, reruns };
+  }
+
+  /** The queries a deploy runs again for the device. */
+  rerun(): Rerun[] {
+    return [...this.added.values()];
   }
 
   /** `text` as the deployment receives it, or nothing when it never leaves the device. */
@@ -139,7 +153,9 @@ export class Tamper {
         return undefined;
       }
     }
-    if (this.speaks !== "device" || !text.includes("contractId")) return text;
+    if (this.speaks !== "device") return text;
+    this.adding(text);
+    if (!text.includes("contractId")) return text;
     const frame: unknown = JSON.parse(text);
     if (!foreign(frame)) return text;
     this.tampered += 1;
@@ -151,16 +167,19 @@ export class Tamper {
     if (this.deployed !== undefined && this.identity !== undefined) {
       const frame = record(JSON.parse(text));
       if (frame?.type === "Transition" && Array.isArray(frame.modifications)) {
-        const answer = this.deployed.answer;
+        const { answer, reruns } = this.deployed;
         this.deployed = undefined;
         this.tampered += 1;
-        frame.modifications.push({
-          type: "QueryUpdated",
-          queryId: this.identity,
-          value: answer,
-          logLines: [],
-          journal: null,
-        });
+        const updates = [{ queryId: this.identity, value: answer }, ...reruns];
+        for (const { queryId, value } of updates) {
+          frame.modifications.push({
+            type: "QueryUpdated",
+            queryId,
+            value,
+            logLines: [],
+            journal: null,
+          });
+        }
         return JSON.stringify(frame);
       }
     }
@@ -256,6 +275,29 @@ export class Tamper {
     if (records.length < 2 && !named) return text;
     this.tampered += 1;
     return JSON.stringify({ ...frame, args: [{ ...args, poisoned: true }] });
+  }
+
+  /** Notes the queries `text` adds or removes, a connection's own ids starting over at each `Connect`. */
+  private adding(text: string): void {
+    const frame = record(JSON.parse(text));
+    if (frame?.type === "Connect") this.added.clear();
+    if (frame?.type !== "ModifyQuerySet" || !Array.isArray(frame.modifications)) return;
+    for (const modification of frame.modifications) {
+      const change = record(modification);
+      if (typeof change?.queryId !== "number") continue;
+      if (change.type === "Remove") this.added.delete(change.queryId);
+      else if (
+        change.type === "Add" &&
+        change.queryId !== this.identity &&
+        typeof change.udfPath === "string" &&
+        JSON.stringify(change.args).includes("contractId")
+      )
+        this.added.set(change.queryId, {
+          queryId: change.queryId,
+          udfPath: change.udfPath,
+          args: change.args,
+        });
+    }
   }
 
   /** `text` with this tree's wire contract and `FOREIGN` named in each other's place. */

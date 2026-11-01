@@ -6,7 +6,7 @@ import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
 import type { Counts } from "../ab/pairs";
 import { benchApplication } from "./application";
 import type { DeviceWorkerData } from "./device-worker";
-import type { Breaks, Speaks } from "./tamper";
+import type { Breaks, Rerun, Speaks } from "./tamper";
 
 /** What the main thread asks the bench's store thread over its probe port. */
 export type Asked =
@@ -19,8 +19,15 @@ export type Asked =
   | { readonly op: "tamper"; readonly id: number; readonly breaks: Breaks | null }
   /** Builds a side against another wire contract, or neither on `null` (`tamper.ts`). */
   | { readonly op: "speaks"; readonly id: number; readonly speaks: Speaks | null }
-  /** Builds neither side against another contract, and hands the device `answer` (`Tamper.deploy`). */
-  | { readonly op: "deploy"; readonly id: number; readonly answer: unknown }
+  /** Asks the queries a deploy runs again for the device (`Tamper.rerun`). */
+  | { readonly op: "rerun"; readonly id: number }
+  /** A deploy answering `answer` and `reruns` (`Tamper.deploy`). */
+  | {
+      readonly op: "deploy";
+      readonly id: number;
+      readonly answer: unknown;
+      readonly reruns: { queryId: number; value: unknown }[];
+    }
   /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
   | { readonly op: "online"; readonly id: number; readonly online: boolean }
   /** Withholds every download as `downloads` says, and garbles each upload while `garbles`. */
@@ -244,9 +251,19 @@ export class Threaded {
     await this.ask((id) => ({ id, op: "speaks", speaks }));
   }
 
-  /** Builds neither side against another contract from a deploy that answers `answer`. */
-  async deploy(answer: unknown): Promise<void> {
-    await this.ask((id) => ({ answer, id, op: "deploy" }));
+  /** A deploy answering `answer`, with `run` answering each query the device added under another contract. */
+  async deploy(
+    answer: unknown,
+    run: (udfPath: string, args: unknown) => Promise<unknown>,
+  ): Promise<void> {
+    const held = await this.ask((id) => ({ id, op: "rerun" }));
+    const reruns = await Promise.all(
+      (Array.isArray(held) ? (held as Rerun[]) : []).map(async ({ queryId, udfPath, args }) => ({
+        queryId,
+        value: await run(udfPath, args),
+      })),
+    );
+    await this.ask((id) => ({ answer, id, op: "deploy", reruns }));
   }
 
   /** Hands the core the network's change, answered once the core took it. */

@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import { convexToJson } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
 import { record, text } from "../src/lib/record";
@@ -67,9 +68,9 @@ interface Observed {
  * 3. `reconnect`: the network drops and returns: that connects once more and reads the identity
  *    once more, which answers the mismatch again.
  * 4. `deploy`: the deployment comes to the device's contract, its identity read answering anew
- *    with no network event (`Tamper.deploy`): the device reads `online` and lands the kept write,
- *    connecting no more; `device` once more, since its page reads sent under the foreign contract
- *    stay refused where a real deploy would run them again.
+ *    with no network event and the queries it added under the foreign contract run again, as a
+ *    deploy runs every subscribed query (`Tamper.deploy`): the device reads `online` and lands the
+ *    kept write, connecting no more.
  * 5. `update`: the store opens on a build of the deployment's contract and answers every row.
  */
 export class MismatchCheck {
@@ -203,7 +204,11 @@ export class MismatchCheck {
     const answer: unknown = await hosted.query(pull, {
       request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
     });
-    await device.deploy(answer);
+    await device.deploy(answer, async (udfPath, args) =>
+      convexToJson(
+        await hosted.query(makeFunctionReference<"query">(udfPath), (args as Json[])[0]),
+      ),
+    );
     await device.mutation(unpin, { replicaId: run });
     await device.idle();
     const deployed = { ...counts };
@@ -246,7 +251,7 @@ export class MismatchCheck {
       ...(reconnectCode === MISMATCH
         ? []
         : [`after the reconnect replication reads ${reconnectCode}`]),
-      ...(deployed.connects - reconnected.connects <= (speaks === "device" ? 1 : 0)
+      ...(deployed.connects === reconnected.connects
         ? []
         : [`the deploy connected ${deployed.connects - reconnected.connects} times`]),
       ...(deployedCode === undefined ? [] : [`after the deploy replication reads ${deployedCode}`]),
