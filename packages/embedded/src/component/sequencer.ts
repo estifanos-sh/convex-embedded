@@ -24,6 +24,7 @@ import {
   type Read,
   readValidator,
   type Refused,
+  renderedRowsValidator,
   rowsValidator,
   stoodValidator,
 } from "./sequenced/answers";
@@ -109,7 +110,7 @@ import type {
 } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Ranged } from "../../../../docs/spec/storage/component/heads.md";
+import type { Ranged, Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md";
 
 // The sequencer's functions: the push, the driver that places every
@@ -983,7 +984,8 @@ export const disclose = query({
  * required field with no head yet stands at seq 0, and has a capability once the deployment holds a
  * secret, which the first field to start makes; an optional one no write has started is absent, and
  * left out ({@link Absent}). Each row reads all its heads in one index range ({@link Ranged}),
- * so a page reruns when any field of a row it read moves ({@link Rerun}), and for a page read's
+ * so a page reruns when any field of a row it read moves ({@link Rerun}), a row an earlier render
+ * ranged only the heads of its `fields` ({@link Twice}), and for a page read's
  * replica (`carry`) each built field's open ({@link Carried}). It
  * renders the rows in waves ({@link Grown}), a wave's rows and a row's fields together, and
  * answers the prefix it took: past the first, it stops once the transaction cannot hold back its
@@ -993,7 +995,7 @@ export const disclose = query({
  */
 export const render = query({
   args: {
-    rows: rowsValidator,
+    rows: renderedRowsValidator,
     built: v.array(v.string()),
     returned: v.optional(v.array(v.string())),
     identity: v.optional(v.string()),
@@ -1036,12 +1038,20 @@ export const render = query({
       carry === undefined || capabilities === undefined
         ? undefined
         : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids, capabilities };
-    const shownRow = async ({ table, rowId, fields }: (typeof rows)[number]) => {
-      const found = await heads.named(table, rowId);
+    const shownRow = async ({ table, rowId, fields, lineage: ranged }: (typeof rows)[number]) => {
+      const found =
+        ranged === undefined
+          ? await heads.named(table, rowId)
+          : await heads.each(
+              table,
+              rowId,
+              fields.map(({ field }) => field),
+            );
       const lineage =
-        found.size === 0
+        ranged ??
+        (found.size === 0
           ? ((await lineages.of([{ table, id: rowId }]))[0] ?? rowId)
-          : ([...found.values()][0]?.lineage ?? rowId);
+          : ([...found.values()][0]?.lineage ?? rowId));
       const shown = (
         await Promise.all(
           fields.map(async ({ field, kind, optional }) => {

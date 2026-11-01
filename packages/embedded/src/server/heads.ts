@@ -13,6 +13,7 @@ import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import type { Capability, Started, Zero } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
+import type { Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Span } from "../../../../docs/spec/sync/pages.yaml";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Again, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -72,6 +73,13 @@ type Shown = keyof Answered;
 interface Rendered {
   lineage: string;
   readonly fields: Map<string, Answered>;
+}
+
+/** {@link Twice} */
+interface Asked {
+  readonly rowId: string;
+  readonly fields: readonly string[];
+  readonly lineage: string | undefined;
 }
 
 /** A read waiting for the render call in flight to answer. */
@@ -180,7 +188,7 @@ export class Heads implements Source {
   ): Promise<ReadonlyMap<string, Row>> {
     const fields = [...(this.installation.kinds.get(table)?.keys() ?? [])];
     const shown = Heads.#shown(built, returned);
-    const asks = new Map<string, { built: string[]; returned: string[]; rowIds: string[] }>();
+    const asks = new Map<string, { built: string[]; returned: string[]; rows: Asked[] }>();
     for (const rowId of rowIds) {
       const held = this.#rendered.get(memberKey(table, rowId));
       const lacking =
@@ -193,26 +201,28 @@ export class Heads implements Source {
         returned: lacking.filter((field) => shown(field) === "returned"),
       };
       const key = JSON.stringify(ask);
-      const group = asks.get(key) ?? { ...ask, rowIds: [] };
-      group.rowIds.push(rowId);
+      const group = asks.get(key) ?? { ...ask, rows: [] };
+      group.rows.push({ rowId, fields: lacking, lineage: held?.lineage });
       asks.set(key, group);
     }
     for (const ask of asks.values()) {
-      const out = await this.#render(table, ask.rowIds, ask.built, ask.returned, partial);
+      const out = await this.#render(table, ask.rows, ask.built, ask.returned, partial);
       const took = Heads.#shown(ask.built, ask.returned);
-      for (const [rowId, row] of out) {
+      for (const { rowId, fields: asked } of ask.rows) {
+        const row = out.get(rowId);
+        if (row === undefined) continue;
         const key = memberKey(table, rowId);
         const held = this.#rendered.get(key) ?? { lineage: row.lineage, fields: new Map() };
         held.lineage = row.lineage;
         const answered = new Map(row.fields.map((field) => [field.field, field]));
-        for (const field of fields) {
+        for (const field of asked) {
           const each = held.fields.get(field) ?? {};
           each[took(field)] = answered.get(field) ?? null;
           held.fields.set(field, each);
         }
         this.#rendered.set(key, held);
       }
-      if (out.size < ask.rowIds.length) break;
+      if (out.size < ask.rows.length) break;
     }
     const out = new Map<string, Row>();
     for (const rowId of rowIds) {
@@ -238,14 +248,23 @@ export class Heads implements Source {
 
   async #render(
     table: string,
-    rowIds: readonly string[],
+    wanted: readonly Asked[],
     built: readonly string[],
     returned: readonly string[],
     partial: boolean,
   ): Promise<ReadonlyMap<string, Row>> {
     const out = new Map<string, Row>();
     const builds = new Set(built);
-    let rows = Heads.rows(this.installation, table, rowIds);
+    const declared = Heads.fields(this.installation, table);
+    let rows = wanted.map(({ rowId, fields, lineage }) => {
+      const named = new Set(fields);
+      return {
+        table,
+        rowId,
+        fields: declared.filter(({ field }) => named.has(field)),
+        ...(lineage === undefined ? {} : { lineage }),
+      };
+    });
     this.#identity ??= Identities.of(this.ctx);
     const identity = await this.#identity;
     let before: Usage | undefined;
@@ -301,14 +320,18 @@ export class Heads implements Source {
    * and whether a row may lack it.
    */
   static rows(this: void, installation: Installation, table: string, rowIds: readonly string[]) {
+    const fields = Heads.fields(installation, table);
+    return rowIds.map((rowId) => ({ table, rowId, fields }));
+  }
+
+  static fields(this: void, installation: Installation, table: string) {
     const kinds = installation.kinds.get(table) ?? new Map<string, Kind>();
     const declared = installation.mergeFields.get(table);
-    const fields = [...kinds].map(([field, kind]) => ({
+    return [...kinds].map(([field, kind]) => ({
       field,
       kind,
       ...(declared?.get(field)?.optional === true ? { optional: true } : {}),
     }));
-    return rowIds.map((rowId) => ({ table, rowId, fields }));
   }
 
   /** Rows in the batches one component read takes: its row bound, and its field bound per row. */

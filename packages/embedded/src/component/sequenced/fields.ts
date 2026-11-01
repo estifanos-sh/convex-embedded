@@ -1,5 +1,5 @@
 import type { Doc, QueryCtx } from "../server";
-import type { Ranged } from "../../../../../docs/spec/storage/component/heads.md";
+import type { Ranged, Twice } from "../../../../../docs/spec/storage/component/heads.md";
 
 export type Head = Doc<"heads">;
 export type Row = Doc<"logPages">["rows"][number];
@@ -29,6 +29,12 @@ export class Fields {
         q.eq("table", table).eq("rowId", rowId).eq("name", name),
       )
       .unique();
+  }
+
+  /** {@link Twice}: the fields `names` names of a row, each by its name. */
+  async each(table: string, rowId: string, names: readonly string[]): Promise<Map<string, Head>> {
+    const heads = await Promise.all(names.map(async (name) => await this.at(table, rowId, name)));
+    return new Map(heads.flatMap((head) => (head?.name === undefined ? [] : [[head.name, head]])));
   }
 
   /** {@link Ranged}: every field of a row, by its name there, in one index range. */

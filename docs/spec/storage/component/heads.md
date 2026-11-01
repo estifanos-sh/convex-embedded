@@ -42,6 +42,13 @@ fields it shows, so it costs an index query a row and reruns when any field of t
 Convex query reading a document does (storage/component/rendered.md, Rerun). Above Convex's 4,096
 ranges a transaction, a read stops on that limit.
 
+## Twice
+
+A render of rows an earlier render in the same transaction ranged (a field only the run's result
+holds, fields/disclosure.yaml, Again) reads only the heads of the fields it builds, each by its name,
+on the lineage the earlier one answered: the transaction has read their range, so the page reruns
+as it would, and a row costs the fields its result builds, not its heads again.
+
 ## Tracks
 
 A text's standing overrides and own-authored-delete marks are rows (`tracks`), each with the seq it

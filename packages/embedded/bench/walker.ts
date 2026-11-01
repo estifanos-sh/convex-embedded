@@ -34,8 +34,8 @@
  *   spend, as `walker/ingress.ts` does (H3, H10);
  * - `opens` counts what opening a snapshot of a list of `n` and `10n` items spends, as
  *   `walker/opens.ts` does (C10);
- * - `renders` counts the index ranges a hosted read's render of `n` and `10n` rows reads a row, as
- *   `walker/renders.ts` does (R1);
+ * - `renders` counts the index ranges a hosted read's render of `n` and `10n` rows reads a row, and
+ *   the documents a 64-row page's rerun over them reads, as `walker/renders.ts` does (R1, R2);
  * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
  * - `wasi <bench.wasm> <argument>...` runs the Rust half (`bench merge parity <argument>...`) built
  *   for `wasm32-wasip1`, so the walker compiled for a 32-bit WebAssembly target is held to the same

@@ -10,6 +10,7 @@ import type {
   Verdict,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Twice } from "../../../../../docs/spec/storage/component/heads.md";
 
 /**
  * How a record settled, kept as its receipt: merged as authored, its run's write sequenced under
@@ -161,16 +162,20 @@ export type Based = Infer<typeof baseValidator>;
  * Rows whose collaborative fields a handler reads, each field with its declared kind, and whether
  * a row may lack it.
  */
-export const rowsValidator = v.array(
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    fields: v.array(
-      v.object({ field: v.string(), kind: v.optional(v.any()), optional: v.optional(v.boolean()) }),
-    ),
-  }),
-);
+const rowValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.array(
+    v.object({ field: v.string(), kind: v.optional(v.any()), optional: v.optional(v.boolean()) }),
+  ),
+});
+export const rowsValidator = v.array(rowValidator);
 export type Rows = Infer<typeof rowsValidator>;
+
+/** {@link Twice} */
+export const renderedRowsValidator = v.array(
+  v.object({ ...rowValidator.fields, lineage: v.optional(v.string()) }),
+);
 
 /** The seq each field a device's run read stands on, by `fieldRef` ({@link Based}). */
 export const basesValidator = v.array(

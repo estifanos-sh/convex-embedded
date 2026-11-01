@@ -1627,6 +1627,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           returned?: Array<string>;
           rows: Array<{
             fields: Array<{ field: string; kind?: any; optional?: boolean }>;
+            lineage?: string;
             rowId: string;
             table: string;
           }>;
