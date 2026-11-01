@@ -1037,7 +1037,7 @@ export const render = query({
     const opener =
       carry === undefined || capabilities === undefined
         ? undefined
-        : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids, capabilities };
+        : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids };
     const shownRow = async ({ table, rowId, fields, lineage: ranged }: (typeof rows)[number]) => {
       const found =
         ranged === undefined
@@ -1091,7 +1091,10 @@ export const render = query({
                   : { cap: capabilities.cap(identity, ref, seq) }),
                 ...(read?.value === undefined || !builds.has(field) ? {} : { value: read.value }),
               },
-              carry: read === undefined || seq === 0 ? undefined : { read, head, store },
+              carry:
+                read === undefined || seq === 0 || head === undefined
+                  ? undefined
+                  : { read, head, store },
             };
           }),
         )
@@ -1142,14 +1145,16 @@ export const render = query({
             .map(({ shown }) =>
               Promise.all(
                 shown.map(async (field) =>
-                  opener === undefined || !("carry" in field) || field.carry === undefined
+                  opener === undefined ||
+                  !("carry" in field) ||
+                  field.carry === undefined ||
+                  field.entry.cap === undefined
                     ? undefined
                     : await carried(
                         ctx,
                         opener,
-                        identity,
-                        field.entry.ref,
-                        field.carry.head ?? undefined,
+                        field.entry.cap,
+                        field.carry.head,
                         field.carry.store,
                         field.carry.read,
                       ),
@@ -1198,19 +1203,16 @@ export const render = query({
 /** {@link Carried} */
 async function carried(
   ctx: QueryCtx,
-  opener: { hex: string; ids: IdFields; capabilities: Capabilities },
-  identity: string | undefined,
-  ref: string,
-  head: Doc<"heads"> | undefined,
+  opener: { hex: string; ids: IdFields },
+  cap: string,
+  doc: Doc<"heads">,
   store: Store | undefined,
   shown: { ref: string; seq: number; value?: Shown["value"] },
 ): Promise<ArrayBuffer | undefined> {
-  const { hex, ids, capabilities } = opener;
-  const doc = head ?? (await new Fields(ctx.db).row(ref));
-  if (doc === null) return undefined;
+  const { hex, ids } = opener;
   const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array(), store);
   if (!page.done) return undefined;
-  const capability = { seq: doc.seq, cap: capabilities.cap(identity, ref, doc.seq) };
+  const capability = { seq: doc.seq, cap };
   const { value } = shown;
   const snapshot = await opening(
     ctx.db,

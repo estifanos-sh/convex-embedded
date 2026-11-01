@@ -26,7 +26,6 @@ import { StaleCheck } from "./stale";
 import { BasezeroCheck } from "./basezero";
 import { InsertsCheck } from "./inserts";
 import { LetgoCheck } from "./letgo";
-import { SpanCheck } from "./span";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
 import { ResetCheck } from "./reset";
@@ -377,7 +376,6 @@ interface Spec {
 
 const one = () => [0];
 const spread = /^typists-([1-9]\d*)(?:-fields-([1-9]\d*))?$/.exec(workload);
-const spanned = /^span(-fields)?(-i[1-9]\d*)?(-p[1-9]\d*)?(-staggered)?$/.test(workload);
 const SPECS: Record<string, Spec> = {
   converge: { devices: 3, notes: 1, into: one },
   head: { devices: 2, notes: 1, into: one, shout: 4 },
@@ -467,9 +465,7 @@ const SPECS: Record<string, Spec> = {
 };
 const spec: Spec | undefined =
   spread === null
-    ? spanned
-      ? { devices: 1, notes: 0, into: one }
-      : SPECS[workload]
+    ? SPECS[workload]
     : {
         devices: Number(spread[1]),
         notes: Number(spread[2] ?? 1),
@@ -483,7 +479,7 @@ if (browser !== undefined && built === undefined)
   throw new Error("browser devices need EMBEDDED_CHECKS_PAGE, the page bench/tabs.config.ts built");
 if (url === undefined || spec === undefined)
   throw new Error(
-    `the product checks need EMBEDDED_BENCH_URL and EMBEDDED_LINEAR_PHASE, one of ${Object.keys(SPECS).join(", ")}, typists-N, typists-N-fields-F or span[-fields][-iI][-pP][-staggered]`,
+    `the product checks need EMBEDDED_BENCH_URL and EMBEDDED_LINEAR_PHASE, one of ${Object.keys(SPECS).join(", ")}, typists-N or typists-N-fields-F`,
   );
 /** What the browser checks' devices and their parent read of the spec. */
 const { failover, network, restart } = spec;
@@ -807,8 +803,6 @@ if (workload === "search") {
   await new LetgoCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "inserts") {
   await new InsertsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (spanned) {
-  await new SpanCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "collect") {
   await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "gone") {

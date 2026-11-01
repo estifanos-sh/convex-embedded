@@ -24,10 +24,6 @@ import {
   readValidator,
   eraValidator,
   rerunValidator,
-  rowsAnsweredValidator,
-  rowsRequestValidator,
-  spanRequestValidator,
-  spannedValidator,
   watchRequestValidator,
   watchedValidator,
 } from "./page";
@@ -38,7 +34,7 @@ import type { Epoch, Identity as ResetIdentity } from "../../../../docs/spec/syn
 
 /**
  * What `embedded:pull` reads: the identity, a set of fields' feed ({@link Feed}) or snapshot
- * ({@link Snapshot}), or a page's watch, span, rows, open or re-run ({@link Watch},
+ * ({@link Snapshot}), or a page's watch, open or re-run ({@link Watch},
  * {@link Split}).
  */
 const pullRequestValidator = v.union(
@@ -82,8 +78,6 @@ const pullRequestValidator = v.union(
     ),
   }),
   watchRequestValidator,
-  spanRequestValidator,
-  rowsRequestValidator,
   openValidator,
   rerunValidator,
 );
@@ -144,8 +138,6 @@ const pullReturnsValidator = v.union(
     ),
   }),
   watchedValidator,
-  spannedValidator,
-  rowsAnsweredValidator,
   readValidator,
 );
 
@@ -205,8 +197,6 @@ export class Pull {
       };
     }
     if (args.kind === "watch") return await this.#page.watch(ctx, args);
-    if (args.kind === "span") return await this.#page.span(ctx, args);
-    if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);
     if (args.kind === "placed") {

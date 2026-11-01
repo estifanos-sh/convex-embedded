@@ -14,7 +14,7 @@ import type { Installation } from "./installation";
 import type { Capability, Started, Zero } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Twice } from "../../../../docs/spec/storage/component/heads.md";
-import type { Span } from "../../../../docs/spec/sync/pages.yaml";
+import type { Caller } from "../../../../docs/spec/sync/pages.yaml";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Again, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import { memberKey } from "./capture";
@@ -118,7 +118,7 @@ export class Heads implements Source {
   readonly #rendered = new Map<string, Rendered>();
   /**
    * The caller's identity, read at the first render: a run that renders no field observes none,
-   * so Convex caches it for every caller ({@link Span}).
+   * so Convex caches it for every caller ({@link Caller}).
    */
   #identity: Promise<string | undefined> | undefined;
 

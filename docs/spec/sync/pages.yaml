@@ -33,18 +33,12 @@ Detected:
     it; an open asked again with the same arguments first lets go of the one it would share.
   from: [Watch, Staged, Applied, principles.Convex, principles.Cost, principles.Events]
 
-Span:
+Caller:
   rule: >-
-    A page's span (`embedded:pull` `span`) is keyed by what its run reads (query, arguments, cursor,
-    bounds, order, built fields, runtime, era), never by a replica, and reads the caller's identity
-    only where the handler does, so one run answers every caller Convex would answer alike.
+    A page's run reads the caller's identity only where its handler does or it renders a field,
+    whose capability seals the identity (fields/disclosure.yaml, Capability), so a run that does
+    neither answers every caller Convex would answer alike, and Convex caches it so.
   from: [principles.Cost, principles.Authorization]
-
-Rows:
-  rule: >-
-    A page's rows (`embedded:pull` `rows`) runs its span again and answers, whole, only the rows the
-    run returns whose fingerprint was asked, so it discloses only rows the page returns.
-  from: [Span, principles.Authorization]
 
 Hash:
   rule: >-
@@ -110,9 +104,9 @@ Redeemed:
     scope, and writes a group once, named by its digest, so a replay answers the pages it wrote
     while they stand. An open reads no component state: the hold is its era check, answering
     `era` and registering nothing under a past one. A replica that forges a group registers no more
-    than a span or rows read under its own identity runs (Span, Rows), and its watch discloses only
-    what the query's run returns (Watch).
-  from: [Hold, Span, Rows, Watch, principles.Authorization, principles.Cost]
+    than a read under its own identity runs, and its watch discloses only what the query's run
+    returns (Watch).
+  from: [Hold, Watch, principles.Authorization, principles.Cost]
 
 Staged:
   rule: >-
@@ -154,14 +148,15 @@ Predicted:
     A first page, or one opened past a boundary row with no predecessor held, names the fields a
     page the device holds of the same query and arguments read and returned, else those of the
     page of the same query the deployment last answered the device, else none. Every run on the
-    deployment also predicts each collaborative field its query's declared `returns` holds beside
-    `_id: v.id` of the field's table, but one the device predicts returned, so a run whose result
-    holds a field renders once though nothing was learned yet. Its run builds what is predicted
-    before its handler reads and keeps only what it reads or returns, so a prediction never
-    discloses a field nor persists one, a pending rest included, and a run renders a predicted
-    field it does not read only because a run of the same query read it or its result's type holds
-    it (fields/disclosure.yaml, Lazy, Returned). The device keeps one prediction a query, nothing
-    on the deployment, so the open reads no record a hold writes.
+    deployment, a page's own included, also predicts each collaborative field its query's declared
+    `returns` holds beside `_id: v.id` of the field's table, but one the device predicts returned,
+    so a handler that reads what it returns renders once though nothing was learned yet. Its run
+    builds what is predicted before its handler reads and keeps only what it reads or returns, so
+    a prediction never discloses a field nor persists one, a pending rest included: a field built
+    from the declared `returns` and never read leaves only as Returned discloses it, nothing new. A
+    run renders a predicted field it does not read only because a run of the same query read it or
+    its result's type holds it (fields/disclosure.yaml, Lazy, Returned). The device keeps one
+    prediction a query, nothing on the deployment, so the open reads no record a hold writes.
   from: [Order, principles.Cost, principles.Authorization]
 
 Together:

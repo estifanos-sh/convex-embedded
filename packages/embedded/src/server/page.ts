@@ -37,7 +37,7 @@ import { Writer } from "../sequence/id";
 import type { Opened } from "./heads";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
-import { Hasher, Hex } from "../lib/digest";
+import { Hex } from "../lib/digest";
 import { memberKey } from "./capture";
 import type { Installation } from "./installation";
 import {
@@ -61,15 +61,7 @@ import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unread } from "../schema/disclosure";
-import type {
-  Cut,
-  Hold,
-  Lean,
-  Predicted,
-  Rows as RowsRule,
-  Span as SpanRule,
-  Together,
-} from "../../../../docs/spec/sync/pages.yaml";
+import type { Cut, Hold, Lean, Predicted, Together } from "../../../../docs/spec/sync/pages.yaml";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
@@ -256,73 +248,7 @@ export const watchedValidator = v.union(
   eraValidator,
 );
 
-const {
-  members: _spanMembers,
-  base: _base,
-  result: _result,
-  dirty: _dirty,
-  ...pageSpanFields
-} = pageInputValidator.fields;
-
-/**
- * Everything a page's span names of it, as its record does, beside the runtime and the era: no
- * replica, so every device holding the page at the same span holds one key ({@link SpanRule}).
- */
-const spanFields = { runtime: runtimeRequestValidator, era: v.number(), ...pageSpanFields };
-
-export const spanRequestValidator = v.object({ kind: v.literal("span"), ...spanFields });
-
-/** {@link RowsRule}: the rows whose fingerprints `asked` packs, and the part unless it is `result`. */
-export const rowsRequestValidator = v.object({
-  kind: v.literal("rows"),
-  ...spanFields,
-  asked: v.bytes(),
-  result: v.optional(v.string()),
-});
-
-const spannedFields = {
-  /** Each member's 8-byte fingerprint, in the page's order. */
-  fingerprints: v.bytes(),
-  resultHash: v.string(),
-  continueCursor: v.union(v.string(), v.null()),
-  order: pageSpanFields.order,
-  lo: pageSpanFields.lo,
-  hi: pageSpanFields.hi,
-  edge: pageSpanFields.edge,
-  built: v.array(v.string()),
-};
-
-const spanRefusedValidator = v.object({
-  refused: v.string(),
-  code: v.optional(v.string()),
-  refusal: v.optional(v.string()),
-  data: v.optional(v.string()),
-});
-
-const splitValidator = v.object({ split: v.literal(true) });
-
-export const spannedValidator = v.union(
-  v.object(spannedFields),
-  splitValidator,
-  spanRefusedValidator,
-  eraValidator,
-);
-
-const rowsFields = { ...spannedFields, ...pageRowsValidator.fields };
-
-export const rowsAnsweredValidator = v.union(
-  v.object({ ...rowsFields, ...resultPartValidator.fields }),
-  v.object(rowsFields),
-  splitValidator,
-  spanRefusedValidator,
-  eraValidator,
-);
-
 type WatchRequest = Infer<typeof watchRequestValidator>;
-type SpanRequest = Infer<typeof spanRequestValidator>;
-type RowsRequest = Infer<typeof rowsRequestValidator>;
-type Spanned = Infer<typeof spannedValidator>;
-type RowsAnswered = Infer<typeof rowsAnsweredValidator>;
 type Watched = Infer<typeof watchedValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
@@ -1119,101 +1045,7 @@ export class Page {
     };
   }
 
-  /**
-   * A page's span as it reads now ({@link SpanRule}): its members' fingerprints and its part's
-   * digest, or `split` or its refusal. It reads the era and the page's query, never a record a
-   * device writes, so only a write the page reads runs it again.
-   */
-  async span(ctx: Reader, request: SpanRequest): Promise<Spanned> {
-    const spanned = await this.spanned(ctx, request);
-    return "piece" in spanned ? spanned.answer : spanned;
-  }
-
-  /**
-   * A page's span run again, answering the rows of it whose fingerprints `asked` names
-   * ({@link RowsRule}), whole, and its result part unless its digest is the one the device holds.
-   */
-  async rows(ctx: Reader, request: RowsRequest): Promise<RowsAnswered> {
-    const asked = Page.asked(request.asked);
-    const spanned = await this.spanned(ctx, request);
-    if (!("piece" in spanned)) return spanned;
-    const { piece, answer } = spanned;
-    const prints = new Uint8Array(answer.fingerprints);
-    const rows = await this.sent(ctx, request.runtime, piece, (_row, _hash, index) =>
-      asked.has(Hex.encode(prints.subarray(index * 8, index * 8 + 8))),
-    );
-    return {
-      ...answer,
-      ...rows,
-      ...(piece.part.resultHash === request.result ? {} : piece.part),
-    };
-  }
-
-  /** The fingerprints `packed` holds, each 8 bytes, by their hex. */
-  private static asked(packed: ArrayBuffer): Set<string> {
-    const bytes = new Uint8Array(packed);
-    if (bytes.length % 8 !== 0)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Embedded page fingerprints are 8 bytes each.",
-      );
-    const asked = new Set<string>();
-    for (let at = 0; at < bytes.length; at += 8) asked.add(Hex.encode(bytes.subarray(at, at + 8)));
-    return asked;
-  }
-
-  /** The span's one piece and its answer, or why it answers none. */
-  private async spanned(
-    ctx: Reader,
-    request: SpanRequest | RowsRequest,
-  ): Promise<
-    | {
-        piece: { run: Run; named: Named; part: Part };
-        answer: Extract<Spanned, { fingerprints: ArrayBuffer }>;
-      }
-    | Exclude<Spanned, { fingerprints: ArrayBuffer }>
-  > {
-    currentRuntime(request.runtime);
-    const era = await ctx.runQuery(this.installation.component.rows.era, {});
-    if (era !== request.era) return { kind: "era", era };
-    const pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
-    const [only] = pieces;
-    if (pieces.length !== 1 || only?.run === undefined) return { split: true };
-    const { run, named, part, input } = only;
-    if (run.refused !== undefined) return Page.refused(run.refused);
-    if (run.continueCursor !== request.endCursor && request.endCursor !== null)
-      return { split: true };
-    return {
-      piece: { run, named, part },
-      answer: {
-        fingerprints: Page.fingerprints(run.rows, named),
-        resultHash: part.resultHash,
-        continueCursor: run.continueCursor,
-        ...(input.order === undefined ? {} : { order: input.order }),
-        ...(input.lo === undefined ? {} : { lo: input.lo }),
-        ...(input.hi === undefined ? {} : { hi: input.hi }),
-        ...(input.edge === undefined ? {} : { edge: input.edge }),
-        built: input.built ?? [],
-      },
-    };
-  }
-
-  /** Each row's fingerprint: the first 8 bytes of the `member` digest of its table, id and hash. */
-  private static fingerprints(rows: readonly QueryRow[], named: Named): ArrayBuffer {
-    const out = new Uint8Array(rows.length * 8);
-    const hasher = new Hasher(Domain.MEMBER);
-    rows.forEach((row, index) => {
-      hasher
-        .reset(Domain.MEMBER)
-        .text(row.table)
-        .text(row.rowId)
-        .text(named.rows[index]?.hash ?? "");
-      out.set(hasher.finish().subarray(0, 8), index * 8);
-    });
-    return out.buffer;
-  }
-
-  /** The span a held page, or a span's request, covers. */
+  /** The span a held page covers. */
   private static covered(page: SpanCovered): Span {
     const order = page.order ?? "asc";
     const far = order === "asc" ? page.hi : page.lo;
@@ -1427,24 +1259,11 @@ export class Page {
     { run, named }: { run: Run; named: Named },
     prior: ReadonlyMap<string, Member>,
   ) {
-    return await this.sent(
-      ctx,
-      runtime,
-      { run, named },
-      (row, hash) => prior.get(memberKey(row.table, row.rowId))?.hash !== hash,
-    );
-  }
-
-  /** The rows of `run` that `sends` names by row and member hash, whole, as `answer` sends them. */
-  private async sent(
-    ctx: Reader,
-    runtime: PageRequest["runtime"],
-    { run, named }: { run: Run; named: Named },
-    sends: (row: QueryRow, hash: string, index: number) => boolean,
-  ) {
     const sent = run.rows.flatMap((row, index) => {
       const held = named.rows[index];
-      return held !== undefined && sends(row, held.hash, index) ? [{ row, ...held }] : [];
+      return held !== undefined && prior.get(memberKey(row.table, row.rowId))?.hash !== held.hash
+        ? [{ row, ...held }]
+        : [];
     });
     return {
       ...completeQueryRows(runtime, sent),

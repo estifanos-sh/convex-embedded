@@ -39,10 +39,10 @@ Again:
 
 Lazy:
   rule: >-
-    An unread field is never built, but where a run of the same query read it
-    (sync/pages.yaml, Predicted), and, unless the result returns it (Returned), replicates as a
-    lazy manifest, so its edits rerun nothing and a page's work does not grow with it; no run counts
-    a read field empty.
+    An unread field is never built, but where a run of the same query read it or the query's
+    declared `returns` holds it beside `_id: v.id` of its table, a prediction (sync/pages.yaml,
+    Predicted), and, unless the result returns it (Returned), replicates as a lazy manifest, so its
+    edits rerun nothing and a page's work does not grow with it; no run counts a read field empty.
   from: [principles.Cost, principles.Deterministic]
 
 Capability:
@@ -71,7 +71,9 @@ Returned:
     the row only where the device's copy of it renders no field the result lacks. Its page's next
     run discloses it so before its handler runs, and a page opened after another runs on what that
     one learned, keeping only what its own runs read or return; a field its span's runs read stays
-    built. A nested query's result is its caller's data, so its run reads what it returns.
+    built. A field its run built because the query's declared `returns` holds it (sync/pages.yaml,
+    Predicted) and the handler never read leaves only so, disclosing nothing a read would not. A
+    nested query's result is its caller's data, so its run reads what it returns.
   from: [Accessors, Capability, principles.Cost, principles.Convex]
   checked: [unread]
 
