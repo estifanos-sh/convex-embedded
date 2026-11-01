@@ -24,7 +24,7 @@ type Reader = GenericQueryCtx<GenericDataModel>;
  * `1fe3f41997fe0174e78bc6e9faf24854c08d942b`): past it of any limit, Convex writes a warning to the
  * developer's function log (`crates/udf/src/warnings.rs` `approaching_limit_warning`).
  */
-const WARNING = 0.8;
+export const WARNING = 0.8;
 
 /**
  * How convex-backend words a nested run past the `transactionLimits` its caller set, which carries

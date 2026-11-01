@@ -28,6 +28,7 @@ import { SpanCheck } from "./span";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
 import { ResetCheck } from "./reset";
+import { RestoreCheck } from "./restore";
 import { TiesCheck } from "./ties";
 import { WatchCheck } from "./watch";
 import { DemandCheck } from "./demand";
@@ -229,6 +230,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   in counted slices, a hosted watch answers no mix of old and reset state, every collaborative
  *   field reads empty and every plain column stands, the search finds no title, and a held reset
  *   refuses hosted calls `EMBEDDED_PROTOCOL_MISMATCH` until a device begins it again (`reset.ts`).
+ * - `restore`: {@link Slices}: a paper of N blocks and one of 10N reset in turn: no slice fails, and
+ *   slices, documents and milliseconds per block and per slice stay linear (`restore.ts`).
  * - `epochs`: a store meeting an identity answer of another contract keeps every row and each watch
  *   answers the store; the calls a device makes while its reset reopens its store all answer and
  *   land; a push sent again from an earlier epoch is refused and its write lands once
@@ -427,6 +430,7 @@ const SPECS: Record<string, Spec> = {
   withheld: { devices: 1, notes: 0, into: one },
   mismatch: { devices: 1, notes: 0, into: one },
   reset: { devices: 1, notes: 0, into: one },
+  restore: { devices: 0, notes: 0, into: one },
   demand: { devices: 1, notes: 0, into: one },
   "overlap-open": { devices: 1, notes: 0, into: one },
   "overlap-change": { devices: 1, notes: 0, into: one },
@@ -749,6 +753,8 @@ if (workload === "search") {
   await new HandlesCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reset") {
   await new ResetCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "restore") {
+  await new RestoreCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (
   workload === "demand" ||
   workload === "overlap-open" ||

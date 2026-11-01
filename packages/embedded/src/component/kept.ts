@@ -44,7 +44,7 @@ export type Working =
   | { readonly step: "keep"; readonly head: Doc<"heads"> }
   | { readonly step: "plan"; readonly header: Header }
   | { readonly step: "start" }
-  | { readonly step: "create" | "place"; readonly write: Plans };
+  | { readonly step: "create" | "place"; readonly write: Plans; readonly searched: boolean };
 
 /** Microseconds of Convex's execution per unit, fitted to the reset check's slices. */
 const RATE = {
@@ -251,7 +251,8 @@ export class Kept {
         return (
           (of.step === "create" ? RATE.create : RATE.write) +
           RATE.placedByte * (write.changes.byteLength + write.rendered) +
-          RATE.entry * write.entries
+          RATE.entry * write.entries +
+          (of.searched ? Slice.CALL : 0)
         );
       }
     }

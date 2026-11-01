@@ -302,7 +302,11 @@ export class Reset {
         await slice.begin();
         const changes = write.changes.byteLength;
         const need = Kept.placing(header, doc, write, search !== undefined, shared);
-        const work = Kept.work({ step: doc === null ? "create" : "place", write });
+        const work = Kept.work({
+          step: doc === null ? "create" : "place",
+          write,
+          searched: search !== undefined,
+        });
         if (need === undefined || !(await slice.admits(need, work))) {
           if (slice.moved) return await this.#next();
           throw new EmbeddedInvariantError("reset: a fresh slice holds back no write of a value");
@@ -476,9 +480,14 @@ export class Reset {
     const searched = doc.search;
     for (;;) {
       await slice.begin();
-      const count = await slice.count(Search.MARK, Search.CLEAR);
+      const count = Math.min(
+        await slice.count(Search.MARK, Search.CLEAR),
+        Math.floor((Slice.WORK - Slice.CALL) / (Slice.ROW * (Search.MARK.documentsWritten ?? 1))),
+      );
       if (count === 0) return false;
       const need = Meter.plus(Search.CLEAR, Slice.times(Search.MARK, count));
+      if (!(await slice.admits(need, Slice.CALL + Slice.ROW * (need.documentsWritten ?? 0))))
+        return false;
       const done = await slice.seek(
         "versions",
         need,

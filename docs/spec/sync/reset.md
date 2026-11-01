@@ -191,10 +191,15 @@ A slice's steps take on work counted before each starts, never timed: a keep the
 its head counts, a plan the bytes of the kept value, an empty field's start, and a write its changes,
 what its plan counts its leaves and rendered copy to add, each at a rate of Convex's own execution
 the reset check fitted over the check's slices, beside a value's, a start's or a write's own, a write
-starting its field at a rate of its own. A slice that has moved starts no
-step past half of Convex's 1 s execution limit, as the check's slices ran up to half again their
-fitted work at the 90th percentile on a loaded backend; a slice none has run in runs its first step
-whatever it takes, a write of one document as Convex runs one.
+starting its field at a rate of its own; a nested call, a searched write's or a versions step's,
+at a rate of its own, since its run is the slice's execution; and every other step each document it
+writes, so no step the slice takes is free. A slice that has moved starts no step past
+Convex's warning line on its 1 s execution limit (Cost) over six: the check's slices ran up to three
+times their fitted work on a loaded or fresh backend, and a cloud deployment's ran past 1 s on half of
+it, so twice again. A slice none has run in runs its first step whatever it takes, a write of one
+document as Convex runs one. The `restore` check holds a reset of a note of N blocks and searched
+titles and one of 10N to the same slices, documents and execution per block, and no slice past the
+line.
 
 ## Searched
 

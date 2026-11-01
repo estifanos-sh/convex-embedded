@@ -1,6 +1,6 @@
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import { Meter } from "./meter";
+import { Meter, WARNING } from "./meter";
 import type { Cost, Work } from "../../../../docs/spec/sync/reset.md";
 
 export interface Placed {
@@ -30,7 +30,13 @@ export class Slice {
   /** Convex's 1 s execution limit, in the microseconds `Kept.work` counts. */
   static readonly TIME = 1_000_000;
 
-  static readonly WORK = Slice.TIME / 2;
+  static readonly WORK = (Slice.TIME * WARNING) / 6;
+
+  /** Microseconds for each document a step `Kept.work` does not price writes. */
+  static readonly ROW = 40;
+
+  /** Microseconds of a nested call's, which runs on the slice's own execution time. */
+  static readonly CALL = 3700;
 
   #moved = false;
   #work = 0;
@@ -81,8 +87,8 @@ export class Slice {
   }
 
   async admits(need: Partial<Usage>, work = 0): Promise<boolean> {
-    this.#next = work;
-    if (this.#moved && this.#work + work > Slice.WORK) return false;
+    this.#next = work > 0 ? work : Slice.ROW * (need.documentsWritten ?? 0);
+    if (this.#moved && this.#work + this.#next > Slice.WORK) return false;
     const reserve = Meter.plus(this.#held, need);
     return (await this.meter.shortfall(reserve)) === undefined;
   }

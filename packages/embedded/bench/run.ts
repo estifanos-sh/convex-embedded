@@ -138,6 +138,7 @@ const CHECKS = [
   "withheld",
   "mismatch",
   "reset",
+  "restore",
   "demand",
   "overlap-open",
   "overlap-change",

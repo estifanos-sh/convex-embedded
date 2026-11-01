@@ -88,6 +88,17 @@ export const seed = replicated.mutation({
   },
 });
 
+/** Appends `ids` to the paper's body, as inserting each after the last does. */
+export const order = replicated.mutation({
+  args: { paper: v.id("papers"), ids: v.array(v.id("paragraphs")) },
+  handler: async (ctx, { paper, ids }) => {
+    const found = await ctx.db.get(paper);
+    if (found === null) throw new ConvexError({ code: "NOT_FOUND", id: paper });
+    await ctx.db.patch(paper, { body: { blocks: [...(found.body.blocks ?? []), ...ids] } });
+    return null;
+  },
+});
+
 /** Bold over each block's first four scalars, as the notes demo's `blocks:edit` writes it. */
 export const bold = replicated.mutation({
   args: { ids: v.array(v.id("paragraphs")) },
