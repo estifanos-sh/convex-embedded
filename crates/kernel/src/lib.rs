@@ -991,9 +991,9 @@ impl Core {
                 self.pack_fetched(now, op, status, failure.as_ref());
             }
             input @ CoreInput::Jobs { local } => {
-                let online = self.watches.online();
+                let reached = self.reaches();
                 self.watches.replicates(local);
-                if online != self.watches.online() {
+                if reached != self.reaches() {
                     self.calls.landed();
                     self.hosted.settled();
                 }

@@ -48,6 +48,7 @@ import {
 } from "./batch";
 import { Heads } from "./heads";
 import { Identities } from "./identities";
+import { Lineages } from "./lineage";
 import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
@@ -353,7 +354,7 @@ export class Push {
         continue;
       }
       const { args, ...rest } = pushed;
-      const authored = recordOf(args) ?? {};
+      const authored = await new Lineages(ctx, this.installation).bind(recordOf(args) ?? {});
       const unsettled = (read: Read) => stood(read).filter((top) => !settled.has(Push.#top(top)));
       const run = (ahead: Read) => ({
         ...authored,

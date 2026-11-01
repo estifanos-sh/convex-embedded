@@ -275,4 +275,7 @@ export default defineEmbeddedSchema({
     ),
     stamp: v.optional(v.number()),
   }).index("by_paper", ["paper"]),
+  /** The `inserts` check's plain Convex control (`linear/convex/plain.ts`). */
+  plainPapers: defineTable({ run: v.string(), blocks: v.array(v.id("plainBlocks")) }),
+  plainBlocks: defineTable({ paper: v.id("plainPapers"), text: v.string() }),
 });

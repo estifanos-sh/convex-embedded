@@ -1,0 +1,328 @@
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+
+import { record, text } from "../src/lib/record";
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+
+const create = makeFunctionReference<"mutation">("papers:create");
+const insert = makeFunctionReference<"mutation">("papers:insert");
+const outline = makeFunctionReference<"query">("papers:outline");
+const type = makeFunctionReference<"mutation">("papers:type");
+const mark = makeFunctionReference<"mutation">("sequencer:mark");
+const plainCreate = makeFunctionReference<"mutation">("plain:create");
+const plainInsert = makeFunctionReference<"mutation">("plain:insert");
+
+/** The ratio of a per-insert cost at 10N over N past which inserting is not linear. */
+const LINEAR = 1.5;
+/** Convex's inactivity close of a socket that never answers (`serverInactivityThreshold`). */
+const SILENCE = 60_000;
+/** Deployments a device never reaches: a port refusing its dial, and an address never answering it. */
+const UNREACHABLE = { refused: "http://127.0.0.1:9", silent: "http://10.255.255.1" };
+
+interface Measured {
+  readonly inserts: number;
+  readonly ms: number;
+  readonly pushes: number;
+  readonly records: number;
+  readonly storeJobs: number;
+  readonly ticks: number;
+  readonly calls: Record<string, { count: number; read: number; written: number; ms: number }>;
+  readonly hosted: Measured["calls"];
+  readonly plain: { readonly ms: number; readonly calls: Measured["calls"] };
+  readonly outcomes: Record<string, number>;
+  readonly perInsert: {
+    pushes: number;
+    records: number;
+    storeJobs: number;
+    read: number;
+    written: number;
+    ms: number;
+  };
+}
+
+/**
+ * The `inserts` product check and scale gate: a device holding a paper's outline inserts `scale`
+ * blocks one after another, each after the last, then `10 × scale`: every insert lands, the device
+ * reads `idle` with none left unsent, and pushes, records, store jobs and the deployment's documents
+ * per insert at 10N stay within {@link LINEAR} of N's, beside plain Convex inserting as many blocks
+ * (`linear/convex/plain.ts`). Then a device holding the outline, reopened against a deployment it
+ * cannot reach, inserts offline: each insert resolves on the device.
+ */
+export class InsertsCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    const verdict = new Verdict(out, scale, "inserts");
+    verdict.watch();
+    let stage = "open";
+    let device: Replica | undefined;
+    const guard = setTimeout(
+      () =>
+        verdict.fail(
+          `stalled past its guard at ${stage}: ${device?.fault ?? JSON.stringify(device?.state())}`,
+        ),
+      guardMs,
+    );
+    if (out === undefined)
+      verdict.fail("the inserts check reads the function log beside its report");
+    const log = `${out}.backend.functions.jsonl`;
+    const hosted = new ConvexHttpClient(url);
+    const run = crypto.randomUUID().slice(0, 8);
+    const failures: string[] = [];
+    const measured: Measured[] = [];
+    const late = Symbol("late");
+    const bounded = async <T>(
+      what: string,
+      waited: Promise<T>,
+      moved: () => number = () => 0,
+      bound = settleMs,
+    ): Promise<T | typeof late> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stalled = new Promise<typeof late>((resolve) => {
+        let last = moved();
+        const check = () => {
+          const now = moved();
+          if (now === last) return resolve(late);
+          last = now;
+          timer = setTimeout(check, bound);
+        };
+        timer = setTimeout(check, bound);
+      });
+      const landed = await Promise.race([waited, stalled]);
+      clearTimeout(timer);
+      if (landed === late)
+        failures.push(
+          `${stage}: ${what}, none moving for ${bound} ms (${device?.fault ?? JSON.stringify(device?.state())})`,
+        );
+      return landed;
+    };
+
+    for (const inserts of [scale, 10 * scale]) {
+      stage = `online ${inserts}`;
+      const paper = String(await hosted.mutation(create, { run: `${run}:${inserts}` }));
+      const at = new Replica(join(stores, `inserts-${run}`, `${inserts}.db`), url);
+      device = at;
+      await at.open(true);
+      await bounded("the device to come online", at.idle());
+      const stop = at.watch(outline, { paper }, () => {});
+      await bounded(
+        "the outline to load",
+        at.until(outline, { paper }, () => true),
+      );
+      const since = Date.now() / 1000;
+      const split = new Map(at.split);
+      const settledFrom = at.settled.length;
+      const started = performance.now();
+      let after: string | null = null;
+      for (let index = 0; index < inserts; index += 1) {
+        stage = `online ${inserts}: insert ${index}`;
+        after = String(await at.mutation(insert, { paper, after, text: `${index}` }));
+      }
+      stage = `online ${inserts}: idle`;
+      await bounded(`${inserts} inserts to settle`, at.idle(), () => at.settled.length);
+      const ms = performance.now() - started;
+      const held: string[] = await hosted.query(outline, { paper });
+      if (held.length !== inserts)
+        failures.push(`${stage}: the deployment holds ${held.length} of ${inserts} blocks`);
+      stop();
+      const outcomes: Record<string, number> = {};
+      for (const settled of at.settled.slice(settledFrom)) {
+        const key = `${String(settled.outcome)}${settled.code === undefined ? "" : ` ${String(settled.code)}: ${String(settled.cause).slice(0, 160)}`}`;
+        outcomes[key] = (outcomes[key] ?? 0) + 1;
+      }
+      for (const [outcome, count] of Object.entries(outcomes))
+        if (!outcome.startsWith("applied"))
+          failures.push(`${stage}: ${count} inserts settled ${outcome}`);
+      const delta = (key: string) => (at.split.get(key) ?? 0) - (split.get(key) ?? 0);
+      const probed = Date.now() / 1000;
+      await hosted.mutation(insert, { paper, after: held.at(-1) ?? null, text: "hosted" });
+      await hosted.query(outline, { paper });
+      const controlled = Date.now() / 1000;
+      const control = String(await hosted.mutation(plainCreate, { run: `${run}:${inserts}` }));
+      const plainStarted = performance.now();
+      let last: string | null = null;
+      for (let index = 0; index < inserts; index += 1)
+        last = String(
+          await hosted.mutation(plainInsert, { paper: control, after: last, text: `${index}` }),
+        );
+      const plainMs = performance.now() - plainStarted;
+      const calls = await InsertsCheck.calls(log, since, hosted, probed);
+      const probe = await InsertsCheck.calls(log, probed, hosted, controlled);
+      const plain = { ms: plainMs, calls: await InsertsCheck.calls(log, controlled, hosted) };
+      const read = Object.values(calls).reduce((total, call) => total + call.read, 0);
+      const written = Object.values(calls).reduce((total, call) => total + call.written, 0);
+      const pushes = calls["/embedded:push"]?.count ?? 0;
+      const records = delta("remote.tick.push.attempted");
+      const storeJobs = delta("remote.tick.store.jobs");
+      measured.push({
+        inserts,
+        ms,
+        pushes,
+        records,
+        storeJobs,
+        ticks: delta("remote.tick.count"),
+        calls,
+        hosted: probe,
+        plain,
+        outcomes,
+        perInsert: {
+          pushes: pushes / inserts,
+          records: records / inserts,
+          storeJobs: storeJobs / inserts,
+          read: read / inserts,
+          written: written / inserts,
+          ms: ms / inserts,
+        },
+      });
+      await at.destroy();
+    }
+
+    const offline: Record<string, number> = {};
+    const unanswered: Record<string, { ms: number; answer: string }> = {};
+    const elsewhere = String(await hosted.mutation(create, { run: `${run}:elsewhere` }));
+    const unheld = String(
+      await hosted.mutation(insert, { paper: elsewhere, after: null, text: "elsewhere" }),
+    );
+    for (const [name, away] of Object.entries(UNREACHABLE)) {
+      stage = `offline ${name}`;
+      const paper = String(await hosted.mutation(create, { run: `${run}:${name}` }));
+      const path = join(stores, `inserts-${run}`, `${name}.db`);
+      const holder = new Replica(path, url);
+      device = holder;
+      await holder.open(true);
+      await bounded("the device to come online", holder.idle());
+      await bounded(
+        "the outline to load",
+        holder.until(outline, { paper }, () => true),
+      );
+      await holder.close();
+      const cut = new Replica(path, away);
+      device = cut;
+      await cut.open(true);
+      let after: string | null = null;
+      offline[name] = 0;
+      for (let index = 0; index < scale; index += 1) {
+        stage = `offline ${name}: insert ${index}`;
+        const id: unknown = await bounded(
+          `the offline insert ${index} to resolve`,
+          cut.mutation(insert, { paper, after, text: `${index}` }),
+        );
+        if (id === late) break;
+        after = String(id);
+        offline[name] += 1;
+      }
+      stage = `offline ${name}: unheld`;
+      const asked = performance.now();
+      const answered = await bounded(
+        "a mutation naming a row the device does not hold to answer",
+        cut.mutation(type, { id: unheld, text: "x" }).then(
+          () => "resolved",
+          (error: unknown) => String(error).slice(0, 120),
+        ),
+        () => 0,
+        settleMs + SILENCE,
+      );
+      unanswered[name] = { ms: performance.now() - asked, answer: String(answered) };
+      await cut.destroy();
+    }
+    clearTimeout(guard);
+
+    const [small, large] = measured;
+    if (small === undefined || large === undefined)
+      verdict.fail("the inserts check measured no run");
+    const ratios = {
+      pushesPerInsert: large.perInsert.pushes / small.perInsert.pushes,
+      recordsPerInsert: large.perInsert.records / small.perInsert.records,
+      storeJobsPerInsert: large.perInsert.storeJobs / small.perInsert.storeJobs,
+      readPerInsert: large.perInsert.read / small.perInsert.read,
+      writtenPerInsert: large.perInsert.written / small.perInsert.written,
+    };
+    for (const [name, ratio] of Object.entries(ratios))
+      if (!(ratio <= LINEAR))
+        failures.push(`${name} at 10N is ${ratio.toFixed(2)}x N's, past ${LINEAR}x: not linear`);
+
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "inserts",
+      phase: "once",
+      ops: small.inserts + large.inserts,
+      ms: small.ms + large.ms,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      scale,
+      runs: measured,
+      ratios,
+      offline,
+      unanswered,
+      check: { pass: failures.length === 0, failures },
+    };
+    console.log(`check inserts: ${JSON.stringify({ ...report, rows: undefined })}`);
+    for (const failure of failures) console.error(`check inserts: ${failure}`);
+    const written = `${out}.backend.${scale}.inserts.json`;
+    mkdirSync(dirname(written), { recursive: true });
+    writeFileSync(written, JSON.stringify(report, null, 2));
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /**
+   * The deployment's completions from `since` to `until`, by function: calls, documents read and
+   * written. It reads the log once a mark it writes after them lands there.
+   */
+  static async calls(
+    log: string,
+    since: number,
+    hosted: ConvexHttpClient,
+    until = Infinity,
+  ): Promise<Measured["calls"]> {
+    const lines = (): Record<string, unknown>[] =>
+      (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).flatMap((line) => {
+        try {
+          const event = record(JSON.parse(line));
+          return event?.kind === "Completion" ? [event] : [];
+        } catch {
+          return [];
+        }
+      });
+    const marks = () => lines().filter((event) => event.identifier === "sequencer:mark").length;
+    const before = marks();
+    await hosted.mutation(mark, {});
+    await new Promise<void>((resolve) => {
+      const watcher = watch(log, () => {
+        if (marks() === before) return;
+        watcher.close();
+        resolve();
+      });
+      if (marks() === before) return;
+      watcher.close();
+      resolve();
+    });
+    const calls: Measured["calls"] = {};
+    for (const event of lines()) {
+      const at = Number(event.timestamp);
+      if (at < since || at >= until || event.identifier === "sequencer:mark") continue;
+      const usage = record(event.usageStats) ?? {};
+      const name = `${text(event.componentPath) ?? ""}/${text(event.identifier) ?? ""}`;
+      const held = calls[name] ?? { count: 0, read: 0, written: 0, ms: 0 };
+      held.count += 1;
+      held.read += Number(usage.databaseReadDocuments ?? 0);
+      held.written += Number(usage.databaseWriteDocuments ?? 0);
+      held.ms += Number(event.executionTime ?? 0) * 1000;
+      calls[name] = held;
+    }
+    return calls;
+  }
+}

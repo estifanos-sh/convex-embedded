@@ -85,9 +85,10 @@ A push's arguments, after-images and read rows are bound to hosted ids at dispat
 
 ## Behind
 
-An unsettled row's id goes as minted only behind the record inserting it; before a handler runs the
-deployment maps each minted argument id to the row a replay inserted for it, leaving others as a
-missing row.
+An unsettled row's id goes as minted only behind the record inserting it, in the same batch or a
+later one, so a chain of writes each naming the row the last inserted goes as one batch; before the
+function's argument validator runs, the deployment maps each minted argument id to the row a replay
+inserted for it, an earlier batch-mate's included, leaving others as a missing row.
 
 ## Missing
 

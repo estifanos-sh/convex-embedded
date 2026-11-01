@@ -524,7 +524,7 @@ impl Core {
         if self.hosted.deferred.is_empty() {
             return;
         }
-        if !open || !self.watches.online() {
+        if !open || !self.reaches() {
             let calls: Vec<u32> = std::mem::take(&mut self.hosted.deferred)
                 .iter()
                 .map(|(asked, _)| asked.call)

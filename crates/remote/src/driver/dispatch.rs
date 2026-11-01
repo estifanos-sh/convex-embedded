@@ -804,8 +804,19 @@ impl PushLane {
         session.store.partition().map(Some)
     }
 
-    /// Send the pins alone: the device holds no record that can go now.
-    fn pin(&mut self, session: &mut Session, pins: Vec<Pin>, epoch: &Epoch) -> RemoteResult<()> {
+    /// Send the pins alone: the device holds no record that can go now. While mutations are
+    /// `queued`, the batch that carries them carries the pins (docs/spec/fields/pins.yaml, Carried).
+    fn pin(
+        &mut self,
+        session: &mut Session,
+        pins: Vec<Pin>,
+        epoch: &Epoch,
+        queued: bool,
+    ) -> RemoteResult<()> {
+        if queued {
+            self.unpinned.extend(pins.into_iter().map(|pin| pin.field));
+            return Ok(());
+        }
         if pins.is_empty() || !self.connect(session, &pins)? {
             return Ok(());
         }
@@ -885,15 +896,13 @@ impl PushLane {
         } else {
             Vec::new()
         };
-        if self.held(session, feeds)
-            || (!self.remainder
-                && session
-                    .store
-                    .read(|store| Ok(store.remote().pending().read()?))?
-                    .mutations
-                    == 0)
-        {
-            self.pin(session, pins, &epoch)?;
+        let queued = session
+            .store
+            .read(|store| Ok(store.remote().pending().read()?))?
+            .mutations
+            > 0;
+        if self.held(session, feeds) || (!self.remainder && !queued) {
+            self.pin(session, pins, &epoch, queued)?;
             return Ok(tick);
         }
         if !self.connect(session, &pins)? {
@@ -924,13 +933,13 @@ impl PushLane {
             .write(move |store| Self::next(store, writer, remainder, &current, frame, &failed))?
         {
             Next::Hold => {
-                self.pin(session, pins, &epoch)?;
+                self.pin(session, pins, &epoch, queued)?;
                 return Ok(tick);
             }
             Next::Drained => {
                 self.remainder = false;
                 self.failure = Failed::None;
-                self.pin(session, pins, &epoch)?;
+                self.pin(session, pins, &epoch, false)?;
                 return Ok(tick);
             }
             Next::Send {
@@ -1021,14 +1030,13 @@ impl PushLane {
 
     /// The batch the store holds: each queued mutation, oldest first, bound to the hosted ids
     /// the store knows and paired with its record by the mutation id the record was authored
-    /// under, each at the seq it was authored on. A record naming a row an earlier record of the
-    /// batch inserts, or a file whose upload the store holds, ends the batch before it: it goes
-    /// once those are mapped. A batch holds as many records as one Convex array and as many as
-    /// the call's arguments hold within Convex's bound, `frame` being the call's without them; a
-    /// record that alone crosses it goes as its `oversize` entry. While the records of a call the
-    /// deployment failed untyped go alone (`failed`), the batch is its front record alone, as the
-    /// stub the deployment refuses once a call of it alone failed. Only the records the call
-    /// carries are marked sent.
+    /// under, each at the seq it was authored on. A record naming a file whose upload the store
+    /// holds ends the batch before it: it goes once the upload maps it. A batch holds as many
+    /// records as one Convex array and as many as the call's arguments hold within Convex's bound,
+    /// `frame` being the call's without them; a record that alone crosses it goes as its
+    /// `oversize` entry. While the records of a call the deployment failed untyped go alone
+    /// (`failed`), the batch is its front record alone, as the stub the deployment refuses once a
+    /// call of it alone failed. Only the records the call carries are marked sent.
     fn next(
         store: &EmbeddedStore,
         writer: Writer,
@@ -1072,10 +1080,8 @@ impl PushLane {
                 )));
             }
             envelope.runtime.clone_from(runtime);
-            match bind(store, &mut envelope)? {
-                Bound::Ready => {}
-                Bound::Unresolved if ready.is_empty() => {}
-                Bound::Unresolved | Bound::Uploading => break,
+            if !bind(store, &mut envelope)? {
+                break;
             }
             let answered = pending.len();
             let mut record =
@@ -1153,57 +1159,35 @@ fn listed(pending: &[u64]) -> usize {
     .saturating_sub(2)
 }
 
-/// A queued mutation bound to the hosted ids the store holds, or one naming a file whose upload
-/// the store still holds, or a row no hosted id maps yet.
-enum Bound {
-    Ready,
-    /// At the batch's front no earlier record will map it: the deployment's run refuses it.
-    Unresolved,
-    Uploading,
-}
-
-fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Bound> {
+/// Binds a queued mutation to the hosted ids the store holds (docs/spec/storage/ids.md, Behind);
+/// `false` while it names a file whose upload the store holds.
+fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
     envelope.local_images = envelope
         .written
         .iter()
         .map(|(table, row_id)| Ok((table.clone(), filed(store, table, row_id)?)))
         .collect::<RemoteResult<_>>()?;
     if names_upload(store, envelope)? {
-        return Ok(Bound::Uploading);
+        return Ok(false);
     }
-    if !bind_ids(store, &mut envelope.args)? {
-        return Ok(Bound::Unresolved);
-    }
+    bind_ids(store, &mut envelope.args)?;
     for (table, row_id) in &mut envelope.reads {
         if let Some(hosted) = hosted_id_of(store, table, row_id)? {
             *row_id = hosted;
         }
     }
-    let mut unresolved = false;
     for file in &mut envelope.files {
-        match named(store, file)? {
-            Some(Filing::Minted { hosted: None, .. }) => unresolved = true,
-            Some(filing) => {
-                if let Some(hosted) = filing.hosted() {
-                    *file = hosted;
-                }
-            }
-            None => {}
+        if let Some(hosted) = named(store, file)?.and_then(Filing::hosted) {
+            *file = hosted;
         }
     }
     for checkpoint in &mut envelope.revision_checkpoints {
         if let Some(revision) = &mut checkpoint.revision {
-            if !bind_ids(store, revision)? {
-                unresolved = true;
-                continue;
-            }
+            bind_ids(store, revision)?;
         }
         if let Some(hosted) = hosted_id_of(store, &checkpoint.table, &checkpoint.row_id)? {
             checkpoint.row_id = hosted;
         }
-    }
-    if unresolved {
-        return Ok(Bound::Unresolved);
     }
     let mut written = Vec::with_capacity(envelope.written.len());
     for (table, mut row_id) in envelope.written.drain(..) {
@@ -1219,44 +1203,29 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
         written.push((table, row_id));
     }
     envelope.written = written;
-    Ok(Bound::Ready)
+    Ok(true)
 }
 
 /// Binds every id at any position in `value`, a string or a record's key, that this device minted
-/// for a row whose settlement answered its hosted id, to that hosted id; `false` when one names a
-/// row whose insert has not settled.
-fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<bool> {
+/// for a row whose settlement answered its hosted id, to that hosted id.
+fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<()> {
     match value {
-        value::Value::String(text) => Ok(match named(store, text)? {
-            Some(Filing::Minted { hosted: None, .. }) => false,
-            Some(filing) => {
-                if let Some(hosted) = filing.hosted() {
-                    *text = hosted;
-                }
-                true
+        value::Value::String(text) => {
+            if let Some(hosted) = named(store, text)?.and_then(Filing::hosted) {
+                *text = hosted;
             }
-            None => true,
-        }),
+        }
         value::Value::Array(items) => {
-            let mut bound = true;
             for item in items {
-                bound &= bind_ids(store, item)?;
+                bind_ids(store, item)?;
             }
-            Ok(bound)
         }
         value::Value::Object(fields) => {
-            let mut bound = true;
             let mut renamed = Vec::new();
             for (key, field) in fields.iter_mut() {
-                bound &= bind_ids(store, field)?;
-                match named(store, key)? {
-                    Some(Filing::Minted { hosted: None, .. }) => bound = false,
-                    Some(filing) => {
-                        if let Some(hosted) = filing.hosted() {
-                            renamed.push((key.to_owned(), hosted));
-                        }
-                    }
-                    None => {}
+                bind_ids(store, field)?;
+                if let Some(hosted) = named(store, key)?.and_then(Filing::hosted) {
+                    renamed.push((key.to_owned(), hosted));
                 }
             }
             for (from, to) in renamed {
@@ -1264,10 +1233,10 @@ fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<boo
                     fields.insert(to, held);
                 }
             }
-            Ok(bound)
         }
-        _ => Ok(true),
+        _ => {}
     }
+    Ok(())
 }
 
 /// Whether a file the record names, in its arguments, the files its run stored or a revision it

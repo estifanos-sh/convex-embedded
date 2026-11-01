@@ -118,7 +118,7 @@ impl Core {
     /// Whether a mutation refused on a field a held page disclosed that the device has not
     /// reached waits for it: only while the deployment is reachable, which loads it.
     fn waits(&self) -> bool {
-        self.phase == crate::Phase::Open && self.watches.online()
+        self.phase == crate::Phase::Open && self.reaches()
     }
 
     fn run_call(&mut self, now: Time, ready: Ready) {

@@ -47,6 +47,8 @@ pub(crate) struct Replication {
     mismatched: Option<Failure>,
     connections: u32,
     status: Option<Status>,
+    /// docs/spec/mutations/online.yaml, Offline
+    missed: bool,
 }
 
 /// An identity read of the session in flight: none, one of a provider the store does not yet
@@ -524,6 +526,18 @@ impl Core {
             })
     }
 
+    fn missed(&self) -> bool {
+        let ClientState::Active(client) = &self.client else {
+            return false;
+        };
+        !client.ended() && !client.connected() && client.drops() > 0
+    }
+
+    /// docs/spec/mutations/online.yaml, Deployment
+    pub(crate) fn reaches(&self) -> bool {
+        self.watches.online() && !self.replication.missed
+    }
+
     /// Emits the status where it moved and, with `reach`, moves the watches' reachability.
     fn report(&mut self, reach: bool) {
         let replication = &self.replication;
@@ -620,10 +634,11 @@ impl Core {
             self.replication.status = Some(status);
         }
         if reach {
-            let online = self.watches.online();
+            let reached = self.reaches();
             self.watches.refuse(self.replication.terminal.as_ref());
             self.watches.link(link);
-            if online != self.watches.online() {
+            self.replication.missed = self.missed();
+            if reached != self.reaches() {
                 self.calls.landed();
                 self.hosted.settled();
             }

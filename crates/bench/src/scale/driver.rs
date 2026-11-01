@@ -711,8 +711,9 @@ fn refusal(data: usize) -> String {
     )
 }
 
-/// The allocations of the turn that connects while `n` pushed mutations are queued, the first
-/// sendable and every later one naming a row no hosted id maps yet: the call carries one.
+/// The allocations per carried record of the turn that connects while `n` pushed mutations are
+/// queued, every later one naming the row the first inserts: the call carries all
+/// (docs/spec/storage/ids.md, Behind).
 fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("dispatch-{n}"))?;
     (|| {
@@ -749,10 +750,18 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
             },
         );
     });
-    if requested(&driver.effects()).is_none() {
-        return Err("the connecting turn sent no push".to_owned());
-    }
-    Ok(usage.blocks)
+    let records = driver
+        .effects()
+        .iter()
+        .find_map(|effect| {
+            let Effect::Send { frame, .. } = effect else {
+                return None;
+            };
+            let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
+            Some(frame["args"][0]["request"]["records"].as_array()?.len())
+        })
+        .ok_or("the connecting turn sent no push")?;
+    Ok(usage.blocks / u64::try_from(records.max(1)).unwrap_or(u64::MAX))
 }
 
 /// The engine operations of the turn that sends a push whose arguments name `k` rows a page
@@ -930,8 +939,8 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
 }
 
 /// The entries stepped onto and the allocations of a pull answered with what remains pending,
-/// while `n` pushed mutations are queued, each with its record (the first sendable, every later
-/// one naming a row no hosted id maps yet).
+/// while `n` pushed mutations are queued, each with the record its commit authors, every later one
+/// naming the row the first inserts.
 fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     let (store, mut entropy) = store(dir, &format!("pending-{n}"))?;
     (|| {
@@ -941,13 +950,8 @@ fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
         let unsettled = crate::fixture::minted("notes", 0);
         for at in 0..n {
             let mutation = format!("q{at}");
+            store.fields().create(&field_at(at))?;
             queue(&store, &mutation, (at > 0).then_some(unsettled.as_str()))?;
-            let field = field_at(at);
-            store.fields().create(&field)?;
-            let next = store.fields().replica()?.next;
-            store
-                .fields()
-                .author(next, &mutation, &[(field, Value::String("x".to_owned()))])?;
         }
         Ok::<_, storage::StorageError>(())
     })()
@@ -2177,7 +2181,7 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
     let (small, large) = (dispatched(dir, n)?, dispatched(dir, 10 * n)?);
     held &= report(
         "dispatch: a call",
-        "allocations",
+        "allocations a carried record",
         n,
         as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
         as_i64(usize::try_from(large).unwrap_or(usize::MAX)),

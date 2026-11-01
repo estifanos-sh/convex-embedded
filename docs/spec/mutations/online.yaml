@@ -22,8 +22,12 @@ Barrier:
 Offline:
   rule: >-
     Offline, or out of reach before sending, the mutation runs on the device again and its outcome is
-    the answer.
-  from: [Deployment, principles.Deterministic]
+    the answer. The deployment is out of reach once an attempt of the session failed since it last
+    answered and no socket is open: the first failed dial, or a dial unanswered until Convex's
+    inactivity close, ends the wait, though watches still read a `starting` session connected
+    (queries/watches.yaml, Connected).
+  from: [Deployment, principles.Deterministic, principles.Events]
+  checked: [inserts]
 
 Own:
   rule: >-
