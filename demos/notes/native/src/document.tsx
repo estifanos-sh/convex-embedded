@@ -23,6 +23,7 @@ import { BlockList } from "./blocks";
 import type { Body } from "./body";
 import { client } from "./client";
 import { StatusPill } from "./pill";
+import { useProtocol } from "./protocol";
 import { documentStatus, type DocumentSaveState } from "./status";
 import { colors, fontSize, radius, spacing } from "./theme";
 
@@ -78,6 +79,7 @@ function DocumentPill({
   onRetry: () => void;
 }) {
   const connection = useConvexConnectionState();
+  const protocol = useProtocol();
   const title = useSyncExternalStore(saving.subscribe, saving.get);
   const blocks = useSyncExternalStore(body.saving.subscribe, body.saving.get);
   const saved = [title, blocks].includes("error")
@@ -85,7 +87,9 @@ function DocumentPill({
     : [title, blocks].includes("queued")
       ? "queued"
       : "saved";
-  return <StatusPill onRetry={onRetry} status={documentStatus(state ?? saved, connection)} />;
+  return (
+    <StatusPill onRetry={onRetry} status={documentStatus(state ?? saved, connection, protocol)} />
+  );
 }
 
 function BodyFailure({ body }: { body: Body }) {

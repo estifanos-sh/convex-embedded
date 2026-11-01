@@ -7,6 +7,7 @@ export type DocumentStatusPhase =
   | "connecting"
   | "offline"
   | "opening"
+  | "outdated"
   | "retry"
   | "saving"
   | "synced"
@@ -23,7 +24,9 @@ export type DocumentStatus = {
 export function documentStatus(
   state: DocumentStatusState,
   connection: ConnectionState,
+  protocol: "current" | "mismatched",
 ): DocumentStatus {
+  if (protocol === "mismatched") return status("Update to keep syncing", "outdated", "error");
   if (state === "draft") return status("Unsaved", "unsaved", "warning");
   if (state === "error") return status("Retry", "retry", "error");
   if (state === "opening") return status("Opening", "opening", "idle");

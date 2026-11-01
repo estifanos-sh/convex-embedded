@@ -302,7 +302,7 @@ private fun Search(app: AppModel) {
                             Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search")
                         }
                     }
-                    SyncIcon(app.connection.link, app.connection.pending, saving = false, failure = null)
+                    SyncIcon(app.connection.link, app.connection.pending, app.connection.outdated, saving = false, failure = null)
                 }
             },
         )
@@ -453,8 +453,8 @@ private val UPDATED = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
  * tells it (`demos/notes/native/src/status.ts`).
  */
 @Composable
-fun StatusPill(link: Connection.Link, pending: Boolean, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
-    val shown = rememberPhase(link, pending, saving, failure)
+fun StatusPill(link: Connection.Link, pending: Boolean, outdated: Boolean, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
+    val shown = rememberPhase(link, pending, outdated, saving, failure)
     Surface(
         onClick = { retry?.invoke() },
         enabled = failure != null,
@@ -480,8 +480,9 @@ fun StatusPill(link: Connection.Link, pending: Boolean, saving: Boolean, failure
  * (`docs/spec/sync/status.yaml, Inflight`).
  */
 @Composable
-private fun rememberPhase(link: Connection.Link, pending: Boolean, saving: Boolean, failure: String?): Phase {
+private fun rememberPhase(link: Connection.Link, pending: Boolean, outdated: Boolean, saving: Boolean, failure: String?): Phase {
     val target = when {
+        outdated -> Phase.Outdated
         failure != null -> Phase.Retry
         saving -> Phase.Saving
         link == Connection.Link.Online && pending -> Phase.Syncing
@@ -500,8 +501,8 @@ private fun rememberPhase(link: Connection.Link, pending: Boolean, saving: Boole
 
 /** The same status as one icon, for the search field's trailing end; a tap retries only on a failure. */
 @Composable
-fun SyncIcon(link: Connection.Link, pending: Boolean, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
-    val shown = rememberPhase(link, pending, saving, failure)
+fun SyncIcon(link: Connection.Link, pending: Boolean, outdated: Boolean, saving: Boolean, failure: String?, retry: (() -> Unit)? = null) {
+    val shown = rememberPhase(link, pending, outdated, saving, failure)
     val pulse = if (shown == Phase.Connecting) {
         rememberInfiniteTransition(label = "pulse")
             .animateFloat(1f, 0.35f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "pulse").value
@@ -529,6 +530,7 @@ enum class Phase(val label: String, @param:DrawableRes val icon: Int) {
     Offline("Saved offline", R.drawable.ic_cloud_off),
     Saving("Saving", R.drawable.ic_cloud_upload),
     Retry("Retry", R.drawable.ic_sync_problem),
+    Outdated("Update to keep syncing", R.drawable.ic_warning),
 }
 
 @Composable
@@ -537,7 +539,7 @@ private fun Phase.tone(): Color =
         Phase.Connecting, Phase.Syncing, Phase.Saving -> MaterialTheme.colorScheme.primary
         Phase.Synced -> Tones.synced
         Phase.Offline -> Tones.offline
-        Phase.Retry -> MaterialTheme.colorScheme.error
+        Phase.Retry, Phase.Outdated -> MaterialTheme.colorScheme.error
     }
 
 @Composable

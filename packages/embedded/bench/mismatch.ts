@@ -165,7 +165,7 @@ export class MismatchCheck {
       (error) => errors.push(code(error)),
     );
     await device.replication((state) => state.status === "error");
-    await device.reach((state) => state.session.protocol === "mismatched");
+    await device.reach((state) => state.protocol === "mismatched");
     const protocolMismatched = device.protocol();
     const heldRows = ((await device.until(rows, args, all)) as Row[]).length;
     const queryRows = await device.query(rows, args).then(

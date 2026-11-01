@@ -62,7 +62,8 @@ private struct NoteStatus: View {
 
   var body: some View {
     StatusPill(
-      link: link.link, pending: link.pending, saving: note.saving, failure: note.saveFailure,
+      link: link.link, pending: link.pending, outdated: link.outdated, saving: note.saving,
+      failure: note.saveFailure,
       retry: {
         note.title.retry()
         note.body.retry()

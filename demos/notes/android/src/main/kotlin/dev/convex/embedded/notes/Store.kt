@@ -11,6 +11,7 @@ import dev.convex.android.ConvexClient
 import dev.convex.android.ConvexError
 import dev.convex.android.Float64
 import dev.convex.android.InternalError
+import dev.convex.android.ProtocolState
 import dev.convex.android.ServerError
 import dev.convex.android.toError
 import java.util.PriorityQueue
@@ -297,6 +298,10 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
     var pending: Boolean by mutableStateOf(false)
         private set
 
+    /** The deployment is of another wire contract, so syncing waits for an update of this app. */
+    var outdated: Boolean by mutableStateOf(false)
+        private set
+
     /** Told each time the socket opens. */
     var opened: (() -> Unit)? = null
 
@@ -313,6 +318,9 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
                 pending = state.inflightMutations > 0
                 if (opening) opened?.invoke()
             }
+        }
+        scope.launch {
+            client.protocolFlow.collect { outdated = it == ProtocolState.MISMATCHED }
         }
     }
 }

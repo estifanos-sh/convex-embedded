@@ -45,6 +45,7 @@ export interface EmbeddedConnectionState {
   readonly local: EmbeddedLocalConnectionState;
   readonly replication: EmbeddedReplicationConnectionState;
   readonly session: SessionState;
+  readonly protocol: ProtocolState;
 }
 
 /** Whether the deployment speaks this build's wire contract ({@link Protocol}). */
@@ -53,7 +54,7 @@ export type ProtocolState = "current" | "mismatched";
 /**
  * Convex's `ConnectionState` facts of the replication session, as the core reports them
  * (`BaseConvexClient.connectionState`, {@link Facts}): the oldest request's wall time
- * in milliseconds, or `null` with none in flight; and the deployment's {@link ProtocolState}.
+ * in milliseconds, or `null` with none in flight.
  */
 export interface SessionState {
   readonly hasInflightRequests: boolean;
@@ -64,7 +65,6 @@ export interface SessionState {
   readonly connectionRetries: number;
   readonly inflightMutations: number;
   readonly inflightActions: number;
-  readonly protocol: ProtocolState;
 }
 
 /** The session before the core first reports one: nothing connected, nothing in flight. */
@@ -77,7 +77,6 @@ export const IDLE_SESSION: SessionState = Object.freeze({
   connectionRetries: 0,
   inflightMutations: 0,
   inflightActions: 0,
-  protocol: "current",
 });
 
 /** Error codes that can place a connection state in `failed`, `blocked`, or `error`. */
@@ -110,6 +109,7 @@ export interface ConnectionFrame {
   readonly local?: EmbeddedLocalConnectionState;
   readonly replication?: EmbeddedReplicationConnectionState;
   readonly session?: SessionState;
+  readonly protocol?: ProtocolState;
   readonly refused?: readonly Refused[];
 }
 
@@ -151,8 +151,12 @@ export function sessionState(status: Status): SessionState {
     connectionRetries: status.connectionRetries,
     inflightMutations: status.inflightMutations,
     inflightActions: status.inflightActions,
-    protocol: status.mismatched ? "mismatched" : "current",
   });
+}
+
+/** The deployment's {@link ProtocolState} the core's `status` reports. */
+export function protocolState(status: Status): ProtocolState {
+  return status.mismatched ? "mismatched" : "current";
 }
 
 export function connectionError(

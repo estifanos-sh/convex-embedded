@@ -240,7 +240,9 @@ private struct ListSync: View {
   let connection: Connection
 
   var body: some View {
-    SyncIcon(link: connection.link, pending: connection.pending, saving: false, failure: nil)
+    SyncIcon(
+      link: connection.link, pending: connection.pending, outdated: connection.outdated, saving: false,
+      failure: nil)
   }
 }
 
@@ -265,7 +267,7 @@ private struct CreateButton: View {
 }
 
 enum Phase: CaseIterable {
-  case connecting, synced, syncing, offline, saving, retry
+  case connecting, synced, syncing, offline, saving, retry, outdated
 
   var label: String {
     switch self {
@@ -275,6 +277,7 @@ enum Phase: CaseIterable {
     case .offline: "Saved offline"
     case .saving: "Saving"
     case .retry: "Retry"
+    case .outdated: "Update to keep syncing"
     }
   }
 
@@ -286,6 +289,7 @@ enum Phase: CaseIterable {
     case .offline: "icloud.slash"
     case .saving: "icloud.and.arrow.up"
     case .retry: "exclamationmark.icloud"
+    case .outdated: "exclamationmark.triangle"
     }
   }
 
@@ -294,7 +298,7 @@ enum Phase: CaseIterable {
     case .connecting, .syncing, .saving: Theme.progress
     case .synced: Theme.success
     case .offline: Theme.warning
-    case .retry: Theme.errorText
+    case .retry, .outdated: Theme.errorText
     }
   }
 }
@@ -308,7 +312,10 @@ final class Status {
 
   /// Synced only while the socket is open and the deployment has settled every write
   /// (`docs/spec/sync/status.yaml, Inflight`).
-  static func phase(link: Connection.Link, pending: Bool, saving: Bool, failure: String?) -> Phase {
+  static func phase(
+    link: Connection.Link, pending: Bool, outdated: Bool, saving: Bool, failure: String?
+  ) -> Phase {
+    if outdated { return .outdated }
     if failure != nil { return .retry }
     if saving { return .saving }
     switch link {
@@ -329,13 +336,15 @@ final class Status {
 struct SyncIcon: View {
   let link: Connection.Link
   let pending: Bool
+  let outdated: Bool
   let saving: Bool
   let failure: String?
   var retry: (() -> Void)?
   @State private var status = Status()
 
   var body: some View {
-    let target = Status.phase(link: link, pending: pending, saving: saving, failure: failure)
+    let target = Status.phase(
+      link: link, pending: pending, outdated: outdated, saving: saving, failure: failure)
     let phase = status.shown ?? target
     Button {
       retry?()
@@ -358,13 +367,18 @@ struct SyncIcon: View {
 struct StatusPill: View {
   let link: Connection.Link
   let pending: Bool
+  let outdated: Bool
   let saving: Bool
   let failure: String?
   var retry: (() -> Void)?
   @State private var status = Status()
 
+  private var target: Phase {
+    Status.phase(link: link, pending: pending, outdated: outdated, saving: saving, failure: failure)
+  }
+
   var body: some View {
-    let phase = status.shown ?? Status.phase(link: link, pending: pending, saving: saving, failure: failure)
+    let phase = status.shown ?? target
     Button {
       retry?()
     } label: {
@@ -385,7 +399,7 @@ struct StatusPill: View {
     .buttonStyle(.plain)
     .disabled(failure == nil)
     .accessibilityLabel(failure.map { "\(phase.label): \($0)" } ?? phase.label)
-    .onChange(of: Status.phase(link: link, pending: pending, saving: saving, failure: failure)) { _, next in status.show(next) }
+    .onChange(of: target) { _, next in status.show(next) }
   }
 
   private static func content(_ phase: Phase) -> some View {

@@ -42,6 +42,7 @@ import {
   usePerfSnapshot,
 } from "./perf";
 import { StatusPill } from "./pill";
+import { useProtocol } from "./protocol";
 import { documentStatus } from "./status";
 import { colors, fontSize, radius, spacing } from "./theme";
 
@@ -487,7 +488,8 @@ const DocumentList = React.memo(function DocumentList({
 /** The bar's status pill, which alone reads the connection, so its changes re-render only it. */
 function SyncPill({ state }: { state: "saved" }) {
   const connection = useConvexConnectionState();
-  return <StatusPill status={documentStatus(state, connection)} />;
+  const protocol = useProtocol();
+  return <StatusPill status={documentStatus(state, connection, protocol)} />;
 }
 
 /**

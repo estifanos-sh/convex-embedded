@@ -6,7 +6,13 @@ import { Signal, type Source } from "../lib/signal";
 import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import { Answers } from "./answers";
 import { Change, type Commit } from "./change";
-import { failed, replicationState, sessionState, type ConnectionFrame } from "./connection";
+import {
+  failed,
+  protocolState,
+  replicationState,
+  sessionState,
+  type ConnectionFrame,
+} from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Functions } from "./described";
 import { STORAGE_TABLES, Uploads } from "./file";
@@ -84,6 +90,7 @@ export class CoreRunner implements Runner {
         this.connection.write({
           replication: replicationState(status),
           session: sessionState(status),
+          protocol: protocolState(status),
         }),
       ),
       store.remote.turned((tick) => this.turn(tick)),

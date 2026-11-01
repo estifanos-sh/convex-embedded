@@ -184,6 +184,7 @@ export class EmbeddedClient implements QuerySource {
       local: Object.freeze({ status: "idle" } as const),
       replication: Object.freeze({ status: "disabled" } as const),
       session: IDLE_SESSION,
+      protocol: "current",
     }),
     true,
   );
@@ -630,6 +631,7 @@ export class EmbeddedClient implements QuerySource {
       local: { status: "closed" },
       replication: { status: "closed" },
       session: IDLE_SESSION,
+      protocol: "current",
     });
     for (const watch of this.watches) watch.end();
     // A runner whose open failed was never adopted, so nothing but this close reaches it.
@@ -887,11 +889,13 @@ export class EmbeddedClient implements QuerySource {
     const local = frame.local ?? current.local;
     const replication = frame.replication ?? current.replication;
     const session = frame.session ?? current.session;
+    const protocol = frame.protocol ?? current.protocol;
     if (this.ended && (local.status !== "closed" || replication.status !== "closed")) return;
     const next = Object.freeze({
       local: Object.freeze(local),
       replication: Object.freeze(replication),
       session: Object.freeze(session),
+      protocol,
     });
     if (!RuntimeValue.equal(current, next)) this.state.write(next);
   }
@@ -928,10 +932,10 @@ export class EmbeddedClient implements QuerySource {
 
   /** Writes Convex's view of the connection where one of its facts moved. */
   private converge(): void {
-    const { session } = this.state.get();
+    const { session, protocol } = this.state.get();
     const next = convexState(session);
     if (JSON.stringify(next) !== JSON.stringify(this.convex.get())) this.convex.write(next);
-    if (session.protocol !== this.protocolState.get()) this.protocolState.write(session.protocol);
+    if (protocol !== this.protocolState.get()) this.protocolState.write(protocol);
   }
 
   /**

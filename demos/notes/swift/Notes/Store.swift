@@ -294,9 +294,12 @@ final class Connection {
   private(set) var link: Link
   /// A write the deployment has not settled, sent or not.
   private(set) var pending = false
+  /// The deployment is of another wire contract, so syncing waits for an update of this app.
+  private(set) var outdated = false
   /// Told each time the socket opens.
   @ObservationIgnored var opened: (() -> Void)?
   @ObservationIgnored private var subscription: AnyCancellable?
+  @ObservationIgnored private var protocolSubscription: AnyCancellable?
 
   init(_ client: ConvexClient, deployed: Bool) {
     link = deployed ? .starting : .offline
@@ -313,6 +316,14 @@ final class Connection {
           if next != self.link { self.link = next }
           if (state.inflightMutations > 0) != self.pending { self.pending = state.inflightMutations > 0 }
           if opening { self.opened?() }
+        }
+      }
+    protocolSubscription = client.watchProtocol()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] state in
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          if (state == .mismatched) != self.outdated { self.outdated = state == .mismatched }
         }
       }
   }

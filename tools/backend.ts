@@ -56,6 +56,7 @@ export class Backend {
   get env(): Record<string, string> {
     return {
       CONVEX_DEPLOYMENT: "",
+      CONVEX_DEPLOY_KEY: "",
       CONVEX_SELF_HOSTED_URL: this.url,
       CONVEX_SELF_HOSTED_ADMIN_KEY: this.key,
     };

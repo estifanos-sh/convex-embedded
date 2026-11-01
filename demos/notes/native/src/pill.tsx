@@ -11,6 +11,7 @@ const symbols = {
   connecting: { ios: "icloud", android: "cloud" },
   offline: { ios: "icloud.slash", android: "cloud_off" },
   opening: { ios: "icloud", android: "cloud" },
+  outdated: { ios: "exclamationmark.triangle", android: "warning" },
   retry: { ios: "exclamationmark.icloud", android: "sync_problem" },
   saving: { ios: "icloud.and.arrow.up", android: "cloud_upload" },
   synced: { ios: "checkmark.icloud", android: "cloud_done" },
