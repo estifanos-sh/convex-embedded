@@ -24,11 +24,12 @@ Failed:
 
 Again:
   rule: >-
-    On the deployment a first read of an unbuilt field ends the run, which reruns with it built,
-    reading up to there as the run before did, its one `paginate` included, as does a page's run
-    whose result holds unread a field it neither built nor disclosed (Returned); on the device a run
-    reruns only where the store moved under a search's handed-out rows (search/consistency.yaml,
-    Rerank).
+    On the deployment a handler's first read of an unbuilt field ends the run, which reruns with it
+    built, reading up to there as the run before did, its one `paginate` included; a field only the
+    returned result holds, read by settling it or returned unread (Returned), ends no run: once the
+    handler returned, every row of its table the run read renders again with it built or disclosed,
+    as a rerun's would, and the result settles. On the device a run reruns only where the store
+    moved under a search's handed-out rows (search/consistency.yaml, Rerank).
   from: [Accessors, Lazy]
 
 Lazy:

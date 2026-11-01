@@ -401,6 +401,45 @@ export class Capture implements HostedWriter, Reader {
     });
   }
 
+  /** Each row of `table` this capture read, rendered again with what its disclosure now builds. */
+  async fill(table: string): Promise<ReadonlyMap<string, Record<string, unknown>>> {
+    const out = new Map<string, Record<string, unknown>>();
+    const { disclosure } = this;
+    if (disclosure === undefined) return out;
+    const rowIds = [...this.captured.values()].flatMap((row) =>
+      row.table === table && this.overlays.has(memberKey(table, row.rowId)) ? [row.rowId] : [],
+    );
+    if (rowIds.length === 0) return out;
+    const read = await this.source.read(
+      table,
+      rowIds,
+      disclosure.fields(table),
+      false,
+      disclosure.returning(table),
+    );
+    for (const rowId of rowIds) {
+      const key = memberKey(table, rowId);
+      const synced = read.get(rowId);
+      const row = this.captured.get(key);
+      if (synced === undefined || row === undefined) continue;
+      this.#syncs.set(key, synced);
+      const held: Record<string, ConvexValue> = { ...this.overlays.get(key) };
+      for (const { field, value } of synced.fields)
+        if (value !== undefined && !Object.hasOwn(held, field))
+          held[field] = await this.lineages.hosted(table, field, Value.clone(value));
+      this.overlays.set(key, held);
+      const fields = { ...record(row.fields), ...held };
+      this.captured.set(key, {
+        ...row,
+        fields,
+        ...Capture.#sync(synced),
+        ...Capture.#opened(synced),
+      });
+      out.set(rowId, fields);
+    }
+    return out;
+  }
+
   /**
    * A row's sync state as its page carries it: its lineage, and each field's ref, seq and cap, a
    * required field with no head yet at seq 0, with no cap while the deployment holds no secret, an

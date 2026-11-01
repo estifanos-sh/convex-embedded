@@ -1,7 +1,7 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 import { pointerPart } from "./id";
-import type { Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Again, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /** One collaborative field a table declares, as a row handed to a handler carries it. */
 export interface Declared {
@@ -28,6 +28,9 @@ export interface Rows {
   /** Told each collaborative field the handler first reads, as the run's reads. */
   disclose?(table: string, field: string): void;
 }
+
+/** `Capture.fill`: each row of `table` a run read, rendered again, by id. */
+export type Fill = (table: string) => Promise<ReadonlyMap<string, Record<string, unknown>>>;
 
 /** A top-level key holding collaborative fields: the fields under it, and whether a row may lack it. */
 interface Root {
@@ -92,8 +95,9 @@ interface Keyed {
  * goes again with the field built: up to that read it reads what the first run read.
  */
 export class Disclosure {
-  readonly #built: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly #built: Map<string, Set<string>>;
   readonly #rows: Rows | undefined;
+  readonly #fill: Fill | undefined;
   readonly #read = new Map<string, Set<string>>();
   /** {@link Capability} */
   readonly #rowRead = new Map<string, Map<string, Set<string>>>();
@@ -110,18 +114,20 @@ export class Disclosure {
   readonly #handed: Handed[] = [];
   readonly #getters = new WeakMap<object, Waiting>();
   /** {@link Returned} */
-  readonly #returning: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  readonly #returning: Map<string, Set<string>> | undefined;
   readonly #returned: Unread[] = [];
-  readonly #missed = new Map<string, Set<string>>();
+  readonly #keys: Waiting[] = [];
 
   constructor(
     built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
     rows?: Rows,
     returning?: ReadonlyMap<string, ReadonlySet<string>>,
+    fill?: Fill,
   ) {
-    this.#built = built;
+    this.#built = Disclosure.#union(new Map(), built);
     this.#rows = rows;
-    this.#returning = returning;
+    this.#returning = returning === undefined ? undefined : Disclosure.#union(new Map(), returning);
+    this.#fill = fill;
   }
 
   /**
@@ -129,28 +135,80 @@ export class Disclosure {
    * on first read, again only while a run read a search the store moved under; a pass that throws
    * after that threw on a read that was never whole. With no `rows` (the deployment) a pass ends
    * at its first read of a field it did not build, whether it threw there or its handler caught
-   * that, and the next builds every field it read: each pass builds more, so the passes end.
+   * that, and the next builds every field it read: each pass builds more, so the passes end; a
+   * field only its result holds is built through `fill` ({@link Again}).
    */
   static async run(
     pass: (disclosure: Disclosure) => Promise<unknown>,
     built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
     rows?: Rows,
     returning?: ReadonlyMap<string, ReadonlySet<string>>,
+    fill?: Fill,
   ): Promise<{ value: unknown; disclosure: Disclosure }> {
     let building = built;
-    let disclosing = returning;
     for (;;) {
-      const disclosure = new Disclosure(building, rows, disclosing);
+      const disclosure = new Disclosure(building, rows, returning, fill);
       let value: unknown;
       try {
         const result = await pass(disclosure);
-        value = disclosure.#wrapped ? disclosure.#settle(result) : result;
+        value = disclosure.#wrapped ? await disclosure.#settled(result) : result;
       } catch (error) {
         if (!disclosure.#stale) throw error;
       }
       if (!disclosure.#stale) return { value, disclosure };
       if (rows === undefined) building = Disclosure.#union(building, disclosure.#read);
-      if (disclosing !== undefined) disclosing = Disclosure.#union(disclosing, disclosure.#missed);
+    }
+  }
+
+  /** {@link Again} */
+  async #settled(result: unknown): Promise<unknown> {
+    const fill = this.#fill;
+    if (this.#rows !== undefined || fill === undefined) return this.#settle(result);
+    const tables = new Set<string>();
+    this.#survey(result, tables);
+    for (const table of tables) {
+      const rows = await fill(table);
+      for (const waiting of this.#keys) {
+        if (waiting.handed.table !== table) continue;
+        for (const index of waiting.rows) {
+          const row = rows.get(waiting.handed.ids[index] ?? "");
+          if (row !== undefined && Object.hasOwn(row, waiting.root.key))
+            waiting.carried.set(index, row[waiting.root.key]);
+        }
+      }
+    }
+    return this.#settle(result);
+  }
+
+  /** Builds, or returns ({@link Returned}), each unbuilt field settling `value` would read. */
+  #survey(value: unknown, tables: Set<string>): void {
+    if (typeof value !== "object" || value === null) return;
+    if (Array.isArray(value)) {
+      for (const child of value) this.#survey(child, tables);
+      return;
+    }
+    const prototype: unknown = Object.getPrototypeOf(value);
+    const fields = record(value);
+    if (fields === undefined || (prototype !== Object.prototype && prototype !== null)) return;
+    for (const key of Object.keys(fields)) {
+      const get = Reflect.getOwnPropertyDescriptor(fields, key)?.get;
+      const waiting = get === undefined ? undefined : this.#getters.get(get);
+      if (waiting === undefined) {
+        if (get === undefined) this.#survey(fields[key], tables);
+        continue;
+      }
+      const { table } = waiting.handed;
+      const { names } = waiting.root;
+      const returns = this.#returning !== undefined && names.length === 1 && names[0] === key;
+      const into = returns ? this.#returning : this.#built;
+      for (const field of names) {
+        if (this.#built.get(table)?.has(field) === true) continue;
+        if (this.#returning?.get(table)?.has(field) === true) continue;
+        const held = into.get(table) ?? new Set<string>();
+        held.add(field);
+        into.set(table, held);
+        tables.add(table);
+      }
     }
   }
 
@@ -281,6 +339,7 @@ export class Disclosure {
       assigned: undefined,
       asked: false,
     };
+    this.#keys.push(waiting);
     const keyed: Keyed = {
       waiting,
       accessor: {
@@ -311,6 +370,7 @@ export class Disclosure {
   close(): void {
     for (const handed of this.#handed) handed.rows.length = 0;
     this.#handed.length = 0;
+    this.#keys.length = 0;
   }
 
   /** A read the store moved under after the handler took some of it: the run goes again. */
@@ -479,9 +539,6 @@ export class Disclosure {
     const { names } = waiting.root;
     if (names.length !== 1 || names[0] !== key) return false;
     if (this.#built.get(table)?.has(key) !== true && returning.get(table)?.has(key) !== true) {
-      const missed = this.#missed.get(table) ?? new Set<string>();
-      missed.add(key);
-      this.#missed.set(table, missed);
       this.#stale = true;
       return true;
     }

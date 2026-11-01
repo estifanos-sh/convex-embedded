@@ -451,6 +451,11 @@ class QueryRun {
         transport?.page === true && transport.stack.length === 0
           ? built(transport.returned ?? [])
           : undefined,
+        async (table) => {
+          if (capture === undefined)
+            throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
+          return await capture.fill(table);
+        },
       ));
       if (from !== undefined) QueryRun.#held(from, await meter.used(), heads.spent, paged);
     } catch (thrown) {
