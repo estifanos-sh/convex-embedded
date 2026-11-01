@@ -146,8 +146,9 @@ export class Disclosure {
     fill?: Fill,
   ): Promise<{ value: unknown; disclosure: Disclosure }> {
     let building = built;
+    let disclosing = returning;
     for (;;) {
-      const disclosure = new Disclosure(building, rows, returning, fill);
+      const disclosure = new Disclosure(building, rows, disclosing, fill);
       let value: unknown;
       try {
         const result = await pass(disclosure);
@@ -156,7 +157,8 @@ export class Disclosure {
         if (!disclosure.#stale) throw error;
       }
       if (!disclosure.#stale) return { value, disclosure };
-      if (rows === undefined) building = Disclosure.#union(building, disclosure.#read);
+      if (rows === undefined) building = Disclosure.#union(disclosure.#built, disclosure.#read);
+      disclosing = disclosure.#returning;
     }
   }
 
@@ -172,7 +174,11 @@ export class Disclosure {
         if (waiting.handed.table !== table) continue;
         for (const index of waiting.rows) {
           const row = rows.get(waiting.handed.ids[index] ?? "");
-          if (row !== undefined && Object.hasOwn(row, waiting.root.key))
+          if (row === undefined) {
+            this.#stale = true;
+            return undefined;
+          }
+          if (Object.hasOwn(row, waiting.root.key))
             waiting.carried.set(index, row[waiting.root.key]);
         }
       }
@@ -199,17 +205,25 @@ export class Disclosure {
       }
       const { table } = waiting.handed;
       const { names } = waiting.root;
-      const returns = this.#returning !== undefined && names.length === 1 && names[0] === key;
+      const returns =
+        this.#returning !== undefined &&
+        typeof fields._id === "string" &&
+        names.length === 1 &&
+        names[0] === key;
       const into = returns ? this.#returning : this.#built;
       for (const field of names) {
         if (this.#built.get(table)?.has(field) === true) continue;
         if (this.#returning?.get(table)?.has(field) === true) continue;
-        const held = into.get(table) ?? new Set<string>();
-        held.add(field);
-        into.set(table, held);
+        Disclosure.#hold(into, table, field);
         tables.add(table);
       }
     }
+  }
+
+  static #hold(this: void, into: Map<string, Set<string>>, table: string, field: string): void {
+    const held = into.get(table) ?? new Set<string>();
+    held.add(field);
+    into.set(table, held);
   }
 
   static #union(
@@ -539,6 +553,7 @@ export class Disclosure {
     const { names } = waiting.root;
     if (names.length !== 1 || names[0] !== key) return false;
     if (this.#built.get(table)?.has(key) !== true && returning.get(table)?.has(key) !== true) {
+      Disclosure.#hold(returning, table, key);
       this.#stale = true;
       return true;
     }

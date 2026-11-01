@@ -414,14 +414,15 @@ export class Capture implements HostedWriter, Reader {
       table,
       rowIds,
       disclosure.fields(table),
-      false,
+      true,
       disclosure.returning(table),
     );
     for (const rowId of rowIds) {
       const key = memberKey(table, rowId);
       const synced = read.get(rowId);
-      const row = this.captured.get(key);
-      if (synced === undefined || row === undefined) continue;
+      const captured = this.captured.get(key);
+      if (synced === undefined || captured === undefined) continue;
+      const { opened: _previous, ...row } = captured;
       this.#syncs.set(key, synced);
       const held: Record<string, ConvexValue> = { ...this.overlays.get(key) };
       for (const { field, value } of synced.fields)
