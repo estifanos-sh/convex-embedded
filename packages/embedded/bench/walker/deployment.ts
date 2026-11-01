@@ -74,6 +74,8 @@ export class Spent {
   largest = 0;
   /** Documents and bytes read, by table. */
   readonly tables = new Map<string, { docs: number; bytes: number }>();
+  /** Index ranges read, by `table.index`. */
+  readonly ranges = new Map<string, number>();
 
   /** `ctx.meta.getTransactionMetrics()` over what was counted, as Convex answers it. */
   metrics(scheduled: number) {
@@ -111,6 +113,8 @@ export class Spent {
   }
 
   add(other: Spent): void {
+    for (const [index, count] of other.ranges)
+      this.ranges.set(index, (this.ranges.get(index) ?? 0) + count);
     for (const [table, held] of other.tables) {
       const mine = this.tables.get(table) ?? { docs: 0, bytes: 0 };
       mine.docs += held.docs;
@@ -255,6 +259,7 @@ export class Txn {
       get: async (...ref: [string] | [string, string]) => {
         const id = ref[ref.length - 1] as string;
         this.spent.databaseQueries += 1;
+        this.#ranged(`${id.split("|")[0]}.by_id`);
         const doc = tables.table(id.split("|")[0] as string).docs.get(id);
         return doc === undefined ? null : this.#read(doc);
       },
@@ -318,14 +323,20 @@ export class Txn {
     };
   }
 
+  #ranged(index: string): void {
+    this.spent.ranges.set(index, (this.spent.ranges.get(index) ?? 0) + 1);
+  }
+
   #query(name: string) {
     const read = (doc: Doc) => this.#read(doc);
     const table = this.tables.table(name);
     let fields: readonly string[] = ["_creationTime", "_id"];
     let range = new Range();
     let descending = false;
+    let index = "by_creation_time";
     const run = (): Doc[] => {
       this.spent.databaseQueries += 1;
+      this.#ranged(`${name}.${index}`);
       const docs = [...table.docs.values()].filter((doc) => range.holds(doc, fields));
       docs.sort((a, b) => {
         for (const field of fields) {
@@ -338,10 +349,11 @@ export class Txn {
       return docs;
     };
     const query = {
-      withIndex(index: string, build?: (q: Range) => Range) {
-        const held = table.indexes.get(index);
-        if (held === undefined) throw new Error(`no index ${name}.${index}`);
+      withIndex(named: string, build?: (q: Range) => Range) {
+        const held = table.indexes.get(named);
+        if (held === undefined) throw new Error(`no index ${name}.${named}`);
         fields = held;
+        index = named;
         range = build === undefined ? new Range() : build(new Range());
         return query;
       },

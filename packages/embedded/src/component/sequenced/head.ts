@@ -70,6 +70,8 @@ export const headFields = {
   table: v.optional(v.string()),
   rowId: v.optional(v.string()),
   name: v.optional(v.string()),
+  /** The id a replica minted for the row, its lineage, where that is not `rowId`. */
+  lineage: v.optional(v.string()),
   /**
    * Where a searched text's versions go: the row and field
    * they copy, which each placement that moves the text writes in its own transaction through the

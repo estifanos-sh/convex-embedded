@@ -302,12 +302,13 @@ export class Mutation {
   #queued(writes: readonly Written[]) {
     const queued = [];
     for (const written of writes) {
-      const { table, rowId, field, ref, kind, base } = written;
+      const { table, rowId, field, ref, lineage, kind, base } = written;
       const search = this.installation.search.of(written);
       queued.push({
         field: ref,
         ...(kind === undefined ? {} : { kind }),
         place: { table, rowId, field },
+        lineage,
         ...(base === undefined ? {} : { base }),
         written: written.written,
         ...(search === undefined ? {} : { search }),

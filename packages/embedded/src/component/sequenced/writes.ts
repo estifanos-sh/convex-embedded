@@ -40,8 +40,9 @@ export class Writes extends Fields {
     kind: Kind | undefined,
     place: Place,
     search?: Searched,
+    lineage?: string,
   ): Promise<void> {
-    const head = Writes.empty(field, kind, place, search);
+    const head = Writes.empty(field, kind, place, search, lineage);
     if (kind === undefined || Texts.of(kind) !== undefined) {
       await this.db.insert("heads", head);
       await Writes.zero(this.db, field, kind);
@@ -108,10 +109,12 @@ export class Writes extends Fields {
     kind: Kind | undefined,
     place: Place,
     search?: Searched,
+    lineage?: string,
   ): Fresh {
     const head = {
       field,
       ...(search === undefined ? {} : { search }),
+      ...(lineage === undefined || lineage === place.rowId ? {} : { lineage }),
       ...(kind === undefined ? {} : { kind }),
       seq: 0,
       count: 0,

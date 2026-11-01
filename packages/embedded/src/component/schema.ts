@@ -619,6 +619,7 @@ export default defineSchema({
     table: v.optional(v.string()),
     rowId: v.optional(v.string()),
     name: v.optional(v.string()),
+    lineage: v.optional(v.string()),
     /** The header's: the value's JSON, in UTF-8 bytes. */
     bytes: v.optional(v.number()),
     /** The header's: the clock the field's hosted writer had reached, past which its restore mints. */

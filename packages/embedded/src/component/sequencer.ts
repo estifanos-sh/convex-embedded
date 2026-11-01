@@ -379,6 +379,7 @@ export const enqueue = mutation({
         kind: v.optional(v.any()),
         /** The row and name of the field, where its rendered value goes when this write starts it. */
         place: placeValidator,
+        lineage: v.string(),
         /** The `B` its read handed over; absent for a field the run's insert starts. */
         base: v.optional(baseValidator),
         written: v.any(),
@@ -439,8 +440,8 @@ export const enqueue = mutation({
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
     const placed = new Set(compiled.queued.map(({ field }) => field));
-    for (const { field, kind, place, search } of started.values())
-      if (!placed.has(field)) await fields.start(field, kind, place, search);
+    for (const { field, kind, place, search, lineage } of started.values())
+      if (!placed.has(field)) await fields.start(field, kind, place, search, lineage);
     const merged = compiled.outcome === "merge";
     const decoder = new TextDecoder();
     const carried = new Set(replicas.record.fields.map(({ field }) => decoder.decode(field)));
@@ -504,7 +505,10 @@ export const enqueue = mutation({
     for (const placing of placings) {
       const write = placing === undefined ? undefined : started.get(placing.field);
       if (placing === undefined || write === undefined) continue;
-      await batch.start(Writes.empty(write.field, write.kind, write.place, write.search), placing);
+      await batch.start(
+        Writes.empty(write.field, write.kind, write.place, write.search, write.lineage),
+        placing,
+      );
     }
     const starts = [...started.keys()];
     const settled = await replicas.settle(compiled.outcome, args.effects, undefined, heads, starts);
@@ -710,6 +714,7 @@ export const write = mutation({
         kind: v.optional(v.any()),
         /** The row and name of the field, where its rendered value goes when this write starts it. */
         place: placeValidator,
+        lineage: v.string(),
         /** The `B` its read handed over; absent for a field this mutation's insert starts. */
         base: v.optional(baseValidator),
         written: v.any(),
@@ -724,13 +729,13 @@ export const write = mutation({
     await Stamp.admit(ctx);
     const fields = new Writes(ctx.db);
     const placed: string[] = [];
-    for (const { field, kind, place, base: read, written, search } of writes) {
+    for (const { field, kind, place, lineage, base: read, written, search } of writes) {
       if (read === undefined) Compile.seed(kind, place, written);
       else if (read.token === "" && (await fields.row(field)) !== null)
         throw new EmbeddedInvariantError(`sequencer: an empty base for ${field}, which has a head`);
       const start =
         read === undefined || read.token === ""
-          ? Writes.empty(field, kind, place, search)
+          ? Writes.empty(field, kind, place, search, lineage)
           : undefined;
       const wrote = await new Hosted(field, kind).write(
         ctx,
@@ -741,7 +746,7 @@ export const write = mutation({
         handles,
       );
       if (wrote) placed.push(field);
-      else if (start !== undefined) await fields.start(field, kind, place, search);
+      else if (start !== undefined) await fields.start(field, kind, place, search, lineage);
       if (start !== undefined) await fields.ensure();
     }
     await Retention.wake(ctx, placed);
@@ -976,9 +981,9 @@ export const disclose = query({
  * at 0, its kind's empty value, which discloses nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A
  * required field with no head yet stands at seq 0, and has a capability once the deployment holds a
  * secret, which the first field to start makes; an optional one no write has started is absent, and
- * left out ({@link Absent}). Each row reads its lineage and starts in one index range no
- * batch writes, and the heads of the fields it shows in one more ({@link Ranged}), which every
- * placement that moves a field rewrites: so a page re-runs when a field its run read moves, and for no other field but its
+ * left out ({@link Absent}). Each row reads the heads of the fields it shows in one index range,
+ * which every placement that moves a field rewrites, and its lineage and starts in one more no
+ * batch writes unless those heads are the whole row's and name its lineage ({@link Ranged}): so a page re-runs when a field its run read moves, and for no other field but its
  * start, and for a page read's replica (`carry`) each built field's open ({@link Carried}). It
  * renders the rows in waves ({@link Grown}), a wave's rows and a row's fields together, and
  * answers the prefix it took: past the first, it stops once the transaction cannot hold back its
@@ -1042,16 +1047,19 @@ export const render = query({
         ),
         whole ? undefined : rendered.row(table, rowId),
       ]);
+      const named = showing.map(({ field }) => found.get(field)).find((head) => head !== undefined);
+      const lineage = named?.lineage ?? rowId;
       const own =
         whole &&
-        showing.every(({ field }) => found.get(field)?.field === Lineage.ref(table, rowId, field));
+        named !== undefined &&
+        showing.every(({ field }) => {
+          const head = found.get(field);
+          return head === undefined || head.field === Lineage.ref(table, lineage, field);
+        });
       const held =
         starts ??
-        (own
-          ? { lineage: undefined, started: new Map<string, string>() }
-          : await rendered.row(table, rowId));
+        (own ? { lineage, started: new Map<string, string>() } : await rendered.row(table, rowId));
       const headed = new Map(showing.map(({ field }) => [field, found.get(field) ?? null]));
-      const lineage = held.lineage ?? rowId;
       const shown = (
         await Promise.all(
           fields.map(async ({ field, kind, optional }) => {
@@ -1083,7 +1091,7 @@ export const render = query({
                 : !(await new Fields(ctx.db).has(table, rowId, field)))
             )
               return undefined;
-            const ref = read?.ref ?? Lineage.ref(table, lineage, field);
+            const ref = read?.ref ?? Lineage.ref(table, held.lineage ?? rowId, field);
             const seq = read?.seq ?? 0;
             return {
               entry: {
@@ -1100,7 +1108,7 @@ export const render = query({
           }),
         )
       ).filter((field) => field !== undefined);
-      return { lineage, shown };
+      return { lineage: held.lineage ?? rowId, shown };
     };
     const answered = [];
     let most: Partial<Usage> = {};

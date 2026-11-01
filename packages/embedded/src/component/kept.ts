@@ -389,7 +389,7 @@ export class Kept {
    * minted before.
    */
   async keep(head: Doc<"heads">, json: string, held: boolean): Promise<void> {
-    const { table, rowId, name } = head;
+    const { table, rowId, name, lineage } = head;
     const db = this.ctx.db;
     if (held) await this.drop(head.field);
     const admission = await db
@@ -403,6 +403,7 @@ export class Kept {
       table,
       rowId,
       name,
+      ...(lineage === undefined ? {} : { lineage }),
       bytes: Values.utf8(json).length,
       clock: admission?.clock ?? 0,
       tried: "",
@@ -490,7 +491,7 @@ export class Kept {
     shared: Shared | undefined,
   ): Promise<void> {
     if (shared !== undefined) await this.#writes.share(shared.secret);
-    await this.#writes.start(header.ref, kind, Kept.#at(header), search);
+    await this.#writes.start(header.ref, kind, Kept.#at(header), search, header.lineage);
   }
 
   static #at(this: void, header: Header): Place {
@@ -523,7 +524,7 @@ export class Kept {
     if (shared !== undefined) await this.#writes.share(shared.secret);
     const runs = await new Hosted(header.ref, kind).place(
       this.ctx,
-      head ?? Writes.empty(header.ref, kind, Kept.#at(header), search),
+      head ?? Writes.empty(header.ref, kind, Kept.#at(header), search, header.lineage),
       Bytes.of(write.changes),
       write.clock,
       write.minted,

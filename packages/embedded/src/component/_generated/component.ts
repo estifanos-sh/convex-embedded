@@ -97,6 +97,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };
+                lineage?: string;
                 lists?: ArrayBuffer;
                 mark?: ArrayBuffer;
                 name?: string;
@@ -256,6 +257,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     field: string;
                     kind?: any;
                     last?: { seq: number; writer: string };
+                    lineage?: string;
                     lists?: ArrayBuffer;
                     mark?: ArrayBuffer;
                     name?: string;
@@ -869,6 +871,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };
+                lineage?: string;
                 lists?: ArrayBuffer;
                 mark?: ArrayBuffer;
                 name?: string;
@@ -1111,6 +1114,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };
+                lineage?: string;
                 lists?: ArrayBuffer;
                 mark?: ArrayBuffer;
                 name?: string;
@@ -1150,6 +1154,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             field: string;
             kind?: any;
+            lineage: string;
             place: { field: string; rowId: string; table: string };
             search?: { field: string; id: string; table: string };
             written: any;
@@ -1256,6 +1261,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };
+                lineage?: string;
                 lists?: ArrayBuffer;
                 mark?: ArrayBuffer;
                 name?: string;
@@ -1471,6 +1477,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     field: string;
                     kind?: any;
                     last?: { seq: number; writer: string };
+                    lineage?: string;
                     lists?: ArrayBuffer;
                     mark?: ArrayBuffer;
                     name?: string;
@@ -1787,6 +1794,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };
+                lineage?: string;
                 lists?: ArrayBuffer;
                 mark?: ArrayBuffer;
                 name?: string;
@@ -1826,6 +1834,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             field: string;
             kind?: any;
+            lineage: string;
             place: { field: string; rowId: string; table: string };
             search?: { field: string; id: string; table: string };
             written: any;

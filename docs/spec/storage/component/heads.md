@@ -4,7 +4,8 @@ A collaborative field's head row (`heads`) and the standing entries beside it.
 
 ## Head
 
-A head holds the field's kind and seq, the row and name it renders under, its version's tops (any
+A head holds the field's kind and seq, the row and name it renders under, the row's lineage id where
+a replica minted it (fields/lineage.yaml, Row), which the write starting the field hands it, its version's tops (any
 other kind's with its root, as the placement writing the version took it, and its rendered copy's root
 node, storage/component/rendered.md, Root), and
 `pages`, the stored pages a `B` at the head reads whole (a text's view pages; any other kind's every
@@ -39,7 +40,8 @@ the budget is read whole from its head.
 A row's heads are adjacent, by name, on one index: a read of the fields a page shows takes them in
 the fewest ranges of it that hold no other declared field of the row, one range a row whose every
 field it shows, so it costs an index query a row, not one a field, and re-runs for exactly the
-fields it shows.
+fields it shows. That range is the row's whole read when the fields it shows are all of the row's
+and one has a head, which names the row's lineage (Head, storage/component/rendered.md, Hosted).
 
 ## Tracks
 

@@ -52,10 +52,11 @@ reads them, so only their field's placements and hosted reads meet them.
 
 A hosted read (a query, a page run) reads a batch of rows a call, each row's lineage and starts in one
 range of `rendered`, and the head of each field the run shows. A row whose every field the run shows
-has a head minted under the row's own id (`Lineage.ref`) reads no range: its heads answer its starts
-(a head past seq 0 is a started field, its `field` the `fieldRef`) and its lineage is its id, for every
-starter takes a field's ref from its row's lineage, and the transaction filing a start moves the head
-the read already holds.
+and that holds a head of one of them reads no range of `rendered`: its lineage is the one its heads
+keep (storage/component/heads.md, Head), each head's `field` the `Lineage.ref` of it, a field it shows
+with no head has not started, and its heads answer its starts (a head past seq 0 is a started field,
+its `field` the `fieldRef`), for every starter takes a field's ref from its row's lineage, and the
+transaction filing a start moves the head the read already holds.
 
 ## Built
 

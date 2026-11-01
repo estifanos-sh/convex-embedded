@@ -17,6 +17,7 @@ export interface Written {
   readonly rowId: string;
   readonly field: string;
   readonly ref: string;
+  readonly lineage: string;
   readonly kind: Kind | undefined;
   /** The `B` its read stood on; absent for a field the mutation's insert starts. */
   readonly base?: Based | undefined;
@@ -51,6 +52,7 @@ export class Writes {
         rowId,
         field,
         ref: Lineage.ref(table, lineage, field),
+        lineage,
         kind,
         written: Writes.#fits(kind, await this.#value(table, field, value)),
       });
@@ -65,6 +67,7 @@ export class Writes {
         rowId: id,
         field,
         ref: based.ref,
+        lineage: this.source.lineage(table, id) ?? id,
         kind,
         base: based.base,
         written: Writes.#fits(kind, await this.#value(table, field, value)),
