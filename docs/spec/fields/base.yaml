@@ -18,6 +18,14 @@ Deployment:
     no meta for, which its run made (disclosure.yaml, Forwarded).
   from: [Device, fields/merge.Merged]
 
+Empty:
+  rule: >-
+    At S = 0, `B` is the field's version 0, which every field keeps empty for good
+    (storage/component/versions.md, First), with the writer's records since `since` folded on: a
+    record at base 0 reads the same whether or not the floor has passed 0, and its read shows
+    nothing of the field another writer wrote.
+  from: [Device, Deployment, principles.Deterministic, principles.Authorization]
+
 Flat:
   rule: Nothing recurses, so no record is replayed at its own base.
   from: [principles.Cost]
@@ -43,9 +51,8 @@ Replace:
 Seeded:
   rule: >-
     An insert starts each named field under the row's lineage at its first write, placed in the
-    starting transaction, so no committed write stands unplaced and no version holds the field empty
-    beneath it; a field it writes nothing of starts empty at seq 0. A write finding no head starts
-    its field the same way.
+    starting transaction past its empty version 0, so no committed write stands unplaced; a field it
+    writes nothing of starts empty at seq 0. A write finding no head starts its field the same way.
   from: [principles.Deterministic]
   checked: [structured]
 

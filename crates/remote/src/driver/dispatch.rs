@@ -233,6 +233,8 @@ pub(crate) struct PushLane {
     /// Each field a merged or Head'ed record of the replica writes, with the capability its answer
     /// handed and the record's counter, for the feeds to follow until the record resolves.
     owned: Vec<(String, Capability, u64)>,
+    /// docs/spec/fields/disclosure.yaml, Follow
+    unfollowed: Vec<(String, u64)>,
     /// The fields of each record the settles since the last call answered, and those a Head'ed
     /// one's run queued beyond them, which the feeds wake for and release on.
     settled: BTreeSet<String>,
@@ -243,6 +245,23 @@ impl PushLane {
     /// answer handed.
     pub(crate) fn owned(&mut self) -> Vec<(String, Capability, u64)> {
         std::mem::take(&mut self.owned)
+    }
+
+    /// The fields merged or Head'ed records settled since the last call write that their answer
+    /// handed no capability for, each with the record's counter.
+    pub(crate) fn unfollowed(&mut self) -> Vec<(String, u64)> {
+        std::mem::take(&mut self.unfollowed)
+    }
+
+    fn unfollowed_by<'a>(
+        answer: &'a RecordAnswer,
+        sent: &'a Sent,
+    ) -> impl Iterator<Item = (String, u64)> + 'a {
+        sent.fields
+            .iter()
+            .filter(|_| matches!(answer.outcome, Outcome::Merge | Outcome::Head))
+            .filter(|field| !answer.follow.iter().any(|(followed, _)| followed == *field))
+            .map(|field| (field.clone(), sent.counter))
     }
 
     /// The fields the records settled since the last call write.
@@ -376,6 +395,7 @@ impl PushLane {
                 Ok(written) => {
                     tick.merge(written);
                     self.owned.extend(answer.owned(sent.counter));
+                    self.unfollowed.extend(Self::unfollowed_by(&answer, sent));
                     if answer.outcome != Outcome::Clock {
                         self.settled.extend(sent.fields.iter().cloned());
                         self.settled

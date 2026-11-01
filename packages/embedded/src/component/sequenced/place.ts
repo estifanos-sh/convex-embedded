@@ -363,6 +363,7 @@ export class Place {
       rows: Rows.rooted(rows, Texts.root(roots, rich)),
     });
     if (doc.seq === 0) await Rendered.started(db, doc);
+    if (doc._id === undefined) await Writes.zero(db, doc.field, doc.kind);
     await Writes.move(db, doc, {
       seq,
       mark,

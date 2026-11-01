@@ -1262,7 +1262,13 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             let page = keys.membership_enter(identity, subscription)?;
             for holding in held {
-                keys.membership_write(identity, page, &holding.member, &holding.fields)?;
+                keys.membership_write(
+                    identity,
+                    page,
+                    &holding.member,
+                    &holding.fields,
+                    &holding.lazy,
+                )?;
             }
             let carried = held
                 .iter()
@@ -1270,7 +1276,7 @@ impl Txn<'_> {
                 .collect::<FxHashSet<_>>();
             for member in entered {
                 if !carried.contains(member) {
-                    keys.membership_write(identity, page, member, &[])?;
+                    keys.membership_write(identity, page, member, &[], &[])?;
                 }
             }
             Ok(())

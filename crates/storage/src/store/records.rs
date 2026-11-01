@@ -797,7 +797,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::Memberships => {
             let page = keys.membership_enter(IDENTITY, "subscription")?;
-            keys.membership_write(IDENTITY, page, &member("hosted"), &["body".to_owned()])?;
+            keys.membership_write(
+                IDENTITY,
+                page,
+                &member("hosted"),
+                &["body".to_owned()],
+                &["title".to_owned()],
+            )?;
         }
         Table::Results => {
             let entry = result();
@@ -1026,6 +1032,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
         | Table::FieldDisclosers
+        | Table::FieldLazy
         | Table::RemoteSettledRows
         | Table::Subscriptions
         | Table::IdMappingsDeletedByConvex

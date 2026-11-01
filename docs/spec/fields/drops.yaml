@@ -30,8 +30,9 @@ Shadowed:
   rule: >-
     An override names only ids undropped at its floor, as its record names only what its `B` holds
     and a drop leaves every view from its ordinal, so the lowest standing override's floor keeps
-    every run one names, and the purge needs no other check of names.
-  from: [Drop, Purge, fields/pins.RecordFloor]
+    every run one names, and the purge needs no other check of names; a record at base 0 names only
+    the start and its writer's own ids, as version 0 holds no other (fields/base.yaml, Empty).
+  from: [Drop, Purge, fields/pins.RecordFloor, fields/base.Empty]
 
 Walk:
   rule: >-

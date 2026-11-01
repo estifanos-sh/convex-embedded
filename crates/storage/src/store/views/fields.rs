@@ -295,7 +295,12 @@ impl Fields<'_> {
     /// Forgets a field no held page discloses any more: whether it left the store. One that this
     /// replica's records are still pending in stays until they resolve.
     pub fn release(&self, field: &Field<'_>) -> Result<bool, StorageError> {
-        self.store.lock().fields_release(field)
+        self.store.lock().fields_release(field, false)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Follow
+    pub fn let_go(&self, field: &Field<'_>) -> Result<bool, StorageError> {
+        self.store.lock().fields_release(field, true)
     }
 
     /// docs/spec/mutations/delete.yaml, Gone

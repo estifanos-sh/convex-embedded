@@ -706,6 +706,47 @@ impl Feeds {
         }
     }
 
+    /// docs/spec/fields/disclosure.yaml, Follow
+    pub(crate) fn let_go(
+        &mut self,
+        session: &mut Session,
+        unfollowed: Vec<(String, u64)>,
+    ) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        for (reference, counter) in unfollowed {
+            let known = self
+                .held
+                .get(reference.as_str())
+                .map(|feed| feed.place.clone());
+            let name = reference.clone();
+            let released = session.store.write(move |store| {
+                let place = if let Some(place) = known {
+                    place
+                } else {
+                    let Some((table, row, field)) =
+                        store.fields().place(counter, name.as_bytes())?
+                    else {
+                        return Ok(None);
+                    };
+                    Place {
+                        kind: store.fields().kind(&table, &field)?,
+                        table,
+                        row,
+                        field,
+                        reference: Arc::from(name),
+                    }
+                };
+                Ok(store.fields().let_go(&place.field())?.then_some(place))
+            })?;
+            if let Some(place) = released {
+                tick.row(place.changed());
+                self.left(&mut tick, &reference);
+                self.stale.extend(Self::disclosing(session, &reference)?);
+            }
+        }
+        Ok(tick)
+    }
+
     /// Each field a merged or Head'ed record of this replica writes, under the capability its push
     /// answered: the replica authored the write, so it follows the field until the record
     /// resolves, whether or not a page discloses it, and the field is released then if none does.

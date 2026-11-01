@@ -246,4 +246,46 @@ impl Keys<'_> {
         }
         Ok(())
     }
+
+    fn field_lazy_key(
+        &self,
+        identity: &str,
+        name: &str,
+        page: u64,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::FieldLazy, identity, &[name])?
+            .ordinal(page)
+            .into_bytes())
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Absent
+    pub(crate) fn field_started(&self, identity: &str, name: &str) -> Result<bool, StorageError> {
+        self.held(&self.keyed(Table::FieldLazy, identity, &[name])?)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Follow
+    pub(crate) fn field_let_go(&mut self, identity: &str, name: &str) -> Result<(), StorageError> {
+        let key = self.field_lazy_key(identity, name, 0)?;
+        self.write(key, Vec::new());
+        Ok(())
+    }
+
+    pub(crate) fn field_lazy_moved(
+        &mut self,
+        identity: &str,
+        page: u64,
+        old: &[String],
+        new: &[String],
+    ) -> Result<(), StorageError> {
+        for name in old.iter().filter(|name| !new.contains(name)) {
+            let key = self.field_lazy_key(identity, name, page)?;
+            self.delete(key);
+        }
+        for name in new.iter().filter(|name| !old.contains(name)) {
+            let key = self.field_lazy_key(identity, name, page)?;
+            self.write(key, Vec::new());
+        }
+        Ok(())
+    }
 }

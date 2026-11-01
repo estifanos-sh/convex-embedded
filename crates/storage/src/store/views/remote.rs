@@ -170,8 +170,14 @@ impl HeldPage<'_> {
     ) -> Result<Vec<(RemoteMember, Vec<String>)>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.membership_fields(&identity, subscription))
+            let rows = txn
+                .driver
+                .keys(&mut |keys| keys.membership_fields(&identity, subscription))?;
+            Ok(rows
+                .into_iter()
+                .filter(|(_, refs, _)| !refs.is_empty())
+                .map(|(member, refs, _)| (member, refs))
+                .collect())
         })
     }
 
@@ -187,12 +193,14 @@ impl HeldPage<'_> {
             txn.driver.keys(&mut |keys| {
                 let mut took = Vec::new();
                 for member in members {
-                    let fields = keys.membership_disclosed(&identity, subscription, member)?;
+                    let (fields, lazy) =
+                        keys.membership_disclosed(&identity, subscription, member)?;
                     let files = keys.file_row_holdings(&identity, subscription, member)?;
-                    if !fields.is_empty() || !files.is_empty() {
+                    if !fields.is_empty() || !lazy.is_empty() || !files.is_empty() {
                         took.push(Holding {
                             member: (*member).clone(),
                             fields,
+                            lazy,
                             files,
                         });
                     }

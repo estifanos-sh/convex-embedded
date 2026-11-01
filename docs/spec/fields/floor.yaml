@@ -16,9 +16,9 @@ Stands:
 
 Settle:
   rule: >-
-    Moving the floor deletes the versions below it in metered slices that read no head, pin or
-    queue, the floor on the oldest left; a `B` below it reads the floor's state, and every seq from
-    the floor up is built.
+    Moving the floor deletes the versions below it but version 0 in metered slices that read no head,
+    pin or queue, the floor on the oldest left past 0; a `B` past 0 below it reads the floor's state,
+    and every seq from the floor up is built.
   from: [Stands, principles.Cost]
   checked: [drain-text]
 

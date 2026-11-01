@@ -308,11 +308,19 @@ unchanged, while the head's base under its capability runs, and a forged record 
 in one call is refused while both run; a record reading a note's text without writing it, at an old
 base under no capability, the head's or a forged seal, is refused before its handler runs, while a
 read at an older seq under that seq's own capability, sent after the head moved twice past it,
-runs, Based; and a signed-in device whose token expires and whose fresh tokens the deployment
-refuses until it runs signed out sends no push while refused, `onChange`
-reports signed out, and once signed in again every write
-lands with no record answered `unbound`, rejected or out of order,
-docs/spec/sync/auth/switch.yaml, Refused, `bench/forged.ts`), `collect` (a
+runs, Based; one writing it at base 0 under none, its run removing every scalar the note holds, is
+admitted, its answer handing no capability and its run reading the text empty, so it removes
+nothing and the text keeps all it held beside the write, Based and docs/spec/fields/base.yaml,
+Empty; and a signed-in device whose token expires and whose fresh tokens the deployment refuses
+until it runs signed out sends no push while refused, `onChange` reports signed out, and once
+signed in again every write lands with no record answered `unbound`, rejected or out of order,
+docs/spec/sync/auth/switch.yaml, Refused, `bench/forged.ts`), `basezero` (two devices hold a
+card whose optional note no write set; one goes offline, the other sets the note, its first version
+the write's own, or sets it empty and writes on until the floor passes seq 0; the offline device
+then sets the note, starting the field it holds absent, and comes back: its write at base 0 under
+no capability is admitted and merges, the deployment's note holding both texts, no revision
+archived, and both devices showing the deployment's note, docs/spec/fields/base.yaml, Empty and
+docs/spec/fields/disclosure.yaml, Absent, `bench/basezero.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
 `bench/collect.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the

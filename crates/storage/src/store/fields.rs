@@ -1365,8 +1365,14 @@ impl Txn<'_> {
     /// events, state and records leave the store, with its text's terms in the search indexes
     /// over it, and the after-images of its refused writes stay. A field one of this replica's
     /// records is still pending in is kept, and answers `false`: it is released once they
-    /// resolve.
-    pub(crate) fn fields_release(&self, field: &Field<'_>) -> Result<bool, StorageError> {
+    /// resolve. `let_go` releases a field a page discloses, or one held under no capability, once
+    /// each record pending in it is answered, resolving them (docs/spec/fields/disclosure.yaml,
+    /// Follow).
+    pub(crate) fn fields_release(
+        &self,
+        field: &Field<'_>,
+        let_go: bool,
+    ) -> Result<bool, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
@@ -1375,7 +1381,24 @@ impl Txn<'_> {
             let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
                 return Ok(true);
             };
-            if held.pending() > 0 {
+            if let_go {
+                if held.meta().cap.is_some() && !keys.field_disclosed(&identity, &name)? {
+                    return Ok(false);
+                }
+                let counters = held.counters((keys, &prefix))?;
+                for counter in &counters {
+                    if !keys
+                        .field_record_read(&identity, *counter)?
+                        .is_some_and(|record| record.answered)
+                    {
+                        return Ok(false);
+                    }
+                }
+                for counter in counters {
+                    Self::resolve(keys, &identity, counter)?;
+                }
+                keys.field_let_go(&identity, &name)?;
+            } else if held.pending() > 0 {
                 if keys.field_marked(&identity, Mark::Dropped, &name)? {
                     keys.field_unmark(&identity, Mark::Dropped, &name)?;
                     keys.field_mark(&identity, Mark::Draining, &name)?;

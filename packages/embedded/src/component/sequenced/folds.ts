@@ -168,11 +168,11 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       cursor?.pin ?? base,
       ...(await this.#ends(writer, start, span.counter, mates)),
     );
-    let stand = await this.tops.seq(bound);
+    let stand = await this.#stood(bound, base);
     if (stand <= bound) {
       const folds = await this.#folds(writer, start, span.counter, mates);
       const pin = Math.min(bound, ...folds.map((folded) => folded.pin));
-      stand = await this.tops.seq(pin);
+      stand = await this.#stood(pin, base);
       if (stand <= pin)
         return {
           base,
@@ -206,6 +206,13 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       pin: stand,
       stand,
     };
+  }
+
+  /** The seq `seq` stands at; under a `base` past 0, version 0 stands only while the floor is 0 ({@link Floored}). */
+  async #stood(seq: number, base: number): Promise<number> {
+    if (seq > 0 || base === 0) return await this.tops.seq(seq);
+    const floor = await new Floors(this.db).of(this.field);
+    return floor === 0 ? 0 : await this.tops.seq(floor);
   }
 
   /**
@@ -247,8 +254,9 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       .query("queue")
       .withIndex("by_record", (q) => q.eq("record", record._id))
       .first();
-    // A record neither queued nor placed was placed below the floor, its placement swept.
-    return queued !== null || ((await this.#placed(writer, record.counter)) ?? 0) > stand;
+    // A record neither queued nor placed was placed past 0 and below the floor, its placement
+    // swept.
+    return queued !== null || ((await this.#placed(writer, record.counter)) ?? 1) > stand;
   }
 
   /**

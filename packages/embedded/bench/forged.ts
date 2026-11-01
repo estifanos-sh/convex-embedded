@@ -34,6 +34,7 @@ const text = makeFunctionReference<"query">("notes:text");
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
 const disclose = makeFunctionReference<"query">("sequencer:disclose");
+const removals = makeFunctionReference<"query">("notes:removals");
 
 /** Whole-text rewrites before the forged pushes, so the field holds versions older than its head. */
 const REWRITES = 3;
@@ -47,6 +48,7 @@ const LIFETIME_MS = 24 * 60 * 60 * 1000;
 interface Answer {
   outcome: string;
   readyThrough: number;
+  follow?: unknown[];
   error?: { code: string; data?: { code?: string; refusal?: string } };
 }
 
@@ -420,6 +422,39 @@ export class ForgedCheck {
       );
     await wait("the honest read's record to run", () => raised("honest"));
 
+    stage = "zero";
+    const kept = await read();
+    const removed = ((await hosted.query(removals, { run })) as string[]).length;
+    const zero = await send(
+      hosted,
+      writer,
+      writer,
+      counts.based,
+      "notes:edit",
+      { id, pos: 0, remove: Array.from(kept).length, text: "Y", plain: true },
+      { ref, base: 0 },
+    );
+    if (zero === undefined || zero.outcome === "rejected")
+      failures.push(
+        `zero: a base-0 write under no capability was answered ${JSON.stringify(zero)}`,
+      );
+    if ((zero?.follow?.length ?? 0) > 0)
+      failures.push(`zero: its answer handed a capability ${JSON.stringify(zero?.follow)}`);
+    await wait(
+      "the base-0 write to land",
+      async () => Array.from(await read()).length === Array.from(kept).length + 1,
+    );
+    const landed = await read();
+    if (landed.replace("Y", "") !== kept)
+      failures.push(
+        `zero: the text ${JSON.stringify(landed)} lost what it held, ${JSON.stringify(kept)}`,
+      );
+    const taken = ((await hosted.query(removals, { run })) as string[]).slice(removed);
+    if (taken.length > 0)
+      failures.push(
+        `zero: its run read the field it was never shown, removing ${JSON.stringify(taken)}`,
+      );
+
     stage = "refused";
     const device = await this.refused(run, url, stores, settleMs, raised, failures);
     const ended = performance.now();
@@ -430,7 +465,7 @@ export class ForgedCheck {
       subject: "embedded",
       workload: "forged",
       phase: "once",
-      ops: counts.bound + counts.based + counts.read + 8 + 3 * WRITES,
+      ops: counts.bound + counts.based + counts.read + 9 + 3 * WRITES,
       ms: ended - started,
       io: undefined,
       memory: { process: Footprint.read() },

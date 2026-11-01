@@ -9,8 +9,8 @@ by field, writer and clock, deleted with the row), and its replica's admission r
 
 ## Start
 
-For a field its run starts, a push places its write as the field's first version, writing the head,
-that version and the record's row once, with no queue entry, and no version holding the field empty
+For a field its run starts, a push places its write as the field's version past its empty one,
+writing the head, both versions and the record's row once, with no queue entry
 (storage/component/versions.md, First); a field its run starts and writes nothing of starts empty at seq 0. It touches
 only that field's rows; a push lacking the room a placement step keeps back is refused
 `limitExceeded`.

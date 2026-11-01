@@ -9,10 +9,11 @@ pages, the id index, retirement entries and logs are never changed once written.
 
 ## First
 
-A field's first version is its start's, empty at seq 0, but for a field a push's write starts
-(storage/component/records.md, Start), a hosted write starts (fields/hosted.yaml, Write) or a restore's first write
-starts (sync/reset.md, Restored): its first version is that write's, and no version holds it empty.
-A record standing below a field's oldest version reads it at the oldest, as below a floor.
+A field's first version is its empty one at seq 0, written at its start, whether it starts empty or
+by a push's write (storage/component/records.md, Start), a hosted write (fields/hosted.yaml, Write)
+or a restore's first write (sync/reset.md, Restored), whose version follows it; version 0 and the
+rows it reads are never collected (fields/base.yaml, Empty). A record standing past 0 below a
+field's oldest version past 0 reads it there, as below a floor.
 
 ## Pages
 

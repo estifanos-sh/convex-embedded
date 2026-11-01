@@ -187,7 +187,10 @@ impl Txn<'_> {
                 Err(refusal @ StorageError::FieldPending(_)) => {
                     let held = self.fields_held(&table.name, id, &field.field)?;
                     // docs/spec/fields/disclosure.yaml, Absent
-                    if field.optional && !held {
+                    if field.optional
+                        && !held
+                        && !self.fields_started(&table.name, id, &field.field)?
+                    {
                         continue;
                     }
                     if matches!(reader, Reader::Store) || (matches!(reader, Reader::Whole) && !held)

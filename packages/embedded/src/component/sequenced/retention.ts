@@ -6,6 +6,7 @@ import { Floors } from "./floors";
 import { Pins } from "./pins";
 import { Sweeps } from "./sweeps";
 import type { Stands } from "../../../../../docs/spec/fields/floor.yaml";
+import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
 /**
  * What a text keeps ({@link Stands}): the newest version at or below its floor, the
@@ -106,9 +107,9 @@ export class Retention {
 
   /**
    * Stand a field's floor, moving from `kept` to `floor`, on a version: the newest at or below it,
-   * every version below that deleted in the transaction that moves it, so a `B` read below the
-   * floor, which reads the oldest version held, reads the floor's state and never a
-   * version whose runs the head has since dropped and purged. Where `meter` leaves versions below,
+   * every version below that but version 0 ({@link First}) deleted in the transaction that moves it,
+   * so a `B` read below the floor reads the floor's state and never a version whose runs the head
+   * has since dropped and purged. Where `meter` leaves versions below,
    * the floor stands on the oldest of them.
    */
   static async settle(
@@ -130,13 +131,13 @@ export class Retention {
     const room = await meter.room(Number.POSITIVE_INFINITY);
     const below = await db
       .query("versions")
-      .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", target))
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field).gt("seq", 0).lt("seq", target))
       .take(room);
     for (const row of below) await db.delete(row._id);
     if (below.length < room) return target;
     const left = await db
       .query("versions")
-      .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", target))
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field).gt("seq", 0).lt("seq", target))
       .first();
     return left === null ? target : Math.max(kept, left.seq);
   }

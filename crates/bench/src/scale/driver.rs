@@ -428,6 +428,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
                     server_document_id: super::store::convex_id(at),
                 },
                 fields: vec![String::from_utf8_lossy(field_at(at).name).into_owned()],
+                lazy: Vec::new(),
                 files: Vec::new(),
             })
             .collect::<Vec<_>>();

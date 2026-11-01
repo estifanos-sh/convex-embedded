@@ -79,9 +79,12 @@ Absent:
   rule: >-
     An optional field no write has started is absent, as Convex holds an optional field no write
     set: no read builds it, no page discloses it, the device holds nothing of it and a handler's row
-    has no key for it, on the deployment and the device, online, offline and reopened. A write of a
-    value starts it as any field starts; a required field is never absent.
-  from: [principles.Convex, principles.Deterministic]
+    has no key for it, on the deployment and the device, online, offline and reopened. A field the
+    device holds nothing of is absent there unless a page it holds discloses it lazily or the device
+    let it go after its own write (Follow): then it is started, a manifest. A write of a value starts
+    an absent field as any field starts, offline too, at base 0 under no capability
+    (fields/base.yaml, Empty); a required field is never absent.
+  from: [principles.Convex, principles.Deterministic, fields/base.Empty]
   checked: [unread]
 
 Zero:
@@ -89,9 +92,9 @@ Zero:
     A required seq-0 field, unstarted included, is its kind's empty value (a field starts in its
     first write's transaction), so every page of its row discloses it, read or not, sealed only once the
     first field to start makes the deployment's secret. The device holds it empty, pins it at 0 once
-    sealed (a base-0 record merges with the log a pin keeps), and follows no feed of it: the field's
+    sealed (a base-0 record reads version 0, fields/base.Empty), and follows no feed of it: the field's
     start reruns every page of its row, which discloses the seq it reached.
-  from: [Capability, Absent, fields/feeds.HeldFields]
+  from: [Capability, Absent, fields/feeds.HeldFields, fields/base.Empty]
   checked: [unread]
 
 Started:
@@ -104,11 +107,18 @@ Started:
 
 Follow:
   rule: >-
-    A push answers each merged or Head'ed record with `{seq, cap}` for every field it writes,
-    sealed at the write's seq (minting the secret, sealing fields held unsealed), and in its
-    transaction pins each at that seq where none is held; the replica follows the field until the
-    record resolves, then releases it unless a held page discloses it, and a field a later record of
-    the push detached keeps the record's entry until the device resolves it. A Head'ed record's
+    A push answers each merged or Head'ed record with `{seq, cap}` for every field it writes under a
+    capability, past seq 0, or that its push started, as its receipt keeps them so a resend answers
+    alike, sealed at the write's seq (minting the secret, sealing fields held unsealed), and in its
+    transaction pins each at that seq, or the field's floor above it, where none is held; the
+    replica follows the field until the record resolves, then releases it unless a held page
+    discloses it, and a field a later record of the push detached keeps the record's entry until the
+    device resolves it. A field the record writes with no follow, which a held page discloses or the
+    device holds under no capability, resolves the record at its answer once no unanswered record
+    of the replica is pending there: the device lets the field go as started (Absent), so its
+    records' `since` and its release point move on, and runs again each page disclosing it, which
+    holds it anew at the seq it names. The follow tells a writer only whether its
+    own push started the field, which a page holding the row discloses anyway. A Head'ed record's
     answer also names `heads`: the fields its run queued a Head entry in beyond those the record
     writes, excluding fields the push started, each at the seq its entry stands on, kept on its
     receipt so a resend answers them alike. The push pins each there where none is held, so no
@@ -117,7 +127,7 @@ Follow:
     capability, takes each pin up, keeps it as the field's own pin while a page discloses the
     field, and releases it otherwise. A push takes its pins after its records, so a field whose pin
     the same push released holds none, and the device takes up no pin of it from the answer.
-  from: [Capability, fields/feeds.HeldFields, fields/pins.Carried]
+  from: [Capability, fields/feeds.HeldFields, fields/pins.Carried, fields/base.Empty]
   checked: [unread]
 
 Manifest:

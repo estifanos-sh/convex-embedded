@@ -1469,6 +1469,8 @@ impl RemoteDriver {
         let pushed = self.pushes.settle(&mut self.session, &self.pulls.feeds)?;
         let owned = self.pushes.owned();
         self.pulls.feeds.own(&mut self.session, owned)?;
+        let unfollowed = self.pushes.unfollowed();
+        tick.merge(self.pulls.feeds.let_go(&mut self.session, unfollowed)?);
         let settled = self.pushes.settled();
         tick.merge(self.pulls.feeds.drain(&mut self.session, &settled)?);
         tick.merge(pushed);

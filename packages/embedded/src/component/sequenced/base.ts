@@ -16,7 +16,7 @@ import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import { Ancestry } from "./ancestry";
 import { Tops } from "./tops";
-import type { Deployment } from "../../../../../docs/spec/fields/base.yaml";
+import type { Deployment, Empty } from "../../../../../docs/spec/fields/base.yaml";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 
 /**
@@ -237,6 +237,20 @@ export class Base {
       pin,
       needs: pin,
     };
+  }
+
+  /**
+   * `record`'s `B` of `field` at 0, sealed for `writer`: a field its read-ahead found no head of,
+   * which another push started since ({@link Empty}).
+   */
+  async zero(
+    field: string,
+    kind: Kind | undefined,
+    writer: Uint8Array,
+    record: Span,
+  ): Promise<Based> {
+    const span = { since: record.since, counter: record.counter };
+    return this.seal(writer, field, await this.read(field, kind, writer, 0, new Map(), span, true));
   }
 
   /**

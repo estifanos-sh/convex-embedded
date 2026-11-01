@@ -172,12 +172,12 @@ export const prepare = query({
         (counter) => capabilities?.handle(replicaId, counter) ?? "",
         claimed,
       )
-    ).map((answered, at) => {
+    ).map(({ answered, started }, at) => {
       const record = claimed[at]?.record;
       if (answered === undefined) return null;
       return capabilities === undefined || record === undefined
         ? answered
-        : Replicas.follow(capabilities, identity, record, answered);
+        : Replicas.follow(capabilities, identity, record, answered, started);
     });
     const base = new Base(ctx.db, secret);
     const refused: { at: number; error: Refused }[] = [];
@@ -185,7 +185,7 @@ export const prepare = query({
       for (const [at, { bases }] of records.entries()) {
         const record = claimed[at]?.record;
         if (answers[at] !== null || record === undefined) continue;
-        const error = await Replicas.based(capabilities, base, identity, record, bases);
+        const error = Replicas.based(capabilities, identity, record, bases);
         if (error !== undefined) refused.push({ at, error });
       }
     const runs = refused[0]?.at ?? records.length;
@@ -397,10 +397,17 @@ export const enqueue = mutation({
     const secret = Secret.open(ctx.db);
     const replicas = await Replicas.open(ctx.db, secret, args);
     if (!replicas.bound) throw Replicas.foreign();
-    const follow = async (answered: Answered) =>
-      Replicas.follow(new Capabilities(await secret), args.identity, replicas.record, answered);
+    const follow = async (answered: Answered, started: readonly string[]) =>
+      Replicas.follow(
+        new Capabilities(await secret),
+        args.identity,
+        replicas.record,
+        answered,
+        started,
+      );
     const answered = replicas.answer();
-    if (answered !== undefined) return { ...(await follow(answered)), queued: false };
+    if (answered !== undefined)
+      return { ...(await follow(answered, replicas.started)), queued: false };
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
     await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);
@@ -411,15 +418,18 @@ export const enqueue = mutation({
       const { field, kind, place, base: read, written } = write;
       if (read === undefined) Compile.seed(kind, place, written);
       else if (read.token !== "") base.verify(writer, field, read);
+      let based = read ?? Base.empty(kind);
       if (read === undefined || read.token === "") {
-        const absent = (await fields.row(field)) === null;
-        if (!absent && read !== undefined)
-          throw new EmbeddedInvariantError(
-            `sequencer: an empty base for ${field}, which has a head`,
-          );
-        if (absent) started.set(field, write);
+        if ((await fields.row(field)) === null) started.set(field, write);
+        else if (read !== undefined) {
+          based = await base.zero(field, kind, writer, replicas.record);
+          if ((based.folded ?? 0) > 0)
+            throw new EmbeddedInvariantError(
+              `sequencer: ${field} started under a read that folded none of its records`,
+            );
+        }
       }
-      writes.push({ field, kind, base: read ?? Base.empty(kind), written });
+      writes.push({ field, kind, base: based, written });
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
     const placed = new Set(compiled.queued.map(({ field }) => field));
@@ -436,10 +446,7 @@ export const enqueue = mutation({
         : [];
     if (merged || compiled.outcome === "head")
       await Pins.follow(ctx.db, hex, [
-        ...replicas.record.fields.map((write) => ({
-          field: decoder.decode(write.field),
-          seq: write.base,
-        })),
+        ...Replicas.followed(replicas.record, [...started.keys()]),
         ...heads,
       ]);
     // A moved release point rides the first queue row the sequencer places: the batch that places
@@ -493,8 +500,9 @@ export const enqueue = mutation({
       if (placing === undefined || write === undefined) continue;
       await batch.start(Writes.empty(write.field, write.kind, write.place, write.search), placing);
     }
-    const settled = await replicas.settle(compiled.outcome, args.effects, undefined, heads);
-    return { ...(await follow(settled)), queued: carrier >= 0 };
+    const starts = [...started.keys()];
+    const settled = await replicas.settle(compiled.outcome, args.effects, undefined, heads, starts);
+    return { ...(await follow(settled, starts)), queued: carrier >= 0 };
   },
 });
 

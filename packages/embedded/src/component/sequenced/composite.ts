@@ -459,6 +459,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       rows: Rows.rooted(rows, root),
     });
     if (doc.seq === 0 && seq > 0) await Rendered.started(db, doc);
+    if (doc._id === undefined) await Writes.zero(db, doc.field, kind);
     const rope =
       version === undefined
         ? Rope.fresh(db, Composite.#at(doc), doc.field, true)

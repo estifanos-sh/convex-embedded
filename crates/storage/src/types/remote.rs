@@ -375,12 +375,14 @@ pub enum Membership {
 }
 
 /// A row a page write carries, with the `fieldRef` of each field its page discloses of it
-/// (docs/spec/fields/feeds.yaml, Durable) and the hosted files it names. A row the write does
-/// not carry keeps what it held.
+/// (docs/spec/fields/feeds.yaml, Durable), of each it discloses lazily
+/// (docs/spec/fields/disclosure.yaml, Absent), and the hosted files it names. A row the write
+/// does not carry keeps what it held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Holding {
     pub member: RemoteMember,
     pub fields: Vec<String>,
+    pub lazy: Vec<String>,
     pub files: Vec<String>,
 }
 

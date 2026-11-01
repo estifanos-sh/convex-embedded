@@ -23,6 +23,7 @@ import { RefileCheck } from "./refile";
 import { SwappedCheck } from "./swapped";
 import { RereadCheck } from "./reread";
 import { StaleCheck } from "./stale";
+import { BasezeroCheck } from "./basezero";
 import { SpanCheck } from "./span";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
@@ -91,6 +92,7 @@ import type {
 import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Bound, Named } from "../../../docs/spec/storage/ids.md";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
+import type { Empty } from "../../../docs/spec/fields/base.yaml";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
 
@@ -192,6 +194,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   one taken holds the floor until released, and a cleared device's retired replica releases its
  *   pins (`pins.ts`).
  * - `forged`: forged pushes refused before their run, writing nothing (`forged.ts`).
+ * - `basezero`: {@link Empty}: a device's offline first write of an optional field another device
+ *   set since, its version 0 never held or collected, merges (`basezero.ts`).
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
  *   copy already spent: the deployment answers it reclaimed, the device takes a fresh replica and
  *   pushes the rest, and nothing is lost or lands twice (`reclaim.ts`).
@@ -442,6 +446,7 @@ const SPECS: Record<string, Spec> = {
   refile: { devices: 1, notes: 0, into: one },
   swapped: { devices: 1, notes: 0, into: one },
   stale: { devices: 1, notes: 0, into: one },
+  basezero: { devices: 2, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   "hosted-list": { devices: 0, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
@@ -782,6 +787,8 @@ if (workload === "search") {
   await new SwappedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "stale") {
   await new StaleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "basezero") {
+  await new BasezeroCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (spanned) {
   await new SpanCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "collect") {

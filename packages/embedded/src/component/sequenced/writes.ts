@@ -44,7 +44,7 @@ export class Writes extends Fields {
     const head = Writes.empty(field, kind, place, search);
     if (kind === undefined || Texts.of(kind) !== undefined) {
       await this.db.insert("heads", head);
-      await Tops.write(this.db, field, 0, Writes.#roots, 0, Texts.of(kind) === "rich");
+      await Writes.zero(this.db, field, kind);
     } else {
       const empty = Kinds.empty(this.db, field, kind);
       const { version, root, carried } = await Kinds.write(this.db, field, empty, 0, 0);
@@ -69,6 +69,18 @@ export class Writes extends Fields {
       });
     }
     await this.ensure();
+  }
+
+  /** Write `field`'s empty version at seq 0, which it keeps for good ({@link First}). */
+  static async zero(
+    this: void,
+    db: MutationCtx["db"],
+    field: string,
+    kind: Kind | undefined,
+  ): Promise<void> {
+    if (kind === undefined || Texts.of(kind) !== undefined)
+      await Tops.write(db, field, 0, Writes.#roots, 0, Texts.of(kind) === "rich");
+    else await Kinds.write(db, field, Kinds.empty(db, field, kind), 0, 0);
   }
 
   /** Make sure of the secret every field shares, once a call. */

@@ -12,7 +12,7 @@ import { Reader } from "../../lib/reader";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes as Buffers } from "./bytes";
 import { type Filed, type Piece, Segments } from "./segments";
-import type { Pages } from "../../../../../docs/spec/storage/component/versions.md";
+import type { First, Pages } from "../../../../../docs/spec/storage/component/versions.md";
 import type { Carried } from "../../../../../docs/spec/storage/component/heads.md";
 
 type Table = "orderPages" | "viewPages";
@@ -380,9 +380,10 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
 
   /**
    * Retire a row this version no longer reaches: the shared tree's are named in the version's
-   * retirement entry and never written, so no reader of an older version meets this batch. A fold
-   * reads the shared tree it stands on and never changes it; its own rows are its cursor's alone,
-   * read by nothing once replaced, so they go.
+   * retirement entry and never written, so no reader of an older version meets this batch, but
+   * version 0's, which the field keeps ({@link First}). A fold reads the shared tree it stands on
+   * and never changes it; its own rows are its cursor's alone, read by nothing once replaced, so
+   * they go.
    */
   async #retire(this: Store<MutationCtx["db"]>, key: Key): Promise<number> {
     const { id, own, size } = await this.#row(key);
@@ -390,7 +391,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       if (!own) return 0;
       this.writes += 1;
       await this.db.delete(id);
-    } else this.#journal.push(id);
+    } else if (key.version > 0) this.#journal.push(id);
     return size;
   }
 

@@ -1,6 +1,6 @@
 //! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → the
 //! `fieldRef` of each collaborative field the page discloses of the row (docs/spec/fields/feeds.yaml,
-//! Durable), and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds
+//! Durable), then of each it discloses lazily (docs/spec/fields/disclosure.yaml, Absent), and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds
 //! whether a subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
 //! subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the ordinal
 //! assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` → the next
@@ -15,6 +15,9 @@ use crate::error::StorageError;
 use crate::types::RemoteMember;
 
 pub(crate) const NAMES: u8 = 0;
+
+/// A row a page holds, with the `fieldRef`s it discloses of it and those it discloses lazily.
+type Disclosing = (RemoteMember, Vec<String>, Vec<String>);
 const NEXT: u8 = 1;
 
 #[cold]
@@ -140,17 +143,22 @@ impl Keys<'_> {
         page: u64,
         member: &RemoteMember,
         fields: &[String],
+        lazy: &[String],
     ) -> Result<(), StorageError> {
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
-        let old = self.membership_listed(&key)?;
-        let mut record = Record::default().count(fields.len());
-        for field in fields {
-            record = record.text(field);
+        let (old, was) = self.membership_listed(&key)?;
+        let mut record = Record::default();
+        for list in [fields, lazy] {
+            record = record.count(list.len());
+            for field in list {
+                record = record.text(field);
+            }
         }
         self.write(key, record.into_bytes());
         self.field_disclosers_moved(identity, page, &old, fields)?;
+        self.field_lazy_moved(identity, page, &was, lazy)?;
         let row = self
             .membership_row_key(identity, page, member)?
             .into_bytes();
@@ -167,9 +175,10 @@ impl Keys<'_> {
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
-        let old = self.membership_listed(&key)?;
+        let (old, was) = self.membership_listed(&key)?;
         self.delete(key);
         self.field_disclosers_moved(identity, page, &old, &[])?;
+        self.field_lazy_moved(identity, page, &was, &[])?;
         let row = self
             .membership_row_key(identity, page, member)?
             .into_bytes();
@@ -177,28 +186,32 @@ impl Keys<'_> {
         Ok(())
     }
 
-    fn membership_listed(&self, key: &[u8]) -> Result<Vec<String>, StorageError> {
+    fn membership_listed(&self, key: &[u8]) -> Result<(Vec<String>, Vec<String>), StorageError> {
         let Some(bytes) = self.read(key)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let mut values = Values::new(&bytes);
-        let count = values.count()?;
-        let refs = (0..count)
-            .map(|_| values.text())
-            .collect::<Result<Vec<_>, _>>()?;
+        let refs = Self::membership_refs(&mut values)?;
+        let lazy = Self::membership_refs(&mut values)?;
         values.end()?;
-        Ok(refs)
+        Ok((refs, lazy))
     }
 
-    /// The `fieldRef`s `subscription` discloses of `member`: none when it holds no such row.
+    fn membership_refs(values: &mut Values<'_>) -> Result<Vec<String>, StorageError> {
+        let count = values.count()?;
+        (0..count).map(|_| values.text()).collect()
+    }
+
+    /// The `fieldRef`s `subscription` discloses of `member`, and those it discloses lazily: none
+    /// when it holds no such row.
     pub(crate) fn membership_disclosed(
         &self,
         identity: &str,
         subscription: &str,
         member: &RemoteMember,
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<(Vec<String>, Vec<String>), StorageError> {
         let Some(page) = self.membership_page(identity, subscription)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
@@ -250,12 +263,12 @@ impl Keys<'_> {
     }
 
     /// The rows `subscription` holds that it discloses a collaborative field of, each with those
-    /// fields' `fieldRef`s.
+    /// fields' `fieldRef`s, and those it discloses lazily.
     pub(crate) fn membership_fields(
         &mut self,
         identity: &str,
         subscription: &str,
-    ) -> Result<Vec<(RemoteMember, Vec<String>)>, StorageError> {
+    ) -> Result<Vec<Disclosing>, StorageError> {
         let mut out = Vec::new();
         let Some(page) = self.membership_page(identity, subscription)? else {
             return Ok(out);
@@ -269,19 +282,17 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, value| {
                 let mut values = Values::new(value);
-                let count = values.count()?;
-                if count == 0 {
+                let refs = Self::membership_refs(&mut values)?;
+                let lazy = Self::membership_refs(&mut values)?;
+                values.end()?;
+                if refs.is_empty() && lazy.is_empty() {
                     return Ok(true);
                 }
                 let member = RemoteMember {
                     table: keys.table_of(&mut fields)?,
                     server_document_id: fields.packed()?,
                 };
-                let refs = (0..count)
-                    .map(|_| values.text())
-                    .collect::<Result<Vec<_>, _>>()?;
-                values.end()?;
-                out.push((member, refs));
+                out.push((member, refs, lazy));
                 Ok(true)
             },
         )?;
@@ -296,8 +307,9 @@ impl Keys<'_> {
         let Some(page) = self.membership_page(identity, subscription)? else {
             return Ok(());
         };
-        for (_, refs) in self.membership_fields(identity, subscription)? {
+        for (_, refs, lazy) in self.membership_fields(identity, subscription)? {
             self.field_disclosers_moved(identity, page, &refs, &[])?;
+            self.field_lazy_moved(identity, page, &lazy, &[])?;
         }
         Ok(())
     }

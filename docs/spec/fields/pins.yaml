@@ -74,9 +74,10 @@ Refused:
 
 Floored:
   rule: >-
-    A branch never loads below the floor: an entry or record on a lost pin stands on the floor's
-    state, so a device naming its records wrongly changes only its own outcome.
-  from: [fields/floor.Settle, principles.Authorization]
+    A branch never loads below the floor but at version 0 (fields/base.yaml, Empty): an entry or
+    record on a lost pin past 0 stands on the floor's state, so a device naming its records wrongly
+    changes only its own outcome.
+  from: [fields/floor.Settle, fields/base.Empty, principles.Authorization]
   checked: [drain-text]
 
 Holds:

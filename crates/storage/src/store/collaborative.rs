@@ -46,7 +46,9 @@ impl Txn<'_> {
     }
 
     /// The record of the pushed mutation `mutation`: each row it inserted holds its collaborative
-    /// fields empty from seq 0, and every value it wrote is diffed against its field's overlay.
+    /// fields empty from seq 0, as does an absent field it writes a value of
+    /// (docs/spec/fields/disclosure.yaml, Absent), and every value it wrote is diffed against its
+    /// field's overlay.
     /// Answers the place of each field the record writes, those whose value authored edits.
     pub(super) fn fields_commit(
         &self,
@@ -66,14 +68,17 @@ impl Txn<'_> {
         let fresh: super::FxHashSet<&RowKey> = fresh.iter().collect();
         let names = writes
             .iter()
-            .map(|(row, field)| {
+            .zip(&values)
+            .map(|((row, field), value)| {
                 if fresh.contains(row) {
-                    reference(&row.table, &row.document_id, field)
-                } else {
-                    String::new()
+                    return Ok(reference(&row.table, &row.document_id, field));
                 }
+                if *value != Value::Null && self.fields_absent(row, field)? {
+                    return self.fields_reference(&row.table, &row.document_id, field);
+                }
+                Ok(String::new())
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, StorageError>>()?;
         let fields = writes
             .iter()
             .zip(&kinds)
@@ -98,6 +103,19 @@ impl Txn<'_> {
         let counter = self.fields_replica()?.next;
         let (_, places) = self.fields_author(counter, mutation, &written)?;
         Ok(places)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Absent
+    fn fields_absent(&self, row: &RowKey, field: &str) -> Result<bool, StorageError> {
+        let optional = self
+            .store()
+            .def(&row.table)?
+            .merge_fields
+            .iter()
+            .any(|def| def.field == field && def.optional);
+        Ok(optional
+            && !self.fields_held(&row.table, &row.document_id, field)?
+            && !self.fields_started(&row.table, &row.document_id, field)?)
     }
 
     /// The seq each collaborative field of the rows `reads` names, and each field `writes`
@@ -192,7 +210,8 @@ impl Txn<'_> {
         })
     }
 
-    /// Whether the store holds a meta for each of `fields` of each row `rows` names, row by row.
+    /// Whether the store holds a meta for each of `fields` of each row `rows` names, or a page
+    /// disclosed it lazily, row by row.
     pub(super) fn fields_held_many(
         &self,
         table: &str,
@@ -200,8 +219,48 @@ impl Txn<'_> {
         fields: &[String],
     ) -> Result<Vec<bool>, StorageError> {
         let identity = self.identity_key.read();
+        let mut held = self
+            .driver
+            .keys(&mut |keys| keys.field_metas_held(&identity, table, rows, fields))?;
+        for (at, held) in held.iter_mut().enumerate() {
+            if !*held {
+                let (Some(row), Some(field)) =
+                    (rows.get(at / fields.len()), fields.get(at % fields.len()))
+                else {
+                    continue;
+                };
+                *held = self.fields_started(table, row, field)?;
+            }
+        }
+        Ok(held)
+    }
+
+    /// The `fieldRef` of `table`'s row `row`'s field `field`, from the row's lineage.
+    fn fields_reference(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<String, StorageError> {
+        let lineage = if value::Minted::decode(row).is_some() {
+            None
+        } else {
+            self.lineage_read(table, row)?
+        };
+        Ok(reference(table, lineage.as_deref().unwrap_or(row), field))
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Absent
+    pub(super) fn fields_started(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<bool, StorageError> {
+        let name = self.fields_reference(table, row, field)?;
+        let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.field_metas_held(&identity, table, rows, fields))
+            .keys(&mut |keys| keys.field_started(&identity, &name))
     }
 
     /// A collaborative field of a stored row as the device holds it: `FieldPending` when no page

@@ -108,6 +108,7 @@ const CHECKS = [
   "files",
   "pins",
   "forged",
+  "basezero",
   "actions",
   "parts",
   "nested",

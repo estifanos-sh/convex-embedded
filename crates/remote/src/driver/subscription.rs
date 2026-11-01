@@ -192,6 +192,11 @@ impl PullLane {
                     .filter(|merge| !matches!(merge.disclosed, pull::Disclosed::Lazy))
                     .map(|merge| merge.reference.clone())
                     .collect(),
+                lazy: merges
+                    .iter()
+                    .filter(|merge| matches!(merge.disclosed, pull::Disclosed::Lazy))
+                    .map(|merge| merge.reference.clone())
+                    .collect(),
                 files: change.files.clone(),
             });
             disclosure.rows.push((row, merges));

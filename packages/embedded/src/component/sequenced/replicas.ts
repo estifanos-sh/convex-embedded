@@ -12,13 +12,13 @@ import { Bytes } from "./bytes";
 import { Capabilities, type CapabilityRefusal } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
-import type { Base } from "./base";
 import type {
   Admission,
   Based,
   Bound,
   Writer as WriterLaw,
 } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /** One record a push carries: its bytes, and what its claim names of the mutation that ran it. */
 export interface Pushed {
@@ -64,8 +64,9 @@ export class Replicas {
 
   /**
    * `answered` with what its replica follows: for a merged or Head'ed `record`, each field it
-   * writes, under the capability of the seq the write stands on for `identity`. It reads nothing,
-   * so a push still reads nothing a sequencer batch writes.
+   * writes under a capability, past seq 0, or that its push `started`, under the capability of the
+   * seq the write stands on for `identity` ({@link Follow}). It reads nothing, so a push still reads
+   * nothing a sequencer batch writes.
    */
   static follow(
     this: void,
@@ -73,13 +74,35 @@ export class Replicas {
     identity: string | undefined,
     record: Record,
     answered: Answered,
+    started: readonly string[],
   ): Answered {
     if (answered.outcome !== "merge" && answered.outcome !== "head") return answered;
-    const follow = record.fields.map((write) => {
-      const field = new TextDecoder().decode(write.field);
-      return { field, seq: write.base, cap: capabilities.cap(identity, field, write.base) };
-    });
+    const follow = Replicas.followed(record, started).map(({ field, seq }) => ({
+      field,
+      seq,
+      cap: capabilities.cap(identity, field, seq),
+    }));
     return follow.length === 0 ? answered : { ...answered, follow };
+  }
+
+  /** The fields `record` writes that its answer follows, each at its write's base ({@link Follow}). */
+  static followed(
+    this: void,
+    record: Record,
+    started: readonly string[],
+  ): { field: string; seq: number }[] {
+    const decoder = new TextDecoder();
+    return record.fields.flatMap((write) => {
+      const field = decoder.decode(write.field);
+      return write.cap !== undefined || write.base > 0 || started.includes(field)
+        ? [{ field, seq: write.base }]
+        : [];
+    });
+  }
+
+  /** The fields the push of a resent record started, as its receipt keeps them. */
+  get started(): readonly string[] {
+    return this.receipt?.started ?? [];
   }
 
   /** A pushed record, decoded, once its envelope is its writer's replica's. */
@@ -144,27 +167,20 @@ export class Replicas {
   }
 
   /** {@link Based}: the refusal `record` settles with before its run, or nothing. */
-  static async based(
+  static based(
     this: void,
     capabilities: Capabilities,
-    base: Base,
     identity: string | undefined,
     record: Record,
     bases: Bases,
-  ): Promise<Refused | undefined> {
+  ): Refused | undefined {
     const named = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
     const decoder = new TextDecoder();
     const written = new Set<string>();
     for (const write of record.fields) {
       const field = decoder.decode(write.field);
       written.add(field);
-      if (
-        write.cap === undefined &&
-        write.base === 0 &&
-        named.get(field) === 0 &&
-        ((await base.tops(field).version(0))?.seq ?? 0) === 0
-      )
-        continue;
+      if (write.cap === undefined && write.base === 0 && named.get(field) === 0) continue;
       const data = capabilities.based(
         identity,
         field,
@@ -176,8 +192,7 @@ export class Replicas {
     }
     for (const { ref, base: seq, cap } of bases) {
       if (written.has(ref)) continue;
-      if (cap === undefined && seq === 0 && ((await base.tops(ref).version(0))?.seq ?? 0) === 0)
-        continue;
+      if (cap === undefined && seq === 0) continue;
       const data = capabilities.based(identity, ref, seq, seq, cap);
       if (data !== undefined) return Replicas.#refused(data);
     }
@@ -260,8 +275,8 @@ export class Replicas {
     bound: boolean,
     handle: (counter: number) => string,
     records: readonly Claimed[],
-  ): Promise<(Answered | undefined)[]> {
-    if (!bound) return records.map(() => Replicas.unbound());
+  ): Promise<{ answered: Answered | undefined; started: readonly string[] }[]> {
+    if (!bound) return records.map(() => ({ answered: Replicas.unbound(), started: [] }));
     const readyThrough = row?.readyThrough ?? -1;
     let through = readyThrough;
     let clock = row?.clock ?? 0;
@@ -276,7 +291,7 @@ export class Replicas {
         through = record.counter;
         clock = record.clock + recordMinted(record);
       } else if (record.counter > readyThrough) through = Number.NEGATIVE_INFINITY;
-      return answered;
+      return { answered, started: receipt?.started ?? [] };
     });
   }
 
@@ -346,7 +361,8 @@ export class Replicas {
 
   /**
    * Settle the admitted record: its receipt joins those in flight, keeping the fields a Head'ed
-   * record's run queued beyond those it writes (`heads`) so a resend is answered alike, those its
+   * record's run queued beyond those it writes (`heads`) and those its push `started` so a resend
+   * is answered alike, those its
    * device acknowledged since the last settle retire, and its counter is ready. The writer's first settles its
    * admission row and files it under its root (`Ancestry`).
    */
@@ -355,6 +371,7 @@ export class Replicas {
     effects?: Effects,
     error?: Refused,
     heads: readonly Headed[] = [],
+    started: readonly string[] = [],
   ): Promise<Answered> {
     const { record, push } = this.claimed;
     const receipt: Receipt = {
@@ -365,6 +382,7 @@ export class Replicas {
       ...(effects === undefined ? {} : { effects }),
       ...(error === undefined ? {} : { error }),
       ...(heads.length === 0 ? {} : { heads: [...heads] }),
+      ...(started.length === 0 ? {} : { started: [...started] }),
     };
     const hex = this.writer.hex;
     const kept = error?.data === undefined ? receipt : await this.#bounded(hex, receipt);

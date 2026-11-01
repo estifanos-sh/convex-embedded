@@ -4,6 +4,7 @@ import type { Id, MutationCtx } from "../server";
 import { Floors } from "./floors";
 import { Tops } from "./tops";
 import type { Settle } from "../../../../../docs/spec/fields/floor.yaml";
+import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
 type Swept = "versions" | "logPages" | "placements";
 
@@ -92,7 +93,10 @@ export class Sweeps {
     return await this.#spaces(field, floor, meter);
   }
 
-  /** The ranges of versions, log pages and placements below `kept`, the version the floor stands on. */
+  /**
+   * The ranges of versions but version 0 ({@link First}), log pages and placements below `kept`, the
+   * version the floor stands on.
+   */
   #swept(
     field: string,
     kept: number,
@@ -102,7 +106,7 @@ export class Sweeps {
       (take) =>
         db
           .query("versions")
-          .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
+          .withIndex("by_field_and_seq", (q) => q.eq("field", field).gt("seq", 0).lt("seq", kept))
           .take(take),
       (take) =>
         db
@@ -119,7 +123,7 @@ export class Sweeps {
 
   /**
    * Delete the spaces replaced fold cursors left (`foldSpaces`) and the cursors standing below
-   * `floor`, which no record of their writer reads again, as many rows as `meter` leaves room for:
+   * `floor` past version 0, which no record of their writer reads again, as many rows as `meter` leaves room for:
    * a space's pages first and its row last, so a slice the meter cuts finds it again. Answers
    * whether any remains.
    */
@@ -133,7 +137,9 @@ export class Sweeps {
           .first()) ??
         (await db
           .query("folds")
-          .withIndex("by_field_and_base", (q) => q.eq("field", field).lt("base", floor))
+          .withIndex("by_field_and_base", (q) =>
+            q.eq("field", field).gt("base", 0).lt("base", floor),
+          )
           .first());
       if (row === null) return false;
       for (const table of ["orderPages", "viewPages"] as const)

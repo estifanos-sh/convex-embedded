@@ -63,8 +63,9 @@ Expiry:
     A writer's overrides, marks and own runs are read by each record above its own floor, so both
     sides frame alike, and a batch moving the field's floor
     expires those at or below it, own runs in a container holding nothing else when a write next
-    restores it; a run an override carries or names is never purged while it stands.
-  from: [Branches, fields/pins.RecordFloor, fields/floor.Stands]
+    restores it; a run an override carries or names is never purged while it stands. A record at
+    base 0 frames on version 0, which holds none (fields/base.yaml, Empty).
+  from: [Branches, fields/pins.RecordFloor, fields/floor.Stands, fields/base.Empty]
 
 Placements:
   rule: An item two moves placed in the same entry renders at the newest placement only.

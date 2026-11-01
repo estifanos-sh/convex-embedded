@@ -2,13 +2,11 @@ import { v } from "convex/values";
 
 import { replicated } from "./_embedded/cards";
 
-/** Card `n`, holding `note` when one is given. */
+/** Card `n`, holding `note` when one is given; answers its id. */
 export const seed = replicated.mutation({
   args: { n: v.number(), note: v.optional(v.string()) },
-  handler: async (ctx, { n, note }) => {
-    await ctx.db.insert("cards", note === undefined ? { n } : { n, note });
-    return null;
-  },
+  handler: async (ctx, { n, note }) =>
+    await ctx.db.insert("cards", note === undefined ? { n } : { n, note }),
 });
 
 /** The first `limit` cards by `n`, each with its note: a first read of one builds it in all. */

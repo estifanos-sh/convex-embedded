@@ -7,6 +7,7 @@ import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { stoodValidator } from "./answers";
 import { Bytes } from "./bytes";
+import { Floors } from "./floors";
 import { Segments } from "./segments";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Settle } from "../../../../../docs/spec/fields/floor.yaml";
@@ -19,11 +20,14 @@ import type { First, Immutable } from "../../../../../docs/spec/storage/componen
 export class Tops {
   readonly #newest = new Map<number, Promise<Doc<"versions"> | null>>();
   #oldest: Promise<Doc<"versions"> | null> | undefined;
+  readonly #floors: Floors;
 
   constructor(
     private readonly db: QueryCtx["db"],
     private readonly field: string,
-  ) {}
+  ) {
+    this.#floors = new Floors(db);
+  }
 
   /**
    * The reads a `B` at `seq` for a record of `commands` costs, by law: the stored view pages of the
@@ -43,7 +47,7 @@ export class Tops {
 
   /**
    * Read, in the caller's transaction, the version each `B` of `stood` stands on at its oldest: the
-   * newest at or below its `needs`, or the oldest held. Every version such a `B` reads is at or
+   * newest at or below its `needs`, or the floor's. Every version such a `B` reads is at or
    * past it, and a floor deletes versions oldest first, so only a floor passing it changes the `B`
    * ({@link Settle}); a batch adds versions past its head only. A read-ahead read on a
    * snapshot, which conflicts with nothing, so still retries its push then, and on nothing else.
@@ -53,8 +57,8 @@ export class Tops {
   }
 
   /**
-   * The seq of the newest version at or below `seq`, or of the oldest held when none is (the
-   * floor's, for a seq below it), of a field of any kind: its tops are not read.
+   * The seq of the newest version at or below `seq`, or the floor's for a seq below it, of a field
+   * of any kind: its tops are not read.
    */
   async seq(seq: number): Promise<number> {
     return (await this.row(seq)).seq;
@@ -72,7 +76,7 @@ export class Tops {
     return (await this.#oldest) !== null;
   }
 
-  /** The newest version at or below `seq`, or the oldest held when none is. */
+  /** The newest version at or below `seq`, or the floor's for a seq below it. */
   async row(seq: number): Promise<Doc<"versions">> {
     const row = await this.version(seq);
     if (row === null)
@@ -82,10 +86,13 @@ export class Tops {
 
   /**
    * `row`, or `null` when the field holds no version: one a reset cleared, or one its deleted row's
-   * pass collected while a record of it stands unreleased.
+   * pass collected while a record of it stands unreleased. Version 0 stands for a `seq` past it only
+   * while the floor does not ({@link Floored}, {@link First}).
    */
   async version(seq: number): Promise<Doc<"versions"> | null> {
     const below = await this.#below(seq);
+    if (below?.seq === 0 && seq > 0 && (await this.#floors.above(this.field, seq)))
+      return await this.#below(await this.#floors.of(this.field));
     if (below !== null) return below;
     this.#oldest ??= this.db
       .query("versions")
@@ -118,8 +125,6 @@ export class Tops {
     readonly roots: Tops2;
     readonly rich: boolean;
   }> {
-    // A seq below the floor (a record whose device's pin never landed) is read at the oldest
-    // version kept, where it resolves to what the field still holds.
     const row = await this.row(seq);
     if (row.roots === undefined)
       throw new EmbeddedInvariantError(`sequencer: ${this.field}'s version is no text's`);
