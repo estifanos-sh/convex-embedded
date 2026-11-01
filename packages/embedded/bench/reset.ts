@@ -885,9 +885,10 @@ export class ResetCheck {
     const marked = () =>
       lines().filter((event) => event.identifier === "sequencer:mark").length > marks;
     // The watch is armed before the log is read: a line written between a read and a later watch
-    // wakes nothing, and nothing writes after the mark.
+    // wakes nothing, and nothing writes after the mark. It watches the log itself: on macOS a
+    // directory's watch misses an append through a descriptor already open.
     await new Promise<void>((resolve) => {
-      const watcher = watch(dirname(log), () => {
+      const watcher = watch(log, () => {
         if (!marked()) return;
         watcher.close();
         resolve();

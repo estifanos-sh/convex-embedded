@@ -120,15 +120,9 @@ export class PlannedCost {
     await deployment.run("start", (ctx: MutationCtx) =>
       new Writes(ctx.db).start(FIELD, KIND, PLACE),
     );
-    const stride = Math.floor(n / (FIRST + TEXTS));
-    const blocks = Array.from({ length: n }, (_, at) => ({
-      type: `p${at}`,
-      content: { text: at % stride === 0 && at / stride < FIRST + TEXTS ? "b" : "", marks: [] },
-      children: [],
-    }));
-    const [first, second, ...rest] = Plan.of({ blocks }, KIND, hosted.writer, 0);
-    if (first === undefined || second?.minted !== TEXTS || rest.length > 0)
-      throw new Error(`the plan's second write places ${second?.minted} texts, not ${TEXTS}`);
+    const writes = PlannedCost.#texts(n, hosted);
+    const second = writes.pop();
+    if (second === undefined) throw new Error("the plan writes nothing");
     const place = async (write: Planned): Promise<Spent> =>
       (
         await deployment.run("place", async (ctx: MutationCtx) => {
@@ -140,7 +134,7 @@ export class PlannedCost {
           await hosted.place(ctx, doc, write.changes, write.clock, write.minted, undefined);
         })
       ).spent;
-    await place(first);
+    for (const write of writes) await place(write);
     const before = allocated();
     const { out: spent, hashes, runs } = await PlannedCost.#counted(() => place(second));
     const pages = Math.max(spent.documentsWritten, 1);
@@ -152,6 +146,25 @@ export class PlannedCost {
       read: spent.bytesRead,
       written: spent.documentsWritten,
     };
+  }
+
+  /** The plan of `n` nodes whose last write places `TEXTS` texts alone (`Kept.ROOM`). */
+  static #texts(this: void, n: number, hosted: Hosted): Planned[] {
+    let first = FIRST;
+    for (let tries = 0; tries < 4; tries += 1) {
+      const stride = Math.floor(n / (first + TEXTS));
+      const blocks = Array.from({ length: n }, (_, at) => ({
+        type: `p${at}`,
+        content: { text: at % stride === 0 && at / stride < first + TEXTS ? "b" : "", marks: [] },
+        children: [],
+      }));
+      const writes = Plan.of({ blocks }, KIND, hosted.writer, 0);
+      const last = writes.at(-1);
+      if (last?.minted === TEXTS && last.edits === TEXTS) return writes;
+      const nodes = writes.findLast((write) => write.minted > write.edits);
+      first = (nodes?.edits ?? 1) - 1;
+    }
+    throw new Error(`no plan of ${n} nodes writes ${TEXTS} texts alone last`);
   }
 
   /**

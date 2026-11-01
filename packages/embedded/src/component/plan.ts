@@ -22,12 +22,14 @@ import { Digest, Grammar } from "../sequence/digest";
 import { LEAF } from "../sequence/v2/text";
 import { DIGEST, Hashes, ViewPage } from "../sequence/v2/view";
 import { Edit, type EditForm, type ListEdit, MarkEdit, scalars } from "../sequence/v2/ops";
+import { Kept } from "./kept";
 import { Texts } from "./sequenced/texts";
 import type { Items } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
   Planned as PlannedLaw,
   Undeclared,
   Unplaced,
+  Work,
 } from "../../../../docs/spec/sync/reset.md";
 
 /** {@link PlannedLaw} */
@@ -72,6 +74,19 @@ class Written implements Nodes {
   retire(): void {}
 
   drop(): void {}
+}
+
+interface Placement {
+  readonly at: Path;
+  readonly item: Kind;
+  readonly tree: boolean;
+}
+
+/** `alone`: the write's one scalar, item or unsplit edit, held whatever it takes ({@link Work}). */
+interface Added {
+  readonly entries: number;
+  readonly rendered: number;
+  readonly alone: boolean;
 }
 
 /** An edit of the plan and the clock of the first id it mints, or would mint. */
@@ -266,31 +281,54 @@ export class Plan {
         return ViewPage.entry(size, size + DIGEST, size);
       case "list": {
         if (form.edit.kind !== "place") return 0;
-        const list = Schema.at(this.kind, edit.path);
-        const item = list === undefined ? undefined : Schema.item(list);
-        if (item === undefined) return Plan.#invariant("a placement in no list");
-        const tree = list?.kind === "tree";
         const path = Plan.#spelled(edit.path) + 1 + ID;
         const roots = this.#empty({ kind: "text" }).bytes;
+        const placement = this.#placement(edit.path);
         let out = 2 * ViewPage.entry(path, path, roots);
-        for (const value of form.edit.values) {
-          const data = Values.encode(value).length;
-          out += ViewPage.entry(
-            ID,
-            3 + ID + (tree ? 2 : 1) * DIGEST,
-            item.kind === "value" ? data : 0,
-          );
-          if (item.kind === "value") continue;
-          const empty = this.#empty(item);
-          out += empty.bytes + 2 * empty.containers * path;
-          for (const [key, held] of Values.entries(Values.object(value) ?? {})) {
-            const name = 4 + Values.utf8(key).length;
-            out += ViewPage.entry(name, 2 + name + DIGEST, Values.encode(held).length);
-          }
-        }
+        for (const value of form.edit.values) out += this.#entry(placement, value);
         return out;
       }
     }
+  }
+
+  /** {@link PlannedLaw}: a placed item's leaves, as {@link #entries} counts them. */
+  #entry(placement: Placement, value: Value): number {
+    const { at, item, tree } = placement;
+    const data = Values.encode(value).length;
+    let out = ViewPage.entry(
+      ID,
+      3 + ID + (tree ? 2 : 1) * DIGEST,
+      item.kind === "value" ? data : 0,
+    );
+    if (item.kind === "value") return out;
+    const path = Plan.#spelled(at) + 1 + ID;
+    const empty = this.#empty(item);
+    out += empty.bytes + 2 * empty.containers * path;
+    for (const [key, held] of Values.entries(Values.object(value) ?? {})) {
+      const name = 4 + Values.utf8(key).length;
+      out += ViewPage.entry(name, 2 + name + DIGEST, Values.encode(held).length);
+    }
+    return out;
+  }
+
+  /** {@link PlannedLaw}: a placed item's share of its composite's rendered copy. */
+  #shown(placement: Placement, value: Value): number {
+    const { item, tree } = placement;
+    if (item.kind === "value") return Plan.#json(value) + 1;
+    const empty = Values.object(this.#empty(item).value) ?? {};
+    const held = { ...empty, ...Values.object(value) };
+    return Plan.#json(held) + ITEM + (tree ? CHILDREN : 0) + 1;
+  }
+
+  #placement(at: Path): Placement {
+    const list = Schema.at(this.kind, at);
+    const item = list === undefined ? undefined : Schema.item(list);
+    if (item === undefined) return Plan.#invariant("a placement in no list");
+    return { at, item, tree: list?.kind === "tree" };
+  }
+
+  static #json(this: void, value: Value): number {
+    return Values.utf8(JSON.stringify(convexToJson(value))).length;
   }
 
   /** {@link PlannedLaw}: the levels of the keys `edit`'s leaves take, minting from `first`. */
@@ -344,7 +382,7 @@ export class Plan {
 
   /** {@link PlannedLaw}: as `Field.json` spells it, a mark at the largest offsets. */
   #rendered(edit: Edit): number {
-    const json = (value: Value): number => Values.utf8(JSON.stringify(convexToJson(value))).length;
+    const json = Plan.#json;
     const form = edit.form;
     switch (form.kind) {
       case "text":
@@ -367,19 +405,9 @@ export class Plan {
       }
       case "list": {
         if (form.edit.kind !== "place") return 0;
-        const list = Schema.at(this.kind, edit.path);
-        const item = list === undefined ? undefined : Schema.item(list);
-        if (item === undefined) return Plan.#invariant("a placement in no list");
+        const placement = this.#placement(edit.path);
         let out = 0;
-        for (const value of form.edit.values) {
-          if (item.kind === "value") {
-            out += json(value) + 1;
-            continue;
-          }
-          const empty = Values.object(this.#empty(item).value) ?? {};
-          const held = { ...empty, ...Values.object(value) };
-          out += json(held) + ITEM + (list?.kind === "tree" ? CHILDREN : 0) + 1;
-        }
+        for (const value of form.edit.values) out += this.#shown(placement, value);
         return out;
       }
     }
@@ -464,10 +492,14 @@ export class Plan {
         count: number,
         more: number,
         placed: number,
+        added: Added,
       ): boolean => {
         const all = Logged.prefix(count) + bytes;
         return (
-          Logged.row(all, all - kept, more) <= LIMITS.documentBytes && placed <= LIMITS.arrayItems
+          Logged.row(all, all - kept, more) <= LIMITS.documentBytes &&
+          placed <= LIMITS.arrayItems &&
+          (added.alone ||
+            Kept.placed(all, rendered + added.rendered, entries + added.entries) <= Kept.ROOM)
         );
       };
       const take = (edit: Edit, size: number, first: number): void => {
@@ -497,6 +529,11 @@ export class Plan {
             count,
             grown + Logged.grown(edit),
             items + Logged.placed(edit),
+            {
+              entries: this.#entries(edit, size),
+              rendered: text ? 0 : this.#rendered(edit),
+              alone: edits.length === 0 && edit.minted <= 1,
+            },
           )
         ) {
           take(edit, size, step.first);
@@ -504,8 +541,11 @@ export class Plan {
           carried = undefined;
           continue;
         }
-        const split = this.#split(step, edit, size, text, (bytes, kept, more, placed) =>
-          fits(written + bytes, spared + kept, count, grown + more, items + placed),
+        const split = this.#split(step, edit, size, text, (bytes, kept, more, placed, added) =>
+          fits(written + bytes, spared + kept, count, grown + more, items + placed, {
+            ...added,
+            alone: edits.length === 0 && added.alone,
+          }),
         );
         if (split !== undefined) {
           take(split.head, split.size, step.first);
@@ -544,28 +584,30 @@ export class Plan {
     edit: Edit,
     size: number,
     text: boolean,
-    room: (bytes: number, kept: number, grown: number, placed: number) => boolean,
+    room: (bytes: number, kept: number, grown: number, placed: number, added: Added) => boolean,
   ): { readonly head: Edit; readonly size: number; readonly tail: Step } | undefined {
     const form = edit.form;
     if (form.kind === "text" && form.edit.kind === "insert") {
       const { left, first, text: whole } = form.edit;
       const total = encoder.encode(whole).length;
       const fixed = size - Logged.prefix(total) - total;
+      const entries = this.#entries(edit, size);
       let at = 0;
       let bytes = 0;
+      let json = 2;
       let count = 0;
       while (at < whole.length) {
         const unit = whole.charCodeAt(at);
         const high = unit >= 0xd800 && unit <= 0xdbff && at + 1 < whole.length;
         const low = high ? whole.charCodeAt(at + 1) : 0;
-        const width = !high
-          ? Plan.#utf8(unit)
-          : low >= 0xdc00 && low <= 0xdfff
-            ? 4
-            : 3 + Plan.#utf8(low);
+        const pair = high && low >= 0xdc00 && low <= 0xdfff;
+        const width = !high ? Plan.#utf8(unit) : pair ? 4 : 3 + Plan.#utf8(low);
+        const spelled = !high ? Plan.#escaped(unit) : pair ? 4 : 6 + Plan.#escaped(low);
         const held = Logged.prefix(bytes + width) + bytes + width;
-        if (!room(fixed + held, text ? held - 1 : 0, 0, 0)) break;
+        const added = { entries, rendered: text ? 0 : json + spelled, alone: count === 0 };
+        if (!room(fixed + held, text ? held - 1 : 0, 0, 0, added)) break;
         bytes += width;
+        json += spelled;
         at += high ? 2 : 1;
         count += 1;
       }
@@ -590,18 +632,28 @@ export class Plan {
       const { parent, left, values } = form.edit;
       const sizes = values.map((value) => Bytes.encode((out) => out.value(value)).length);
       const fixed = size - Logged.prefix(values.length) - sizes.reduce((sum, at) => sum + at, 0);
+      const placement = this.#placement(edit.path);
+      const path = Plan.#spelled(edit.path) + 1 + ID;
+      let entries = 2 * ViewPage.entry(path, path, this.#empty({ kind: "text" }).bytes);
+      let rendered = 0;
       let count = 0;
       let bytes = 0;
-      for (const width of sizes) {
+      for (const [at, width] of sizes.entries()) {
+        const value = values[at] ?? null;
+        const leaves = entries + this.#entry(placement, value);
+        const shown = rendered + (text ? 0 : this.#shown(placement, value));
         if (
           !room(
             fixed + Logged.prefix(count + 1) + bytes + width,
             0,
             Logged.items(count + 1),
             count + 1,
+            { entries: leaves, rendered: shown, alone: count === 0 },
           )
         )
           break;
+        entries = leaves;
+        rendered = shown;
         bytes += width;
         count += 1;
       }
@@ -626,6 +678,13 @@ export class Plan {
       };
     }
     return undefined;
+  }
+
+  /** The bytes `JSON.stringify` spells a UTF-16 unit that is no surrogate pair's half in. */
+  static #escaped(this: void, unit: number): number {
+    if (unit === 0x22 || unit === 0x5c || (unit >= 0x08 && unit <= 0x0d && unit !== 0x0b)) return 2;
+    if (unit < 0x20 || (unit >= 0xd800 && unit <= 0xdfff)) return 6;
+    return Plan.#utf8(unit);
   }
 
   /** The UTF-8 bytes `TextEncoder` writes for a UTF-16 unit that is no surrogate pair's half. */

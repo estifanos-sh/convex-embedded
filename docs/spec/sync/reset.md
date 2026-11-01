@@ -43,7 +43,10 @@ refused.
 
 The reset is metered mutations, each deleting what its meter allows and scheduling the next until no
 cleared table holds a row and no value is kept to place but those unplaced, finding the rest by the
-same read, with no cursor but a plan one slice hands the next (Planned).
+same read, with no cursor but a plan one slice hands the next (Planned). One slice runs at a time: the stamp names
+the slice it scheduled last by its row and a count, and a slice it no longer names, scheduled under a
+stamp since written again (an operator's import), ends having done nothing, so no two slices run
+together and none waits on another's conflict.
 
 ## Cleared
 
@@ -118,7 +121,8 @@ then each item's members; a tree's nodes by parent in pre-order and then their m
 members; a map's plain members and then its declared ones. Each edit names the ids it stands on, so a
 write reads nothing of the field and costs what it places. The edits are packed in order into writes,
 each holding what its log row (runtime/limits/fields.yaml, Logged), `recordCommands` and `arrayItems` (runtime/limits/fields.yaml, Items) hold as it is
-spelled, a text's insert or a placement split where a write's room ends, so no write is refused; each
+spelled and, past its first scalar, item or edit, what its work holds (Work), a text's insert or a
+placement split where a write's room ends, so no write is refused; each
 write counts beside its edits what its leaves add to its field's pages (each leaf as its page packs it
 and its share of the item naming that page; an item placed as an empty one of its kind writes, beside
 its plain members) and what it adds to a composite's rendered copy (each item as an empty one of its
@@ -196,8 +200,10 @@ at a rate of its own, since its run is the slice's execution; and every other st
 writes, so no step the slice takes is free. A slice that has moved starts no step past
 Convex's warning line on its 1 s execution limit (Cost) over six: the check's slices ran up to three
 times their fitted work on a loaded or fresh backend, and a cloud deployment's ran past 1 s on half of
-it, so twice again. A slice none has run in runs its first step whatever it takes, a write of one
-document as Convex runs one. The `restore` check holds a reset of a note of N blocks and searched
+it, so twice again. A plan's write holds no more than that line takes beside a write's own and a
+nested call's, but for its first scalar, item or edit no write splits, which the deployment placed in
+one mutation when it was written. A slice none has run in runs its first step whatever it takes, a
+write of one document as Convex runs one. The `restore` check holds a reset of a note of N blocks and searched
 titles and one of 10N to the same slices, documents and execution per block, and no slice past the
 line.
 

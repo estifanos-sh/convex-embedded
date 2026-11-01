@@ -151,12 +151,16 @@ export class Reset {
   ): Promise<void> {
     const row = await ctx.db.query("contracts").first();
     if (row === null) return;
+    const slice = (row.slice ?? 0) + 1;
     const job = await ctx.scheduler.runAfter(0, internal.contracts.step, {
+      stamp: row._id,
+      slice,
       ...(handles === undefined ? {} : { handles }),
       ...(handed === undefined ? {} : { handed }),
     });
     await ctx.db.patch("contracts", row._id, {
       job,
+      slice,
       ...(declared === undefined ? {} : { declared }),
     });
   }
@@ -189,19 +193,20 @@ export class Reset {
   }
 
   /**
-   * One slice; the last stamps the state current. Each table is walked by one query, deleting as
-   * it reads: a query begun again after deletes in the same transaction would scan again every row
-   * they removed. {@link Cost}
+   * One slice, the `slice` the stamp `stamp` counted, which does nothing unless the stamp names it
+   * ({@link Slices}); the last stamps the state current. Each table is walked by one query,
+   * deleting as it reads: a query begun again after deletes in the same transaction would scan
+   * again every row they removed. {@link Cost}
    */
-  async step(handed?: Handed): Promise<void> {
+  async step(stamp: Id<"contracts">, slice: number, handed?: Handed): Promise<void> {
     const ctx = this.ctx;
     const row = await ctx.db.query("contracts").first();
-    if (row === null || !row.resetting) return;
-    const slice = new Slice(new Meter(ctx), Store.size(row));
+    if (row?._id !== stamp || row.slice !== slice || !row.resetting) return;
+    const metered = new Slice(new Meter(ctx), Store.size(row));
     try {
-      await this.#slice(row, slice, handed);
+      await this.#slice(row, metered, handed);
     } finally {
-      slice.report();
+      metered.report();
     }
   }
 

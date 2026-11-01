@@ -593,12 +593,13 @@ export default defineSchema({
   /**
    * The wire contract the component's state was written under, one document (`Stamp`): while
    * `resetting`, the reset (`Reset`) is clearing the state another contract wrote, its next slice
-   * `job`.
+   * `job`, the `slice` this row counted, the one that runs.
    */
   contracts: defineTable({
     wire: v.string(),
     resetting: v.boolean(),
     job: v.optional(v.id("_scheduled_functions")),
+    slice: v.optional(v.number()),
     /** The contract whose code places the kept values again, once nothing is left to clear. */
     restoring: v.optional(v.string()),
     /** While resetting: the collaborative fields the latest `reset` call's release declares. */

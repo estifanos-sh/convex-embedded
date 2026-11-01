@@ -63,10 +63,15 @@ export const rotate = internalMutation({
 
 /** One slice of the reset (`Reset`). */
 export const step = internalMutation({
-  args: { handles: v.optional(handlesValidator), handed: v.optional(handedValidator) },
+  args: {
+    stamp: v.id("contracts"),
+    slice: v.number(),
+    handles: v.optional(handlesValidator),
+    handed: v.optional(handedValidator),
+  },
   returns: v.null(),
-  handler: async (ctx, { handles, handed }) => {
-    await new Reset(ctx, handles).step(handed);
+  handler: async (ctx, { stamp, slice, handles, handed }) => {
+    await new Reset(ctx, handles).step(stamp, slice, handed);
     return null;
   },
 });

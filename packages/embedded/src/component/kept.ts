@@ -172,7 +172,7 @@ export class Kept {
     const rope = Rope.grown(place, header.ref, write.rendered, splices, head?.shown?.rows ?? 0);
     const read = {
       databaseQueries: Segments.LEVELS * stored.rows + rope.queries + 4,
-      documentsRead: stored.rows + Math.ceil(changes / BUDGET),
+      documentsRead: stored.rows + Math.ceil(changes / BUDGET) + rope.queries,
       bytesRead:
         stored.bytes +
         changes +
@@ -250,13 +250,20 @@ export class Kept {
         const { write } = of;
         return (
           (of.step === "create" ? RATE.create : RATE.write) +
-          RATE.placedByte * (write.changes.byteLength + write.rendered) +
-          RATE.entry * write.entries +
+          Kept.placed(write.changes.byteLength, write.rendered, write.entries) +
           (of.searched ? Slice.CALL : 0)
         );
       }
     }
   }
+
+  /** {@link Work}: a write's own, past what every write takes, by what its plan counts. */
+  static placed(this: void, changes: number, rendered: number, entries: number): number {
+    return RATE.placedByte * (changes + rendered) + RATE.entry * entries;
+  }
+
+  /** {@link Work}: the most {@link placed} a write of more than one scalar or item takes. */
+  static readonly ROOM = Slice.WORK - Math.max(RATE.create, RATE.write) - Slice.CALL;
 
   static #parts(this: void, bytes: number): number {
     return Math.ceil(bytes / (PART - 1));
