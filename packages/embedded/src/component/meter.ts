@@ -175,17 +175,11 @@ export class Meter {
     return bytes > LIMITS.functionResultBytes ? bytes : undefined;
   }
 
-  /** Per metric, the larger of `a` and what `after` spent past `before`, shared by `rows`. */
-  static most(
-    this: void,
-    a: Partial<Usage>,
-    before: Usage,
-    after: Usage,
-    rows = 1,
-  ): Partial<Usage> {
+  /** Per metric, the larger of `a` and what `after` spent past `before`. */
+  static most(this: void, a: Partial<Usage>, before: Usage, after: Usage): Partial<Usage> {
     const most = { ...a };
     for (const metric of Limit.METRICS)
-      most[metric] = Math.max(a[metric] ?? 0, Math.ceil((after[metric] - before[metric]) / rows));
+      most[metric] = Math.max(a[metric] ?? 0, after[metric] - before[metric]);
     return most;
   }
 

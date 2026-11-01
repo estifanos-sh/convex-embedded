@@ -1012,15 +1012,20 @@ export const render = query({
       }),
     ),
     short: v.optional(v.string()),
+    used: v.record(v.string(), v.number()),
   }),
   handler: async (ctx, { rows, built, returned, identity, carry }) => {
-    const [, secret] = await Promise.all([new Stamp(ctx.db).ensure(), Secret.find(ctx.db)]);
+    const meter = new Meter(ctx);
+    const [, secret, first] = await Promise.all([
+      new Stamp(ctx.db).ensure(),
+      Secret.find(ctx.db),
+      meter.metrics(),
+    ]);
     const rendered = new Rendered(ctx.db);
     const heads = new Fields(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const builds = new Set(built);
     const shows = new Set([...built, ...(returned ?? [])]);
-    const meter = new Meter(ctx);
     const opener =
       carry === undefined || capabilities === undefined
         ? undefined
@@ -1100,9 +1105,9 @@ export const render = query({
     const answered = [];
     let most: Partial<Usage> = {};
     let widest = 0;
-    const empty = DocumentSize.value({ rows: [] });
+    let metrics = first;
+    const empty = DocumentSize.value({ rows: [], used: Meter.usage(metrics) });
     let bytes = empty;
-    let metrics = await meter.metrics();
     let at = 0;
     while (at < rows.length) {
       const before = Meter.usage(metrics);
@@ -1125,7 +1130,7 @@ export const render = query({
           continue;
         }
         const mid = await meter.metrics();
-        const spent = Meter.most(most, before, Meter.usage(mid), wave.length);
+        const spent = Meter.most(most, before, Meter.usage(mid));
         let reserved = 0;
         let end = next;
         while (end < read.length) {
@@ -1160,9 +1165,12 @@ export const render = query({
         next = end;
       }
       metrics = await meter.metrics();
-      most = Meter.most(most, before, Meter.usage(metrics), wave.length);
+      most = Meter.most(most, before, Meter.usage(metrics));
       const short = at < rows.length ? Meter.short(metrics, most) : undefined;
-      const tail = short === undefined ? 0 : DocumentSize.value({ rows: [], short }) - empty;
+      const tail =
+        short === undefined
+          ? 0
+          : DocumentSize.value({ rows: [], short, used: Meter.usage(metrics) }) - empty;
       for (const [row, { lineage, shown }] of read.entries()) {
         const bare = { lineage, fields: shown.map(({ entry }) => entry) };
         const full = {
@@ -1180,14 +1188,14 @@ export const render = query({
           size = DocumentSize.value(answer);
         }
         if (answered.length > 0 && bytes + size + last > LIMITS.functionResultBytes)
-          return { rows: answered };
+          return { rows: answered, used: Meter.usage(metrics) };
         bytes += size;
         widest = Math.max(widest, size);
         answered.push(answer);
       }
-      if (short !== undefined) return { rows: answered, short };
+      if (short !== undefined) return { rows: answered, short, used: Meter.usage(metrics) };
     }
-    return { rows: answered };
+    return { rows: answered, used: Meter.usage(metrics) };
   },
 });
 

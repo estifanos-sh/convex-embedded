@@ -142,7 +142,8 @@ Grown:
     A pinned page runs to its end, taking each row only while the remaining limits hold its costliest
     row so far, so a grown page is split, never refused. Its rows render in waves read together,
     each no larger than the rows before it and taken only while the remaining limits hold every row
-    of it at that cost, a row's cost being its wave's spend shared by its rows.
+    of it at the most a wave has spent, the reads of a wave's rows not being told apart, so that
+    spend bounds any one of them.
   from: [Pin, principles.OnePath]
 
 Asked:

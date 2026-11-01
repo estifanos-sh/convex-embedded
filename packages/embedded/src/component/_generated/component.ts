@@ -1625,6 +1625,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             lineage: string;
           }>;
           short?: string;
+          used: Record<string, number>;
         },
         Name
       >;

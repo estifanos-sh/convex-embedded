@@ -7,6 +7,7 @@
  * yielded and a read ahead would widen it ({@link Batch}, {@link Stream}).
  */
 import { Capture } from "../../src/server/capture";
+import { Meter } from "../../src/component/meter";
 import { Heads } from "../../src/server/heads";
 import type { Installation } from "../../src/server/installation";
 import { LIMITS } from "../../src/lib/limits";
@@ -49,6 +50,7 @@ export class RowsCost {
         spent.databaseQueries += 1;
         spent.documentsRead += args.rows.length;
         return {
+          used: Meter.usage(spent.metrics(0)),
           rows: args.rows.map(({ rowId }) => ({
             lineage: rowId,
             fields: [{ field: "body", ref: `ref|${rowId}`, seq: 1, value: rowId }],

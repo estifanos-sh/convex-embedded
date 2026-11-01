@@ -248,9 +248,10 @@ export class Heads implements Source {
     let rows = Heads.rows(this.installation, table, rowIds);
     this.#identity ??= Identities.of(this.ctx);
     const identity = await this.#identity;
+    let before: Usage | undefined;
     while (rows.length > 0) {
       const asked = rows.slice(0, LIMITS.arrayItems);
-      const before = await this.#meter.used();
+      before ??= await this.#meter.used();
       const answered = await this.ctx.runQuery(this.installation.component.sequencer.render, {
         rows: asked,
         built: [...built],
@@ -260,10 +261,11 @@ export class Heads implements Source {
           ? {}
           : { carry: { writer: this.carry, ids: this.installation.idFields } }),
       });
-      const after = await this.#meter.used();
       const spent: Partial<Record<Metric, number>> = {};
-      for (const metric of Limit.METRICS) spent[metric] = after[metric] - before[metric];
+      for (const metric of Limit.METRICS)
+        spent[metric] = (answered.used[metric] ?? before[metric]) - before[metric];
       this.#spent = Meter.plus(this.#spent, spent);
+      before = { ...Limit.OF, ...answered.used };
       answered.rows.forEach((answer, at) => {
         const rowId = asked[at]?.rowId;
         if (rowId === undefined) return;
