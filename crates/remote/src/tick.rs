@@ -205,8 +205,8 @@ pub struct RemoteTick {
     /// Records of this replica a push answered whose entries a feed page or a snapshot placed:
     /// each may end the wait of a deferred mutation (docs/spec/mutations/online.yaml, Barrier).
     pub placed: usize,
-    /// Lineage pairs a feed page or a snapshot filed (docs/spec/storage/ids.md, Named): a value
-    /// rendered before them may name a row by the id another replica minted.
+    /// Lineage pairs a feed page, a snapshot or a row filed (docs/spec/storage/ids.md, Named): a
+    /// value rendered before them may name a row by the id another replica minted.
     pub named: usize,
     pub sent: usize,
     pub store_jobs: usize,
@@ -231,6 +231,15 @@ impl RemoteTick {
     /// A row the turn changed.
     pub(crate) fn row(&mut self, row: ChangedRow) {
         self.events.push(TickEvent::Row(row));
+    }
+
+    /// What a page or settlement wrote: its commits' rows, and the lineage pairs it filed.
+    pub(crate) fn projected(&mut self, projection: &storage::AuthoritativeApplyResult) {
+        self.rows_applied += projection.committed.len();
+        self.named += projection.named;
+        for commit in &projection.committed {
+            self.committed(commit);
+        }
     }
 
     /// Every row `commit` wrote or deleted, whole.

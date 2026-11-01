@@ -391,11 +391,8 @@ impl PullLane {
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += active.pull_changes;
-        tick.rows_applied += apply.projection.committed.len();
+        tick.projected(&apply.projection);
         tick.revisions(apply.projection.reroots);
-        for commit in &apply.projection.committed {
-            tick.committed(commit);
-        }
         for id in apply.files {
             tick.row(ChangedRow {
                 table: "_storage".to_owned(),

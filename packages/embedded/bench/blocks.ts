@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
+import { Minted } from "../src/lib/minted";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -11,6 +12,7 @@ import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
+import type { Named } from "../../../docs/spec/storage/ids.md";
 import type { Settles } from "../../../docs/spec/sync/push.yaml";
 import type { Epoch } from "../../../docs/spec/sync/reset.md";
 
@@ -38,12 +40,14 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * splits that, inserts an empty block after the last and types into it, never waiting for the
  * deployment. Once A reads `online` and `idle`, the deployment must hold every block A shows with
  * its text, and B's watch must answer the same, each within `EMBEDDED_CHECKS_SETTLE_MS`. Then the
- * deployment's state is stamped with another contract while both stand open, and A types on into
- * new blocks: its reset ran under the store, which must land those writes and converge again
- * ({@link Epoch}), though the first answer Heading a replayed record is lost with its socket
- * (`tamper.ts`, `answer`): the resend's answer from the receipt must hold A's idle until the Head
- * is placed ({@link Settles}). Last, A inserts into a paper it holds nothing of and types into the block the
- * deployment answered before any page delivers it ({@link Unheld}). It writes `PREFIX.backend.SCALE.blocks.json` and exits 1 when red.
+ * deployment's state is stamped with another contract while both stand open, and A, its network cut
+ * so that it learns of the stamp only after them, types on into new blocks: its reset ran under the
+ * store, which must replay those writes and converge again ({@link Epoch}), though the first
+ * answer Heading a replayed record is lost with its socket (`tamper.ts`, `answer`): the resend's
+ * answer from the receipt must hold A's idle until the Head is placed ({@link Settles}). No answer
+ * of B's watch names a block by an id A minted ({@link Named}). Last, A inserts into a paper it
+ * holds nothing of and types into the block the deployment answered before any page delivers it
+ * ({@link Unheld}). It writes `PREFIX.backend.SCALE.blocks.json` and exits 1 when red.
  */
 export class BlocksCheck {
   constructor(private readonly setting: Setting) {}
@@ -88,7 +92,9 @@ export class BlocksCheck {
     );
     let watched: { order: string[]; blocks: Block[] } = { order: [], blocks: [] };
     const answers: string[] = [];
+    const minted: string[] = [];
     b.watch(outline, { paper }, (order: string[]) => {
+      if (order.some((id) => Minted.owner(id) !== undefined)) minted.push(stage);
       watched = { ...watched, order };
       answers.push(JSON.stringify(shown(watched.order, watched.blocks)));
     });
@@ -175,11 +181,13 @@ export class BlocksCheck {
 
     stage = "reset";
     await a.tamper("answer");
+    a.network.cut();
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     const fifth = String(await a.mutation(insert, { paper, after: null, text: "" }));
     const typed = await typing(fifth, "", "after the reset");
     const sixth = String(await a.mutation(split, { id: fifth, at: typed.length, base: typed }));
     await typing(sixth, "", "and still typing");
+    a.network.raise();
     ids.push(fifth, sixth);
     const reset = await converged(["after the reset", "and still typing"]);
     const lost = await a.tamper(null);
@@ -206,6 +214,10 @@ export class BlocksCheck {
     clearTimeout(guard);
     await Promise.all([a.destroy(), b.destroy()]);
 
+    for (const at of new Set(minted))
+      failures.push(
+        `${at}: B's watch answered ${minted.filter((was) => was === at).length} outlines naming a minted id`,
+      );
     for (const failure of failures) console.error(`blocks: ${failure}`);
     const row: Row = {
       browser: "node",
@@ -228,6 +240,7 @@ export class BlocksCheck {
       lost,
       unheld,
       answers: answers.length,
+      minted: minted.length,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

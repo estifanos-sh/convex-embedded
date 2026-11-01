@@ -859,7 +859,8 @@ const backendRace = async (
   try {
     project = await deploy(backend);
     const log = openSync(functions, "w");
-    const logs = spawn(workspace.bin("convex"), ["logs", "--jsonl", "--success"], {
+    // Without `--history` the CLI drops its first poll's entries, a check's mark among them.
+    const logs = spawn(workspace.bin("convex"), ["logs", "--jsonl", "--success", "--history"], {
       cwd: project,
       env: workspace.environment(backend.env),
       stdio: ["ignore", log, log],

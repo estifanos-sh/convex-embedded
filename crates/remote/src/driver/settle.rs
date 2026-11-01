@@ -115,10 +115,7 @@ impl Settlement<'_> {
                 RemoteMutationOutcome::Rejected(code)
             }
         };
-        tick.rows_applied += settled.projection.committed.len();
-        for commit in &settled.projection.committed {
-            tick.committed(commit);
-        }
+        tick.projected(&settled.projection);
         let retained_revisions = settled.projection.reroots;
         tick.revisions(retained_revisions.iter().cloned());
         tick.settlement(RemoteMutationSettlement {

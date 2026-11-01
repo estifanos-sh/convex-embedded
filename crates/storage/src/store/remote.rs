@@ -748,7 +748,11 @@ impl Txn<'_> {
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
         self.remote_push_complete(&settlement.mutation_id, settling.push)?;
-        Ok(AuthoritativeApplyResult { committed, reroots })
+        Ok(AuthoritativeApplyResult {
+            committed,
+            reroots,
+            named: authoritative.named,
+        })
     }
 
     /// Lets the push `op_id` go once its answer is in hand, the outbox's call with it.
@@ -995,6 +999,7 @@ impl Txn<'_> {
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
+        let mut named = 0;
         self.hosted_numbers_note(&records)?;
         for mut record in records {
             if record.table == super::revision::REVISIONS {
@@ -1007,6 +1012,7 @@ impl Txn<'_> {
                 record.received_time,
                 None,
             )?;
+            named += usize::from(mapping.named);
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
             self.localize(&mut record)?;
@@ -1094,7 +1100,11 @@ impl Txn<'_> {
                 committed.push(commit);
             }
         }
-        Ok(AuthoritativeApplyResult { committed, reroots })
+        Ok(AuthoritativeApplyResult {
+            committed,
+            reroots,
+            named,
+        })
     }
 
     /// Writes a subscription's membership as `members`, deleting and writing only the members
@@ -1368,10 +1378,7 @@ impl Txn<'_> {
         through: f64,
         limit: usize,
     ) -> Result<(AuthoritativeApplyResult, bool), StorageError> {
-        let mut projection = AuthoritativeApplyResult {
-            committed: Vec::new(),
-            reroots: Vec::new(),
-        };
+        let mut projection = AuthoritativeApplyResult::default();
         let identity = self.identity_key.read();
         let Some(through) = Self::settled_at(through) else {
             return Ok((projection, true));
@@ -1556,10 +1563,7 @@ impl Txn<'_> {
                     })
             {
                 return Ok(RemotePageWriteResult {
-                    projection: AuthoritativeApplyResult {
-                        committed: Vec::new(),
-                        reroots: Vec::new(),
-                    },
+                    projection: AuthoritativeApplyResult::default(),
                     projection_deleted: 0,
                     result_changed: None,
                     stale: true,
@@ -1737,6 +1741,7 @@ impl Txn<'_> {
         let adopted = self.remote_doc_page_write(adopting)?;
         projection.committed.extend(adopted.committed);
         projection.reroots.extend(adopted.reroots);
+        projection.named += adopted.named;
         match self
             .remote_page_disclosure_verify(carried, unmapped)?
             .into_iter()
@@ -1981,12 +1986,14 @@ impl Txn<'_> {
         };
         let lineage = proposed_local_document_id
             .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some());
+        let mut named = false;
         if let Some(lineage) = lineage.filter(|_| local_id == server_document_id) {
             if self.lineage_read(table, server_document_id)?.as_deref() != Some(lineage) {
                 let identity = self.identity_key.read();
                 self.driver.keys(&mut |keys| {
                     keys.lineage_write(&identity, table, server_document_id, lineage)
                 })?;
+                named = true;
             }
         }
         let mut stale_document_ids = FxHashSet::default();
@@ -2026,6 +2033,7 @@ impl Txn<'_> {
         Ok(ProjectionRemoteIdMapping {
             local_id,
             stale_document_ids,
+            named,
         })
     }
 }

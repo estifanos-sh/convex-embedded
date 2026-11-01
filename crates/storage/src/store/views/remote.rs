@@ -12,10 +12,7 @@ use crate::types::{Holding, Membership};
 /// What a write that moves no row answers.
 fn unwritten() -> RemotePageWriteResult {
     RemotePageWriteResult {
-        projection: AuthoritativeApplyResult {
-            committed: Vec::new(),
-            reroots: Vec::new(),
-        },
+        projection: AuthoritativeApplyResult::default(),
         projection_deleted: 0,
         result_changed: None,
         stale: false,
@@ -64,10 +61,7 @@ impl Subscription<'_> {
     pub fn delete(&self, subscription: &str) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             let result = txn.atomic(|| {
-                let mut projection = AuthoritativeApplyResult {
-                    committed: Vec::new(),
-                    reroots: Vec::new(),
-                };
+                let mut projection = AuthoritativeApplyResult::default();
                 let membered = txn.membership_snapshot_write(
                     subscription,
                     Some((&Membership::Whole(Vec::new()), &[])),

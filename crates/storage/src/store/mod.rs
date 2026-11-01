@@ -81,6 +81,7 @@ fn contract_matches_current_layout(contract: &StoreContract) -> bool {
 struct ProjectionRemoteIdMapping {
     local_id: String,
     stale_document_ids: FxHashSet<String>,
+    named: bool,
 }
 
 struct DirtyHead {
