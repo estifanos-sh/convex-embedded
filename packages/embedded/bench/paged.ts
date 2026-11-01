@@ -12,6 +12,7 @@ import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.yaml";
+import type { Spent } from "../../../docs/spec/queries/pagination.yaml";
 import type { Partition } from "../../../docs/spec/sync/auth/partitions.yaml";
 import type { Joined, Parked, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
@@ -29,6 +30,8 @@ const standing = makeFunctionReference<"query">("sequencer:standing");
 const create = makeFunctionReference<"mutation">("notes:create");
 const text = makeFunctionReference<"query">("notes:text");
 const titled = makeFunctionReference<"query">("titles:paged");
+const kept = makeFunctionReference<"query">("titles:kept");
+const staged = makeFunctionReference<"mutation">("titles:stagedSearch");
 const titles = makeFunctionReference<"mutation">("titles:seedMany");
 const titleIds = makeFunctionReference<"query">("titles:ids");
 const retype = makeFunctionReference<"mutation">("titles:edit");
@@ -51,6 +54,9 @@ const WHOLE = 2000;
 const LINE = 120;
 const NOTE = 64;
 const TITLES = 100;
+const KEPT = 3;
+const IDLE = 16;
+const IDLE_BODY = 1_040_000;
 const WORDS =
   "the quick brown fox jumps over a lazy dog while notes sync offline and merge later".split(" ");
 /** Block `n` of the notes demo's 2,000-block note: ten words, bold over its first four on every third. */
@@ -322,6 +328,8 @@ export class PagedCheck {
         failures.push("the second text open carried no prediction");
       await remote.close();
       hop.close();
+      stage = "pinned page";
+      const pinned = await PagedCheck.pinned(device, hosted, run, bounded, failures);
       phases = {
         "text opens": readings,
         "note open": local,
@@ -332,6 +340,7 @@ export class PagedCheck {
         "second fielded list": { ...second, "opens predicted": predictedOpens },
         [`fielded list, ${LAG} ms each way`]: farFielded,
         "block list": noted,
+        "pinned page": pinned,
       };
     } else if (this.workload === "resumed") {
       await load("");
@@ -784,6 +793,51 @@ export class PagedCheck {
       asked: wire.asked(before),
       each,
     };
+  }
+
+  /** {@link Spent}: `IDLE` filtered-out rows of `IDLE_BODY` bytes staged ahead of a held page's kept rows. */
+  private static async pinned(
+    device: Replica,
+    hosted: ConvexHttpClient,
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+    failures: string[],
+  ): Promise<Json> {
+    const into = `${run}:pinned`;
+    await hosted.mutation(titles, { run: into, n: KEPT, title: "kept" });
+    const args = { run: into, paginationOpts: { numItems: KEPT - 1, cursor: null } };
+    device.watch(kept, args, () => {});
+    await bounded(
+      "pinned page held",
+      device.until<Page>(kept, args, (page) => page.page.length === KEPT - 1 && !page.isDone),
+    );
+    const last = (await hosted.query(titleIds, { run: into }))[1];
+    for (let at = 0; at < IDLE; at += 4)
+      while (
+        await hosted
+          .mutation(staged, { run: into, query: "", staged: 4, size: IDLE_BODY, search: false })
+          .then(
+            () => false,
+            (error: unknown) => {
+              if (String(error).includes("TooManyWrites")) return true;
+              throw error;
+            },
+          )
+      )
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+    await hosted.mutation(retype, { id: last.id, pos: 0, remove: 0, text: "pinned-" });
+    const shown = await bounded(
+      "pinned page after the filtered rows",
+      device.until<Page>(
+        kept,
+        args,
+        (page) =>
+          page.page.length === KEPT - 1 &&
+          page.page[KEPT - 2]?.title?.startsWith("pinned-") === true,
+      ),
+    );
+    if (shown === undefined) failures.push("the pinned page did not show its last row's edit");
+    return { kept: KEPT, idle: IDLE, "idle body bytes": IDLE_BODY };
   }
 
   /**

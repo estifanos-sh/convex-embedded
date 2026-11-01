@@ -345,7 +345,10 @@ impl HeldPage {
         };
         let predicted: ::value::Object = ["built", "returned"]
             .into_iter()
-            .filter_map(|name| Some((name.to_owned(), seam.get(name)?.clone())))
+            .filter_map(|name| match seam.get(name)? {
+                Value::Array(fields) if fields.is_empty() => None,
+                fields => Some((name.to_owned(), fields.clone())),
+            })
             .collect();
         (!predicted.is_empty()).then_some(Value::Object(predicted))
     }

@@ -28,8 +28,10 @@ Bound:
 
 Partitioned:
   rule: >-
-    A push names the partition its store stands in; one whose caller's identity is not that
-    partition's is answered `unbound` for every record and takes no pin, so no root is bound to an
+    A push names the partition its store stands in until its device holds an answer of the replica
+    (`acked` at 0 or more), which only an admitted record earns, and from then on the replica's
+    admission row binds the identity (Bound); one that names a partition its caller's identity is
+    not, or none before an answer is held, is answered `unbound` for every record and takes no pin, so no root is bound to an
     identity, or to signed out, its device's records were not written under.
   from: [Bound, sync/auth/partitions.Partition]
 

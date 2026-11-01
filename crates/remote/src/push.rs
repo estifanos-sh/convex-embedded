@@ -433,11 +433,12 @@ pub(crate) fn epoch(epoch: &Epoch) -> Value {
 /// before the batch, which each field's `B` folds on with the batch's records before each one,
 /// `pins`, the replica's pins the deployment holds otherwise, `epoch`, the epoch of the
 /// deployment's state the store replicated (docs/spec/sync/reset.md, Pushed), and `partition`, the
-/// one the store stands in (docs/spec/mutations/admission.yaml, Partitioned).
+/// one the store stands in until an answer of the replica is held
+/// (docs/spec/mutations/admission.yaml, Partitioned).
 pub(crate) struct Batch<'a> {
     pub deployment: &'a str,
     pub epoch: &'a Epoch,
-    pub partition: &'a str,
+    pub partition: Option<&'a str>,
     pub replica: &'a ReplicaId,
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
@@ -455,9 +456,11 @@ impl<'a> Batch<'a> {
             ("deployment", Json::Text(self.deployment)),
         ];
         request.push(("epoch", Json::Owned(epoch(self.epoch))));
+        request.push(("kind", Json::Text("batch")));
+        if let Some(partition) = self.partition {
+            request.push(("partition", Json::Text(partition)));
+        }
         request.extend([
-            ("kind", Json::Text("batch")),
-            ("partition", Json::Text(self.partition)),
             (
                 "pending",
                 Json::List(

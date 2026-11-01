@@ -96,7 +96,7 @@ export const batchValidator = v.object({
   kind: v.literal("batch"),
   deployment: v.string(),
   epoch: epochValidator,
-  partition: v.string(),
+  partition: v.optional(v.string()),
   replicaId: v.string(),
   replicaRoot: v.string(),
   runtime: runtimeRequestValidator,

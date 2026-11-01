@@ -68,6 +68,15 @@ Position:
   from: [Sent]
   checked: [watch]
 
+Spent:
+  rule: >-
+    A pinned page whose transaction renders none of the rows its scan kept ends at the last row
+    the scan read before them, which any row's key continues from, else is refused `limitExceeded`;
+    the next piece takes the kept rows, so a page that grew between two runs splits rather than
+    carry its run past Convex's limits.
+  from: [Sent, principles.Convex, principles.Typed]
+  checked: [paged]
+
 Unnamed:
   rule: >-
     A copy ends where the deployment's `continueCursor` puts it, by the position its key spells past

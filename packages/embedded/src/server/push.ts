@@ -250,7 +250,8 @@ export class Push {
     );
     const meter = new Meter(ctx);
     const identity = await Identities.of(ctx);
-    if (request.partition !== (identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY))
+    const key = identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
+    if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
       return { answers: request.records.map(() => Push.#unbound()), pinned: [] };
     const caller = identity === undefined ? {} : { identity };
     let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [], refused: [] };

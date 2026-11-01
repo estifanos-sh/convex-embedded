@@ -105,7 +105,7 @@ export class ForgedCheck {
       replicaId: string,
       replicaRoot: string,
       entries: Entry[],
-      named?: string,
+      named?: string | null,
     ): Promise<Answer[]> => {
       const records = entries.map(({ counter, functionName, args, write, read }) => {
         const record = encodeRecord({
@@ -156,7 +156,7 @@ export class ForgedCheck {
           kind: "batch",
           deployment: url,
           epoch: epoch?.id ?? null,
-          partition: named ?? (await partition(client)),
+          ...(named === null ? {} : { partition: named ?? (await partition(client)) }),
           replicaId,
           replicaRoot,
           runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
@@ -176,7 +176,7 @@ export class ForgedCheck {
       functionName: string,
       args: unknown,
       write?: Entry["write"],
-      named?: string,
+      named?: string | null,
     ): Promise<Answer | undefined> =>
       (
         await batch(
@@ -246,6 +246,23 @@ export class ForgedCheck {
         `partitioned: a signed-out push naming a signed-in partition was answered ${JSON.stringify(misnamed)}`,
       );
     if (await raised("misnamed")) failures.push("partitioned: the misnamed push wrote its row");
+    const unnamed = replica();
+    const nameless = await send(
+      alice,
+      unnamed,
+      unnamed,
+      0,
+      "notes:flag",
+      { run: `${run}-nameless` },
+      undefined,
+      null,
+    );
+    counts.bound += 1;
+    if (!unbound(nameless))
+      failures.push(
+        `partitioned: a push of an unadmitted replica naming no partition was answered ${JSON.stringify(nameless)}`,
+      );
+    if (await raised("nameless")) failures.push("partitioned: the nameless push wrote its row");
     const claimed = await send(alice, unclaimed, unclaimed, 0, "notes:flag", {
       run: `${run}-claimed`,
     });

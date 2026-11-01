@@ -39,6 +39,18 @@ export const paged = replicated.query({
       .paginate(paginationOpts),
 });
 
+/** The titles of `run` with an `n` of 0 or more, newest first: the rows `stagedSearch` stages (`n` -1) are filtered out. */
+export const kept = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .order("desc")
+      .filter((q) => q.gte(q.field("n"), 0))
+      .paginate(paginationOpts),
+});
+
 /** `remove` scalars at `pos` of title `id` replaced by `text`. */
 export const edit = replicated.mutation({
   args: { id: v.id("titles"), pos: v.number(), remove: v.number(), text: v.string() },

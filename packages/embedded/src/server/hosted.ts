@@ -28,6 +28,7 @@ import { Range } from "./range";
 import { Seek, type RangeCallback } from "./seek";
 import { Watch } from "./watch";
 import type { Again } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Spent } from "../../../../docs/spec/queries/pagination.yaml";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
@@ -339,8 +340,7 @@ export class ProjectedQuery implements HostedQuery {
       ...scan.split(rows.length, (row) => key(row).encode()),
     });
     let idle: GenericDocument | undefined;
-    // A pinned page ends at its pin, or at the last row its transaction could render; when it
-    // could render none, at the last row read before the first it kept.
+    /** {@link Spent} */
     const pinned = async (at: Position): Promise<PaginationResult<GenericDocument>> => {
       const rendered = await this.capture.projectRows(this.table, rows, true);
       const cut = rendered.length < rows.length;

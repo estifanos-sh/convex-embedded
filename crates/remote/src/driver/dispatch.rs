@@ -767,6 +767,14 @@ impl PushLane {
         Ok(false)
     }
 
+    /// docs/spec/mutations/admission.yaml, Partitioned
+    fn partition(&self, session: &Session) -> RemoteResult<Option<String>> {
+        if self.acked.is_some() {
+            return Ok(None);
+        }
+        session.store.partition().map(Some)
+    }
+
     /// Send the pins alone: the device holds no record that can go now.
     fn pin(&mut self, session: &mut Session, pins: Vec<Pin>, epoch: &Epoch) -> RemoteResult<()> {
         if pins.is_empty() || !self.connect(session, &pins)? {
@@ -774,11 +782,11 @@ impl PushLane {
         }
         let replica = session.replica()?;
         let root = session.root()?;
-        let partition = session.store.partition()?;
+        let partition = self.partition(session)?;
         let args = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch,
-            partition: &partition,
+            partition: partition.as_deref(),
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
@@ -855,7 +863,7 @@ impl PushLane {
         }
         let replica = session.replica()?;
         let root = session.root()?;
-        let partition = session.store.partition()?;
+        let partition = self.partition(session)?;
         let writer = Writer::replica(replica.as_str());
         let remainder = self.remainder || feeds.waiting();
         let current = session.config.runtime.clone();
@@ -863,7 +871,7 @@ impl PushLane {
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
-            partition: &partition,
+            partition: partition.as_deref(),
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
@@ -921,11 +929,11 @@ impl PushLane {
         tick.push_attempted += sent.len();
         let root = session.root()?;
         let epoch = session.read_epoch()?;
-        let partition = session.store.partition()?;
+        let partition = self.partition(session)?;
         let args = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
-            partition: &partition,
+            partition: partition.as_deref(),
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
