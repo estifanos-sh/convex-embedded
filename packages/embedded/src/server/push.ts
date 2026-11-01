@@ -476,8 +476,10 @@ export class Push {
     error: Refused,
     stood: { field: string; needs: number }[] = [],
   ): Promise<RecordAnswer> {
+    const identity = await Identities.of(ctx);
     const refused = await ctx.runMutation(this.installation.component.sequencer.refuse, {
       writer,
+      ...(identity === undefined ? {} : { identity }),
       record: pushed.record,
       root: request.replicaRoot,
       push,
@@ -577,7 +579,7 @@ export class Push {
         from,
         ...(await ctx.runQuery(
           component.sequencer.prepare,
-          { writer, records, ...caller },
+          { writer, root: request.replicaRoot, records, ...caller },
           { transactionLimits: half, ...snapshot },
         )),
       };
@@ -592,7 +594,7 @@ export class Push {
             from,
             ...(await ctx.runQuery(
               component.sequencer.prepare,
-              { writer, ...caller, records: admitted },
+              { writer, root: request.replicaRoot, ...caller, records: admitted },
               { transactionLimits: await meter.residual(reserve), ...snapshot },
             )),
           };

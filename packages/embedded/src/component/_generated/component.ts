@@ -1389,6 +1389,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               table: string;
             }>;
           }>;
+          root: string;
           writer: ArrayBuffer;
         },
         {
@@ -1512,6 +1513,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
+          identity?: string;
           push: {
             args: any;
             deployment: string;

@@ -96,6 +96,7 @@ import type {
   Wake as WakeLaw,
 } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Based, Bound } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
 import type { Absent, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
@@ -126,11 +127,14 @@ import type { Ranged } from "../../../../docs/spec/storage/component/heads.md";
  * reads `ahead`. It reads only the fields the device names, at the seqs it names them, from
  * documents a later batch never rewrites and collects only once a floor passes them; a field the
  * device did not name stands at its head, which the run reads on the push's snapshot (`standing`) ({@link Run}) ({@link DriverLaw}).
+ * A replica bound to another identity is answered without running ({@link Bound}), and an admitted
+ * record is refused before any read unless its fields' capabilities hold ({@link Based}).
  */
 export const prepare = query({
   args: {
     writer: v.bytes(),
     identity: v.optional(v.string()),
+    root: v.string(),
     records: v.array(
       v.object({
         record: v.bytes(),
@@ -146,7 +150,7 @@ export const prepare = query({
     /** Each record's `B` reads by their stored pages, a read each, by its `bases`. */
     pages: v.array(v.array(v.number())),
   }),
-  handler: async (ctx, { writer, identity, records }) => {
+  handler: async (ctx, { writer, identity, root, records }) => {
     await new Stamp(ctx.db).ensure();
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
     const replicaId = records[0]?.push.replicaId ?? "";
@@ -160,6 +164,7 @@ export const prepare = query({
       await Replicas.admit(
         ctx.db,
         row,
+        await Replicas.binds(ctx.db, row, root, identity),
         (counter) => capabilities?.handle(replicaId, counter) ?? "",
         claimed,
       )
@@ -171,6 +176,12 @@ export const prepare = query({
         : Replicas.follow(capabilities, identity, record, answered);
     });
     const base = new Base(ctx.db, secret);
+    if (capabilities !== undefined)
+      for (const [at, { bases }] of records.entries()) {
+        const record = claimed[at]?.record;
+        if (answers[at] === null && record !== undefined)
+          await Replicas.based(capabilities, base, identity, record, bases);
+      }
     const author = new Writer(Bytes.of(writer));
     const meter = new Meter(ctx);
     const batch = new Map<string, Folded[]>();
@@ -377,6 +388,7 @@ export const enqueue = mutation({
     const writer = Bytes.of(args.writer);
     const secret = Secret.open(ctx.db);
     const replicas = await Replicas.open(ctx.db, secret, args);
+    if (!replicas.bound) throw Replicas.foreign();
     const follow = async (answered: Answered) =>
       Replicas.follow(new Capabilities(await secret), args.identity, replicas.record, answered);
     const answered = replicas.answer();
@@ -487,6 +499,7 @@ export const enqueue = mutation({
 export const refuse = mutation({
   args: {
     writer: v.bytes(),
+    identity: v.optional(v.string()),
     record: v.bytes(),
     /** The root the replica was first minted as, under which its first settle files its writer. */
     root: v.string(),

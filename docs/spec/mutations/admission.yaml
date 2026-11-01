@@ -7,13 +7,35 @@ Verdict:
     deployment, never of delivery order or path: `merge`, `head` and `none` apply the run's writes;
     `rejected` (its run threw, or the deployment refused to run it) and `limitExceeded` (a Convex
     limit or record bound) write only its receipt; every verdict spends the counter, decided per
-    record, a batch's in sequence.
+    record, a batch's in sequence, but the refusal of a record pushed under another identity than its
+    replica's (Bound), which writes nothing.
   from: [principles.Deterministic, principles.NoLoss]
 
 Writer:
   rule: >-
     A push admits only its replica id's writer's records; another is `EMBEDDED_INVALID_ARGUMENT`.
   from: [principles.Authorization, principles.Typed]
+
+Bound:
+  rule: >-
+    A replica's root is bound to the identity, or signed out, whose push first admitted a record of
+    it, and so is every writer a reclaim gives the root; a record of it pushed under another identity
+    is answered `rejected` with `EMBEDDED_INVALID_ARGUMENT`, writing nothing, spending no counter
+    and running nothing, so no identity spends another's counters. A field's hosted writer has no
+    root and is bound to none.
+  from: [Writer, sync/auth/partitions.Partition, sync/reclaim.Pairs, principles.Authorization]
+
+Based:
+  rule: >-
+    Each field a record writes carries the newest capability its device holds of it at or below the
+    write's base, `{seq, cap}`. Once the deployment has sealed anything, a record runs only when each
+    is the pushing identity's for its field at a seq at or below the write's base, the base its push
+    names for the field being the write's own, or, carrying none, writes at base 0 a field no version
+    past 0 holds; else it settles `rejected` with `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`
+    or `capabilityForeign`) before its run, so a field it writes is read at no version its identity
+    was not disclosed. A field its run reads without writing carries no capability, and its base is
+    not checked.
+  from: [Verdict, fields/disclosure.Capability, principles.Authorization, principles.Typed]
 
 Counter:
   rule: >-

@@ -121,6 +121,16 @@ export const flag = replicated.mutation({
   },
 });
 
+/** Whether `run`'s flag was written: what the `forged` check reads of a refused record. */
+export const flagged = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (await ctx.db
+      .query("flags")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first()) !== null,
+});
+
 /** The note moved to `run`: it leaves every page of its old run's notes. */
 export const move = replicated.mutation({
   args: { id: v.id("notes"), run: v.string() },

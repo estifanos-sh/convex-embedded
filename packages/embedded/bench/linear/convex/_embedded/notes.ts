@@ -16,6 +16,7 @@ export const { replicated, revisions } = new Module({
       create: "mutation",
       edit: "mutation",
       flag: "mutation",
+      flagged: "query",
       ids: "query",
       list: "query",
       move: "mutation",

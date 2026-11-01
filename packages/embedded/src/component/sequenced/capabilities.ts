@@ -4,10 +4,12 @@ import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
+import type { Sealed } from "../../sequence/op";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Gone } from "../../../../../docs/spec/mutations/delete.yaml";
+import type { Based } from "../../../../../docs/spec/mutations/admission.yaml";
 
 /**
  * Why a sequenced read refused the capability it was handed: none, one this deployment did not
@@ -119,6 +121,32 @@ export class Capabilities {
           `the capability's seq ${seq} is below the field's log floor ${floor}; disclose it again`,
         );
     }
+  }
+
+  /** {@link Based} */
+  based(
+    identity: string | undefined,
+    field: string,
+    base: number,
+    named: number | undefined,
+    sealed: Sealed | undefined,
+  ): void {
+    if (named !== undefined && named !== base)
+      throw Capabilities.#refusal(
+        "capabilityForeign",
+        `the push names base ${named} for a field its record writes at ${base}`,
+      );
+    if (sealed !== undefined && sealed.seq > base)
+      throw Capabilities.#refusal(
+        "capabilityForeign",
+        `the capability's seq ${sealed.seq} is past the write's base ${base}`,
+      );
+    this.check(
+      identity,
+      field,
+      sealed?.seq ?? base,
+      sealed === undefined ? undefined : Hex.encode(sealed.seal),
+    );
   }
 
   /** The refusal of a feed or open of `field` at `seq`, collected with its row ({@link Gone}). */

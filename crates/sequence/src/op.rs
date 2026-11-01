@@ -116,14 +116,21 @@ pub struct Edit {
     pub change: Change,
 }
 
+/// docs/spec/fields/disclosure.yaml, Capability
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capability {
+    pub seq: u64,
+    pub seal: [u8; 16],
+}
+
 /// One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
-/// `cap` (the page answer's capability, docs/spec/fields/disclosure.yaml, Capability) and `sig` (an author's signature)
-/// are reserved: neither changes what the record means, so neither enters its claim.
+/// `cap` (docs/spec/mutations/admission.yaml, Based) and `sig` (an author's signature, reserved)
+/// change nothing of what the record means, so neither enters its claim.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Write {
     pub field: Vec<u8>,
     pub base: u64,
-    pub cap: Option<[u8; 16]>,
+    pub cap: Option<Capability>,
     pub edits: Edits,
     pub sig: Option<[u8; 64]>,
 }
@@ -646,7 +653,10 @@ impl Record {
         for write in &self.fields {
             out.bytes(&write.field);
             out.u64(write.base);
-            out.option(write.cap.as_ref(), &mut |out, cap| out.raw(cap));
+            out.option(write.cap.as_ref(), &mut |out, cap| {
+                out.u64(cap.seq);
+                out.raw(&cap.seal);
+            });
             write.edits.write(&mut out);
             out.option(write.sig.as_ref(), &mut |out, sig| out.raw(sig));
         }
@@ -664,7 +674,12 @@ impl Record {
             fields.push(Write {
                 field: reader.bytes()?,
                 base: read_u64(&mut reader)?,
-                cap: reader.option(&mut |reader| reader.array::<16>())?,
+                cap: reader.option(&mut |reader| {
+                    Ok(Capability {
+                        seq: read_u64(reader)?,
+                        seal: reader.array::<16>()?,
+                    })
+                })?,
                 edits: Edits::read(&mut reader)?,
                 sig: reader.option(&mut |reader| reader.array::<64>())?,
             });

@@ -1,4 +1,4 @@
-use sequence::{v2, Edits, Kind, Record, Writer, WRITER};
+use sequence::{v2, Capability, Edits, Kind, Record, Writer, WRITER};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::kinds::Kinds;
@@ -112,8 +112,10 @@ impl Pending {
 pub(crate) struct Meta {
     pub(crate) kind: Kind,
     pub(crate) name: Vec<u8>,
-    /// The capability its page answer minted, which its records and its feed carry.
+    /// The capability of the newest seq disclosed (`due`), which its feed carries.
     pub(crate) cap: Option<[u8; 16]>,
+    /// The newest capability disclosed at or below `seq` once `cap` moved past it.
+    pub(crate) based: Option<Capability>,
     pub(crate) seq: u64,
     /// The seq a page disclosed: the field reads once it holds that much.
     pub(crate) due: u64,
@@ -175,6 +177,12 @@ impl Meta {
     /// A page disclosed the field at `seq` with `cap`. The capability kept is the one of the
     /// newest seq disclosed, which a feed reads under after a restart.
     pub(crate) fn disclose(&mut self, seq: u64, cap: Option<[u8; 16]>) {
+        self.based = cap
+            .map(|seal| Capability { seq, seal })
+            .into_iter()
+            .chain(self.capability())
+            .filter(|held| held.seq <= self.seq)
+            .max_by_key(|held| held.seq);
         if seq >= self.due {
             self.cap = cap.or(self.cap);
         }
@@ -182,11 +190,25 @@ impl Meta {
         self.ready |= self.seq >= self.due;
     }
 
+    /// docs/spec/mutations/admission.yaml, Based
+    pub(crate) fn capability(&self) -> Option<Capability> {
+        self.cap
+            .map(|seal| Capability {
+                seq: self.due,
+                seal,
+            })
+            .into_iter()
+            .chain(self.based)
+            .filter(|held| held.seq <= self.seq)
+            .max_by_key(|held| held.seq)
+    }
+
     pub(crate) fn new(kind: Kind, name: Vec<u8>) -> Self {
         Self {
             kind,
             name,
             cap: None,
+            based: None,
             seq: 0,
             due: 0,
             ready: false,
@@ -219,6 +241,10 @@ impl Meta {
         Kinds::write(&self.kind, &mut out);
         out.bytes(&self.name);
         out.option(self.cap.as_ref(), &mut |out, cap| out.raw(cap));
+        out.option(self.based.as_ref(), &mut |out, based| {
+            out.u64(based.seq);
+            out.raw(&based.seal);
+        });
         out.u64(self.seq);
         out.u64(self.due);
         out.bool(self.ready);
@@ -251,6 +277,12 @@ impl Meta {
         let kind = Kinds::read(&mut reader)?;
         let name = reader.bytes()?;
         let cap = reader.option(&mut |reader| reader.array::<16>())?;
+        let based = reader.option(&mut |reader| {
+            Ok(Capability {
+                seq: reader.u64()?,
+                seal: reader.array::<16>()?,
+            })
+        })?;
         let seq = reader.u64()?;
         let due = reader.u64()?;
         let ready = reader.bool()?;
@@ -281,6 +313,7 @@ impl Meta {
             kind,
             name,
             cap,
+            based,
             seq,
             due,
             ready,

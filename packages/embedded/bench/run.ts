@@ -107,6 +107,7 @@ const CHECKS = [
   "ties",
   "files",
   "pins",
+  "forged",
   "actions",
   "parts",
   "nested",

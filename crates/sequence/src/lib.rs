@@ -33,7 +33,9 @@ pub use fits::Fits;
 pub use id::{Id, Writer, ID, WRITER};
 pub use key::Key;
 pub use logged::Logged;
-pub use op::{Answer, Change, Edit, Edits, Entry, Failure, Fix, Own, Path, Record, Step, Write};
+pub use op::{
+    Answer, Capability, Change, Edit, Edits, Entry, Failure, Fix, Own, Path, Record, Step, Write,
+};
 pub use schema::Kind;
 pub use tree::Tree;
 pub use values::Values;

@@ -18,7 +18,7 @@ import type {
   Rooted,
 } from "../../../../docs/spec/fields/merge.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Verdict } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Based, Verdict } from "../../../../docs/spec/mutations/admission.yaml";
 
 export type Step = { readonly key: string } | { readonly item: Id };
 export type Path = readonly Step[];
@@ -75,15 +75,21 @@ export interface Edit {
   readonly change: Change;
 }
 
+/** A capability as a record carries it: the seq it was disclosed at, and its seal ({@link Capability}). */
+export interface Sealed {
+  readonly seq: number;
+  readonly seal: Uint8Array;
+}
+
 /**
  * One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
- * `cap` (the page answer's capability, {@link Capability}) and `sig` (an author's signature)
- * are reserved: neither changes what the record means, so neither enters its claim.
+ * `cap` ({@link Based}) and `sig` (an author's signature, reserved) change nothing of what the
+ * record means, so neither enters its claim.
  */
 export interface Write {
   readonly field: Uint8Array;
   readonly base: number;
-  readonly cap?: Uint8Array | undefined;
+  readonly cap?: Sealed | undefined;
   readonly edits: Edits;
   readonly sig?: Uint8Array | undefined;
 }
@@ -495,7 +501,8 @@ export function encodeRecord(record: Record): Uint8Array {
       if (write.cap === undefined) out.byte(0);
       else {
         out.byte(1);
-        out.raw(write.cap);
+        u64(out, write.cap.seq);
+        out.raw(write.cap.seal);
       }
       writeEditsOf(out, write.edits);
       if (write.sig === undefined) out.byte(0);
@@ -517,7 +524,7 @@ export function decodeRecord(bytes: Uint8Array): Record {
   for (let at = 0; at < count; at++) {
     const field = reader.bytes().slice();
     const base = readU64(reader);
-    const cap = reader.bool() ? reader.take(16).slice() : undefined;
+    const cap = reader.bool() ? { seq: readU64(reader), seal: reader.take(16).slice() } : undefined;
     const edits = readEditsOf(reader);
     const sig = reader.bool() ? reader.take(64).slice() : undefined;
     fields.push({ field, base, cap, edits, sig });

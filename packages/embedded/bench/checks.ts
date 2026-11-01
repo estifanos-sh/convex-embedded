@@ -39,6 +39,7 @@ import { linearSizes } from "./linear/sizes";
 import { NestedCheck } from "./nested";
 import { CeilingCheck } from "./ceiling";
 import { PartsCheck } from "./parts";
+import { ForgedCheck } from "./forged";
 import { PinsCheck } from "./pins";
 import { ActionsCheck } from "./actions";
 import { ReclaimCheck } from "./reclaim";
@@ -190,6 +191,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `pins`: {@link PinRefused}: a first pin refused for its capability holds nothing and
  *   one taken holds the floor until released, and a cleared device's retired replica releases its
  *   pins (`pins.ts`).
+ * - `forged`: forged pushes refused before their run, writing nothing (`forged.ts`).
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
  *   copy already spent: the deployment answers it reclaimed, the device takes a fresh replica and
  *   pushes the rest, and nothing is lost or lands twice (`reclaim.ts`).
@@ -380,7 +382,7 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`,
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `forged.ts`, `actions.ts`, `parts.ts`,
   // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `spread.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
   // `held.ts`, `paged.ts`, `open.ts`, `collect.ts`, `gone.ts`, `reread.ts`, `refile.ts`, `stale.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
   // reads them.
@@ -391,6 +393,7 @@ const SPECS: Record<string, Spec> = {
   ties: { devices: 0, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
   pins: { devices: 1, notes: 0, into: one },
+  forged: { devices: 0, notes: 0, into: one },
   actions: { devices: 1, notes: 0, into: one },
   parts: { devices: 1, notes: 0, into: one },
   nested: { devices: 1, notes: 0, into: one },
@@ -644,6 +647,8 @@ if (workload === "search") {
   await new ActionsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "pins") {
   await new PinsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "forged") {
+  await new ForgedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "nested") {
   await new NestedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ceiling") {

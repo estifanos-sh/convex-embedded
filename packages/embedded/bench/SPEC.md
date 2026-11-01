@@ -297,7 +297,14 @@ once, posting it over an uplink paced to 10 MiB/s while another device types int
 which it must keep showing while the POST is in flight, its longest gap reported; every device and
 the deployment agree on every row and every file's bytes, `bench/files.ts`), `pins` (a first pin
 refused for its capability holds nothing, one taken holds the field's floor until released, and a
-device that clears its store releases its retired replica's pins, `bench/pins.ts`), `collect` (a
+device that clears its store releases its retired replica's pins, `bench/pins.ts`), `forged` (a
+client forging a device's push: a second identity pushing a signed-in replica's next counter, a
+signed-out push of it and a fresh replica naming its root are each answered `rejected`
+`EMBEDDED_INVALID_ARGUMENT`, writing no row and spending no counter, docs/spec/mutations/admission.yaml,
+Bound; and a record writing a note's text at an old base under the head's capability, a forged seal
+or none is refused `capabilityForeign` or `capabilityMissing` before its run, the text unchanged,
+while the head's base under its capability runs, docs/spec/mutations/admission.yaml, Based,
+`bench/forged.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
 `bench/collect.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the

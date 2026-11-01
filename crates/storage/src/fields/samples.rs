@@ -424,7 +424,10 @@ impl Samples {
                         fields: vec![sequence::Write {
                             field: b"body".to_vec(),
                             base: 2,
-                            cap: sent.then_some([1; 16]),
+                            cap: sent.then_some(sequence::Capability {
+                                seq: 2,
+                                seal: [1; 16],
+                            }),
                             edits: if sent {
                                 sequence::Edits::Resolved(Self::resolved())
                             } else {

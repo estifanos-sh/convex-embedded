@@ -12,8 +12,11 @@ import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
+import type { Base } from "./base";
 import type {
   Admission,
+  Based,
+  Bound,
   Writer as WriterLaw,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 
@@ -46,6 +49,8 @@ export class Replicas {
     private readonly row: Doc<"admissions"> | null,
     private readonly writer: Writer,
     private readonly root: string,
+    private readonly identity: string | undefined,
+    readonly bound: boolean,
     private readonly claimed: Claimed,
     /** The record's receipt, when it is a resend of a counter its device has not acknowledged. */
     private readonly receipt: Receipt | null,
@@ -100,6 +105,71 @@ export class Replicas {
       .unique();
   }
 
+  /** Whether `identity` may push as the replica of `row` under `root` ({@link Bound}). */
+  static async binds(
+    this: void,
+    db: QueryCtx["db"],
+    row: Doc<"admissions"> | null,
+    root: string,
+    identity: string | undefined,
+  ): Promise<boolean> {
+    if (row !== null) return row.identity === identity;
+    const last = await db
+      .query("ancestry")
+      .withIndex("by_root", (q) => q.eq("root", root))
+      .order("desc")
+      .first();
+    const held = last === null ? null : await Replicas.row(db, last.hex);
+    return held === null || held.identity === identity;
+  }
+
+  /** {@link Bound} */
+  static unbound(this: void): Answered {
+    const message = "a replica's records are pushed only by the identity its root is bound to";
+    return {
+      outcome: "rejected",
+      seq: 0,
+      readyThrough: -1,
+      error: {
+        code: "EMBEDDED_REJECTED",
+        reason: message,
+        data: { code: "EMBEDDED_INVALID_ARGUMENT", message },
+      },
+    };
+  }
+
+  /** {@link Bound} */
+  static foreign(this: void): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string }> {
+    return new ConvexError({
+      code: "EMBEDDED_INVALID_ARGUMENT",
+      message: "a replica's records are pushed only by the identity its root is bound to",
+    });
+  }
+
+  /** {@link Based} */
+  static async based(
+    this: void,
+    capabilities: Capabilities,
+    base: Base,
+    identity: string | undefined,
+    record: Record,
+    bases: readonly { readonly ref: string; readonly base: number }[],
+  ): Promise<void> {
+    const named = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
+    const decoder = new TextDecoder();
+    for (const write of record.fields) {
+      const field = decoder.decode(write.field);
+      if (
+        write.cap === undefined &&
+        write.base === 0 &&
+        named.get(field) === 0 &&
+        ((await base.tops(field).version(0))?.seq ?? 0) === 0
+      )
+        continue;
+      capabilities.based(identity, field, write.base, named.get(field), write.cap);
+    }
+  }
+
   /** The receipt of `hex`'s record `counter`, while its device has not acknowledged it. */
   static async receipt(
     this: void,
@@ -131,28 +201,49 @@ export class Replicas {
   static async open(
     db: MutationCtx["db"],
     secret: Promise<Uint8Array>,
-    push: Pushed & { readonly writer: ArrayBuffer; readonly root: string; readonly acked: number },
+    push: Pushed & {
+      readonly writer: ArrayBuffer;
+      readonly root: string;
+      readonly acked: number;
+      readonly identity?: string | undefined;
+    },
   ): Promise<Replicas> {
     const claimed = Replicas.claim(push.writer, push);
     const writer = new Writer(Bytes.of(push.writer));
     const [key, row] = await Promise.all([secret, Replicas.row(db, writer.hex)]);
-    const receipt = await Replicas.#resent(db, row, claimed.record);
+    const [receipt, bound] = await Promise.all([
+      Replicas.#resent(db, row, claimed.record),
+      Replicas.binds(db, row, push.root, push.identity),
+    ]);
     const capabilities = new Capabilities(key);
     const handle = (counter: number) => capabilities.handle(push.push.replicaId, counter);
-    return new Replicas(db, row, writer, push.root, claimed, receipt, push.acked, handle);
+    return new Replicas(
+      db,
+      row,
+      writer,
+      push.root,
+      push.identity,
+      bound,
+      claimed,
+      receipt,
+      push.acked,
+      handle,
+    );
   }
 
   /**
    * What each record of a batch gets before it runs, in order, as if every one admitted before it
    * settles: a receipt or a refusal of its own, or nothing when it is admitted. Admission is in the
-   * replica's counter order, so once one is not admitted no later one is.
+   * replica's counter order, so once one is not admitted no later one is ({@link Bound}).
    */
   static async admit(
     db: QueryCtx["db"],
     row: Doc<"admissions"> | null,
+    bound: boolean,
     handle: (counter: number) => string,
     records: readonly Claimed[],
   ): Promise<(Answered | undefined)[]> {
+    if (!bound) return records.map(() => Replicas.unbound());
     const readyThrough = row?.readyThrough ?? -1;
     let through = readyThrough;
     let clock = row?.clock ?? 0;
@@ -212,6 +303,7 @@ export class Replicas {
 
   /** The answer the record gets without running; nothing when it is admitted. */
   answer(): Answered | undefined {
+    if (!this.bound) return Replicas.unbound();
     const through = this.row?.readyThrough ?? -1;
     return Replicas.#answer(
       this.receipt,
@@ -266,7 +358,11 @@ export class Replicas {
       ...(this.#released === undefined ? {} : { released: this.#released }),
     };
     if (this.row === null) {
-      await this.db.insert("admissions", { writer: hex, ...fields });
+      await this.db.insert("admissions", {
+        writer: hex,
+        ...(this.identity === undefined ? {} : { identity: this.identity }),
+        ...fields,
+      });
       await Ancestry.file(this.db, this.root, this.writer);
     } else await this.db.patch(this.row._id, fields);
     if (retires)

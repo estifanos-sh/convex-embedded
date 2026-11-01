@@ -946,7 +946,7 @@ impl Txn<'_> {
                 let write = Write {
                     field: meta.name.clone(),
                     base: meta.seq,
-                    cap: meta.cap,
+                    cap: meta.capability(),
                     edits,
                     sig: None,
                 };
@@ -1121,7 +1121,7 @@ impl Txn<'_> {
 
     /// The records the replica's push answered, which await their entries, then the next `limit`
     /// it holds unanswered, oldest first, each not in flight as it goes now: with the newest
-    /// capability each field it writes holds, at the seq it was authored on, since its handler's
+    /// capability each field it writes holds at or below the seq it was authored on, since its handler's
     /// arguments mean what they meant on that base. Nothing is written: `fields_send`
     /// marks what the replica sends. A record answered `Clock` goes again as it stands. It reads
     /// what it answers, never the records past them.
@@ -1149,7 +1149,13 @@ impl Txn<'_> {
                             let bytes = keys
                                 .read(&prefix.meta)?
                                 .ok_or_else(|| broken("a record's field"))?;
-                            write.cap = stored(&bytes)?.cap;
+                            let meta = stored(&bytes)?;
+                            write.cap = meta
+                                .capability()
+                                .filter(|held| held.seq <= write.base)
+                                .into_iter()
+                                .chain(write.cap)
+                                .max_by_key(|held| held.seq);
                         }
                     }
                     batch.push(Authored {

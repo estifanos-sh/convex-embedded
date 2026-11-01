@@ -345,7 +345,7 @@ export async function frames(): Promise<string[]> {
       {
         field: encoder.encode("notes:body"),
         base: 9,
-        cap: new Uint8Array(16).fill(7),
+        cap: { seq: 9, seal: new Uint8Array(16).fill(7) },
         edits: { kind: "positional", view: new Uint8Array(32).fill(5), edits },
         sig: new Uint8Array(64).fill(3),
       },

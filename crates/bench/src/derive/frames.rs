@@ -453,7 +453,10 @@ pub(crate) fn run() {
             Write {
                 field: b"notes:body".to_vec(),
                 base: 9,
-                cap: Some([7; 16]),
+                cap: Some(sequence::Capability {
+                    seq: 9,
+                    seal: [7; 16],
+                }),
                 edits: Edits::Positional {
                     view: [5; 32],
                     edits,
