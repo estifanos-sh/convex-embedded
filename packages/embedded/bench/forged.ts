@@ -63,30 +63,50 @@ export class ForgedCheck {
       request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
     })) as { epoch: { id: string } | null };
     const encoder = new TextEncoder();
-    const send = async (
+    interface Entry {
+      counter: number;
+      functionName: string;
+      args: unknown;
+      write?: { ref: string; base: number; cap?: Sealed };
+    }
+    const batch = async (
       client: ConvexHttpClient,
       replicaId: string,
       replicaRoot: string,
-      counter: number,
-      functionName: string,
-      args: unknown,
-      write?: { ref: string; base: number; cap?: Sealed },
-    ): Promise<Answer | undefined> => {
-      const record = encodeRecord({
-        counter,
-        clock: 0,
-        since: counter,
-        fields:
-          write === undefined
-            ? []
-            : [
-                {
-                  field: encoder.encode(write.ref),
-                  base: write.base,
-                  cap: write.cap,
-                  edits: { kind: "resolved", edits: [] },
-                },
-              ],
+      entries: Entry[],
+    ): Promise<Answer[]> => {
+      const records = entries.map(({ counter, functionName, args, write }) => {
+        const record = encodeRecord({
+          counter,
+          clock: 0,
+          since: counter,
+          fields:
+            write === undefined
+              ? []
+              : [
+                  {
+                    field: encoder.encode(write.ref),
+                    base: write.base,
+                    cap: write.cap,
+                    edits: { kind: "resolved", edits: [] },
+                  },
+                ],
+        });
+        return {
+          functionName,
+          args,
+          record: record.slice().buffer,
+          logicalFingerprint: "forged",
+          mutationTime: Date.now(),
+          randomSeed: `${run}-${counter}`,
+          inserts: [],
+          schedules: [],
+          uploads: [],
+          files: [],
+          revisionCheckpoints: [],
+          reads: [],
+          bases: write === undefined ? [] : [{ ref: write.ref, base: write.base }],
+        };
       });
       const answered = (await client.mutation(push, {
         request: {
@@ -96,30 +116,28 @@ export class ForgedCheck {
           replicaId,
           replicaRoot,
           runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
-          acked: counter - 1,
+          acked: (entries[0]?.counter ?? 0) - 1,
           pending: [],
           pins: [],
-          records: [
-            {
-              functionName,
-              args,
-              record: record.slice().buffer,
-              logicalFingerprint: "forged",
-              mutationTime: Date.now(),
-              randomSeed: run,
-              inserts: [],
-              schedules: [],
-              uploads: [],
-              files: [],
-              revisionCheckpoints: [],
-              reads: [],
-              bases: write === undefined ? [] : [{ ref: write.ref, base: write.base }],
-            },
-          ],
+          records,
         },
       })) as { answers: Answer[] };
-      return answered.answers[0];
+      return answered.answers;
     };
+    const send = async (
+      client: ConvexHttpClient,
+      replicaId: string,
+      replicaRoot: string,
+      counter: number,
+      functionName: string,
+      args: unknown,
+      write?: Entry["write"],
+    ): Promise<Answer | undefined> =>
+      (
+        await batch(client, replicaId, replicaRoot, [
+          { counter, functionName, args, ...(write === undefined ? {} : { write }) },
+        ])
+      )[0];
     const counts = { bound: 0, based: 0, refused: 0 };
     const refused = (answer: Answer | undefined, code: string, refusal?: string) => {
       const held =
@@ -171,6 +189,12 @@ export class ForgedCheck {
       failures.push(
         `bound: a replica of the second identity's own was answered ${JSON.stringify(fresh)}`,
       );
+    const rerooted = await send(bob, own, victim, 1, "notes:flag", { run: `${run}-rerooted` });
+    counts.bound += 1;
+    if (!refused(rerooted, "EMBEDDED_INVALID_ARGUMENT"))
+      failures.push(`bound: a writer naming another root was answered ${JSON.stringify(rerooted)}`);
+    if (await raised("rerooted"))
+      failures.push("bound: a writer naming another root wrote its row");
 
     stage = "based";
     const [id] = (await hosted.mutation(seed, { run, count: 1 })) as GenericId<"notes">[];
@@ -229,6 +253,28 @@ export class ForgedCheck {
         `based: the head's base under its capability was answered ${JSON.stringify(admitted)}`,
       );
     await wait("the admitted write to land", async () => (await read()).startsWith("X"));
+    const segment = replica();
+    const mixed = await batch(hosted, segment, segment, [
+      { counter: 0, functionName: "notes:flag", args: { run: `${run}-s0` } },
+      {
+        counter: 1,
+        functionName: "notes:edit",
+        args: typed,
+        write: { ref, base: old },
+      },
+      { counter: 2, functionName: "notes:flag", args: { run: `${run}-s2` } },
+    ]);
+    const outcomes = mixed.map(({ outcome }) => outcome).join(",");
+    if (
+      mixed.length !== 3 ||
+      !refused(mixed[1], "EMBEDDED_INVALID_ARGUMENT", "capabilityMissing") ||
+      mixed[0]?.outcome === "rejected" ||
+      mixed[2]?.outcome === "rejected"
+    )
+      failures.push(`based: one call of three records, the second forged, answered ${outcomes}`);
+    counts.based += 1;
+    if (!(await raised("s0")) || !(await raised("s2")))
+      failures.push("based: the records beside a forged one wrote no row");
     const ended = performance.now();
 
     const row: Row = {
@@ -237,7 +283,7 @@ export class ForgedCheck {
       subject: "embedded",
       workload: "forged",
       phase: "once",
-      ops: counts.bound + counts.based + 4,
+      ops: counts.bound + counts.based + 6,
       ms: ended - started,
       io: undefined,
       memory: { process: Footprint.read() },

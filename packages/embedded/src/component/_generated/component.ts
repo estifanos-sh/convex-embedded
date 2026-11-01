@@ -1486,6 +1486,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               table: string;
             }>
           >;
+          refused: Array<{
+            at: number;
+            error: {
+              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+              data?: any;
+              reason?: string;
+              refusal?: "limitExceeded";
+            };
+          }>;
         },
         Name
       >;

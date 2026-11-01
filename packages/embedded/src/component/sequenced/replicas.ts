@@ -113,7 +113,14 @@ export class Replicas {
     root: string,
     identity: string | undefined,
   ): Promise<boolean> {
-    if (row !== null) return row.identity === identity;
+    if (row !== null) {
+      if (row.identity !== identity) return false;
+      const filed = await db
+        .query("ancestry")
+        .withIndex("by_hex", (q) => q.eq("hex", row.writer))
+        .unique();
+      return filed?.root === root;
+    }
     const last = await db
       .query("ancestry")
       .withIndex("by_root", (q) => q.eq("root", root))
@@ -146,7 +153,7 @@ export class Replicas {
     });
   }
 
-  /** {@link Based} */
+  /** {@link Based}: the refusal `record` settles with before its run, or nothing. */
   static async based(
     this: void,
     capabilities: Capabilities,
@@ -154,7 +161,7 @@ export class Replicas {
     identity: string | undefined,
     record: Record,
     bases: readonly { readonly ref: string; readonly base: number }[],
-  ): Promise<void> {
+  ): Promise<Refused | undefined> {
     const named = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
     const decoder = new TextDecoder();
     for (const write of record.fields) {
@@ -166,8 +173,10 @@ export class Replicas {
         ((await base.tops(field).version(0))?.seq ?? 0) === 0
       )
         continue;
-      capabilities.based(identity, field, write.base, named.get(field), write.cap);
+      const data = capabilities.based(identity, field, write.base, named.get(field), write.cap);
+      if (data !== undefined) return { code: "EMBEDDED_REJECTED", reason: data.message, data };
     }
+    return undefined;
   }
 
   /** The receipt of `hex`'s record `counter`, while its device has not acknowledged it. */

@@ -135,6 +135,8 @@ interface Prepared {
   readonly crossed?: string;
   /** What the admission of the segment's first record alone threw: its record is refused. */
   readonly failed?: unknown;
+  /** Each admitted record refused before its run (`sequencer.prepare`), by its place from `from`. */
+  readonly refused: readonly { readonly at: number; readonly error: Refused }[];
 }
 
 /** The endpoint as Convex names it in a refusal of its arguments. */
@@ -247,7 +249,7 @@ export class Push {
     const meter = new Meter(ctx);
     const identity = await Identities.of(ctx);
     const caller = identity === undefined ? {} : { identity };
-    let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [] };
+    let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [], refused: [] };
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
     let predicted = true;
@@ -321,6 +323,12 @@ export class Push {
       if (reclaimed !== undefined) {
         unrun += 1;
         answers.push({ outcome: "out-of-order", seq: 0, readyThrough: reclaimed, rows: [] });
+        continue;
+      }
+      const refused = prepared.refused.find((held) => held.at === at - prepared.from);
+      if (refused !== undefined) {
+        predicted = false;
+        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refused.error));
         continue;
       }
       const { args, ...rest } = pushed;
@@ -601,11 +609,18 @@ export class Push {
         } catch (error) {
           const crossed = await meter.refuse(error);
           if (crossed !== undefined)
-            return { from, answers: [], reads: [], pages: [], crossed: crossed.data.message };
+            return {
+              from,
+              answers: [],
+              reads: [],
+              pages: [],
+              refused: [],
+              crossed: crossed.data.message,
+            };
           failed = error;
         }
       }
-      return { from, answers: [], reads: [], pages: [], failed };
+      return { from, answers: [], reads: [], pages: [], refused: [], failed };
     }
   }
 

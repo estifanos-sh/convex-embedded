@@ -184,7 +184,7 @@ impl Meta {
             .filter(|held| held.seq <= self.seq)
             .max_by_key(|held| held.seq);
         if seq >= self.due {
-            self.cap = cap.or(self.cap);
+            self.cap = cap.or_else(|| self.cap.filter(|_| seq == self.due));
         }
         self.due = self.due.max(seq);
         self.ready |= self.seq >= self.due;

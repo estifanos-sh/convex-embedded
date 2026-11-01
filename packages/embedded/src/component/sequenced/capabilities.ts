@@ -23,6 +23,13 @@ export const CAPABILITY_CODES = [
 ] as const;
 export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
 
+/** A capability refusal as its `ConvexError` carries it. */
+export type CapabilityRefusal = {
+  code: "EMBEDDED_INVALID_ARGUMENT";
+  refusal: CapabilityCode;
+  message: string;
+};
+
 /** A capability as an answer hands it: the seq it names, and its seal. */
 export const capabilityValidator = v.object({ seq: v.number(), cap: v.string() });
 
@@ -105,67 +112,68 @@ export class Capabilities {
     cap: string | undefined,
     floor = 0,
   ): void {
-    switch (this.refusal(identity, field, seq, cap, floor)) {
-      case undefined:
-        return;
-      case "capabilityMissing":
-        throw Capabilities.#refusal("capabilityMissing", "no capability was handed");
-      case "capabilityForeign":
-        throw Capabilities.#refusal(
-          "capabilityForeign",
-          "the capability is not this field's for its caller",
-        );
-      case "capabilityStale":
-        throw Capabilities.#refusal(
-          "capabilityStale",
-          `the capability's seq ${seq} is below the field's log floor ${floor}; disclose it again`,
-        );
-    }
+    const refusal = this.refusal(identity, field, seq, cap, floor);
+    if (refusal !== undefined) throw new ConvexError(Capabilities.#refused(refusal, seq, floor));
   }
 
-  /** {@link Based} */
+  /** {@link Based}: why a record's write of `field` at `base` may not run, or nothing. */
   based(
     identity: string | undefined,
     field: string,
     base: number,
     named: number | undefined,
     sealed: Sealed | undefined,
-  ): void {
+  ): CapabilityRefusal | undefined {
     if (named !== undefined && named !== base)
-      throw Capabilities.#refusal(
+      return Capabilities.#data(
         "capabilityForeign",
         `the push names base ${named} for a field its record writes at ${base}`,
       );
     if (sealed !== undefined && sealed.seq > base)
-      throw Capabilities.#refusal(
+      return Capabilities.#data(
         "capabilityForeign",
         `the capability's seq ${sealed.seq} is past the write's base ${base}`,
       );
-    this.check(
+    const seq = sealed?.seq ?? base;
+    const refusal = this.refusal(
       identity,
       field,
-      sealed?.seq ?? base,
+      seq,
       sealed === undefined ? undefined : Hex.encode(sealed.seal),
     );
+    return refusal === undefined ? undefined : Capabilities.#refused(refusal, seq, 0);
   }
 
   /** The refusal of a feed or open of `field` at `seq`, collected with its row ({@link Gone}). */
   static gone(this: void, field: string, seq: number) {
-    return Capabilities.#refusal(
-      "capabilityStale",
-      `the field ${field} at seq ${seq} was collected with its row`,
+    return new ConvexError(
+      Capabilities.#data(
+        "capabilityStale",
+        `the field ${field} at seq ${seq} was collected with its row`,
+      ),
     );
   }
 
-  static #refusal(
+  static #refused(
     this: void,
     refusal: CapabilityCode,
-    message: string,
-  ): ConvexError<{
-    code: "EMBEDDED_INVALID_ARGUMENT";
-    refusal: CapabilityCode;
-    message: string;
-  }> {
-    return new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", refusal, message });
+    seq: number,
+    floor: number,
+  ): CapabilityRefusal {
+    switch (refusal) {
+      case "capabilityMissing":
+        return Capabilities.#data(refusal, "no capability was handed");
+      case "capabilityForeign":
+        return Capabilities.#data(refusal, "the capability is not this field's for its caller");
+      case "capabilityStale":
+        return Capabilities.#data(
+          refusal,
+          `the capability's seq ${seq} is below the field's log floor ${floor}; disclose it again`,
+        );
+    }
+  }
+
+  static #data(this: void, refusal: CapabilityCode, message: string): CapabilityRefusal {
+    return { code: "EMBEDDED_INVALID_ARGUMENT", refusal, message };
   }
 }

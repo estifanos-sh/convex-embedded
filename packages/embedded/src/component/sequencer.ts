@@ -23,6 +23,7 @@ import {
   pinValidator,
   type Read,
   readValidator,
+  type Refused,
   rowsValidator,
   stoodValidator,
 } from "./sequenced/answers";
@@ -149,6 +150,8 @@ export const prepare = query({
     reads: v.array(readValidator),
     /** Each record's `B` reads by their stored pages, a read each, by its `bases`. */
     pages: v.array(v.array(v.number())),
+    /** Each admitted record refused before its run ({@link Based}), by its place in `records`. */
+    refused: v.array(v.object({ at: v.number(), error: errorValidator })),
   }),
   handler: async (ctx, { writer, identity, root, records }) => {
     await new Stamp(ctx.db).ensure();
@@ -176,12 +179,15 @@ export const prepare = query({
         : Replicas.follow(capabilities, identity, record, answered);
     });
     const base = new Base(ctx.db, secret);
+    const refused: { at: number; error: Refused }[] = [];
     if (capabilities !== undefined)
       for (const [at, { bases }] of records.entries()) {
         const record = claimed[at]?.record;
-        if (answers[at] === null && record !== undefined)
-          await Replicas.based(capabilities, base, identity, record, bases);
+        if (answers[at] !== null || record === undefined) continue;
+        const error = await Replicas.based(capabilities, base, identity, record, bases);
+        if (error !== undefined) refused.push({ at, error });
       }
+    const runs = refused[0]?.at ?? records.length;
     const author = new Writer(Bytes.of(writer));
     const meter = new Meter(ctx);
     const batch = new Map<string, Folded[]>();
@@ -192,10 +198,11 @@ export const prepare = query({
       answers,
       reads,
       pages: records.map(({ bases }) => bases.map(() => 0)),
+      refused,
     });
     for (const [at, { rows, bases }] of records.entries()) {
       const record = claimed[at]?.record;
-      if (answers[at] !== null || record === undefined) break;
+      if (answers[at] !== null || record === undefined || at >= runs) break;
       if (at > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, costliest)))) break;
       const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
       const reader = new Reads(
@@ -227,7 +234,7 @@ export const prepare = query({
         each.push(await base.tops(ref).reserve(seq, commands));
       pages.push(each);
     }
-    return { answers, reads, pages };
+    return { answers, reads, pages, refused };
   },
 });
 
