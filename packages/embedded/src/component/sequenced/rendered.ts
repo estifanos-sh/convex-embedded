@@ -1,7 +1,7 @@
 import { type JSONValue, jsonToConvex, type Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
-import type { MutationCtx, QueryCtx } from "../server";
+import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Fresh, Head } from "./fields";
 import { type Node, Rope, type Root } from "./rope";
 import type { Place } from "./shown";
@@ -53,25 +53,50 @@ export class Rendered<D extends Db = Db> {
     return { lineage, started };
   }
 
+  async held(head: Head): Promise<string | undefined> {
+    const root = head.rendered;
+    if (root === undefined) return undefined;
+    const nodes = new Map<number, Root | Node>([[0, root]]);
+    if (root.parts !== undefined)
+      for (const doc of await this.#nodes(head.field)) nodes.set(doc.part, doc);
+    return Rope.join((part) => {
+      const node = nodes.get(part);
+      return node === undefined ? undefined : Rope.body(node);
+    });
+  }
+
   /**
    * The field `head` heads as its rendered copy holds it: its root from the head, the nodes below
    * it in one range when it has any; nothing while the head holds no root.
    */
   async shown(head: Head): Promise<Shown | undefined> {
-    const root = head.rendered;
-    if (root === undefined) return undefined;
-    const nodes = new Map<number, Root | Node>([[0, root]]);
-    if (root.parts !== undefined)
-      for (const doc of await this.db
-        .query("rendered")
-        .withIndex("by_ref_and_part", (q) => q.eq("ref", head.field).gt("part", 0))
-        .collect())
-        if ("part" in doc) nodes.set(doc.part, doc);
-    const held = Rope.join((part) => {
-      const node = nodes.get(part);
-      return node === undefined ? undefined : Rope.body(node);
-    });
-    return { ref: head.field, seq: head.seq, value: Rendered.#value(held, root.json === true) };
+    const held = await this.held(head);
+    if (held === undefined) return undefined;
+    return {
+      ref: head.field,
+      seq: head.seq,
+      value: Rendered.#value(held, head.rendered?.json === true),
+    };
+  }
+
+  async #nodes(ref: string): Promise<Extract<Doc<"rendered">, { part: number }>[]> {
+    const docs = await this.db
+      .query("rendered")
+      .withIndex("by_ref_and_part", (q) => q.eq("ref", ref).gt("part", 0))
+      .collect();
+    return docs.filter((doc) => "part" in doc);
+  }
+
+  async again(
+    this: Rendered<Writer>,
+    head: Head,
+    json: string,
+  ): Promise<{ readonly count: Count; readonly root: Root }> {
+    const { table, rowId, name } = head;
+    if (table === undefined || rowId === undefined || name === undefined)
+      throw new EmbeddedInvariantError("audit: a head with no row");
+    for (const node of await this.#nodes(head.field)) await this.db.delete(node._id);
+    return await this.start({ table, rowId, field: name }, head.field, json);
   }
 
   /** File that the field `doc` heads has moved past seq 0, as the transaction moving it does. */

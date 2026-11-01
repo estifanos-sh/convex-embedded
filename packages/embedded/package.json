@@ -37,6 +37,8 @@
     "dist/component/_generated/component.mjs",
     "dist/component/convex.config.d.mts",
     "dist/component/convex.config.js",
+    "dist/component/audit.d.mts",
+    "dist/component/audit.js",
     "dist/component/contracts.d.mts",
     "dist/component/contracts.js",
     "dist/component/protocol.d.mts",

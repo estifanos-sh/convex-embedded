@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as audit from "../audit.js";
 import type * as bounds from "../bounds.js";
 import type * as collection from "../collection.js";
 import type * as contracts from "../contracts.js";
@@ -29,6 +30,7 @@ import type * as revision from "../revision.js";
 import type * as rows from "../rows.js";
 import type * as sequenced_ancestry from "../sequenced/ancestry.js";
 import type * as sequenced_answers from "../sequenced/answers.js";
+import type * as sequenced_audit from "../sequenced/audit.js";
 import type * as sequenced_base from "../sequenced/base.js";
 import type * as sequenced_batch from "../sequenced/batch.js";
 import type * as sequenced_branch from "../sequenced/branch.js";
@@ -98,6 +100,7 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  audit: typeof audit;
   bounds: typeof bounds;
   collection: typeof collection;
   contracts: typeof contracts;
@@ -119,6 +122,7 @@ const fullApi: ApiFromModules<{
   rows: typeof rows;
   "sequenced/ancestry": typeof sequenced_ancestry;
   "sequenced/answers": typeof sequenced_answers;
+  "sequenced/audit": typeof sequenced_audit;
   "sequenced/base": typeof sequenced_base;
   "sequenced/batch": typeof sequenced_batch;
   "sequenced/branch": typeof sequenced_branch;

@@ -1,0 +1,9 @@
+# Drift: a component's derived copy of a field that no longer matches the version it derives from.
+
+Audited:
+  rule: >-
+    A field's rendered copy is derived: it is the value its head's version renders. An audit
+    (`audit:field` of one field, `audit:begin` over every head in metered slices that schedule the
+    next, one pass at a time) reports each copy that is otherwise, and with repair writes it again
+    from the version, never the version from the copy; a copy that matches is left unwritten.
+  from: [principles.Deterministic, principles.NoLoss]

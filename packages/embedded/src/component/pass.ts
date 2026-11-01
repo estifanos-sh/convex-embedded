@@ -22,6 +22,8 @@ export const workValidator = v.union(
   v.object({ pass: v.literal("release"), selection: collectionValidator }),
   // What an ended join held (`Joins`).
   v.object({ pass: v.literal("sweep"), join: v.id("joins") }),
+  // The heads past `after`, by field, that an audit checks.
+  v.object({ pass: v.literal("audit"), repair: v.boolean(), after: v.optional(v.string()) }),
 );
 
 export type Work = Infer<typeof workValidator>;
@@ -77,6 +79,8 @@ export class Pass {
           : `release:replica:${JSON.stringify([work.selection.identity ?? null, work.selection.replicaId])}`;
       case "sweep":
         return `sweep:${work.join}`;
+      case "audit":
+        return "audit";
     }
   }
 }

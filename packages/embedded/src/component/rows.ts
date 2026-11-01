@@ -11,6 +11,7 @@ import { type PageInput, Pages, pageValidator, registeredValidator, scopeValidat
 import { Joins } from "./joins";
 import { Pass } from "./pass";
 import { pinAnswerValidator, pinValidator } from "./sequenced/answers";
+import { Audit } from "./sequenced/audit";
 import { Owed } from "./sequenced/owed";
 import { Pins } from "./sequenced/pins";
 import { Retired } from "./sequenced/retired";
@@ -214,6 +215,8 @@ export const pass = internalMutation({
           return (await new Collection(ctx).run(work.selection)) ? work : null;
         case "sweep":
           return (await new Joins(ctx.db).sweep(work.join, new Meter(ctx))) ? work : null;
+        case "audit":
+          return await new Audit(ctx).step(work);
       }
     });
     return null;

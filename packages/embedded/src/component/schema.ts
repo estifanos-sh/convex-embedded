@@ -697,6 +697,24 @@ export default defineSchema({
   /** Each pass in flight, by the one key its work names, with where its next step resumes. */
   passes: defineTable({ key: v.string(), work: workValidator }).index("by_key", ["key"]),
 
+  /**
+   * A field whose rendered copy an audit found otherwise than its version renders it
+   * (`sequenced/audit.ts`), one row a field: where the two first differ and how long each is, or
+   * a field too large for a transaction to read whole.
+   */
+  audits: defineTable({
+    field: v.string(),
+    table: v.optional(v.string()),
+    rowId: v.optional(v.string()),
+    name: v.optional(v.string()),
+    seq: v.number(),
+    kind: v.union(v.literal("mismatch"), v.literal("oversize")),
+    at: v.optional(v.number()),
+    rendered: v.optional(v.number()),
+    version: v.optional(v.number()),
+    repaired: v.boolean(),
+  }).index("by_field", ["field"]),
+
   revisions: defineTable({
     revId: v.string(),
     mutationId: v.string(),

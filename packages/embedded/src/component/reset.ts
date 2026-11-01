@@ -99,6 +99,7 @@ const CLEARED = [
   "redemptions",
   "uploads",
   "passes",
+  "audits",
   "joinFields",
   "joinCheckpoints",
   "joinRows",
