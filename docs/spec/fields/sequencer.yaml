@@ -28,7 +28,10 @@ Seeded:
     A wake that starts a term hands it the queues as the wake's snapshot lists them, read in the
     query that found no term live, and the term starts its first batches from that listing: it is
     the listing a term reads, taken earlier, and a record queued after it has a wake of its own,
-    which finds the term live, and is in the term's next listing.
+    which finds the term live, and is in the term's next listing. A listing that crosses a limit of
+    that query, or does not fit what the wake may still schedule, is not handed: the term lists for
+    itself. Batches place by queue entry, so a record an older term placed since is skipped, never
+    placed twice.
   from: [Wake, Driver]
   checked: [pushes]
 

@@ -2,6 +2,7 @@ import { v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { LIMITS } from "../lib/limits";
+import { Meter } from "./meter";
 import { Detached } from "./sequenced/detached";
 import { Driver, listingValidator } from "./sequenced/driver";
 import { handlesValidator } from "./sequenced/handles";
@@ -27,7 +28,7 @@ import type {
  * record queued while it ran is placed by it. A driver running with other handles, a deploy's
  * before it, may name functions the app no longer has: the wake starts the next term with its
  * own, and the older term starts no batch past its next list, its stop, resume and relay void. A
- * wake reads no queue (`Driver.wake`). See {@link DriverLaw}.
+ * wake reads no queue in its own transaction (`Driver.wake`). See {@link DriverLaw}.
  */
 export const wake = internalMutation({
   args: { handles: v.optional(handlesValidator) },
@@ -57,7 +58,12 @@ export const driving = internalQuery({
     const live = await Driver.live(ctx.db, handles);
     const snap = ctx.meta.getSnapshotTs();
     if (live) return { live, snap };
-    return { live, snap, listing: await Driver.list(ctx.db, LIMITS.sequencerBatch, [], []) };
+    try {
+      return { live, snap, listing: await Driver.list(ctx.db, LIMITS.sequencerBatch, [], []) };
+    } catch (error) {
+      if ((await new Meter(ctx).refuse(error)) === undefined) throw error;
+      return { live, snap };
+    }
   },
 });
 

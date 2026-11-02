@@ -122,10 +122,10 @@ export class Driver {
 
   /**
    * Starts the next term with `handles` unless one runs with them. It reads only the driver's
-   * row and job, never a queue, so no push's enqueue meets it: a push's wake follows the record it
-   * queued, and a revive follows a stale view that found one (`due`); a term that finds every
-   * queue empty lists, stops and ends ({@link Wake}). The term takes the queues as the wake's
-   * snapshot lists them for its first batches ({@link Seeded}).
+   * row and job, never a queue, in its own transaction, so no push's enqueue meets it: a push's
+   * wake follows the record it queued, and a revive follows a stale view that found one (`due`); a
+   * term that finds every queue empty lists, stops and ends ({@link Wake}). The term takes the
+   * queues as the stale view lists them for its first batches ({@link Seeded}).
    */
   static async wake(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
     const carried = handles === undefined ? {} : { handles };
