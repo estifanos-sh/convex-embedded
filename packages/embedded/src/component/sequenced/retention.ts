@@ -14,6 +14,9 @@ import type { Stands } from "../../../../../docs/spec/fields/floor.yaml";
 import type { Retired as RetiredLaw } from "../../../../../docs/spec/fields/pins.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
+/** The most one pin spends: a release waking its field's pass, which Convex reads again by id. */
+const PIN = { databaseQueries: 5, documentsRead: 5, documentsWritten: 3, functionsScheduled: 1 };
+
 /**
  * What a text keeps ({@link Stands}): the newest version at or below its floor, the
  * floor being the lowest pin, open snapshot and queued record's base, everything past it, and the
@@ -178,7 +181,7 @@ export class Retention {
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const floors = new Floors(db);
     const detached = new Detached(ctx, handles);
-    const taking = await Pins.room(ctx, pins);
+    const taking = await Pins.room(ctx, pins, PIN);
     const rows = await Pins.rows(db, writer, taking);
     const released: string[] = [];
     const answers = await Promise.all(
@@ -218,7 +221,7 @@ export class Retention {
     meter: Meter,
     handles: Handles | undefined,
   ): Promise<boolean> {
-    const room = await meter.room(Number.POSITIVE_INFINITY);
+    const room = await meter.parts(PIN);
     const held = await ctx.db
       .query("pins")
       .withIndex("by_writer_and_field", (q) => q.eq("writer", writer))

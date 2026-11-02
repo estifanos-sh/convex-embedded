@@ -2,6 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import { internal } from "../_generated/api";
 import { Meter } from "../meter";
+import { LIMITS } from "../../lib/limits";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Hosted } from "./hosted";
 import { Lineage } from "./lineage";
@@ -22,6 +23,15 @@ export const deletedValidator = v.array(
     search: v.optional(v.array(searchValidator)),
   }),
 );
+
+/** One deleted document: its range's read, and the delete's own by id, one more index range. */
+const DELETE = {
+  databaseQueries: 1,
+  documentsRead: 2,
+  documentsWritten: 1,
+  bytesRead: 2 * LIMITS.documentBytes,
+  bytesWritten: LIMITS.documentBytes,
+};
 
 /** The documents a field holds, as a collection slice takes them. */
 type Range = (take: number) => Promise<readonly { _id: Id<Held> }[]>;
@@ -123,8 +133,12 @@ export class Detached {
       await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
       return;
     }
-    let room = await meter.room(Number.POSITIVE_INFINITY);
-    for (const [, range] of Detached.#held(this.ctx.db, field))
+    const ranges = Detached.#held(this.ctx.db, field);
+    let room = await meter.count(
+      DELETE,
+      Meter.plus(Meter.STEP, { databaseQueries: ranges.length }),
+    );
+    for (const [, range] of ranges)
       for (;;) {
         if (room === 0) {
           await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });

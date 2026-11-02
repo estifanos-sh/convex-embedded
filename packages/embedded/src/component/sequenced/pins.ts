@@ -1,4 +1,5 @@
 import { Meter } from "../meter";
+import type { Usage } from "../../lib/limit";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Pin, PinAnswer } from "./answers";
 import { Capabilities, type CapabilityCode } from "./capabilities";
@@ -11,7 +12,7 @@ import type {
 } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
-/** What one pin spends: its own row read and written, and its field's floor read. */
+/** What one first pin spends: its own row read and written, and its field's floor read. */
 const PIN = { databaseQueries: 3, documentsRead: 3, documentsWritten: 1 };
 
 /**
@@ -76,7 +77,7 @@ export class Pins {
     if (await new Retired(db).has(writer)) return [];
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const floors = new Floors(db);
-    const taking = await Pins.room(ctx, pins);
+    const taking = await Pins.room(ctx, pins, PIN);
     const held = await Pins.rows(db, writer, taking);
     return await Promise.all(
       taking.map(async ({ field, seq, capability }, at): Promise<PinAnswer> => {
@@ -91,16 +92,17 @@ export class Pins {
     );
   }
 
-  /** The first of `pins` one metrics read finds room for ({@link PIN}), up to a field named again. */
+  /** The first of `pins`, `each` apiece, one metrics read holds room for, to a repeated field. */
   static async room<Each extends { field: string }>(
     this: void,
     ctx: MutationCtx,
     pins: readonly Each[],
+    each: Partial<Usage>,
   ): Promise<Each[]> {
     const metrics = await new Meter(ctx).metrics();
     const reserve = Meter.plus(Meter.STEP, Meter.LINE);
     const room =
-      Meter.short(metrics, reserve) === undefined ? Meter.many(metrics, PIN, reserve) : 0;
+      Meter.short(metrics, reserve) === undefined ? Meter.many(metrics, each, reserve) : 0;
     const taking: Each[] = [];
     const named = new Set<string>();
     for (const pin of pins) {

@@ -84,9 +84,9 @@ enum Next {
 /// the calls after it to carry. Convex's client rejects a mutation its deployment failed rather
 /// than send it again; the device first finds the record the failure is the run of, so the records
 /// beside it are not refused with it. Each record the failed call carried goes in a call of its
-/// own, carrying no pin, until the last of them is answered: a failure that is no record's run (the
-/// call's fold, its pins) then fails once, the record whose run it is fails once more, alone, and
-/// every other record settles by its own call, so no call that failed is sent again as it was.
+/// own until the last of them is answered: a failure that is no record's run (the call's fold) then
+/// fails once, the record whose run it is fails once more, alone, and every other record settles by
+/// its own call, so no call that failed is sent again as it was.
 #[derive(Clone, Default)]
 enum Failed {
     #[default]
@@ -113,8 +113,7 @@ impl Failed {
         }
     }
 
-    /// Whether the next call carries the lane's pins: not while a failed call's records go alone,
-    /// so a failure of the pins is never a record's.
+    /// Whether the lane looks at its pins: not while a failed call's records go alone.
     const fn pins(&self) -> bool {
         matches!(self, Self::None)
     }
@@ -132,9 +131,8 @@ impl Failed {
     }
 
     /// What a call carrying `sent` that failed untyped with `reason` leaves: the records it carried
-    /// go alone, or its one record as its stub. A call of pins alone blames no record, and nor
-    /// does a call of one record that carried pins: it goes again without them.
-    fn failed(&self, sent: &VecDeque<Sent>, pinned: bool, reason: String) -> Self {
+    /// go alone, or its one record as its stub. A call of pins alone blames no record.
+    fn failed(&self, sent: &VecDeque<Sent>, reason: String) -> Self {
         let (Some(front), Some(back)) = (sent.front(), sent.back()) else {
             return self.clone();
         };
@@ -142,7 +140,7 @@ impl Failed {
             Self::None => back.counter,
             Self::Alone { through } | Self::Refuse { through, .. } => back.counter.max(*through),
         };
-        if sent.len() == 1 && !pinned {
+        if sent.len() == 1 {
             Self::Refuse {
                 counter: front.counter,
                 reason,
@@ -513,9 +511,7 @@ impl PushLane {
             FunctionResult::ErrorMessage(message) => {
                 let reason = crate::tick::bounded_cause(&message);
                 tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-                self.failure = self
-                    .failure
-                    .failed(&call.sent, !call.pins.is_empty(), reason);
+                self.failure = self.failure.failed(&call.sent, reason);
                 self.unpinned
                     .extend(call.pins.drain(..).map(|pin| pin.field));
                 let again = Self::again(session, &call.sent);

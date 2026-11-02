@@ -272,8 +272,7 @@ impl Feeds {
     /// What the device holds of `reference` for its pin: the seq it holds the field at, the
     /// oldest seq the field keeps but for pins, and the capability that shows a page disclosed it.
     /// Nothing once the field left the device, or while no page has disclosed it under a
-    /// capability. A field at seq 0 is pinned too: a record standing on base 0 merges only with
-    /// the field's log since its start, which only a pin keeps.
+    /// capability.
     pub(crate) fn pin(&self, reference: &str) -> Option<(u64, u64, &Capability)> {
         let feed = self.held.get(reference)?;
         Some((feed.seq, feed.kept, feed.capability.as_ref()?))
