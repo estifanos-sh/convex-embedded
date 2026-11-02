@@ -235,17 +235,13 @@ export default defineConfig({
       },
       // The crate half of `no-core-async` (`deny.toml`): no executor or channel crate ships.
       bans: { command: "cargo deny check bans" },
-      // Type-checks the Swift and Kotlin libraries against the core's C header and wire types; the
-      // Swift sources need no XCFramework, which only links. `JAVA_HOME` and `ANDROID_HOME` come
-      // from the environment (AGENTS.md, "Setup").
+      // Type-checks the Swift and Kotlin libraries against the core's header and wire types
+      // (`tools/build.ts hosts`, which finds the JDK and the Android SDK).
       hosts: {
-        command: [
-          'swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.0-simulator -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -I crates/host/include $(find packages/swift/Sources/ConvexMobile -name "*.swift")',
-          "gradle -p packages/kotlin compileDebugKotlin",
-        ],
+        command: "node tools/build.ts hosts",
         cache: {
-          env: ["JAVA_HOME", "ANDROID_HOME"],
           input: [
+            "tools/build.ts",
             "packages/swift/Sources/**",
             "packages/swift/Package.swift",
             "packages/kotlin/**",

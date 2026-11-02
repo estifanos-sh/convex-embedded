@@ -1485,6 +1485,53 @@ const mobile = async (
   else fail(`mobile takes ios, android, eas, verify, verify:ios or verify:android, not ${target}`);
 };
 
+/** Type-checks the Swift and Kotlin libraries against the core's header and wire types, both halves reporting. */
+const hosts = (env: Env = process.env): void => {
+  const failures: string[] = [];
+  const attempt = (half: () => void): void => {
+    try {
+      half();
+    } catch (error) {
+      if (!(error instanceof Failure)) throw error;
+      failures.push(error.message);
+    }
+  };
+  attempt(() => {
+    const sources = readdirSync(join(SWIFT, "Sources/ConvexMobile"), { recursive: true })
+      .map(String)
+      .filter((file) => file.endsWith(".swift"))
+      .map((file) => join(SWIFT, "Sources/ConvexMobile", file));
+    const sdk = read("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"], { env }).trim();
+    run(
+      "swiftc",
+      [
+        "-typecheck",
+        "-swift-version",
+        "5",
+        "-target",
+        "arm64-apple-ios15.0-simulator",
+        "-sdk",
+        sdk,
+        "-I",
+        dirname(HEADER),
+        ...sources,
+      ],
+      { env },
+    );
+  });
+  attempt(() => {
+    const home = jdk(env);
+    const sdk = androidSdk(env);
+    if (home === undefined)
+      fail(`no JDK ${JDK_MAJOR}: set JAVA_HOME or install openjdk@${JDK_MAJOR}`);
+    if (sdk === undefined) fail("no Android SDK: point ANDROID_HOME or ANDROID_SDK_ROOT at it");
+    run("gradle", ["-p", join(ROOT, "packages/kotlin"), "compileDebugKotlin"], {
+      env: { ...env, JAVA_HOME: home, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk },
+    });
+  });
+  if (failures.length > 0) fail(failures.join("\n"));
+};
+
 /** The bytes of `path`, and of every file under it when it is a directory; a link counts as itself. */
 const bytes = (path: string): number => {
   const stat = lstatSync(path);
@@ -1503,6 +1550,7 @@ const USAGE = `usage: node tools/build.ts <artifact>
   wasm [--names|--heap]  the browser module into dist/wasm (--names, --heap: target/names, target/heap; never packed)
   native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
   bench                  the browser benches' module (merge replay, LSM engine), into dist/bench
+  hosts                  type-check the Swift and Kotlin libraries (swiftc, gradle compileDebugKotlin)
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
          [--release <version> <dir>]
                          (--release, with ios: the released Swift package into <dir>/package and
@@ -1527,12 +1575,14 @@ const flag = (name: string): boolean => rest.includes(name);
 try {
   if (artifact === "wasm" || artifact === "clippy" || artifact === "all" || artifact === "sources")
     for (const { name } of SOURCES) await source(name);
-  else if (artifact !== undefined) for (const name of ["icu4c", "quickjs-ng"]) await source(name);
+  else if (artifact !== undefined && artifact !== "hosts")
+    for (const name of ["icu4c", "quickjs-ng"]) await source(name);
   if (artifact === "sources") console.log(`target/sources`);
   else if (artifact === "wasm") {
     if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
     built(await wasm(flag("--names"), flag("--heap")));
   } else if (artifact === "clippy") await clippyWasm();
+  else if (artifact === "hosts") hosts();
   else if (artifact === "native") built(native(flag("--heap")));
   else if (artifact === "packer") built(packer());
   else if (artifact === "linux") built(linux());
