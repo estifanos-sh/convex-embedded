@@ -24,13 +24,15 @@ export const deletedValidator = v.array(
   }),
 );
 
-/** One deleted document: its range's read, and the delete's own by id, one more index range. */
+/**
+ * One deleted document: its range's read and the delete's own by id, one more index range, each
+ * up to a document (`Meter.room`); a delete writes no bytes (convex-backend `Writes::update`).
+ */
 const DELETE = {
   databaseQueries: 1,
   documentsRead: 2,
   documentsWritten: 1,
   bytesRead: 2 * LIMITS.documentBytes,
-  bytesWritten: LIMITS.documentBytes,
 };
 
 /** The documents a field holds, as a collection slice takes them. */
