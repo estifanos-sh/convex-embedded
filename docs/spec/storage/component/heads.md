@@ -9,7 +9,7 @@ a replica minted it (fields/lineage.yaml, Row), which the write starting the fie
 other kind's with its root, as the placement writing the version took it, and its rendered copy's root
 node, storage/component/rendered.md, Root), and
 `pages`, the stored pages a `B` at the head reads whole (a text's view pages; any other kind's every
-page its tops reach, with their `bytes`, which a compile reads again); and two counts of rows with their bytes as Convex counts them, kept by each
+page its tops reach); and two counts of rows with their bytes as Convex counts them, kept by each
 placement from the rows it adds and takes out: `stored`, every row its version reaches (its pages,
 `ids` rows, standing tracks and rendered nodes), and `shown`, its rendered copy's (a text's view
 pages, any other kind's rendered nodes), which a reset admits its steps by (sync/reset.md, Cost).

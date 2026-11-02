@@ -50,7 +50,7 @@ returns them by path and parent, never in the order the tree read them.
 
 ## Whole
 
-A rich text's trees and a plain list's view are read whole.
+A rich text's trees are read whole.
 
 ## History
 

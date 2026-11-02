@@ -34,15 +34,15 @@ export class Tops {
    * version it reads ({@link First}), which it reads whole, and for a text, for each position the
    * record's compile resolves (at most one a command, and its last), the order path to it (its
    * height, the leaf included) and its `ids` lookup (one range a level). Any other kind's version
-   * is read whole: its pages, and their bytes, which its compile reads again by key.
+   * is read whole: its pages.
    */
-  async reserve(seq: number, commands: number): Promise<{ pages: number; bytes?: number }> {
+  async reserve(seq: number, commands: number): Promise<number> {
     const row = await this.version(seq);
-    if (row === null) return { pages: 0 };
-    if (row.roots === undefined) return { pages: row.pages, bytes: row.bytes ?? 0 };
+    if (row === null) return 0;
+    if (row.roots === undefined) return row.pages;
     const top = decodeRoots(Bytes.of(row.roots)).order;
     const height = top === undefined ? 0 : top.key.position.level + 1;
-    return { pages: row.pages + (commands + 1) * (height + Segments.LEVELS) };
+    return row.pages + (commands + 1) * (height + Segments.LEVELS);
   }
 
   /**

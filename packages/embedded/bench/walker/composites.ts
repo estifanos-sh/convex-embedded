@@ -193,6 +193,20 @@ export class CompositeCost {
     return Math.round(links.reduce((sum, bytes) => sum + bytes, 0) / Math.max(links.length, 1));
   }
 
+  /** The pages a compile reads of its `B` on a list of `size` ids, per record of 32 appends on a cursor of 32 more ({@link Window}). */
+  static async compiled(size: number): Promise<number> {
+    const simulation = await CompositeCost.#ids(size);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    const id = (at: number): string => `paragraphs|${at.toString(16).padStart(36, "0")}`;
+    for (let at = 0; at < 2 * LIMITS.sequencerBatch; at++)
+      simulation.write(0, (value) => [...items(value), id(size + at)]);
+    await simulation.push(0, from, from + LIMITS.sequencerBatch);
+    const spent = await simulation.compiles(0, from, from + LIMITS.sequencerBatch);
+    return spent.reduce((sum, each) => sum + each.documentsRead, 0) / Math.max(spent.length, 1);
+  }
+
   /** The bytes an append's push hands its compile ({@link Window}). */
   static async crossed(size: number): Promise<number> {
     const simulation = await CompositeCost.#seed(size, false);

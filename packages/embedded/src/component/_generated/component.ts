@@ -90,7 +90,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
-                bytes?: number;
                 carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
@@ -252,7 +251,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   head?: {
                     _creationTime: number;
                     _id: string;
-                    bytes?: number;
                     carried?: ArrayBuffer;
                     count: number;
                     dropped: number;
@@ -868,7 +866,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
-                bytes?: number;
                 carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
@@ -1120,7 +1117,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
-                bytes?: number;
                 carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
@@ -1271,7 +1267,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
-                bytes?: number;
                 carried?: ArrayBuffer;
                 count: number;
                 dropped: number;
@@ -1477,7 +1472,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             readyThrough: number;
             seq: number;
           }>;
-          pages: Array<Array<{ bytes?: number; pages: number }>>;
+          pages: Array<Array<number>>;
           reads: Array<
             Array<{
               fields: Array<{
@@ -1502,7 +1497,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   head?: {
                     _creationTime: number;
                     _id: string;
-                    bytes?: number;
                     carried?: ArrayBuffer;
                     count: number;
                     dropped: number;
@@ -1824,7 +1818,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               head?: {
                 _creationTime: number;
                 _id: string;
-                bytes?: number;
                 carried?: ArrayBuffer;
                 count: number;
                 dropped: number;

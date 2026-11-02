@@ -164,11 +164,8 @@ export const prepare = query({
   returns: v.object({
     answers: v.array(v.union(v.null(), answerValidator)),
     reads: v.array(linkedReadValidator),
-    /**
-     * Each record's `B` reads by their stored pages, a read each, by its `bases`, and for any kind
-     * but text their bytes, which its compile reads again.
-     */
-    pages: v.array(v.array(v.object({ pages: v.number(), bytes: v.optional(v.number()) }))),
+    /** Each record's `B` reads by their stored pages, a read each, by its `bases`. */
+    pages: v.array(v.array(v.number())),
     /** Each admitted record refused before its run ({@link Based}), by its place in `records`. */
     refused: v.array(v.object({ at: v.number(), error: errorValidator })),
   }),
@@ -217,7 +214,7 @@ export const prepare = query({
     let carried = DocumentSize.value({
       answers,
       reads,
-      pages: records.map(({ bases }) => bases.map(() => ({ pages: 0, bytes: 0 }))),
+      pages: records.map(({ bases }) => bases.map(() => 0)),
       refused,
     });
     for (const [at, { rows, bases }] of records.entries()) {
@@ -241,11 +238,11 @@ export const prepare = query({
       dearest = Math.max(dearest, base.worked - worked);
     }
     // The versions are immutable rows a batch only adds past these seqs: no batch meets this.
-    const pages: { pages: number; bytes?: number }[][] = [];
+    const pages: number[][] = [];
     for (const [at, { bases }] of records.entries()) {
       const record = claimed[at]?.record;
       const commands = record === undefined ? 0 : recordCommands(record);
-      const each: { pages: number; bytes?: number }[] = [];
+      const each: number[] = [];
       for (const { ref, base: seq } of bases)
         each.push(await base.tops(ref).reserve(seq, commands));
       pages.push(each);

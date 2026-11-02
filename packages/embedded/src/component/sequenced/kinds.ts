@@ -11,7 +11,7 @@ import { Bytes } from "./bytes";
 import type { Head } from "./fields";
 import { Ids } from "./ids";
 import { Reach } from "./reach";
-import { type Count, Store } from "./store";
+import { Store } from "./store";
 import { Texts, type Walked } from "./texts";
 import type { Directory } from "../../../../../docs/spec/storage/component/trees.md";
 import type { Immutable } from "../../../../../docs/spec/storage/component/versions.md";
@@ -27,7 +27,6 @@ export interface Version {
   readonly lists: Uint8Array;
   /** The stored pages its tops reach, which a read of it takes whole. */
   readonly pages: number;
-  readonly bytes: number;
 }
 
 /**
@@ -53,7 +52,6 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       tops: Bytes.of(doc.tops),
       lists: doc.lists === undefined ? Kinds.#unlisted : Bytes.of(doc.lists),
       pages: doc.pages ?? 0,
-      bytes: doc.bytes ?? 0,
     };
   }
 
@@ -66,7 +64,6 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       tops: Bytes.of(row.tops),
       lists: row.lists === undefined ? Kinds.#unlisted : Bytes.of(row.lists),
       pages: row.pages,
-      bytes: row.bytes ?? 0,
     };
   }
 
@@ -185,7 +182,7 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     name: string,
     reach: Reach<MutationCtx["db"]>,
     seq: number,
-    held: Count,
+    pages: number,
   ): Promise<{
     readonly version: Version;
     readonly root: Uint8Array;
@@ -207,13 +204,7 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       (key, page) => Kinds.#below({ key, aliases: Aliases.empty }, page).map((below) => below.key),
     );
     await store.flush();
-    const version = {
-      seq,
-      tops,
-      lists,
-      pages: held.rows + store.paged.rows,
-      bytes: held.bytes + store.paged.bytes,
-    };
+    const version = { seq, tops, lists, pages: pages + store.rows };
     await db.insert("versions", {
       field: name,
       seq,
@@ -221,7 +212,6 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       lists: Bytes.buffer(lists),
       root: Bytes.buffer(root),
       pages: version.pages,
-      bytes: version.bytes,
     });
     return { version, root, carried };
   }

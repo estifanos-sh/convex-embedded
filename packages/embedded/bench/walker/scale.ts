@@ -28,6 +28,8 @@ interface Gate {
   readonly name: string;
   readonly unit: string;
   readonly n: number;
+  /** The size `large` counts at, when not `10n`. */
+  readonly m?: number;
   readonly small: number;
   readonly large: number;
   /** What `large` may be, as a multiple of `small`: twice for a flat gate. */
@@ -433,6 +435,30 @@ export class Scale {
       small: await CompositeCost.laws(2_000),
       large: await CompositeCost.laws(8_000),
     });
+    const [compiledFew, compiledMany, compiledCap] = [
+      await CompositeCost.compiled(200),
+      await CompositeCost.compiled(2_000),
+      await CompositeCost.compiled(8_128),
+    ].map((pages) => Math.round(pages * 100) / 100);
+    gates.push(
+      {
+        item: "C1",
+        name: "composite compile page reads",
+        unit: "pages a compile of a plain list's append reads of its B, per record",
+        n: 200,
+        small: compiledFew ?? 0,
+        large: compiledMany ?? 0,
+      },
+      {
+        item: "C1",
+        name: "composite compile page reads at the cap",
+        unit: "pages a compile of a plain list's append reads of its B, per record",
+        n: 2_000,
+        m: 8_128,
+        small: compiledMany ?? 0,
+        large: compiledCap ?? 0,
+      },
+    );
     const [hostedFew, hostedMany] = [await HostedCost.append(800), await HostedCost.append(8_000)];
     for (const [name, unit, count] of [
       [
@@ -600,7 +626,7 @@ export class Scale {
       large <= bound * Math.max(small, 1);
     const lines = gates.map(
       (gate) =>
-        `gate ${JSON.stringify({ item: gate.item, gate: `${gate.name} (TS)`, unit: gate.unit, n: gate.n, m: 10 * gate.n, at: gate.small, atM: gate.large, bound: `<= ${gate.bound ?? 2}x`, pass: pass(gate) })}`,
+        `gate ${JSON.stringify({ item: gate.item, gate: `${gate.name} (TS)`, unit: gate.unit, n: gate.n, m: gate.m ?? 10 * gate.n, at: gate.small, atM: gate.large, bound: `<= ${gate.bound ?? 2}x`, pass: pass(gate) })}`,
     );
     return { lines, flat: gates.every(pass) };
   }

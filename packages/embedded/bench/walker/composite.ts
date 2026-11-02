@@ -25,7 +25,7 @@ import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import { DocumentSize } from "../../src/lib/size";
 import { Audit } from "../../src/component/sequenced/audit";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
-import { Base } from "../../src/component/sequenced/base";
+import { Base, type Unsealed } from "../../src/component/sequenced/base";
 import type { Folded } from "../../src/component/sequenced/branch";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Compile } from "../../src/component/sequenced/compile";
@@ -61,6 +61,14 @@ interface Rec {
   readonly edits: readonly Edit[];
   readonly written: Value;
   readonly params: readonly [number, number, number, number];
+}
+
+/** A record as its run hands it `enqueue`: its sealed `B` and its write's cut. */
+interface Enqueued {
+  readonly rec: Rec;
+  readonly base: Unsealed;
+  readonly written: Value;
+  readonly windows: readonly Window[];
 }
 
 const FIELD = "kinds|k1|value";
@@ -424,6 +432,40 @@ export class Kinds3 {
 
   /** The bytes each record of `w` from `to` hands `enqueue`, `from..to` folded ({@link Sealed}). */
   async enqueued(w: number, from: number, to: number): Promise<number[]> {
+    return (await this.#enqueues(w, from, to)).map(({ base, written, windows }) =>
+      DocumentSize.value({ base, written, windows }),
+    );
+  }
+
+  /** What each record of `w` from `to`'s compile reads, `from..to` folded, each a call of its own. */
+  async compiles(w: number, from: number, to: number): Promise<Spent[]> {
+    const device = this.devices[w] as Device;
+    const out: Spent[] = [];
+    for (const { rec, base, written, windows } of await this.#enqueues(w, from, to)) {
+      const record: Pushed = {
+        counter: rec.counter,
+        clock: rec.clock,
+        since: rec.since,
+        fields: [
+          {
+            field: new TextEncoder().encode(FIELD),
+            base: rec.base,
+            edits: { kind: "resolved", edits: rec.edits },
+          },
+        ],
+      };
+      const { spent } = await this.deployment.run("compile", async (ctx: MutationCtx) =>
+        Compile.of(ctx, record, device.writer, [
+          { field: FIELD, kind: this.kind, base, written, windows },
+        ]),
+      );
+      out.push(spent);
+    }
+    return out;
+  }
+
+  /** Each record of `w` from `to` as its run hands it `enqueue`, `from..to` folded ({@link Sealed}). */
+  async #enqueues(w: number, from: number, to: number): Promise<Enqueued[]> {
     const device = this.devices[w] as Device;
     const folded = device.inflight.slice(from, to);
     const last = folded.at(-1);
@@ -432,7 +474,7 @@ export class Kinds3 {
     await this.deployment.run("fold", async (ctx: MutationCtx) =>
       Folds.write(ctx, FIELD, device.writer, first.base, first.since, last.counter),
     );
-    const out: number[] = [];
+    const out: Enqueued[] = [];
     await this.deployment.run("enqueued", async (ctx: MutationCtx) => {
       const base = new Base(ctx.db, SECRET, true);
       const links = new Links(async (_table, field, values) =>
@@ -461,7 +503,7 @@ export class Kinds3 {
           jsonToConvex(JSON.parse(json)),
           hosted(rec.written) ?? null,
         );
-        out.push(DocumentSize.value({ base: sealed, written: cut.written, windows: cut.windows }));
+        out.push({ rec, base: sealed, written: cut.written, windows: cut.windows });
         const { counter, base: at, pin, edits, clock } = rec;
         mates.push({ counter, base: at, pin, edits, clock, merged: true });
       }

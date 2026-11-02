@@ -1660,9 +1660,9 @@ export class List {
    * a plain list's values stay in its leaves; its pages are `inline`'s while its directory entry
    * holds them. Given its overrides and marks as the store
    * kept them (`lists`), a list's trees whose pages are rows are read only where a walk steps
-   * (`Order.open`, `View.open`; a plain list's view whole, for the values its leaves hold),
-   * `locator` placing the ids no loaded leaf holds, from the pages `nodes` holds read already; else
-   * they are read whole and the overrides and marks read off its runs.
+   * (`Order.open`, `View.open`), `locator` placing the ids no loaded leaf holds, from the pages
+   * `nodes` holds read already; else they are read whole and the overrides and marks read off its
+   * runs.
    */
   restore(
     parent: Id | undefined,
@@ -1690,11 +1690,7 @@ export class List {
       else view.load(page, key);
     };
     if (lazy === undefined) Pages.walk(inline ?? nodes, [...orders, ...views], load);
-    else {
-      Pages.held(nodes, orders, load);
-      if (this.plain) Pages.walk(nodes, views, load);
-      else Pages.held(nodes, views, load);
-    }
+    else Pages.held(nodes, [...orders, ...views], load);
     const [overrides, marks] =
       lazy === undefined
         ? Lane.indexed(order)

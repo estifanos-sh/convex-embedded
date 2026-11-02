@@ -150,11 +150,8 @@ interface Prepared {
   readonly from: number;
   readonly answers: readonly (Answered | null)[];
   readonly reads: readonly LinkedRead[];
-  /**
-   * Each record's `B` reads by their stored pages, by its `bases` (`sequencer.prepare`), and for
-   * any kind but text their bytes, which its compile reads again.
-   */
-  readonly pages: readonly (readonly { readonly pages: number; readonly bytes?: number }[])[];
+  /** Each record's `B` reads by their stored pages, by its `bases` (`sequencer.prepare`). */
+  readonly pages: readonly (readonly number[])[];
   readonly crossed?: string;
   /** What the admission of the segment's first record alone threw: its record is refused. */
   readonly failed?: unknown;
@@ -245,19 +242,18 @@ export class Push {
    * (`Meter.SETTLE`), held below the line at which Convex warns of a transaction near its limits
    * for every record after the first ({@link Line}), and starts only while the transaction holds
    * that reserve and the most its run can spend before its handler's own reads (`Meter.record`,
-   * from the fields it names) and its compile's reads of its `B`'s pages again, as a segment's
-   * read-ahead starts only while it holds a call's load besides; otherwise, or once a record after
-   * the first crosses that bound within it, the call answers the records it ran and the device
-   * sends the rest in the next, so a batch splits at a record boundary and only a first record that
-   * alone needs more passes the line. The first record of a call that cannot fit, or that crosses a
-   * limit, is refused `limitExceeded`, since no fresher transaction would hold it. A record's run
-   * starts no nested call past what Convex reads before the call's handler (`Meter.guard`), so
-   * every crossing is typed. The replica's pins go last, under half of what the call has left, each
-   * answered taken or refused in order. A record answered `reclaimed` or `acked` was pushed by a
-   * copy of its device's store (a store restored from an older copy, {@link Reclaimed}): every
-   * record after it past the counter the replica is settled through is answered `out-of-order`,
-   * writing nothing, so its device sends it again under the fresh replica it takes, and every pin
-   * of the writer is released.
+   * from the fields it names), as a segment's read-ahead starts only while it holds a call's load
+   * besides; otherwise, or once a record after the first crosses that bound within it, the call
+   * answers the records it ran and the device sends the rest in the next, so a batch splits at a
+   * record boundary and only a first record that alone needs more passes the line. The first record
+   * of a call that cannot fit, or that crosses a limit, is refused `limitExceeded`, since no
+   * fresher transaction would hold it. A record's run starts no nested call past what Convex reads
+   * before the call's handler (`Meter.guard`), so every crossing is typed. The replica's pins go
+   * last, under half of what the call has left, each answered taken or refused in order. A record
+   * answered `reclaimed` or `acked` was pushed by a copy of its device's store (a store restored
+   * from an older copy, {@link Reclaimed}): every record after it past the counter the replica is
+   * settled through is answered `out-of-order`, writing nothing, so its device sends it again under
+   * the fresh replica it takes, and every pin of the writer is released.
    */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { component, manifest } = this.installation;
@@ -408,24 +404,12 @@ export class Push {
       const standing = unsettled(ahead);
       const carried = new Set(ahead.flatMap(({ fields }) => fields.map(({ ref }) => ref)));
       const reserved = prepared.pages[at - prepared.from] ?? [];
-      let pages = 0;
-      let compile: Partial<Usage> = {};
-      for (const [of, { ref }] of pushed.bases.entries()) {
-        const held = reserved[of];
-        if (held === undefined) continue;
-        if (!carried.has(ref)) pages += held.pages;
-        if (held.bytes !== undefined)
-          compile = Meter.plus(compile, {
-            databaseQueries: held.pages,
-            documentsRead: held.pages,
-            bytesRead: held.bytes,
-          });
-      }
+      const pages = pushed.bases.reduce(
+        (sum, { ref }, of) => (carried.has(ref) ? sum : sum + (reserved[of] ?? 0)),
+        0,
+      );
       const limits = await meter.within(
-        Meter.plus(
-          pages > 0 ? Meter.plus(need, { databaseQueries: pages }) : due ? {} : need,
-          compile,
-        ),
+        pages > 0 ? Meter.plus(need, { databaseQueries: pages }) : due ? {} : need,
         reserve,
       );
       if (typeof limits === "string") {
