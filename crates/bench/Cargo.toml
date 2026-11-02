@@ -47,6 +47,7 @@ binding = { workspace = true, optional = true }
 diamond-types = { workspace = true, optional = true }
 host = { workspace = true, optional = true }
 jumprope = { workspace = true, optional = true }
+lz4_flex = { workspace = true }
 kernel = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 loro = { workspace = true, optional = true }

@@ -1155,10 +1155,12 @@ pub(super) struct Deployment {
     reasked: std::collections::BTreeSet<u64>,
     /// The bytes of the last acknowledgement's frame.
     acked: usize,
-    /// Each open's query and request, answered again once its hold answers: an open's pages land
-    /// with its read and are watched only once its result changes (docs/spec/sync/pages.yaml,
-    /// Detected).
-    opens: Vec<(u64, serde_json::Value)>,
+    /// Each detection's query, answered that its opens read otherwise once their hold answers:
+    /// an open's pages land with its read and are watched only once its detection answers so
+    /// (docs/spec/sync/pages.yaml, Detected).
+    pub(super) detections: Vec<u64>,
+    /// Whether a hold's answer has every detection answer that its opens read otherwise.
+    pub(super) fires: bool,
     pub(super) blocks: u64,
     pub(super) allocated: u64,
 }
@@ -1186,7 +1188,8 @@ impl Deployment {
             answered: Vec::new(),
             reasked: std::collections::BTreeSet::new(),
             acked: 0,
-            opens: Vec::new(),
+            detections: Vec::new(),
+            fires: true,
             blocks: 0,
             allocated: 0,
         }
@@ -1367,7 +1370,7 @@ impl Deployment {
             .map(|open| self.group(open, hash))
             .unzip();
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"{hash}"}}"#,
             pages.join(","),
             groups.join(",")
         )
@@ -1406,9 +1409,10 @@ impl Deployment {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &add["args"][0]["request"];
                     match request["kind"].as_str() {
-                        Some("open") => {
-                            updates.push((query, self.opened(request, "h")));
-                            self.opens.push((query, request.clone()));
+                        Some("open") => updates.push((query, self.opened(request, "h"))),
+                        Some("detect") => {
+                            updates.push((query, r#"{"detected":false}"#.to_owned()));
+                            self.detections.push(query);
                         }
                         Some("watch") => {
                             let id = request["pageId"].as_str().unwrap_or("").to_owned();
@@ -1434,12 +1438,13 @@ impl Deployment {
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
-                    Some("hold") => {
-                        for (query, open) in std::mem::take(&mut self.opens) {
-                            again.push((query, self.opened(&open, "o")));
+                    Some("hold") if self.fires => {
+                        for query in std::mem::take(&mut self.detections) {
+                            again.push((query, r#"{"detected":true}"#.to_owned()));
                         }
                         self.hold(request)
                     }
+                    Some("hold") => self.hold(request),
                     Some("close") => {
                         let closed = request["pageIds"]
                             .as_array()
@@ -1951,6 +1956,29 @@ pub(super) fn split(
     split: std::ops::Range<usize>,
     extra: usize,
 ) -> Result<Deployment, String> {
+    let mut deployment = entries(dir, name, n, partition)?;
+    let pages = n + extra * split.clone().filter(|at| *at < n).count();
+    deployment.pieced = split;
+    deployment.pieces = extra;
+    deployment.drain()?;
+    if deployment.watching.len() != pages {
+        return Err(format!(
+            "{} of {pages} pages are watched",
+            deployment.watching.len()
+        ));
+    }
+    deployment.acks = 0;
+    deployment.blocks = 0;
+    deployment.allocated = 0;
+    Ok(deployment)
+}
+
+fn entries(
+    dir: &Path,
+    name: &str,
+    n: usize,
+    partition: Option<&str>,
+) -> Result<Deployment, String> {
     let (store, mut entropy) = store(dir, name)?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     if let Some(partition) = partition {
@@ -2008,21 +2036,74 @@ pub(super) fn split(
             result: Ok(()),
         },
     );
-    let mut deployment = Deployment::new(driver, reader, socket);
-    let pages = n + extra * split.clone().filter(|at| *at < n).count();
-    deployment.pieced = split;
-    deployment.pieces = extra;
+    Ok(Deployment::new(driver, reader, socket))
+}
+
+/// docs/spec/sync/pages.yaml, Detected: bytes allocated taking up a standing answer, then a change.
+fn detected(dir: &Path, n: usize) -> Result<(usize, u64, u64), String> {
+    let mut deployment = entries(dir, &format!("detected-{n}"), n, None)?;
+    deployment.fires = false;
     deployment.drain()?;
-    if deployment.watching.len() != pages {
+    let detections = std::mem::take(&mut deployment.detections);
+    if !deployment.watching.is_empty() || detections.is_empty() {
         return Err(format!(
-            "{} of {pages} pages are watched",
+            "{} pages watched under {} detections before any answered a change",
+            deployment.watching.len(),
+            detections.len()
+        ));
+    }
+    let answered = |detected: bool| {
+        detections
+            .iter()
+            .map(|query| (*query, format!(r#"{{"detected":{detected}}}"#)))
+            .collect::<Vec<_>>()
+    };
+    deployment.allocated = 0;
+    deployment.transition(deployment.version.0, &answered(false));
+    deployment.drain()?;
+    let stood = deployment.allocated;
+    if !deployment.watching.is_empty() {
+        return Err("a detection that read alike watched its pages".to_owned());
+    }
+    deployment.allocated = 0;
+    deployment.transition(deployment.version.0, &answered(true));
+    deployment.drain()?;
+    if deployment.watching.len() != n {
+        return Err(format!(
+            "{} of {n} pages watched once their detections answered a change",
             deployment.watching.len()
         ));
     }
-    deployment.acks = 0;
-    deployment.blocks = 0;
-    deployment.allocated = 0;
-    Ok(deployment)
+    Ok((detections.len(), stood, deployment.allocated))
+}
+
+fn detections(dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (count, stood, fired) = detected(dir, n)?;
+    let (count_m, stood_m, fired_m) = detected(dir, 10 * n)?;
+    println!(
+        "driver: detections of {n} entries: {count}, a standing answer of each {stood} B, a change {fired} B; of {}: {count_m}, {stood_m} B, {fired_m} B",
+        10 * n
+    );
+    let mut held = report(
+        "detection: a standing answer of an open's detection",
+        "bytes allocated a detection",
+        n,
+        as_i64(usize::try_from(stood).unwrap_or(usize::MAX) / count.max(1)),
+        as_i64(usize::try_from(stood_m).unwrap_or(usize::MAX) / count_m.max(1)),
+        "<= 2x",
+        stood_m / as_u64(count_m.max(1)) <= 2 * (stood / as_u64(count.max(1))).max(1),
+    );
+    held &= report(
+        "detection: a change its detection answers",
+        "bytes allocated a page watched",
+        n,
+        as_i64(usize::try_from(fired).unwrap_or(usize::MAX) / n),
+        as_i64(usize::try_from(fired_m).unwrap_or(usize::MAX) / (10 * n)),
+        "<= 2x",
+        fired_m / as_u64(10 * n) <= 2 * (fired / as_u64(n)).max(1),
+    );
+    Ok(held)
 }
 
 fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
@@ -2729,7 +2810,9 @@ pub(crate) fn run() -> ExitCode {
         let rewatched = super::rewatch::run(&dir)?;
         let launched = super::launch::run(&dir)?;
         let headed = super::headwait::run(&dir)?;
+        let detected = detections(&dir)?;
         Ok(authenticated(&dir, 100)?
+            && detected
             && sharing(&dir)?
             && held
             && dispatched

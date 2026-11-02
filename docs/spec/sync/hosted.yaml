@@ -78,8 +78,9 @@ Printed:
     watch it starts running the change and printing it; a watch's answer that arrives while its
     page awaits the run its `ack` causes (sync/pages.yaml, Await) prints nothing, since that run
     answers the same change; and an answer that changes nothing of its page and repeats the lines
-    its watch last printed prints nothing, as Convex sends no transition for a result and lines
-    that hash alike, so the run an `ack` causes prints only lines that differ.
+    its watch, or a re-run of its page since, last printed prints nothing, as Convex sends no
+    transition for a result and lines that hash alike, so the run an `ack` causes prints only lines
+    that differ.
   from: [Logs, sync/pages.Detected, sync/pages.Await, principles.Convex]
   source:
     - name: Convex sync worker

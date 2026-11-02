@@ -739,6 +739,9 @@ pub(crate) struct RowsLane {
     /// The function and retained result of each open a subscribed read names, by its query.
     opened: BTreeMap<QueryId, Vec<(String, String)>>,
     asked: BTreeMap<QueryId, Vec<Value>>,
+    /// docs/spec/sync/hosted.yaml, Printed
+    rereads: BTreeMap<QueryId, Arc<str>>,
+    reprinted: BTreeMap<Arc<str>, Vec<String>>,
     dropped: Vec<SubscriberId>,
     /// docs/spec/fields/feeds.yaml, Parked
     undetected: Vec<QueryId>,
@@ -833,6 +836,9 @@ impl RowsLane {
         let Some(watch) = self.watches.get_mut(page_id) else {
             return true;
         };
+        if let Some(lines) = self.reprinted.remove(page_id) {
+            watch.printed = Some(lines);
+        }
         let stands = matches!(
             base.latest_results().get(&watch.subscriber_id),
             Some(FunctionResult::Value(value)) if Watch::stands(value)
@@ -853,6 +859,14 @@ impl RowsLane {
     pub(crate) fn released(&mut self, query: QueryId) {
         self.opened.remove(&query);
         self.asked.remove(&query);
+        self.rereads.remove(&query);
+    }
+
+    /// docs/spec/sync/hosted.yaml, Printed
+    pub(crate) fn reread(&mut self, query: QueryId, lines: &[String]) {
+        if let Some(page_id) = self.rereads.get(&query) {
+            self.reprinted.insert(Arc::clone(page_id), lines.to_vec());
+        }
     }
 
     /// docs/spec/sync/hosted.yaml, Printed
@@ -1081,6 +1095,7 @@ impl RowsLane {
         for subscriber_id in std::mem::take(&mut self.dropped) {
             self.opened.remove(&subscriber_id.query());
             self.asked.remove(&subscriber_id.query());
+            self.rereads.remove(&subscriber_id.query());
             session.base.unsubscribe(subscriber_id);
         }
     }
@@ -2174,6 +2189,8 @@ impl RowsLane {
         self.watching.clear();
         self.opened.clear();
         self.asked.clear();
+        self.rereads.clear();
+        self.reprinted.clear();
         self.unheld.clear();
         self.untaken.clear();
         self.parked.clear();
@@ -2900,8 +2917,15 @@ impl RowsLane {
             let args = SyncClient::serialize(args);
             self.unsubscribe(session);
             let subscriber = session.query_args(waiter, path, args)?;
-            if let PageRequest::Open { opens } = request {
-                self.asked.insert(subscriber.query(), opens.clone());
+            match request {
+                PageRequest::Open { opens } => {
+                    self.asked.insert(subscriber.query(), opens.clone());
+                }
+                PageRequest::Rerun { page_id, .. } => {
+                    self.rereads
+                        .insert(subscriber.query(), self.page_key(page_id));
+                }
+                _ => {}
             }
             if let Then::Open { opens, .. } = &then {
                 self.opened.insert(
@@ -3665,6 +3689,7 @@ impl RowsLane {
     fn watched(&mut self, session: &mut Session) -> RemoteResult<bool> {
         let mut changed = false;
         for page_id in std::mem::take(&mut self.unheld) {
+            self.reprinted.remove(&page_id);
             if let Some(watch) = self.watches.remove(&page_id) {
                 session.base.unsubscribe(watch.subscriber_id);
                 self.watching.remove(&watch.subscriber_id.query());

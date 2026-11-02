@@ -43,6 +43,8 @@
 
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
+#[cfg(not(target_arch = "wasm32"))]
+mod block;
 mod chains;
 #[cfg(not(target_arch = "wasm32"))]
 mod composite;
@@ -240,6 +242,7 @@ fn verdict(
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm a harness")]
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -280,6 +283,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 verdict(store::feeds(dir), "a rich feed gate is not flat")
             })
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("block") => lines(block::run(&args.get(1).map_or_else(
+            || std::env::temp_dir().join("device-harness"),
+            PathBuf::from,
+        ))),
         Some("engine") => lines(engine::run()),
         Some("g9") => lines(chains::chains()),
         Some("g19") => lines(costs::lists()),

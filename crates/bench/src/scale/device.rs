@@ -1056,9 +1056,14 @@ impl Played {
                         let pages = (0..opens).map(|_| self.page()).collect::<Vec<_>>();
                         let groups = vec![r#"{"pages":[{"at":0}]}"#; opens];
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"d"}},"logLines":[]}}"#,
                             pages.join(","),
                             groups.join(",")
+                        ));
+                    }
+                    if add["type"] == "Add" && request["kind"] == "detect" {
+                        updates.push(format!(
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"detected":false}},"logLines":[]}}"#
                         ));
                     }
                 }

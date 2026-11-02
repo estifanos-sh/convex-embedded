@@ -355,6 +355,10 @@ impl Played {
         self.feed(&text);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one case a request the deployment answers"
+    )]
     fn answer(&mut self, frame: &str) -> Result<(), String> {
         let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
         match frame["type"].as_str() {
@@ -375,10 +379,13 @@ impl Played {
                                 r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"files":[]}},"logLines":[]}}"#
                             ));
                         }
+                        Some("detect") => updates.push(format!(
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"detected":true}},"logLines":[]}}"#
+                        )),
                         Some("open") => {
                             let opens = request["opens"].as_array().map_or(0, Vec::len);
                             let update = format!(
-                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"d"}},"logLines":[]}}"#,
                                 vec![Self::page(); opens].join(","),
                                 vec![r#"{"pages":[{"at":0}]}"#; opens].join(",")
                             );

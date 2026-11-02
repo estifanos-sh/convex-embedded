@@ -313,11 +313,12 @@ impl Played {
                                 .collect();
                             let groups = vec![r#"{"pages":[{"at":0}]}"#; pages.len()];
                             format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"d"}}"#,
                                 pages.join(","),
                                 groups.join(",")
                             )
                         }
+                        Some("detect") => r#"{"detected":true}"#.to_owned(),
                         other => return Err(format!("the played deployment has no {other:?}")),
                     };
                     updates.push(format!(

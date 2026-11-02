@@ -170,6 +170,7 @@ dependencies = [
  "libc",
  "loro",
  "lsm",
+ "lz4_flex 0.14.0",
  "pack",
  "remote",
  "runtime",

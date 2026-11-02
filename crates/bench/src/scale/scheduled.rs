@@ -137,10 +137,16 @@ impl Played {
                         })
                         .unzip();
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"d"}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
                         pages.join(","),
                         groups.join(","),
+                    ));
+                }
+                if add["type"] == "Add" && request["kind"] == "detect" {
+                    updates.push(format!(
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"detected":false}},"logLines":[]}}"#,
+                        add["queryId"].as_u64().unwrap_or(0)
                     ));
                 }
                 if add["type"] == "Add" && request["kind"] == "identity" {

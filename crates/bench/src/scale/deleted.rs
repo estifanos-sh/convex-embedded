@@ -224,6 +224,7 @@ impl Deployment {
                             )
                         }
                         Some("watch") => self.watched(request["pageId"].as_str().unwrap_or("")),
+                        Some("detect") => r#"{"detected":true}"#.to_owned(),
                         _ => continue,
                     };
                     updates.push(format!(
@@ -301,7 +302,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"d"}}"#,
             pages.join(","),
             groups.join(",")
         )

@@ -1224,8 +1224,9 @@ const mergeRace = async (prefix: string): Promise<void> => {
 /**
  * Every scale gate, each a measure of the one bench binary (`crates/bench`) run in turn: the
  * device store's, the engine's in Rust (kinds, parity) and TypeScript (walker), the LSM's, the
- * replication driver's, the core's over the bench application's pack, and the G9, G19, G20 and
- * G21 cost laws. One table; any red gate, or a harness that broke, fails the bench.
+ * replication driver's, the core's over the bench application's pack, the carried snapshots'
+ * block unpacked by `lz4_flex`, and the G9, G19, G20 and G21 cost laws. One table; any red gate,
+ * or a harness that broke, fails the bench.
  */
 const scaleRace = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
@@ -1279,6 +1280,9 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
     ["walker opens", "node", ["--no-warnings", walker, "opens"]],
     ["walker renders", "node", ["--no-warnings", walker, "renders"]],
+    ["walker block", "node", ["--no-warnings", walker, "block", stores]],
+    // After walker block, whose inputs it unpacks.
+    ["block round trip", bench, ["scale", "block", stores]],
   ] as const;
   const ran = runs.map(([harness, program, args]) => {
     console.log(`scale: ${harness}`);

@@ -36,6 +36,8 @@
  *   `walker/opens.ts` does (C10);
  * - `renders` counts the index ranges a hosted read's render of `n` and `10n` rows reads a row, and
  *   the documents a 64-row page's rerun over them reads, as `walker/renders.ts` does (R1, R2);
+ * - `block <dir>` writes the inputs `Block.encode` packs, which `crates/bench/src/scale/block.rs`
+ *   unpacks as a device does (`walker/block.ts`);
  * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
  * - `wasi <bench.wasm> <argument>...` runs the Rust half (`bench merge parity <argument>...`) built
  *   for `wasm32-wasip1`, so the walker compiled for a 32-bit WebAssembly target is held to the same
@@ -60,6 +62,7 @@ import { FailoverCost } from "./walker/failover";
 import { IngressCost } from "./walker/ingress";
 import { OpenCost } from "./walker/opens";
 import { RenderCost } from "./walker/renders";
+import { BlockCases } from "./walker/block";
 import { Scale } from "./walker/scale";
 import { PagedParity } from "./walker/paged";
 import { OwnExpiry } from "./walker/own";
@@ -183,6 +186,8 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   const { lines, flat } = await RenderCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
+} else if (command === "block" && rest[0] !== undefined) {
+  BlockCases.write(rest[0]);
 } else if (command === "frames") {
   for (const line of await frames()) process.stdout.write(`${line}\n`);
 } else if (command === "wasi" && rest[0] !== undefined) {

@@ -1073,6 +1073,9 @@ impl RemoteDriver {
             if matches!(heard.asked, Asked::Query(query) if self.rows.detecting(query)) {
                 continue;
             }
+            if let Asked::Query(query) = heard.asked {
+                self.rows.reread(query, heard.lines());
+            }
             let waiting = match heard.asked {
                 Asked::Request(request) => self.session.ops.waiting(request),
                 Asked::Query(_) => None,

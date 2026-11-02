@@ -659,13 +659,12 @@ export class Page {
     const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
     if (request.kind === "open") {
       const { groups, pages } = await this.opens(ctx, request, carry);
-      const answer = await this.answered(ctx, scope, groups, pages);
-      const opened = Page.whole(answer, Page.carry(groups));
-      return {
-        ...answer,
-        ...(opened === undefined ? {} : { opened }),
+      const answer = {
+        ...(await this.answered(ctx, scope, groups, pages)),
         detection: Page.detection(groups, pages),
       };
+      const opened = Page.whole(answer, Page.carry(groups));
+      return { ...answer, ...(opened === undefined ? {} : { opened }) };
     }
     const {
       era,
