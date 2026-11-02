@@ -287,7 +287,13 @@ the read goes before the close answers, the snapshot's `open` before the page's 
 the note's rows, read by a query asked once the body's read is on the wire, show after one round
 trip, their read waiting for neither the body's read nor its hold, counted off the wire order and
 timed;
-docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Snapshot, `bench/open.ts`), `written`
+docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Snapshot, `bench/open.ts`),
+`listed` (a fresh device opens a paginated list of 64 collaborative titles as one page, and one of
+640, and the deployment edits each list's first title: the open's answer counted in bytes per row
+shown beside plain Convex's answer of the same query, and the bytes the device receives until it
+shows the edit counted by the answer that carried them; the gate holds the bytes the open's own
+subscription sends for the change at 640 rows within 1.5x of those at 64; docs/spec/sync/pages.yaml,
+Detected and Lean, `bench/listed.ts`), `written`
 (a device loads a paginated list of `--scales` rows 40 a page over a hop 50 ms each way, and while
 its third page is on the wire inserts a row past the list's end, or removes one of its first page:
 every page still loads, 40 rows each, to the deployment's end, and the write lands,

@@ -85,6 +85,11 @@ pub enum PageRequest {
     /// Every page the replica opens at once, each as [`Open::value`] names it: the deployment
     /// reads them at one snapshot, in order, as many as its transaction holds room for.
     Open { opens: Vec<Value> },
+    /// docs/spec/sync/pages.yaml, Detected
+    Detect {
+        opens: Vec<Value>,
+        detection: String,
+    },
     Rerun {
         page_id: String,
         /// The base the store holds the page at: a page held at another base than the
@@ -202,6 +207,12 @@ impl PageRequest {
                 request = request.value("opens", Value::Array(opens.clone()));
                 "open"
             }
+            Self::Detect { opens, detection } => {
+                request = request
+                    .value("opens", Value::Array(opens.clone()))
+                    .text("detection", detection);
+                "detect"
+            }
             Self::Rerun { page_id, base } => {
                 request = request.text("pageId", page_id).value(
                     "base",
@@ -273,6 +284,7 @@ impl PageRead {
                 Ok((field, opened))
             })
             .collect::<RemoteResult<_>>()?;
+        fields.optional_string("detection")?;
         fields.only(&[])?;
         Ok(Answered::Pages(Self {
             pages,

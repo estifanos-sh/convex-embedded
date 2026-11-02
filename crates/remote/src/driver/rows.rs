@@ -23,7 +23,10 @@ use crate::{
     },
     protocol, pull,
     push::{Pin, ReplicaId},
-    sync::{ConvexError, FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
+    sync::{
+        ConvexError, FunctionResult, QueryId, QueryResults, SubscriberId, SyncClient, Timestamp,
+        Value,
+    },
     QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
@@ -128,7 +131,6 @@ impl From<RemoteMutationCause> for Refused {
 /// docs/spec/sync/pages.yaml, Detected
 struct Detector {
     subscriber_id: SubscriberId,
-    lifted: u64,
     pages: BTreeSet<Arc<str>>,
 }
 
@@ -733,9 +735,10 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/pages.yaml, Detected
     detectors: BTreeMap<QueryId, Detector>,
     detected: BTreeMap<Arc<str>, QueryId>,
-    kept: BTreeMap<Option<u64>, (SubscriberId, u64)>,
+    kept: BTreeMap<Option<u64>, SubscriberId>,
     /// The function and retained result of each open a subscribed read names, by its query.
     opened: BTreeMap<QueryId, Vec<(String, String)>>,
+    asked: BTreeMap<QueryId, Vec<Value>>,
     dropped: Vec<SubscriberId>,
     /// docs/spec/fields/feeds.yaml, Parked
     undetected: Vec<QueryId>,
@@ -849,6 +852,12 @@ impl RowsLane {
     /// The read `query` was answered and let go of.
     pub(crate) fn released(&mut self, query: QueryId) {
         self.opened.remove(&query);
+        self.asked.remove(&query);
+    }
+
+    /// docs/spec/sync/hosted.yaml, Printed
+    pub(crate) fn detecting(&self, query: QueryId) -> bool {
+        self.detectors.contains_key(&query) || self.kept.values().any(|kept| kept.query() == query)
     }
 
     /// The application function and retained result of the held page `page_id`.
@@ -1071,6 +1080,7 @@ impl RowsLane {
     fn unsubscribe(&mut self, session: &mut Session) {
         for subscriber_id in std::mem::take(&mut self.dropped) {
             self.opened.remove(&subscriber_id.query());
+            self.asked.remove(&subscriber_id.query());
             session.base.unsubscribe(subscriber_id);
         }
     }
@@ -1096,9 +1106,9 @@ impl RowsLane {
         let fired = results
             .since(self.seen)
             .filter(|query| {
-                self.detectors.get(query).is_some_and(|detector| {
-                    results.stamp(&detector.subscriber_id) != Some(detector.lifted)
-                })
+                self.detectors
+                    .get(query)
+                    .is_some_and(|detector| Self::fired(results, &detector.subscriber_id))
             })
             .collect::<Vec<_>>();
         if fired.is_empty() {
@@ -1131,22 +1141,72 @@ impl RowsLane {
         )
     }
 
+    /// docs/spec/sync/pages.yaml, Detected
     pub(crate) fn keep(
         &mut self,
         session: &mut Session,
         subscriber_id: SubscriberId,
         front: Option<u64>,
-    ) -> Option<FunctionResult> {
-        let stamp = session.base.latest_results().stamp(&subscriber_id)?;
-        let result = session.base.lift(subscriber_id)?;
-        if let Some((before, _)) = self.kept.insert(front, (subscriber_id, stamp)) {
-            self.dropped.push(before);
+    ) -> RemoteResult<Option<FunctionResult>> {
+        let query = subscriber_id.query();
+        let opens = self.asked.remove(&query);
+        let Some(result) = session.base.take(subscriber_id) else {
+            return Ok(None);
+        };
+        self.opened.remove(&query);
+        self.unkeep(front);
+        let asking = match front {
+            Some(open) => self.ahead.get(&open),
+            None => self.asking.as_ref(),
+        };
+        let (FunctionResult::Value(answer), Some(opens), Some(asking)) = (&result, opens, asking)
+        else {
+            return Ok(Some(result));
+        };
+        let (Some(Value::String(detection)), Some(Value::Array(groups))) = (
+            answer.get("detection"),
+            answer
+                .get("registration")
+                .and_then(|registration| registration.get("groups")),
+        ) else {
+            return Ok(Some(result));
+        };
+        let request = PageRequest::Detect {
+            opens: opens.into_iter().take(groups.len()).collect(),
+            detection: detection.clone(),
+        };
+        let args = SyncClient::serialize(request.args(
+            &session.config.runtime,
+            asking.replica.as_str(),
+            asking.era,
+        )?);
+        let path = protocol::pull_function()?.into_udf_path();
+        if let Some(shared) = session.base.query_of(&path, &args) {
+            if self.detectors.contains_key(&shared) {
+                self.fire(shared);
+                self.watched(session)?;
+            }
         }
-        Some(result)
+        self.unsubscribe(session);
+        self.kept
+            .insert(front, session.base.subscribe_serialized(path, args));
+        session.need()?;
+        Ok(Some(result))
+    }
+
+    /// docs/spec/sync/pages.yaml, Detected
+    fn fired(results: &QueryResults, detector: &SubscriberId) -> bool {
+        match results.get(detector) {
+            None => false,
+            Some(FunctionResult::Value(answer)) => {
+                answer.get("detected") != Some(&Value::Boolean(false))
+            }
+            Some(_) => true,
+        }
     }
 
     fn unkeep(&mut self, front: Option<u64>) {
-        if let Some((subscriber_id, _)) = self.kept.remove(&front) {
+        if let Some(subscriber_id) = self.kept.remove(&front) {
             self.dropped.push(subscriber_id);
         }
     }
@@ -1158,8 +1218,8 @@ impl RowsLane {
         owned: &[(PageAnswer, HeldPage)],
         front: Option<u64>,
     ) -> Option<QueryId> {
-        let (subscriber_id, lifted) = self.kept.remove(&front)?;
-        if session.base.latest_results().stamp(&subscriber_id) != Some(lifted) {
+        let subscriber_id = self.kept.remove(&front)?;
+        if Self::fired(session.base.latest_results(), &subscriber_id) {
             self.dropped.push(subscriber_id);
             return None;
         }
@@ -1182,7 +1242,6 @@ impl RowsLane {
             query,
             Detector {
                 subscriber_id,
-                lifted,
                 pages,
             },
         );
@@ -2082,9 +2141,10 @@ impl RowsLane {
             || !self.acks.is_empty()
             || results.since(self.seen).any(|query| {
                 self.watching.contains_key(&query)
-                    || self.detectors.get(&query).is_some_and(|detector| {
-                        results.stamp(&detector.subscriber_id) != Some(detector.lifted)
-                    })
+                    || self
+                        .detectors
+                        .get(&query)
+                        .is_some_and(|detector| Self::fired(results, &detector.subscriber_id))
             })
             || !self.parked.is_empty()
             || !self.fenced.is_empty()
@@ -2102,7 +2162,7 @@ impl RowsLane {
             session.base.unsubscribe(watch.subscriber_id);
         }
         self.undetect_all();
-        for (_, (subscriber_id, _)) in std::mem::take(&mut self.kept) {
+        for (_, subscriber_id) in std::mem::take(&mut self.kept) {
             self.dropped.push(subscriber_id);
         }
         self.unsubscribe(session);
@@ -2113,6 +2173,7 @@ impl RowsLane {
         }
         self.watching.clear();
         self.opened.clear();
+        self.asked.clear();
         self.unheld.clear();
         self.untaken.clear();
         self.parked.clear();
@@ -2837,15 +2898,11 @@ impl RowsLane {
         let step = if request.reads() {
             let path = protocol::pull_function()?.into_udf_path();
             let args = SyncClient::serialize(args);
-            // docs/spec/sync/pages.yaml, Detected
-            if let Some(query) = session.base.query_of(&path, &args) {
-                if self.detectors.contains_key(&query) {
-                    self.fire(query);
-                    self.watched(session)?;
-                }
-            }
             self.unsubscribe(session);
             let subscriber = session.query_args(waiter, path, args)?;
+            if let PageRequest::Open { opens } = request {
+                self.asked.insert(subscriber.query(), opens.clone());
+            }
             if let Then::Open { opens, .. } = &then {
                 self.opened.insert(
                     subscriber.query(),

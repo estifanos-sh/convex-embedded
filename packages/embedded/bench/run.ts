@@ -151,6 +151,7 @@ const CHECKS = [
   "resumed",
   "priority",
   "open",
+  "listed",
   "written",
   "collect",
   "gone",

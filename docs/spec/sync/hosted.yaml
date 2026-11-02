@@ -74,8 +74,8 @@ Logs:
 Printed:
   rule: >-
     A held page prints the lines of each change once, as Convex prints a query's run once a change:
-    an open's later answers only detect a change (sync/pages.yaml, Detected) and print nothing, the
-    watch they start running the change and printing it; a watch's answer that arrives while its
+    an open's detection only detects a change (sync/pages.yaml, Detected) and prints nothing, the
+    watch it starts running the change and printing it; a watch's answer that arrives while its
     page awaits the run its `ack` causes (sync/pages.yaml, Await) prints nothing, since that run
     answers the same change; and an answer that changes nothing of its page and repeats the lines
     its watch last printed prints nothing, as Convex sends no transition for a result and lines

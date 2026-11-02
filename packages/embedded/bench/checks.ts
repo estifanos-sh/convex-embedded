@@ -63,6 +63,7 @@ import { RefsCheck } from "./refs";
 import { SpreadCheck } from "./spread";
 import { BlocksCheck } from "./blocks";
 import { MintedCheck } from "./minted";
+import { ListedCheck } from "./listed";
 import { DivergedCheck } from "./diverged";
 import { EpochsCheck } from "./epochs";
 import { ForeignCheck } from "./foreign";
@@ -85,7 +86,7 @@ import type {
   StoreRefused,
   Transition,
 } from "../../../docs/spec/queries/watches.yaml";
-import type { Held, Order, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type { Detected, Held, Order, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
 import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
@@ -181,6 +182,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   writer as the rows' hosted ids, with no minted id in any answer, before and after more inserts
  *   while the fresh device watches, each pair crossing once with its entry: the bytes of pairs per
  *   change at 400 ids within twice those at 40 (`minted.ts`).
+ * - `listed`: {@link Detected}: the bytes an open's subscription sends for one edit at 640 rows
+ *   shown within 1.5x of those at 64 (`listed.ts`).
  * - `spread`: {@link Plain}: a document field reads exactly its declared object on a device and
  *   the deployment, so a write that spreads it back as read lands, online, offline, on a fresh
  *   store and a reopened one (`spread.ts`).
@@ -455,6 +458,7 @@ const SPECS: Record<string, Spec> = {
   resumed: { devices: 1, notes: 0, into: one },
   priority: { devices: 1, notes: 0, into: one },
   open: { devices: 1, notes: 0, into: one },
+  listed: { devices: 1, notes: 0, into: one },
   written: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   gone: { devices: 1, notes: 0, into: one },
@@ -791,6 +795,8 @@ if (workload === "search") {
   await new PagedCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "open") {
   await new OpenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "listed") {
+  await new ListedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "written") {
   await new WrittenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "held") {

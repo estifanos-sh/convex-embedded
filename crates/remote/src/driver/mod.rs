@@ -1070,6 +1070,9 @@ impl RemoteDriver {
     /// (docs/spec/sync/hosted.yaml, Printed).
     fn heard(&mut self) -> RemoteResult<()> {
         for heard in self.session.base.take_heard() {
+            if matches!(heard.asked, Asked::Query(query) if self.rows.detecting(query)) {
+                continue;
+            }
             let waiting = match heard.asked {
                 Asked::Request(request) => self.session.ops.waiting(request),
                 Asked::Query(_) => None,
@@ -1214,7 +1217,7 @@ impl RemoteDriver {
                 && self.rows.detects(waiter.front())
             {
                 self.rows
-                    .keep(&mut self.session, subscriber, waiter.front())
+                    .keep(&mut self.session, subscriber, waiter.front())?
             } else {
                 if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {
                     self.rows.released(subscriber.query());

@@ -24,17 +24,19 @@ Watch:
 
 Detected:
   rule: >-
-    An open stays subscribed once it answers and watches the pages it answered with rows, one
-    subscription a read as a paginated query is one in Convex: a page it stands for is not watched
-    and stands at every transition until the open's result changes or fails, when each of its pages
-    is watched, which answers against the members its hold recorded, the fields it parked join
-    their feeds (fields/feeds.yaml, Parked), and the open is unsubscribed once. A pending, refused or closed page is watched as any other; an open no page of which
-    answered rows, a page released, re-run or refused by the store, a rebase and a close let go of
-    it; an open asked again with the same arguments first lets go of the one it would share. The
-    open's re-run answers as its first run did, rows and all, which the device drops: a run tells
-    itself from the first only by a write it reads, which would run it again at once, and swapping
-    the open for a subscription that answers only a digest costs that subscription's first run,
-    the one the open stands in for.
+    An open's answer carries a digest of what its read answered but for the snapshots it carried,
+    and once it answers the open is let go of and its detection subscribed in its place, one
+    subscription a read as a paginated query is one in Convex: the same opens, as many as it
+    answered, and that digest, whose run reads them again and answers only whether they read
+    otherwise. A page it stands for is not watched and stands at every transition until the
+    detection answers that they do or fails, when each of its pages is watched, which answers
+    against the members its hold recorded, the fields it parked join their feeds
+    (fields/feeds.yaml, Parked), and the detection is unsubscribed once. A pending, refused or
+    closed page is watched as any other; an open no page of which answered rows, a page released,
+    re-run or refused by the store, a rebase and a close let go of it; a detection asked again with
+    the same arguments first lets go of the one it would share. The detection costs one run more
+    than an open kept subscribed would, its first, and answers a change in one boolean where that
+    open's re-run answers rows and all.
   from: [Watch, Staged, Applied, principles.Convex, principles.Cost, principles.Events]
 
 Caller:

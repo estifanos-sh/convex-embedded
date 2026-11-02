@@ -64,6 +64,7 @@ import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yam
 import type { Unread } from "../schema/disclosure";
 import type {
   Cut,
+  Detected,
   Hold,
   Lean,
   Owed,
@@ -110,6 +111,14 @@ export const openValidator = v.object({
   kind: v.literal("open"),
   ...scope,
   opens: v.array(openingValidator),
+});
+
+/** {@link Detected} */
+export const detectValidator = v.object({
+  kind: v.literal("detect"),
+  ...scope,
+  opens: v.array(openingValidator),
+  detection: v.string(),
 });
 
 export const rerunValidator = v.object({
@@ -260,6 +269,7 @@ type WatchRequest = Infer<typeof watchRequestValidator>;
 type Watched = Infer<typeof watchedValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
+type DetectRequest = Infer<typeof detectValidator>;
 type Opening = Infer<typeof openingValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
 type Registration = Infer<typeof registrationValidator>;
@@ -268,6 +278,9 @@ type Group =
   | { closed: string }
   | { refused: string; code: string; refusal?: string }
   | { replaces?: string; pages: Registered[] };
+type Read =
+  | Exclude<Group, { pages: Registered[] }>
+  | { replaces?: string; pages: Registered[]; pieces: readonly Piece[] };
 type PageResult = Infer<typeof pageResultValidator>;
 /**
  * One page a hold registered, in its read's order: its id, that it closed since the read, or the
@@ -293,7 +306,12 @@ export const readValidator = v.object({
   registration: registrationValidator,
   /** {@link Carried} */
   opened: v.array(v.object({ field: v.string(), opened: v.bytes() })),
+  /** {@link Detected} */
+  detection: v.optional(v.string()),
 });
+
+/** {@link Detected} */
+export const detectedValidator = v.object({ detected: v.boolean() });
 
 type Held = Infer<typeof heldValidator>;
 type Snapshot = Infer<typeof readValidator> | Infer<typeof eraValidator>;
@@ -522,7 +540,7 @@ export class Page {
   }
 
   /** The pieces an open tiles its page into, read at `ctx`'s snapshot ({@link Predicted}). */
-  private async opened(ctx: Reader, request: Opening, carry: ArrayBuffer, tag: string) {
+  private async opened(ctx: Reader, request: Opening, carry: ArrayBuffer | undefined, tag: string) {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -636,79 +654,129 @@ export class Page {
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
-    const groups: Group[] = [];
-    const pages: PageResult[] = [];
     const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
-    const carried = new Map<string, { seq: number; opened: Opened }>();
-    const take = (pieces: readonly Piece[]) => {
-      for (const { run } of pieces)
-        for (const row of run?.rows ?? [])
-          for (const { ref, seq, opened } of row.opened ?? []) carried.set(ref, { seq, opened });
-    };
     if (request.kind === "open") {
-      // The opens a read leaves past its transaction's limits, or past the one Convex `paginate`
-      // a search spent, are answered by no group: the replica asks for them in its next read,
-      // where the first open has the whole budget. Only the first can be refused `limitExceeded`,
-      // as a lone call is; a later one whose run crossed a limit may have met only what the opens
-      // before it spent. A typed Embedded refusal of an open is that open's alone; any other throw
-      // fails the query as a lone Convex call does when it is the first open, and defers a later one.
-      const meter = new Meter(ctx);
-      let most: Partial<Usage> = {};
-      for (const [index, opening] of request.opens.entries()) {
-        if (index > 0 && !(await meter.reserve(Meter.plus(most, Page.#LATER)))) break;
-        const before = await meter.used();
-        let pieces: Piece[];
-        let answered: PageResult[];
-        try {
-          pieces = await this.opened(ctx, opening, carry, String(index));
-          answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
-        } catch (error) {
-          const why = Page.failed(error);
-          if (why === undefined) {
-            if (index > 0) break;
-            throw error;
-          }
-          if (index > 0 && why.refusal === "limitExceeded") break;
-          groups.push(why);
-          pages.push({ pageId: "", ...why, removed: [] });
-          most = Meter.most(most, before, await meter.used());
-          continue;
-        }
-        if (index > 0 && pieces.some((piece) => piece.run?.refused?.refusal === "limitExceeded"))
-          break;
-        take(pieces);
-        groups.push({ pages: Page.registered(pieces, answered) });
-        pages.push(...answered);
-        most = Meter.most(most, before, await meter.used());
-        if (pieces.some((piece) => piece.run?.journaled === true)) break;
-      }
-    } else {
-      const {
-        era,
-        pages: [page],
-      } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
-      if (era !== request.era) return { kind: "era", era };
-      if (page === null || page === undefined) {
-        groups.push({ closed: request.pageId });
-        pages.push({ pageId: request.pageId, closed: true });
-      } else {
-        const { pieces, prior, removed } = await this.reread(ctx, page, request.base);
-        const answered = await this.answers(ctx, request.runtime, pieces, [], prior, removed);
-        take(pieces);
-        groups.push({ replaces: page._id, pages: Page.registered(pieces, answered) });
-        pages.push(...answered);
-      }
+      const { groups, pages } = await this.opens(ctx, request, carry);
+      const answer = await this.answered(ctx, scope, groups, pages);
+      return {
+        ...answer,
+        opened: this.whole(answer, Page.carry(groups)),
+        detection: Page.detection(groups, pages),
+      };
     }
+    const {
+      era,
+      pages: [page],
+    } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
+    if (era !== request.era) return { kind: "era", era };
+    if (page === null || page === undefined)
+      return {
+        ...(await this.answered(
+          ctx,
+          scope,
+          [{ closed: request.pageId }],
+          [{ pageId: request.pageId, closed: true }],
+        )),
+        opened: [],
+      };
+    const { pieces, prior, removed } = await this.reread(ctx, page, request.base);
+    const answered = await this.answers(ctx, request.runtime, pieces, [], prior, removed);
+    const groups = [{ replaces: page._id, pages: Page.registered(pieces, answered), pieces }];
+    const answer = await this.answered(ctx, scope, groups, answered);
+    return { ...answer, opened: this.whole(answer, Page.carry(groups)) };
+  }
+
+  /** {@link Detected} */
+  async detect(ctx: Reader, request: DetectRequest): Promise<Infer<typeof detectedValidator>> {
+    await Page.scope(ctx, request);
+    const { groups, pages } = await this.opens(ctx, request, undefined);
+    return { detected: Page.detection(groups, pages) !== request.detection };
+  }
+
+  /**
+   * The pages `request`'s opens read at the query's snapshot, in order: the opens a read leaves
+   * past its transaction's limits, or past the one Convex `paginate` a search spent, are answered
+   * by no group: the replica asks for them in its next read, where the first open has the whole
+   * budget. Only the first can be refused `limitExceeded`, as a lone call is; a later one whose run
+   * crossed a limit may have met only what the opens before it spent. A typed Embedded refusal of
+   * an open is that open's alone; any other throw fails the query as a lone Convex call does when
+   * it is the first open, and defers a later one.
+   */
+  private async opens(
+    ctx: Reader,
+    request: OpenRequest | DetectRequest,
+    carry: ArrayBuffer | undefined,
+  ): Promise<{ groups: Read[]; pages: PageResult[] }> {
+    const groups: Read[] = [];
+    const pages: PageResult[] = [];
+    const meter = new Meter(ctx);
+    let most: Partial<Usage> = {};
+    for (const [index, opening] of request.opens.entries()) {
+      if (index > 0 && !(await meter.reserve(Meter.plus(most, Page.#LATER)))) break;
+      const before = await meter.used();
+      let pieces: Piece[];
+      let answered: PageResult[];
+      try {
+        pieces = await this.opened(ctx, opening, carry, String(index));
+        answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
+      } catch (error) {
+        const why = Page.failed(error);
+        if (why === undefined) {
+          if (index > 0) break;
+          throw error;
+        }
+        if (index > 0 && why.refusal === "limitExceeded") break;
+        groups.push(why);
+        pages.push({ pageId: "", ...why, removed: [] });
+        most = Meter.most(most, before, await meter.used());
+        continue;
+      }
+      if (index > 0 && pieces.some((piece) => piece.run?.refused?.refusal === "limitExceeded"))
+        break;
+      groups.push({ pages: Page.registered(pieces, answered), pieces });
+      pages.push(...answered);
+      most = Meter.most(most, before, await meter.used());
+      if (pieces.some((piece) => piece.run?.journaled === true)) break;
+    }
+    return { groups, pages };
+  }
+
+  private async answered(
+    ctx: Reader,
+    scope: Scope,
+    groups: readonly Read[],
+    pages: PageResult[],
+  ): Promise<Omit<Infer<typeof readValidator>, "opened">> {
     const sent = groups.map((group) =>
       "closed" in group || "refused" in group
         ? group
-        : { ...group, pages: group.pages.map(({ members: _held, ...page }) => page) },
+        : {
+            ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
+            pages: group.pages.map(({ members: _held, ...page }) => page),
+          },
     );
-    const answer = {
-      pages: await Page.carried(ctx, pages),
-      registration: { scope, groups: sent },
-    };
-    return { ...answer, opened: this.whole(answer, carried) };
+    return { pages: await Page.carried(ctx, pages), registration: { scope, groups: sent } };
+  }
+
+  /** {@link Detected} */
+  private static detection(groups: readonly Read[], pages: readonly PageResult[]): string {
+    return hashValue(Domain.VALUE, {
+      groups: groups.map((group) =>
+        "pieces" in group ? { replaces: group.replaces ?? null, pages: group.pages } : group,
+      ),
+      refused: pages.filter((page) => "refused" in page),
+    });
+  }
+
+  /** {@link Carried} */
+  private static carry(groups: readonly Read[]): Map<string, { seq: number; opened: Opened }> {
+    const carried = new Map<string, { seq: number; opened: Opened }>();
+    for (const group of groups)
+      if ("pieces" in group)
+        for (const { run } of group.pieces)
+          for (const row of run?.rows ?? [])
+            for (const { ref, seq, opened } of row.opened ?? []) carried.set(ref, { seq, opened });
+    return carried;
   }
 
   /** {@link Carried} */
