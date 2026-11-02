@@ -161,16 +161,8 @@ export class CompositeCost {
 
   /** {@link Shared} */
   static async handed(size: number): Promise<Handed> {
-    const kind = named("ids");
-    if (kind === undefined) throw new Error("no ids kind");
-    const simulation = new Kinds3("ids", kind, 1);
-    await simulation.start();
+    const simulation = await CompositeCost.#ids(size);
     const id = (at: number): string => `paragraphs|${at.toString(16).padStart(36, "0")}`;
-    for (let from = 0; from < size; from += 64) {
-      const added = Array.from({ length: Math.min(64, size - from) }, (_, at) => id(from + at));
-      simulation.write(0, (value) => [...items(value), ...added]);
-      await CompositeCost.#settle(simulation, false);
-    }
     const device = simulation.devices[0];
     if (device === undefined) throw new Error("no device");
     const from = device.inflight.length;
@@ -185,6 +177,20 @@ export class CompositeCost {
       frame: mean(({ frame }) => frame),
       json: mean(({ json }) => json),
     };
+  }
+
+  /** The mean bytes a linked record's run hands `enqueue`: 32 appends on a cursor of 32 more. */
+  static async enqueued(size: number): Promise<number> {
+    const simulation = await CompositeCost.#ids(size);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    const id = (at: number): string => `paragraphs|${at.toString(16).padStart(36, "0")}`;
+    for (let at = 0; at < 2 * LIMITS.sequencerBatch; at++)
+      simulation.write(0, (value) => [...items(value), id(size + at)]);
+    await simulation.push(0, from, from + LIMITS.sequencerBatch);
+    const [, ...links] = await simulation.enqueued(0, from, from + LIMITS.sequencerBatch);
+    return Math.round(links.reduce((sum, bytes) => sum + bytes, 0) / Math.max(links.length, 1));
   }
 
   /** The bytes an append's push hands its compile ({@link Window}). */
@@ -447,6 +453,21 @@ export class CompositeCost {
           );
         return out;
       });
+      await CompositeCost.#settle(simulation, false);
+    }
+    return simulation;
+  }
+
+  /** A list of `size` minted ids, appended and placed 64 at a time. */
+  static async #ids(size: number): Promise<Kinds3> {
+    const kind = named("ids");
+    if (kind === undefined) throw new Error("no ids kind");
+    const simulation = new Kinds3("ids", kind, 1);
+    await simulation.start();
+    const id = (at: number): string => `paragraphs|${at.toString(16).padStart(36, "0")}`;
+    for (let from = 0; from < size; from += 64) {
+      const added = Array.from({ length: Math.min(64, size - from) }, (_, at) => id(from + at));
+      simulation.write(0, (value) => [...items(value), ...added]);
       await CompositeCost.#settle(simulation, false);
     }
     return simulation;

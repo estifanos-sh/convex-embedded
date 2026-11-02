@@ -1,6 +1,6 @@
 import { getFunctionName } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
-import type { GenericId } from "convex/values";
+import type { GenericId, Value } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError, inadmissible } from "../lib/error";
@@ -129,14 +129,17 @@ export class Run {
       }
       return out;
     };
+    const hosting = async (table: string, field: string, value: Value) =>
+      await this.capture.lineages.hosted(table, field, value);
     this.source =
       replay !== undefined
-        ? new Bases(installation, fetch, replay.ahead, joined)
+        ? new Bases(installation, fetch, hosting, replay.ahead, joined)
         : joining?.replay !== undefined
-          ? new Bases(installation, fetch, [], joined)
+          ? new Bases(installation, fetch, hosting, [], joined)
           : new Bases(
               installation,
               (rows) => ctx.runQuery(component.sequencer.hosted, { rows }),
+              hosting,
               [],
               joined,
             );

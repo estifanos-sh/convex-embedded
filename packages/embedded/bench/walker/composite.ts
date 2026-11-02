@@ -17,6 +17,8 @@ import type { Range } from "../../src/sequence/v2/resolve";
 import { Tag } from "../../src/sequence/v2/tag";
 import { Hashes } from "../../src/sequence/v2/view";
 import { Values } from "../../src/sequence/values";
+import { Fits } from "../../src/sequence/fits";
+import { LIMITS } from "../../src/lib/limits";
 import { pointerPart } from "../../src/schema/id";
 import type { Id, MutationCtx } from "../../src/component/server";
 import type { Audited } from "../../../../docs/spec/sync/drift.yaml";
@@ -33,6 +35,7 @@ import type { Window } from "../../src/component/sequenced/windowed";
 import { Windows } from "../../src/component/sequenced/windows";
 import { Composite } from "../../src/component/sequenced/composite";
 import { Floors } from "../../src/component/sequenced/floors";
+import { Folds } from "../../src/component/sequenced/folds";
 import { Kinds } from "../../src/component/sequenced/kinds";
 import { Links } from "../../src/component/sequenced/links";
 import { Rope } from "../../src/component/sequenced/rope";
@@ -421,6 +424,53 @@ export class Kinds3 {
     return out;
   }
 
+  /** The bytes each record of `w` from `to` hands `enqueue`, `from..to` folded ({@link Sealed}). */
+  async enqueued(w: number, from: number, to: number): Promise<number[]> {
+    const device = this.devices[w] as Device;
+    const folded = device.inflight.slice(from, to);
+    const last = folded.at(-1);
+    const first = folded[0];
+    if (last === undefined || first === undefined) throw new Error("no record to fold");
+    await this.deployment.run("fold", async (ctx: MutationCtx) =>
+      Folds.write(ctx, FIELD, device.writer, first.base, first.since, last.counter),
+    );
+    const out: number[] = [];
+    await this.deployment.run("enqueued", async (ctx: MutationCtx) => {
+      const base = new Base(ctx.db, SECRET, true);
+      const links = new Links(async (_table, field, values) =>
+        values.map((value) => hosting(field, value)),
+      );
+      const mates: Folded[] = [];
+      for (const rec of device.inflight.slice(to)) {
+        const span = { since: rec.since, counter: rec.counter };
+        const batch = new Map([[FIELD, mates]]);
+        const read = await base.read(FIELD, this.kind, device.writer.bytes, rec.base, batch, span);
+        const [row] = await links.whole([
+          {
+            table: "kinds",
+            rowId: "k1",
+            lineage: "k1",
+            fields: [
+              { field: "value", ref: FIELD, base: base.seal(device.writer.bytes, FIELD, read) },
+            ],
+          },
+        ]);
+        const rebuilt = row?.fields[0]?.base;
+        if (rebuilt?.json === undefined) throw new Error("no JSON");
+        const { value: _value, json, ...sealed } = rebuilt;
+        const cut = Windows.of(
+          this.kind,
+          jsonToConvex(JSON.parse(json)),
+          hosted(rec.written) ?? null,
+        );
+        out.push(DocumentSize.value({ base: sealed, written: cut.written, windows: cut.windows }));
+        const { counter, base: at, pin, edits, clock } = rec;
+        mates.push({ counter, base: at, pin, edits, clock, merged: true });
+      }
+    });
+    return out;
+  }
+
   /** The records of `w` from `from`, read ahead as one segment, a link rebuilds wrongly ({@link Chained}). */
   async mismatched(w: number, from: number): Promise<number> {
     const device = this.devices[w] as Device;
@@ -529,6 +579,30 @@ export class Kinds3 {
       }
     };
     const compiled = await compile(cut.written, cut.windows);
+    if (this.check && read.value !== undefined) {
+      const size = (measure: () => number): number | string => {
+        try {
+          return measure();
+        } catch (error) {
+          return String(error);
+        }
+      };
+      const { reach } = await Composite.open(
+        ctx.db,
+        FIELD,
+        this.kind,
+        Bytes.of(read.state ?? new ArrayBuffer(0)),
+        true,
+      );
+      const bytes = new DocumentSize().utf8(await reach.read((field) => field.json()));
+      if (bytes !== Fits.size(this.kind, read.value)) this.unequal += 1;
+      const whole = size(() => Fits.size(this.kind, written));
+      const fits = size(() =>
+        Fits.cut(this.kind, read.value ?? null, bytes, cut.written, cut.windows),
+      );
+      if (typeof whole === "number" && whole <= LIMITS.documentBytes && whole !== fits)
+        this.unequal += 1;
+    }
     if (this.check) {
       const whole = await compile(written, []);
       const shown = (out: typeof whole): string =>

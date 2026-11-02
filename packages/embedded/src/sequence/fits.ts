@@ -24,23 +24,82 @@ const refuse = (message: string): never => {
   throw new EmbeddedInadmissibleError("limitExceeded", { message });
 };
 
+interface Span {
+  readonly from: number;
+  readonly to: number;
+  readonly length: number;
+}
+
+interface Cut {
+  readonly path: readonly string[];
+  readonly at: number;
+  readonly cut: number;
+}
+
 export class Fits {
   /** Refuses `written` past a bound, `limitExceeded`, naming the bound. */
   static check(kind: Kind, written: Value): void {
-    let bytes = 0;
-    const stack: [Value, Kind | undefined][] = [[written, kind]];
+    Fits.#walk(kind, written, new Map(), 0, true);
+  }
+
+  static size(kind: Kind, value: Value): number {
+    return Fits.#walk(kind, value, new Map(), 0, false);
+  }
+
+  /** `check` of a windowed write on its cut, `bytes` the size of `base` ({@link FitsLaw}). */
+  static cut(
+    kind: Kind,
+    base: Value,
+    bytes: number,
+    written: Value,
+    windows: readonly Cut[],
+  ): number {
+    const held = new Map<string, Span>();
+    const cut = new Map<string, Span>();
+    for (const { path, at, cut: count } of windows) {
+      const key = Fits.#key(path);
+      const length = Values.items(Fits.#at(base, path)).length;
+      const items = Values.items(Fits.#at(written, path)).length;
+      held.set(key, { from: at, to: at + count, length });
+      cut.set(key, { from: 0, to: items, length: length - count + items });
+    }
+    return Fits.#walk(kind, written, cut, bytes - Fits.#walk(kind, base, held, 0, false), true);
+  }
+
+  static #key(this: void, path: readonly string[]): string {
+    return path.join("\u0000");
+  }
+
+  static #at(this: void, value: Value, path: readonly string[]): Value | undefined {
+    let at: Value | undefined = value;
+    for (const key of path) at = Values.get(at, key);
+    return at;
+  }
+
+  static #walk(
+    kind: Kind,
+    value: Value,
+    spans: ReadonlyMap<string, Span>,
+    from: number,
+    checked: boolean,
+  ): number {
+    let bytes = from;
+    const stack: [Value, Kind | undefined, readonly string[] | undefined][] = [[value, kind, []]];
     for (;;) {
       const top = stack.pop();
-      if (top === undefined) return;
-      const [value, at] = top;
-      bytes += Fits.#node(value);
-      if (Array.isArray(value)) {
-        if (value.length > LIMITS.arrayItems)
+      if (top === undefined) return bytes;
+      const [held, at, path] = top;
+      if (Array.isArray(held)) {
+        const span = path === undefined ? undefined : spans.get(Fits.#key(path));
+        const length = span?.length ?? held.length;
+        bytes += span === undefined ? Fits.#node(held) : 2 + Math.max(0, length - 1);
+        if (checked && length > LIMITS.arrayItems)
           refuse(`a field's array holds more than ${LIMITS.arrayItems} items`);
         const item = at === undefined ? undefined : Schema.item(at);
         const tree = at?.kind === "tree";
-        for (const held of value) {
-          const fields = Values.object(held);
+        for (let index = span?.from ?? 0; index < (span?.to ?? held.length); index++) {
+          const member = held[index] ?? null;
+          const fields = Values.object(member);
           if (item?.kind === "map" && fields !== undefined) {
             let count = Fits.#present(fields);
             if (fields._id === undefined) {
@@ -51,25 +110,30 @@ export class Fits {
               bytes += CHILDREN;
               count++;
             }
-            if (count > LIMITS.objectFields) Fits.#fields();
+            if (checked && count > LIMITS.objectFields) Fits.#fields();
           }
-          stack.push([held, tree ? at : item]);
+          stack.push([member, tree ? at : item, undefined]);
         }
       } else {
-        const fields = Values.object(value);
+        bytes += Fits.#node(held);
+        const fields = Values.object(held);
         if (fields !== undefined) {
           const entries = Values.entries(fields);
-          if (entries.length > LIMITS.objectFields) Fits.#fields();
+          if (checked && entries.length > LIMITS.objectFields) Fits.#fields();
           for (const [key, field] of entries) {
             // A tree's node is visited under the tree's kind: its `children` are the tree's.
             let nested: Kind | undefined;
             if (at?.kind === "tree") nested = key === "children" ? at : Schema.field(at.item, key);
             else nested = at === undefined ? undefined : Schema.field(at, key);
-            stack.push([field, nested]);
+            stack.push([
+              field,
+              nested,
+              path !== undefined && at?.kind === "map" ? [...path, key] : undefined,
+            ]);
           }
         }
       }
-      if (bytes > LIMITS.documentBytes)
+      if (checked && bytes > LIMITS.documentBytes)
         refuse(`a field's value is more than ${LIMITS.documentBytes} bytes of JSON`);
     }
   }

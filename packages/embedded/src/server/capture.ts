@@ -487,9 +487,9 @@ export class Capture implements HostedWriter, Reader {
     value: ConvexValue,
   ): Promise<ConvexValue> {
     // A copy: the run's handler may change what it read in place, and the `B` it came from
-    // is what the run's writes compile against.
-    const copy = Value.clone(value);
-    const hosted = read === true ? copy : await this.lineages.hosted(table, field, copy);
+    // is what the run's writes compile against. A hosted value is already the reader's own.
+    const hosted =
+      read === true ? value : await this.lineages.hosted(table, field, Value.clone(value));
     if (lazy === undefined) return hosted;
     if (this.disclosure === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A run with no disclosure read an outline.");

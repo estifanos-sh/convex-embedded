@@ -1,5 +1,10 @@
 import { jsonToConvex, type Value } from "convex/values";
 
+import { Value as Values } from "../client/value";
+import { DocumentSize } from "../lib/size";
+import { Fits } from "../sequence/fits";
+import type { Kind } from "../sequence/schema";
+
 import type { Based, Read, Rows } from "../component/sequenced/answers";
 import { Heads, type Row, type Source } from "./heads";
 import type { Installation } from "./installation";
@@ -7,6 +12,7 @@ import type { Absent } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Reads } from "../../../../docs/spec/fields/merge.yaml";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /** One field's `B` as a mutation read it: its `fieldRef`, and the base it compiles against. */
 export interface Base {
@@ -38,11 +44,13 @@ export type Wanted = { table: string; rowId: string; fields: string[] }[];
 export class Bases implements Source {
   readonly #held = new Map<string, Held>();
   readonly #parsed = new Map<string, Value>();
+  readonly #hosted = new Map<string, Value>();
 
   constructor(
     private readonly installation: Installation,
     /** The component read of `rows`' `B`: a replay's, or a hosted mutation's. */
     private readonly fetch: (rows: Rows) => Promise<Read>,
+    private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
     ahead: Read = [],
     /** The `B` the run's join holds of `wanted`, none while it has no join. */
     private readonly joined: (wanted: Wanted) => Promise<Read> = async () => [],
@@ -151,25 +159,46 @@ export class Bases implements Source {
     for (const rowId of rowIds) {
       const row = this.#held.get(Bases.#key(table, rowId));
       if (row === undefined) continue;
-      out.set(rowId, {
-        lineage: row.lineage,
-        fields: declared.flatMap((field) => {
-          const held = row.fields.get(field);
-          return held === undefined ||
-            (held.base.token === "" && definitions?.get(field)?.optional === true)
-            ? []
-            : [
-                {
-                  field,
-                  ref: held.ref,
-                  value: this.rendered(held),
-                  ...(held.base.json === undefined ? {} : { hosted: true as const }),
-                },
-              ];
-        }),
-      });
+      const fields: Row["fields"][number][] = [];
+      for (const field of declared) {
+        const held = row.fields.get(field);
+        if (
+          held === undefined ||
+          (held.base.token === "" && definitions?.get(field)?.optional === true)
+        )
+          continue;
+        fields.push({
+          field,
+          ref: held.ref,
+          value:
+            held.base.json === undefined
+              ? Values.clone(await this.hosted(table, field, held))
+              : jsonToConvex(JSON.parse(held.base.json)),
+          hosted: true,
+        });
+      }
+      out.set(rowId, { lineage: row.lineage, fields });
     }
     return out;
+  }
+
+  /** `B` as the run's handler reads it, its ids hosted, read once a field ({@link Shared}). */
+  async hosted(table: string, field: string, based: Base): Promise<Value> {
+    if (based.base.json !== undefined) return this.rendered(based);
+    let hosted = this.#hosted.get(based.ref);
+    if (hosted === undefined) {
+      hosted = await this.hosting(table, field, Heads.value(based.base));
+      this.#hosted.set(based.ref, hosted);
+    }
+    return hosted;
+  }
+
+  /** {@link FitsLaw} */
+  async bytes(table: string, field: string, based: Base, kind: Kind): Promise<number> {
+    const { json } = based.base;
+    return json === undefined
+      ? Fits.size(kind, await this.hosted(table, field, based))
+      : new DocumentSize().utf8(json);
   }
 
   /** {@link Shared} */

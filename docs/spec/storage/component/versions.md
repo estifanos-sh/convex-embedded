@@ -39,7 +39,8 @@ A field's log is `logPages`, one page a sequencer batch.
 
 A writer's fold cursor (`folds`) is the one rewritten row: a call extending it replaces it in place,
 and one of another base or `since` replaces the row, its old space's pages left to collection
-(`foldSpaces`).
+(`foldSpaces`). A cursor standing below the floor is collected the same way: its row is replaced
+first, so no cursor names a space partly collected.
 
 ## View
 

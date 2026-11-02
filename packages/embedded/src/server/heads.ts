@@ -47,7 +47,7 @@ export interface Held {
   readonly opened?: Opened;
   /** {@link Outlined} */
   readonly lazy?: readonly Lazy[];
-  /** {@link Shared} */
+  /** Its ids hosted already, in a copy of its own ({@link Shared}). */
   readonly hosted?: true;
 }
 

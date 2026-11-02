@@ -11,6 +11,7 @@ import { Folds, type Span } from "./folds";
 import { Composite } from "./composite";
 import { Field } from "../../sequence/v2/field";
 import { Frame } from "./frame";
+import { Framed } from "./framed";
 import { Texts } from "./texts";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
@@ -125,10 +126,13 @@ export class Base {
 
   /**
    * Refuses a `B` this deployment did not hand over for this writer and field. An unsealed one is
-   * a field's empty `B` before its head exists (`empty`), which its writer starts.
+   * a field's empty `B` before its head exists (`empty`), which its writer starts, on no cursor.
    */
   verify(writer: Uint8Array, field: string, read: Based): void {
-    if (read.token !== "" && this.#token(writer, field, read) !== read.token)
+    const unsealed =
+      read.token === "" &&
+      (read.state === undefined || Framed.decode(Bytes.of(read.state)).space === "");
+    if (!unsealed && this.#token(writer, field, read) !== read.token)
       throw new EmbeddedInvariantError("sequencer: a push's base is not the one handed over");
   }
 

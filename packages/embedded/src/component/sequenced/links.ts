@@ -3,11 +3,10 @@ import { jsonToConvex, type Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { pointerPart } from "../../schema/id";
 import type { Spliced } from "../../sequence/v2/field";
-import type { Key } from "../../sequence/v2/store";
 import { Values } from "../../sequence/values";
 import type { Based, Linked, LinkedRead, Read } from "./answers";
 import { Bytes } from "./bytes";
-import { Framed } from "./framed";
+import { type Carried, Framed } from "./framed";
 import { Rope, type Splice } from "./rope";
 import { Scanned } from "./scanned";
 import type { Chained } from "../../../../../docs/spec/fields/base.yaml";
@@ -30,7 +29,7 @@ const OPEN_OBJECT = 0x7b;
 const CLOSE_OBJECT = 0x7d;
 
 interface Chain {
-  readonly pages: Map<string, readonly [Key, Uint8Array]>;
+  readonly pages: Map<string, Carried>;
   json: string;
   at: number;
 }
@@ -82,7 +81,7 @@ export class Links {
     }
     const link = Framed.decode(Bytes.of(state));
     for (const entry of link.pages) held.pages.set(entry[0].key, entry);
-    const frame = new Framed(link.version, link.tops, link.lists, [
+    const frame = new Framed(link.version, link.tops, link.lists, link.space, [
       ...held.pages.values(),
     ]).encode();
     return { ...based, state: Bytes.buffer(frame), json: held.json };

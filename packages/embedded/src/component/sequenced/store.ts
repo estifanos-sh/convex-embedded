@@ -106,7 +106,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
      * Pages a frame carried, by key, which a read takes without a fetch: a row at a key is
      * written once, so a frame's page is the row's.
      */
-    private readonly seeded: ReadonlyMap<string, Page> = new Map(),
+    private readonly seeded: Pick<ReadonlyMap<string, Page>, "get"> = new Map(),
     /** Whether a version holds the field: none does a field its first write starts. */
     private readonly versioned = true,
   ) {

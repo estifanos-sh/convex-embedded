@@ -401,6 +401,14 @@ export class Scale {
     });
     gates.push({
       item: "C1",
+      name: "composite enqueued bytes",
+      unit: "bytes a linked record's run hands enqueue on a fold cursor: sealed B and its write's cut",
+      n: 200,
+      small: await CompositeCost.enqueued(200),
+      large: await CompositeCost.enqueued(2_000),
+    });
+    gates.push({
+      item: "C1",
       name: "composite windowed compile mismatches",
       unit: "records whose windowed compile differs from the whole law's",
       n: 4,

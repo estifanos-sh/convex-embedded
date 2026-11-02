@@ -67,7 +67,7 @@ export class Writes {
         written: await this.capture.lineages.lineage(
           table,
           field,
-          this.#value(table, field, kind, value),
+          this.#value(table, field, kind, Writes.#held(value)),
         ),
       });
     }
@@ -84,14 +84,7 @@ export class Writes {
         lineage: this.source.lineage(table, id) ?? id,
         kind,
         base: based.base,
-        ...(await this.#cut(
-          table,
-          field,
-          kind,
-          based,
-          this.#value(table, field, kind, value),
-          windowed,
-        )),
+        ...(await this.#cut(table, field, kind, based, Writes.#held(value), windowed)),
       });
     }
     return out;
@@ -112,21 +105,30 @@ export class Writes {
   }> {
     const { lineages } = this.capture;
     const { base } = based;
-    const read =
-      !windowed || kind === undefined || base.token === "" || base.state === undefined
-        ? undefined
-        : base.json !== undefined
-          ? this.source.rendered(based)
-          : base.value === undefined
-            ? undefined
-            : await lineages.hosted(table, field, base.value);
-    if (kind === undefined || read === undefined) {
-      if (windowed || kind === undefined || base.token === "" || base.state === undefined)
-        return { written: await lineages.lineage(table, field, written) };
-      const { value, unnamed } = lineages.known(table, field, written);
+    if (kind === undefined || base.token === "" || base.state === undefined)
+      return {
+        written: await lineages.lineage(table, field, this.#value(table, field, kind, written)),
+      };
+    if (!windowed) {
+      const { value, unnamed } = lineages.known(
+        table,
+        field,
+        this.#value(table, field, kind, written),
+      );
       return { written: value, ...(unnamed.length === 0 ? {} : { unnamed }) };
     }
+    const read = await this.source.hosted(table, field, based);
     const cut = Windows.of(kind, read, written);
+    try {
+      this.#valid(table, field, cut.written);
+    } catch (error) {
+      this.#valid(table, field, written);
+      throw error;
+    }
+    const bytes = await this.source.bytes(table, field, based, kind);
+    Writes.#limited(() => {
+      Fits.cut(kind, read, bytes, cut.written, cut.windows);
+    });
     const { value, unnamed } = lineages.known(table, field, cut.written);
     return {
       written: value,
@@ -135,8 +137,18 @@ export class Writes {
     };
   }
 
+  static #held(this: void, value: unknown): Value {
+    return value as Value;
+  }
+
   /** {@link FitsLaw} */
-  #value(table: string, field: string, kind: Kind | undefined, value: unknown): Value {
+  #value(table: string, field: string, kind: Kind | undefined, value: Value): Value {
+    this.#valid(table, field, value);
+    if (kind !== undefined) Writes.#limited(() => Fits.check(kind, value));
+    return value;
+  }
+
+  #valid(table: string, field: string, value: Value): void {
     const definition = this.installation.mergeFields.get(table)?.get(field);
     const path = `${table}.${field}`;
     if (definition?.kind === "text") {
@@ -150,18 +162,16 @@ export class Writes {
     } else if (definition?.kind === "doc") this.#check(value, definition.projection, path);
     else if (definition?.kind === "count" && typeof value !== "number")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
-    return Writes.#fits(kind, value as Value);
   }
 
   /**
-   * `written` held to its field's bounds (`fits`) before it crosses to the component, whose
+   * A write held to its field's bounds (`fits`) before it crosses to the component, whose
    * arguments Convex bounds as it bounds any value: past one, the write is refused `limitExceeded`
    * naming the bound, as the device and the component's compile refuse it.
    */
-  static #fits(kind: Kind | undefined, written: Value): Value {
-    if (kind === undefined) return written;
+  static #limited(this: void, fits: () => void): void {
     try {
-      Fits.check(kind, written);
+      fits();
     } catch (error) {
       if (!(error instanceof EmbeddedInadmissibleError)) throw error;
       throw new ConvexError({
@@ -170,7 +180,6 @@ export class Writes {
         message: error.message,
       });
     }
-    return written;
   }
 
   #check(value: unknown, validator: ValidatorJSON, path: string): void {

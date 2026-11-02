@@ -6,8 +6,11 @@ Fits:
     JSON as rendered (items and nodes with `_id` and `children`), measured in both languages as
     `JSON.stringify(convexToJson(value))`, on the deployment the value as the run's handler wrote
     it, its ids hosted; a write past one is `limitExceeded` and lands nothing, on
-    the device and in the deployment's compile. Only writes are measured, so a merge past a bound
-    renders.
+    the device and in the deployment's compile. A device's record's write is measured on its cut
+    (fields/base.yaml, Window): `B`'s bytes, less its windows' items, plus the written windows'
+    items and each list's separators at its written length, every container the cut holds checked
+    whole; the items it leaves as `B` holds them are measured at `B`'s bytes and neither checked nor
+    validated again. Only writes are measured, so a merge past a bound renders.
   from: [principles.OnePath, runtime/limits/documents.Document]
 
 Counter:

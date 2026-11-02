@@ -124,24 +124,29 @@ export class Sweeps {
   /**
    * Delete the spaces replaced fold cursors left (`foldSpaces`) and the cursors standing below
    * `floor` past version 0, which no record of their writer reads again, as many rows as `meter` leaves room for:
-   * a space's pages first and its row last, so a slice the meter cuts finds it again. Answers
-   * whether any remains.
+   * a cursor is replaced first, so no cursor names a space partly deleted, then a space's pages
+   * and its row last, so a slice the meter cuts finds it again. Answers whether any remains.
    */
   async #spaces(field: string, floor: number, meter: Meter): Promise<boolean> {
     const db = this.ctx.db;
     for (;;) {
-      const row =
-        (await db
-          .query("foldSpaces")
-          .withIndex("by_field", (q) => q.eq("field", field))
-          .first()) ??
-        (await db
+      const row = await db
+        .query("foldSpaces")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .first();
+      if (row === null) {
+        const cursor = await db
           .query("folds")
           .withIndex("by_field_and_base", (q) =>
             q.eq("field", field).gt("base", 0).lt("base", floor),
           )
-          .first());
-      if (row === null) return false;
+          .first();
+        if (cursor === null) return false;
+        if ((await meter.room(2)) < 2) return true;
+        await db.insert("foldSpaces", { field, space: cursor.space });
+        await db.delete(cursor._id);
+        continue;
+      }
       for (const table of ["orderPages", "viewPages"] as const)
         for (;;) {
           const room = await meter.room(Number.POSITIVE_INFINITY);

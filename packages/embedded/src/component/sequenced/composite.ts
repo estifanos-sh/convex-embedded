@@ -18,10 +18,9 @@ import { Field } from "../../sequence/v2/field";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Mint } from "../../sequence/v2/mint";
 import { Op } from "../../sequence/v2/ops";
-import { OrderPage } from "../../sequence/v2/order";
-import { Key, type Page } from "../../sequence/v2/store";
+import type { Page } from "../../sequence/v2/store";
 import { Tag } from "../../sequence/v2/tag";
-import { Hashes, ViewPage } from "../../sequence/v2/view";
+import { Hashes } from "../../sequence/v2/view";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Ancestry } from "./ancestry";
@@ -30,11 +29,11 @@ import type { Linked } from "./answers";
 import { Bytes } from "./bytes";
 import type { Fresh, Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
-import { Framed } from "./framed";
+import { type Carried, Framed } from "./framed";
 import { Kinds } from "./kinds";
 import { Log } from "./log";
 import { Rows } from "./rows";
-import { FRAME, Overlay } from "./overlay";
+import { Overlay } from "./overlay";
 import { Reach } from "./reach";
 import type { Place } from "./shown";
 import { Retention } from "./retention";
@@ -67,6 +66,7 @@ interface Held<D extends QueryCtx["db"]> {
   readonly cursor: string | undefined;
   folded: number;
   readonly version: number;
+  readonly space: string;
   /** The field, over the version's pages it read. */
   readonly reach: Reach<D>;
   /**
@@ -144,19 +144,13 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       const copy = field.clone();
       return { tops: copy.persist(held.overlay, new Hashes()), lists: copy.lists() };
     });
-    const carried = Composite.#carried(held.reach, held.overlay);
+    const carried = Composite.#carried(held);
     if (!chained)
       return {
-        frame: new Framed(held.version, tops, lists, carried).encode(),
+        frame: new Framed(held.version, tops, lists, held.space, carried).encode(),
         value: await held.reach.read((field) => field.value()),
       };
-    const pages = new Map<string, Uint8Array>();
-    for (const [key, page] of carried) {
-      const fetched = key.version < FRAME ? held.digests.get(key.key) : undefined;
-      const digest = fetched ?? Composite.#page(page);
-      if (key.version < FRAME) held.digests.set(key.key, digest);
-      pages.set(key.key, digest);
-    }
+    const pages = new Map(carried.map(([key, digest]) => [key.key, digest]));
     const chain = held.chain;
     const sent = chain?.sent ?? new Map<string, Uint8Array>();
     const linked = carried.filter(([key]) => {
@@ -190,14 +184,10 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     });
     held.chain = { since, sent, at };
     return {
-      frame: new Framed(held.version, tops, lists, linked).encode(),
+      frame: new Framed(held.version, tops, lists, held.space, linked).encode(),
       chain: { at, ...value },
-      digest: Composite.#digest(held.version, tops, lists, pages),
+      digest: Composite.#digest(held.version, tops, lists, held.space, pages),
     };
-  }
-
-  static #page(this: void, page: Uint8Array): Uint8Array {
-    return new Hasher(Domain.BASE_PAGE).fixed(Uint8Array.of(0)).bytes(page).finish();
   }
 
   /** {@link Sealed} */
@@ -206,6 +196,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     version: number,
     tops: Uint8Array,
     lists: Uint8Array,
+    space: string,
     pages: ReadonlyMap<string, Uint8Array>,
   ): Uint8Array {
     const hasher = new Hasher(Domain.BASE_PAGE)
@@ -213,6 +204,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       .fixed(Bytes.u64(version))
       .bytes(tops)
       .bytes(lists)
+      .text(space)
       .fixed(Bytes.u64(pages.size));
     for (const key of [...pages.keys()].sort())
       hasher.text(key).fixed(pages.get(key) ?? new Uint8Array(0));
@@ -221,14 +213,9 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /** {@link Sealed} */
   static digest(this: void, frame: Uint8Array): Uint8Array {
-    const { version, tops, lists, pages } = Framed.decode(frame);
-    const digests = new Map<string, Uint8Array>();
-    for (const [key, page] of pages) {
-      if (digests.has(key.key))
-        throw new EmbeddedInvariantError("sequencer: a frame names a page twice");
-      digests.set(key.key, Composite.#page(page));
-    }
-    return Composite.#digest(version, tops, lists, digests);
+    const { version, tops, lists, space, pages } = Framed.decode(frame);
+    const digests = new Map(pages.map(([key, digest]) => [key.key, digest]));
+    return Composite.#digest(version, tops, lists, space, digests);
   }
 
   /**
@@ -308,7 +295,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     writer: Writer,
     standing: number,
     space: string | undefined,
-  ): Promise<Pick<Held<D>, "version" | "reach" | "ancestors">> {
+  ): Promise<Pick<Held<D>, "version" | "space" | "reach" | "ancestors">> {
     const version = Kinds.version(await this.tops.row(standing));
     const store =
       space === undefined ? undefined : new Store(this.db, this.name, space, version.seq, "");
@@ -321,11 +308,13 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const ancestors = await this.ancestry.of(writer);
     for (const row of await new Log(this.db, this.name).rows(version.seq, standing))
       await reach.run((field) => Composite.step(field, writer, row, ancestors));
-    return { version: version.seq, reach, ancestors };
+    return { version: version.seq, space: "", reach, ancestors };
   }
 
   /** The field a cursor holds: its own pages in its space, over the shared tree at its base. */
-  async #resumed(row: Doc<"folds">): Promise<Pick<Held<D>, "version" | "reach" | "ancestors">> {
+  async #resumed(
+    row: Doc<"folds">,
+  ): Promise<Pick<Held<D>, "version" | "space" | "reach" | "ancestors">> {
     const version = Kinds.version(await this.tops.row(row.base));
     const store = new Store(this.db, this.name, row.space, version.seq, "");
     const reach = await new Kinds(this.db, this.name, this.kind).open(
@@ -334,7 +323,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       true,
       store,
     );
-    return { version: version.seq, reach, ancestors: [] };
+    return { version: version.seq, space: row.space, reach, ancestors: [] };
   }
 
   /**
@@ -426,31 +415,30 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     for (const held of field.holders()) field.expire(held, floor);
   }
 
-  /**
-   * `B` as the compile receives it: the version it stands on, its tops and lists once the pages it
-   * changed are written to memory, and those pages, `u64(version) lp(tops) lp(lists) count (key ‖
-   * lp(page))*`, and the fold cursor's pages it read ({@link Sealed}).
-   */
-  static #carried<D extends QueryCtx["db"]>(
-    this: void,
-    reach: Reach<D>,
-    overlay: Overlay,
-  ): (readonly [Key, Uint8Array])[] {
-    return [
-      ...Composite.#encoded(overlay),
-      ...reach.store.fetched().filter(([key]) => key.version >= FOLD),
-    ];
+  /** {@link Sealed} */
+  static #carried<D extends QueryCtx["db"]>(this: void, held: Held<D>): Carried[] {
+    const carried = Composite.#encoded(held.overlay);
+    for (const [key, page] of held.reach.store.fetched()) {
+      if (key.version < FOLD || key.position.tree !== "order") continue;
+      const digest = held.digests.get(key.key) ?? Framed.digest(page);
+      held.digests.set(key.key, digest);
+      carried.push([key, digest, page]);
+    }
+    return carried;
   }
 
   /** The frame of a field no version holds yet: its tops and lists, and its pages. */
   static empty(this: void, field: Field): Uint8Array {
     const overlay = new Overlay();
     const tops = field.persist(overlay, new Hashes());
-    return new Framed(0, tops, field.lists(), Composite.#encoded(overlay)).encode();
+    return new Framed(0, tops, field.lists(), "", Composite.#encoded(overlay)).encode();
   }
 
-  static #encoded(this: void, overlay: Overlay): (readonly [Key, Uint8Array])[] {
-    return overlay.written().map(([key, page]) => [key, page.encode()]);
+  static #encoded(this: void, overlay: Overlay): Carried[] {
+    return overlay.written().map(([key, page]) => {
+      const bytes = page.encode();
+      return [key, Framed.digest(bytes), bytes];
+    });
   }
 
   /** The field a frame names, opened in part, every view page read first when `views`. */
@@ -462,19 +450,16 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     frame: Uint8Array,
     views: boolean,
   ): Promise<{ readonly reach: Reach<D>; readonly pages: ReadonlyMap<string, Page> }> {
-    const { version, tops, lists, pages } = Framed.decode(frame);
-    const own = new Map<string, Page>();
-    for (const [key, bytes] of pages)
-      own.set(
-        key.key,
-        key.position.tree === "order" ? OrderPage.decode(bytes) : ViewPage.decode(bytes),
-      );
+    const framed = Framed.decode(frame);
+    const { version, tops, lists, space } = framed;
+    const store = new Store(db, name, space, version, space === "" ? undefined : "", framed);
     const reach = await new Kinds(db, name, kind).open(
       { seq: version, tops, lists, pages: 0 },
-      own,
+      undefined,
       views,
+      store,
     );
-    return { reach, pages: own };
+    return { reach, pages: framed.decoded };
   }
 
   /**

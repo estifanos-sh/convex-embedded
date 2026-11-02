@@ -35,12 +35,15 @@ Sealed:
   rule: >-
     `B` reaches the compile sealed by the deployment's secret, exactly as the handler read it, so no
     caller hands the compile a base of its own. A field's of any kind but text seals its frame by a
-    digest of its version, tops and lists and of each page's key and digest in key order, so the
-    frame the push rebuilds from a chain (Chained) verifies against the seal of the link's frame;
-    one naming a page twice, lacking one or holding another is refused. The frame carries only the
-    pages its folds changed and its fold cursor's: every other page is the version's, an immutable
-    row the compile reads by its key, so what crosses follows the writer's pending records, never
-    the field's size.
+    digest of its version, tops, lists and fold cursor's space and of each page's key and digest in
+    key order, the frame listing each page's digest, so the frame the push rebuilds from a chain
+    (Chained) verifies against the seal of the link's frame with no page hashed; the compile hashes
+    a carried page when its read first reaches it, and one naming a page twice, lacking one or
+    holding another is refused. The frame carries only the pages its folds changed and its fold
+    cursor's order pages, which no `ids` row places: every other page is the version's or the
+    cursor's, a row written once at its key that the compile reads by that key from the shared tree
+    or the cursor's space, so what crosses follows the writer's pending records, never the field's
+    size.
   from: [principles.Authorization, principles.Cost]
 
 Window:
@@ -60,7 +63,8 @@ Window:
     first (a set, a text, a map's plain keys), so the law runs once and not once a page of them.
     The run cuts the values as its handler read and wrote them, ids hosted: a hosted id names one
     row and a row one lineage id, so the cut is the lineage values' cut, and only the cut is mapped
-    back to lineage ids.
+    back to lineage ids. It validates the cut, every container but a window's middle whole, and
+    validates the whole written value only to name a refusal as Convex names it.
   from: [fields/kinds.Diff, Sealed, principles.Cost]
 
 Once:
