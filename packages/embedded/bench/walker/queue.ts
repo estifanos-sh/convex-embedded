@@ -6,7 +6,7 @@
  */
 import { LIMITS } from "../../src/lib/limits";
 import type { MutationCtx } from "../../src/component/server";
-import { queued } from "../../src/component/sequencer";
+import { queued } from "../../src/component/jobs";
 import { Deployment } from "./deployment";
 
 type Listing = { field: string; ids: string[] }[];

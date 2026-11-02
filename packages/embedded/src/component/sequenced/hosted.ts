@@ -1,8 +1,6 @@
 import type { Value } from "convex/values";
 
-import { Hasher } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Domain } from "../../lib/domain";
 import { Writer } from "../../sequence/id";
 import { resolvedBytes } from "../../sequence/op";
 import { Mint } from "../../sequence/v2/mint";
@@ -11,6 +9,7 @@ import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Base } from "./base";
 import { Batch } from "./batch";
+import { Author } from "./author";
 import { Bytes } from "./bytes";
 import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
@@ -44,11 +43,7 @@ export class Hosted {
     private readonly field: string,
     private readonly kind: Kind | undefined,
   ) {
-    const author = new Hasher(Domain.AUTHOR).text("hosted").text(field).finish();
-    const bytes = new Uint8Array(17);
-    bytes[0] = 0x02;
-    bytes.set(author.subarray(0, 16), 1);
-    this.writer = new Writer(bytes);
+    this.writer = Author.hosted(field);
   }
 
   async #admission(db: QueryCtx["db"]) {

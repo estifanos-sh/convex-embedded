@@ -120,7 +120,7 @@ export class Driver {
    */
   static async wake(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
     const seen = await ctx.runQuery(
-      internal.sequencer.driving,
+      internal.jobs.driving,
       handles === undefined ? {} : { handles },
       { useStaleSnapshot: true },
     );
@@ -128,7 +128,7 @@ export class Driver {
     const starting = await Driver.#starting(ctx.db, handles);
     if (starting === null) return;
     const term = starting.term + 1;
-    const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, {
+    const job = await ctx.scheduler.runAfter(0, internal.jobs.drive, {
       term,
       ...(handles === undefined ? {} : { handles }),
     });
@@ -160,7 +160,7 @@ export class Driver {
         scheduledFunctionArgsBytes: 2 * args,
       });
       if (!(await meter.reserve(step))) {
-        await ctx.scheduler.runAfter(0, internal.sequencer.revive, { ...carried, wake: false });
+        await ctx.scheduler.runAfter(0, internal.jobs.revive, { ...carried, wake: false });
         return;
       }
       if ("duty" in owed) {
@@ -260,7 +260,7 @@ export class Driver {
 
   async #list(): Promise<Listed> {
     try {
-      return await this.ctx.runQuery(internal.sequencer.queued, {
+      return await this.ctx.runQuery(internal.jobs.queued, {
         limit: LIMITS.sequencerBatch,
         after: [...this.#placing.values()].flat(),
         resting: [...this.#resting],
@@ -279,7 +279,7 @@ export class Driver {
         await Promise.race(this.#running.values());
         if (this.#refused) {
           await Promise.all(this.#running.values());
-          await ctx.runMutation(internal.sequencer.stop, { term });
+          await ctx.runMutation(internal.jobs.stop, { term });
           return;
         }
         // A field whose list was full when its batch began takes it as it is.
@@ -301,14 +301,14 @@ export class Driver {
         if (!this.#running.has(field) && ids.length > 0) this.#start(field, ids);
       if (this.#running.size > 0) continue;
       try {
-        await ctx.runMutation(internal.sequencer.stop, { term });
+        await ctx.runMutation(internal.jobs.stop, { term });
         // A record queued before the stop is in this list; one queued after it wakes a driver. A
         // list that failed may have missed one, so the driver resumes.
         const left = await ctx
-          .runQuery(internal.sequencer.queued, { limit: 1, after: [], resting: [...this.#resting] })
+          .runQuery(internal.jobs.queued, { limit: 1, after: [], resting: [...this.#resting] })
           .catch(() => undefined);
         if (left?.listing.length === 0 || (left !== undefined && left.term !== term)) return;
-        if (!(await ctx.runMutation(internal.sequencer.resume, { term }))) return;
+        if (!(await ctx.runMutation(internal.jobs.resume, { term }))) return;
         this.#known = [];
       } catch (error) {
         console.error("sequencer: stopping the driver failed", error);
@@ -316,10 +316,10 @@ export class Driver {
     }
     await Promise.all(this.#running.values());
     if (this.#refused) {
-      await ctx.runMutation(internal.sequencer.stop, { term });
+      await ctx.runMutation(internal.jobs.stop, { term });
       return;
     }
-    await ctx.runMutation(internal.sequencer.relay, {
+    await ctx.runMutation(internal.jobs.relay, {
       term,
       ...(this.handles === undefined ? {} : { handles: this.handles }),
     });

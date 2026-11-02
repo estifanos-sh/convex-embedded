@@ -105,6 +105,15 @@ Deployment:
     `answers.ts`, `handles.ts`).
   from: [principles.Cost]
 
+Component:
+  rule: >-
+    The component's modules are held to the same bar, Convex evaluating a module's graph for each
+    call into it as for an application's: the sequencer's jobs that place no record (the driver's
+    term and the detached pass, `component/jobs.ts`) bundle neither the merge engine nor the
+    sequencer's store: a scheduled no-op spends 30 ms of isolate time in the sequencer's module
+    (447 KB minified), 18 in `jobs.ts` (92 KB) and 7 in a 34 KB module (cloud, interleaved).
+  from: [Deployment, principles.Cost]
+
 Pack:
   rule: >-
     The device pack bundles an application as Convex's CLI bundles it for its runtime, beside the

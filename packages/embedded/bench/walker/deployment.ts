@@ -13,6 +13,7 @@ import { CommitTsPlaceholder } from "convex/values";
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
 import schema from "../../src/component/schema";
+import * as jobs from "../../src/component/jobs";
 import * as sequencer from "../../src/component/sequencer";
 import type { Written } from "../../../../docs/spec/mutations/commit/timestamps.yaml";
 
@@ -397,7 +398,8 @@ export class Txn {
       // query asks for is the state this transaction reads.
       runQuery: async (reference: FunctionReference<"query", "internal">, args: object) => {
         const [module, name] = getFunctionName(reference).split(":");
-        const fn = module === "sequencer" ? Reflect.get(sequencer, name ?? "") : undefined;
+        const found = module === "sequencer" ? sequencer : module === "jobs" ? jobs : undefined;
+        const fn = found === undefined ? undefined : Reflect.get(found, name ?? "");
         if (fn === undefined) throw new Error(`no query ${getFunctionName(reference)}`);
         return (fn as Registered)._handler(this.ctx, args);
       },

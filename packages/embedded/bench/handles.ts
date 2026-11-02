@@ -45,15 +45,15 @@ const BACKLOG = 200;
 const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
 const COUNTED = [
   "sequencer:begin",
-  "sequencer:due",
-  "sequencer:revive",
-  "sequencer:wake",
-  "sequencer:drive",
+  "jobs:due",
+  "jobs:revive",
+  "jobs:wake",
+  "jobs:drive",
   "sequencer:sequence",
   "sequencer:reject",
-  "sequencer:relay",
-  "sequencer:stop",
-  "sequencer:resume",
+  "jobs:relay",
+  "jobs:stop",
+  "jobs:resume",
 ];
 
 type Titled = { id: string; title: string };
@@ -308,14 +308,13 @@ export class HandlesCheck {
     );
     if (newer === undefined) return undefined;
     const old = events.find((drive) => {
-      if (drive.identifier !== "sequencer:drive" || drive.executionId === newer.parentExecutionId)
+      if (drive.identifier !== "jobs:drive" || drive.executionId === newer.parentExecutionId)
         return false;
       const called = events.filter((event) => event.parentExecutionId === drive.executionId);
       return (
         called.some((event) => event.identifier === "sequencer:sequence") &&
         !called.some(
-          (event) =>
-            event.identifier === "sequencer:stop" || event.identifier === "sequencer:relay",
+          (event) => event.identifier === "jobs:stop" || event.identifier === "jobs:relay",
         )
       );
     });
@@ -336,10 +335,10 @@ export class HandlesCheck {
     );
     const from = found === undefined ? Infinity : began(found.newer);
     return {
-      drives: events.filter((event) => event.identifier === "sequencer:drive").length,
+      drives: events.filter((event) => event.identifier === "jobs:drive").length,
       supersededBatches: ours.length,
       late: ours.filter((event) => began(event) > from).length,
-      relays: events.filter((event) => event.identifier === "sequencer:relay").length,
+      relays: events.filter((event) => event.identifier === "jobs:relay").length,
     };
   }
 

@@ -139,7 +139,7 @@ export class RestoreCheck {
     const goneSlices = await ResetCheck.slices(marks, goneSince, hosted);
     const gone = {
       ...RestoreCheck.counted(goneSlices),
-      reaps: ResetCheck.ran(marks, goneSince, "sequencer:reap"),
+      reaps: ResetCheck.ran(marks, goneSince, "jobs:reap"),
       collects: ResetCheck.ran(marks, goneSince, "sequencer:collect"),
     };
     const left: string[] = await hosted.query(outline, { paper: papers[0] ?? "" });

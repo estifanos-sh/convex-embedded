@@ -32,12 +32,8 @@ export class Owed {
   async check(): Promise<void> {
     const { ctx, handles } = this;
     if (handles === undefined) return;
-    const wake = await ctx.runQuery(
-      internal.sequencer.due,
-      { handles },
-      { useStaleSnapshot: true },
-    );
+    const wake = await ctx.runQuery(internal.jobs.due, { handles }, { useStaleSnapshot: true });
     if (!wake && (await ctx.db.query("owed").first()) === null) return;
-    await ctx.scheduler.runAfter(0, internal.sequencer.revive, { handles, wake });
+    await ctx.scheduler.runAfter(0, internal.jobs.revive, { handles, wake });
   }
 }

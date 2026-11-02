@@ -4,7 +4,7 @@ import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import { LIMITS } from "../../lib/limits";
 import type { Id, MutationCtx, QueryCtx } from "../server";
-import { Hosted } from "./hosted";
+import { Author } from "./author";
 import { Lineage } from "./lineage";
 import { Owed } from "./owed";
 import { type Handles, type Searched, searchValidator } from "./handles";
@@ -134,21 +134,19 @@ export class Detached {
       return;
     }
     const ranges = Detached.#held(this.ctx.db, field);
-    let room = await meter.count(
-      DELETE,
-      Meter.plus(Meter.STEP, { databaseQueries: ranges.length }),
-    );
-    for (const [, range] of ranges)
+    for (const [at, [, range]] of ranges.entries())
       for (;;) {
+        const room = await meter.count(
+          DELETE,
+          Meter.plus(Meter.STEP, { databaseQueries: ranges.length - at }),
+        );
         if (room === 0) {
           await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
           return;
         }
         const held = await range(room);
         await Promise.all(held.map((doc) => this.ctx.db.delete(doc._id)));
-        const filled = held.length === room;
-        room -= held.length;
-        if (!filled) break;
+        if (held.length < room) break;
       }
     await this.ctx.db.delete(marker._id);
   }
@@ -240,7 +238,7 @@ export class Detached {
   }
 
   async #schedule(field: string) {
-    return await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, {
+    return await this.ctx.scheduler.runAfter(0, internal.jobs.reap, {
       field,
       ...(this.handles === undefined ? {} : { handles: this.handles }),
     });
@@ -278,7 +276,7 @@ export class Detached {
    * reads as gone to every path that finds it by its head.
    */
   static #held(this: void, db: QueryCtx["db"], field: string): [Held, Range][] {
-    const hosted = new Hosted(field, undefined).writer.hex;
+    const hosted = Author.hosted(field).hex;
     return [
       [
         "heads",

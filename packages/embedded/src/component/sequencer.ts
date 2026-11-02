@@ -38,7 +38,6 @@ import { Capabilities, capabilityValidator } from "./sequenced/capabilities";
 import { envelopeValidator } from "./sequenced/claim";
 import { Compile, type Written } from "./sequenced/compile";
 import { deletedValidator, Detached } from "./sequenced/detached";
-import { Driver, type Listing } from "./sequenced/driver";
 import { Owed } from "./sequenced/owed";
 import { Fields } from "./sequenced/fields";
 import { Fieldwise } from "./sequenced/fieldwise";
@@ -79,7 +78,6 @@ import { Writes } from "./sequenced/writes";
 import { Stamp } from "./stamp";
 import {
   type Doc,
-  internalAction,
   internalMutation,
   internalQuery,
   mutation,
@@ -99,11 +97,7 @@ import type { Pass as PassLaw, Settle, Swept } from "../../../../docs/spec/field
 import type { Lookup } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
-import type {
-  Driver as DriverLaw,
-  Reject,
-  Wake as WakeLaw,
-} from "../../../../docs/spec/fields/sequencer.yaml";
+import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Marked } from "../../../../docs/spec/sync/drift.yaml";
 import type { Based, Bound } from "../../../../docs/spec/mutations/admission.yaml";
@@ -496,7 +490,7 @@ export const enqueue = mutation({
         ? [
             ctx.scheduler.runAfter(
               0,
-              internal.sequencer.wake,
+              internal.jobs.wake,
               args.handles === undefined ? {} : { handles: args.handles },
             ),
           ]
@@ -781,156 +775,6 @@ export const named = query({
   args: { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) },
   returns: v.array(v.union(v.string(), v.null())),
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
-});
-
-// The sequencer's driver: one action places every field's queue
-// in batches, started by a push's wake and stopped, resumed and relayed under a term.
-
-/**
- * A push's wake: start the sequencer driver unless it runs with the push's search handles, as its
- * own snapshot shows them ({@link WakeLaw}); the driver reads every queue before it stops, so a
- * record queued while it ran is placed by it. A driver running with other handles, a deploy's
- * before it, may name functions the app no longer has: the wake starts the next term with its
- * own, and the older term starts no batch past its next list, its stop, resume and relay void. A
- * wake reads no queue (`Driver.wake`). See {@link DriverLaw}.
- */
-export const wake = internalMutation({
-  args: { handles: v.optional(handlesValidator) },
-  returns: v.null(),
-  handler: async (ctx, { handles }) => {
-    if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await Driver.wake(ctx, handles);
-    return null;
-  },
-});
-
-/**
- * Whether a device call with `handles` has a term to start while records are queued
- * (`Driver.due`), on the stale view the call reads it on.
- */
-export const due = internalQuery({
-  args: { handles: handlesValidator },
-  returns: v.boolean(),
-  handler: async (ctx, { handles }) => await Driver.due(ctx.db, handles),
-});
-
-/** Whether a driver runs with `handles` and its job lives, on the snapshot `snap` ({@link WakeLaw}). */
-export const driving = internalQuery({
-  args: { handles: v.optional(handlesValidator) },
-  returns: v.object({ live: v.boolean(), snap: v.int64() }),
-  handler: async (ctx, { handles }) => ({
-    live: await Driver.live(ctx.db, handles),
-    snap: ctx.meta.getSnapshotTs(),
-  }),
-});
-
-/** A device call's handles start a term when `wake`, and run what refused ones left (`Driver.revive`). */
-export const revive = internalMutation({
-  args: { handles: v.optional(handlesValidator), wake: v.boolean() },
-  returns: v.null(),
-  handler: async (ctx, { handles, wake }) => {
-    if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await Driver.revive(ctx, handles, wake);
-    return null;
-  },
-});
-
-export const drive = internalAction({
-  args: { term: v.number(), handles: v.optional(handlesValidator) },
-  returns: v.null(),
-  handler: async (ctx, { term, handles }) => {
-    await new Driver(ctx, term, handles).run();
-    return null;
-  },
-});
-
-/** Hand the driver's term to a fresh `drive`, recording its job so a wake can tell it lives. */
-export const relay = internalMutation({
-  args: { term: v.number(), handles: v.optional(handlesValidator) },
-  returns: v.null(),
-  handler: async (ctx, { term, handles }) => {
-    const driver = await ctx.db.query("sequencers").first();
-    if (driver === null || driver.term !== term) return null;
-    const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, {
-      term,
-      ...(handles === undefined ? {} : { handles }),
-    });
-    await ctx.db.patch(driver._id, { job });
-    return null;
-  },
-});
-
-/**
- * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
- * (placed, or being placed as this reads), and the driver's current term: the next batch of each,
- * for a driver of that term. A `resting` record (one whose batch of one lost to contention, or
- * whose refusal failed) holds its field: nothing at or after it is listed, so no later record of
- * the field is placed ahead of it. The `by_field` index is skipped from field to field, each
- * queue document read once, so a listing reads the ids it hands out and those of `after` it
- * passes, never a hot field's backlog.
- */
-export const queued = internalQuery({
-  args: { limit: v.number(), after: v.array(v.id("queue")), resting: v.array(v.id("queue")) },
-  returns: v.object({
-    term: v.number(),
-    listing: v.array(v.object({ field: v.string(), ids: v.array(v.id("queue")) })),
-  }),
-  handler: async (ctx, { limit, after, resting }) => {
-    const placing = new Set<string>(after);
-    const held = new Set<string>(resting);
-    const listing: Listing = [];
-    let head = await ctx.db.query("queue").withIndex("by_field").first();
-    while (head !== null) {
-      const { field, _id: first, _creationTime: since } = head;
-      const ids: Id<"queue">[] = [];
-      const holds = held.has(first);
-      if (!holds && !placing.has(first)) ids.push(first);
-      if (!holds && ids.length < limit) {
-        const rest = ctx.db
-          .query("queue")
-          .withIndex("by_field", (q) => q.eq("field", field).gt("_creationTime", since));
-        for await (const entry of rest) {
-          if (held.has(entry._id)) break;
-          if (placing.has(entry._id)) continue;
-          ids.push(entry._id);
-          if (ids.length >= limit) break;
-        }
-      }
-      if (ids.length > 0) listing.push({ field, ids });
-      head = await ctx.db
-        .query("queue")
-        .withIndex("by_field", (q) => q.gt("field", field))
-        .first();
-    }
-    const driver = await ctx.db.query("sequencers").first();
-    return { term: driver?.term ?? 0, listing };
-  },
-});
-
-/** Mark the driver of `term` stopped, so the next push's wake starts another. */
-export const stop = internalMutation({
-  args: { term: v.number() },
-  returns: v.null(),
-  handler: async (ctx, { term }) => {
-    const driver = await ctx.db.query("sequencers").first();
-    if (driver !== null && driver.term === term) await ctx.db.patch(driver._id, { running: false });
-    return null;
-  },
-});
-
-/**
- * Mark the stopped driver of `term` running again, for records queued before its stop; answers
- * false when a wake has started another term meanwhile, which places them instead.
- */
-export const resume = internalMutation({
-  args: { term: v.number() },
-  returns: v.boolean(),
-  handler: async (ctx, { term }) => {
-    const driver = await ctx.db.query("sequencers").first();
-    if (driver === null || driver.term !== term || driver.running) return false;
-    await ctx.db.patch(driver._id, { running: true });
-    return true;
-  },
 });
 
 /** One batch of a field's sequencer chain, for its `drive` action. */
@@ -1781,17 +1625,6 @@ export const searched = query({
       .withIndex("by_field_and_ts", (q) => q.eq("field", ref))
       .collect();
     return { versions: marks.map(({ version }) => version), duties: duties.length };
-  },
-});
-
-/** One slice of a detached field's collection (`Detached`). */
-export const reap = internalMutation({
-  args: { field: v.string(), handles: v.optional(handlesValidator) },
-  returns: v.null(),
-  handler: async (ctx, { field, handles }) => {
-    if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Detached(ctx, handles).step(field);
-    return null;
   },
 });
 
