@@ -36,11 +36,13 @@ import type {
   Unplaced,
   Work,
 } from "../../../docs/spec/sync/reset.md";
+import type { Owed } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
 const markRich = makeFunctionReference<"mutation">("resets:mark");
 const rows = makeFunctionReference<"query">("resets:rows");
+const texts = makeFunctionReference<"query">("resets:texts");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const standing = makeFunctionReference<"query">("sequencer:standing");
 const titleSeed = makeFunctionReference<"mutation">("titles:seed");
@@ -60,6 +62,9 @@ const reset = makeFunctionReference<"mutation">("sequencer:reset");
 const MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH";
 /** The rows of every kind a device writes and the check compares. */
 const ROWS = 3;
+/** The list a device opened mid-reset pages through: three pages of `LISTED_PAGE` rows. */
+const LISTED = 24;
+const LISTED_PAGE = 8;
 /** What the deployment's bulk texts weigh together: past what one slice reads (16 MiB). */
 const BULK_BYTES = 24 << 20;
 const WORD = "zebra";
@@ -83,6 +88,10 @@ interface Sized {
   set: number[];
   nested: unknown;
   page: unknown;
+}
+
+interface Listed {
+  page: string[];
 }
 
 interface Kinds {
@@ -159,6 +168,26 @@ class Sent {
   }
 }
 
+/** The pages each `embedded:page` `hold` a device's session sent registered, in answer order. */
+class Holds {
+  readonly pages: number[] = [];
+  readonly #asked = new Set<unknown>();
+
+  readonly sent = (frame: string): void => {
+    const parsed = record(JSON.parse(frame));
+    if (parsed?.type !== "Mutation" || parsed.udfPath !== "embedded:page") return;
+    const [first] = Array.isArray(parsed.args) ? parsed.args : [];
+    if (record(record(first)?.request)?.kind === "hold") this.#asked.add(parsed.requestId);
+  };
+
+  readonly received = (frame: string): void => {
+    const parsed = record(JSON.parse(frame));
+    if (parsed?.type !== "MutationResponse" || !this.#asked.delete(parsed.requestId)) return;
+    const held = record(parsed.result)?.held;
+    if (parsed.success === true && Array.isArray(held)) this.pages.push(held.length);
+  };
+}
+
 /**
  * The `reset` product check: {@link Begin}, {@link Slices}, {@link Restored}, {@link Planned},
  * {@link Declared}, {@link Undeclared}, {@link Unplaced}, {@link Ids}, {@link Ended}, {@link Cleared},
@@ -176,7 +205,9 @@ class Sent {
  *    write after it lands on that value, and another fresh device converges on it. Each refusal of the device's own
  *    round trips reaches it only after the identity answer that the reset ended (`Tamper.late`),
  *    an order Convex may send them in: the device reads its identity once more for them, and
- *    none is left held.
+ *    none is left held. A device opened while the reset runs pages through a list three pages
+ *    long: its page, refused meanwhile, answers on its one identity read's answer that the reset
+ *    ended, the re-run holding that one page ({@link Owed}).
  * 2. `held`: the stamp says a reset runs and no slice is scheduled: a hosted query and a hosted
  *    mutation are refused `EMBEDDED_PROTOCOL_MISMATCH`, and the next device's reset schedules the
  *    slice again, which runs it to the end; a write that device makes before it ends lands after.
@@ -257,6 +288,9 @@ export class ResetCheck {
       .length;
     const standingBefore = await hosted.query(standing, {});
     await writer.close();
+    const listed = `${run}:listed`;
+    for (let n = 0; n < LISTED; n += 1)
+      await hosted.mutation(seed, { run: listed, n, text: `${WORD} ${n}` });
 
     phase = "detect";
     const since = Date.now() / 1000;
@@ -279,12 +313,59 @@ export class ResetCheck {
       (error) => seen.push(ResetCheck.code(error)),
     );
     const current = ResetCheck.current(live);
+    const resetting = ResetCheck.resetting(live);
     const sent = new Sent();
     const reader = device("reader", { taps: { sent: sent.tap }, late: true });
     const firsts: Kinds[][] = [];
     await reader.open(true);
     const stopFirst = reader.watch<Kinds[]>(rows, { run }, (answer) => firsts.push(answer));
+    phase = "midway";
+    await resetting;
+    const midwaySent = new Sent();
+    const midwayHolds = new Holds();
+    const opener = device("midway", {
+      taps: {
+        sent: (frame) => {
+          midwaySent.tap(frame);
+          midwayHolds.sent(frame);
+        },
+        received: midwayHolds.received,
+      },
+    });
+    const page = { run: listed, paginationOpts: { numItems: LISTED_PAGE, cursor: null } };
+    await opener.open(true);
+    const midwayErrors: string[] = [];
+    const stopMidway = opener.watch<Listed>(
+      texts,
+      page,
+      () => undefined,
+      (error) => midwayErrors.push(ResetCheck.code(error)),
+    );
+    const midwayOpen = (await hosted.query(standing, {})) !== "current";
     await current;
+    const midwayCurrent = performance.now();
+    const midwayHeldBefore = midwayHolds.pages.length;
+    phase = "midway answer";
+    diagnose = () =>
+      `: the device opened mid-reset sent ${midwaySent.identities} identity reads and holds of ${JSON.stringify(midwayHolds.pages)} pages, and is ${JSON.stringify(opener.state())}`;
+    const midwayAnswer = await opener.until<Listed>(
+      texts,
+      page,
+      (answer) => answer.page.length === LISTED_PAGE,
+    );
+    const midwayMs = Math.round(performance.now() - midwayCurrent);
+    stopMidway();
+    await opener.idle();
+    const midwayed = {
+      opened: midwayOpen,
+      ms: midwayMs,
+      identities: midwaySent.identities,
+      resets: midwaySent.resets,
+      held: midwayHolds.pages.slice(midwayHeldBefore),
+      errors: midwayErrors.length,
+      answered: midwayAnswer.page.length,
+    };
+    await opener.destroy();
     phase = "reset";
     diagnose = () =>
       `: the device ${JSON.stringify(reader.state())} answered ${JSON.stringify(firsts)}`;
@@ -689,6 +770,13 @@ export class ResetCheck {
       `the standing device read its identity ${standingSent.identities} times, not once on opening and once for the reset begun under it`,
     );
     check(
+      midwayed.opened &&
+        midwayed.identities === 1 &&
+        midwayed.held.length > 0 &&
+        midwayed.held.every((pages) => pages === 1),
+      `the device opened mid-reset (${midwayed.opened ? "while it ran" : "after it ended"}) answered ${midwayed.ms} ms after the reset ended, having read its identity ${midwayed.identities} times and held pages ${JSON.stringify(midwayed.held)} after it: not one identity read and its one page`,
+    );
+    check(
       deployedSent.identities === 1 && deployedSent.resets === 1,
       `the device mismatched before the deploy read its identity ${deployedSent.identities} times and began ${deployedSent.resets} resets, not once each`,
     );
@@ -816,6 +904,7 @@ export class ResetCheck {
         placed: heldSlices.map((slice) => ResetCheck.placed(slice)),
       },
       standing: { sent: { identities: standingSent.identities, resets: standingSent.resets } },
+      midway: midwayed,
       deployed: { sent: { identities: deployedSent.identities, resets: deployedSent.resets } },
       check: { pass: failures.length === 0, failures },
     };
@@ -877,6 +966,17 @@ export class ResetCheck {
           stop();
           resolve();
         }
+      });
+    });
+  }
+
+  /** Answers once the component's standing reads that a reset runs. */
+  static resetting(this: void, live: ConvexClient): Promise<void> {
+    return new Promise((resolve) => {
+      const stop = live.onUpdate(standing, {}, (answer) => {
+        if (answer !== "resetting" && answer !== "stalled") return;
+        stop();
+        resolve();
       });
     });
   }

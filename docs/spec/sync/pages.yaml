@@ -127,6 +127,17 @@ Withheld:
   from: [Redeemed, Staged, principles.Events]
   checked: [withheld]
 
+Owed:
+  rule: >-
+    A page its run refused keeps the count its read asked past its cursor and the row its end was
+    pinned past, as a pending page does, so its re-run reads that page of the query again and never
+    the rest of it; its watch answers `split` once its run answers, so that re-run holds it at the
+    end it reaches, as its open would have. A page refused while the deployment's state is reset
+    (sync/reset.md, Refused) so answers within one watch round after the reset ends, whatever the
+    query's length.
+  from: [Watch, Staged, principles.Convex, principles.Events, principles.Cost]
+  checked: [reset]
+
 Order:
   rule: >-
     Page requests of the hold's own traffic (re-runs, `ack`s, closes, and the pages a pass opens)

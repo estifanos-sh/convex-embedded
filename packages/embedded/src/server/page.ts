@@ -61,7 +61,14 @@ import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unread } from "../schema/disclosure";
-import type { Cut, Hold, Lean, Predicted, Together } from "../../../../docs/spec/sync/pages.yaml";
+import type {
+  Cut,
+  Hold,
+  Lean,
+  Owed,
+  Predicted,
+  Together,
+} from "../../../../docs/spec/sync/pages.yaml";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
@@ -854,7 +861,7 @@ export class Page {
         const part = resultPart(tiled.run.result, tiled.run.rows, tiled.run.unread);
         const named = await this.named(ctx, tiled.run.rows);
         pieces.push({
-          input: this.piece(tiled.span, tiled.run, tiled.endCursor, part, named),
+          input: this.piece(tiled.span, tiled.run, tiled.endCursor, part, named, next),
           run: tiled.run,
           named,
           part,
@@ -1033,6 +1040,7 @@ export class Page {
       return { pageId, split: true, base: page.base };
     const { run, part } = only;
     if (run.refused !== undefined) return { pageId, ...Page.refused(run.refused), removed };
+    if (page.result === undefined) return { pageId, split: true, base: page.base };
     if (run.continueCursor !== page.endCursor && page.endCursor !== null) {
       return { pageId, split: true, base: page.base };
     }
@@ -1183,13 +1191,16 @@ export class Page {
     };
   }
 
+  /** {@link Owed} */
   private piece(
     span: Span,
     run: Run,
     endCursor: string | null,
     part: Part,
     named: Named,
+    { rows, pin }: Rest,
   ): PageInput {
+    const owed = run.refused !== undefined && span.end === undefined;
     return {
       query: span.query,
       args: span.args,
@@ -1208,6 +1219,8 @@ export class Page {
       })),
       base: 0,
       ...(run.refused === undefined ? { result: part.resultHash } : {}),
+      ...(owed && rows !== undefined ? { rows } : {}),
+      ...(owed && pin !== undefined ? { pin } : {}),
       built: Page.built(run),
       returned: Page.returned(run),
       dirty: false,

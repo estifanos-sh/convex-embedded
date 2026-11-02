@@ -17,6 +17,7 @@ const $transports = Transport.of($app, "resets", [
   "rows",
   "seed",
   "sizes",
+  "texts",
   "touch",
 ]);
 
@@ -32,6 +33,7 @@ export const {
   rows,
   seed,
   sizes,
+  texts,
   touch,
 } = $transports;
 

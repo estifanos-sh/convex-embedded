@@ -51,7 +51,7 @@ const pageFields = {
   hi: v.optional(v.bytes()),
   edge: v.optional(v.union(v.bytes(), v.null())),
   /**
-   * What a pending page counts past `cursor`: the rows an open still owes, which its re-run reads
+   * What a pending or refused page counts past `cursor`: the rows an open still owes, which its re-run reads
    * by count, or, with an end, the rows its last run counted to it, which its re-run reads
    * `PAGE_ROWS` at a time while they are more than twice that.
    */

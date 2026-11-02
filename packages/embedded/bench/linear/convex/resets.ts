@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/resets";
@@ -92,6 +93,18 @@ export const rows = replicated.query({
       list: (row.nested.list ?? []).map(({ n, v }) => ({ n, v })),
       tree: strip(row.nested.tree ?? []),
     }));
+  },
+});
+
+/** The texts of `run`'s rows a page at a time, as a paginated list reads them. */
+export const texts = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map((row) => row.text) };
   },
 });
 

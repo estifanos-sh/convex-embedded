@@ -22,6 +22,7 @@ export const { replicated, revisions } = new Module({
       rows: "query",
       seed: "mutation",
       sizes: "query",
+      texts: "query",
       touch: "mutation",
     },
   },
