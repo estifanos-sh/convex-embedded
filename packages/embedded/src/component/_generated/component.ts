@@ -149,6 +149,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          epoch: string | null;
           request: {
             creationTime: number;
             identity?: string;
@@ -470,6 +471,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          epoch: string | null;
           request: {
             identity?: string;
             localStorageId: string;
@@ -933,6 +935,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          epoch: string | null;
           handles?: {
             retire: import("convex/server").FunctionHandle_future<
               "mutation",
@@ -985,6 +988,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          epoch: string | null;
           handles?: {
             retire: import("convex/server").FunctionHandle_future<
               "mutation",
@@ -1061,6 +1065,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           };
+          epoch: string | null;
           handles?: {
             retire: import("convex/server").FunctionHandle_future<
               "mutation",
@@ -1242,6 +1247,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          epoch: string | null;
           records: Array<{ counter: number; since: number }>;
           writer: ArrayBuffer;
         },
@@ -1348,6 +1354,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          epoch: string | null;
           fields: Array<{
             cap?: string;
             field: string;
@@ -1582,6 +1589,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           acked: number;
+          epoch: string | null;
           error: {
             code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
             data?: any;
@@ -1611,6 +1619,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           writer: ArrayBuffer;
         },
         {
+          admitted: boolean;
           clock?: number;
           effects?: {
             inserts: Array<{ id: string; ordinal: number; table: string }>;

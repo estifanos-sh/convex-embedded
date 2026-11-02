@@ -1,0 +1,44 @@
+/**
+ * Bench-only: each nested call a deployment run makes as a line of its function log, so the
+ * `edited` check counts a push's component calls (Convex logs a nested query or mutation as no
+ * completion of its own). On a device, whose `Convex` refuses every read, and outside a Convex
+ * runtime, nothing is installed.
+ */
+export class Calls {
+  static readonly MARK = "embedded-bench-call";
+
+  static install(this: void): void {
+    let syscalls: unknown;
+    let raw: unknown;
+    try {
+      syscalls = Reflect.get(globalThis, "Convex");
+      raw =
+        typeof syscalls === "object" && syscalls !== null
+          ? Reflect.get(syscalls, "asyncSyscall")
+          : undefined;
+    } catch {
+      return;
+    }
+    if (typeof syscalls !== "object" || syscalls === null || typeof raw !== "function") return;
+    if (Reflect.get(syscalls, Calls.MARK) === true) return;
+    const call = (op: unknown, arg: unknown): unknown => {
+      if (op === "1.0/runUdf" && typeof arg === "string") {
+        const called: unknown = JSON.parse(arg);
+        const kind =
+          typeof called === "object" && called !== null
+            ? Reflect.get(called, "udfType")
+            : undefined;
+        const target =
+          typeof called === "object" && called !== null
+            ? (Reflect.get(called, "reference") ?? Reflect.get(called, "name"))
+            : undefined;
+        console.log(Calls.MARK, kind, typeof target === "string" ? target : "handle");
+      }
+      return Reflect.apply(raw, syscalls, [op, arg]);
+    };
+    Reflect.set(syscalls, "asyncSyscall", call);
+    Reflect.set(syscalls, Calls.MARK, true);
+  }
+}
+
+Calls.install();

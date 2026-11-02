@@ -65,6 +65,7 @@ import { RefsCheck } from "./refs";
 import { SpreadCheck } from "./spread";
 import { BlocksCheck } from "./blocks";
 import { MintedCheck } from "./minted";
+import { EditedCheck } from "./edited";
 import { ListedCheck } from "./listed";
 import { TouchedCheck } from "./touched";
 import { RelaunchCheck } from "./relaunch";
@@ -101,6 +102,7 @@ import type {
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
 import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
+import type { Admitted } from "../../../docs/spec/mutations/replay.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
 import type {
   Failover as FailoverRule,
@@ -195,6 +197,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   change at 400 ids within twice those at 40 (`minted.ts`).
  * - `listed`: {@link Detected}: the bytes an open's subscription sends for one edit at 640 rows
  *   shown within 1.5x of those at 64 (`listed.ts`).
+ * - `edited`: {@link Admitted}: a push of a record writing only plain fields makes one component
+ *   call, and a second device holding the page receives one answer a change (`edited.ts`).
  * - `touched`: {@link Detected}: one change to 1,000 held pages, paged or asked at once, costs the
  *   device the bytes and page subscriptions it does at 100, beside plain Convex's (`touched.ts`).
  * - `relaunch`: {@link CatchUp}: a store holding 640 queries' pages, opened again while the
@@ -476,6 +480,7 @@ const SPECS: Record<string, Spec> = {
   priority: { devices: 1, notes: 0, into: one },
   open: { devices: 1, notes: 0, into: one },
   listed: { devices: 1, notes: 0, into: one },
+  edited: { devices: 1, notes: 0, into: one },
   touched: { devices: 1, notes: 0, into: one },
   relaunch: { devices: 1, notes: 0, into: one },
   written: { devices: 1, notes: 0, into: one },
@@ -818,6 +823,8 @@ if (workload === "search") {
   await new OpenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "listed") {
   await new ListedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "edited") {
+  await new EditedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "touched") {
   await new TouchedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "relaunch") {

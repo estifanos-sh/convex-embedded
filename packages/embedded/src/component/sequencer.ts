@@ -14,8 +14,10 @@ import { Meter } from "./meter";
 import { Slice } from "./slice";
 import {
   type Answered,
+  admittedValidator,
   answerValidator,
   enqueuedValidator,
+  epochValidator,
   baseValidator,
   basesValidator,
   effectsValidator,
@@ -98,7 +100,7 @@ import type { Lookup } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
 import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.yaml";
-import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Marked } from "../../../../docs/spec/sync/drift.yaml";
 import type { Based, Bound } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
@@ -117,11 +119,12 @@ import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md"
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
 // module, so one evaluated context serves every call the sequencer makes.
 
-// The sequenced push: a device's batch runs each record's handler in the
-// application, after `prepare` answers every record that does not run (a receipt, an acknowledged,
-// out-of-order or clock-refused counter); `prepare` and `ahead` answer the base `B` each field
-// reads, and `enqueue` compiles the record's writes against those same `B` (model A), decides
-// merge, Head or none, and queues each field's write for its field's sequencer. The call's first
+// The sequenced push: a device's batch runs each record's handler in the application, and
+// `enqueue` admits it in its settle, throwing for a record its replica's admission row answers,
+// which `refuse` then answers; `prepare` answers ahead the records that do not run once one did
+// not, and with `ahead` the base `B` each field reads, and `enqueue` compiles the record's writes
+// against those same `B` (model A), decides merge, Head or none, and queues each field's write for
+// its field's sequencer. The call's first
 // read-ahead reads on the push's snapshot, so a batch placing or collecting what it read meets no
 // push; what that read stands on and a batch or another push of the replica moves, the push reads
 // in its own transaction (each record's settle, or `begin` when none ran).
@@ -342,7 +345,9 @@ export const standing = query({
 });
 
 /**
- * The push of an admitted record: its run's writes compiled against the `B` each read (handed
+ * The push of a record its replica's admission row admits, read here ({@link Admitted}): one it
+ * does not admit throws, rolling its run back, and the push answers it through `refuse`. Its run's
+ * writes compiled against the `B` each read (handed
  * over sealed), each field's write queued for its sequencer, but one its run starts, placed here,
  * and its receipt settled with what its run did besides (`effects`). It writes only the replica's
  * own rows and the fields it starts, and reads nothing another replica's push or a sequencer batch
@@ -390,15 +395,17 @@ export const enqueue = mutation({
     stood: stoodValidator,
     /** The app's search versions functions, which every placement of a searched text calls. */
     handles: v.optional(handlesValidator),
+    epoch: epochValidator,
   },
   returns: enqueuedValidator,
   handler: async (ctx, args) => {
+    await Stamp.pushed(ctx.db, args.epoch);
     await Stamp.admit(ctx);
     await Tops.stood(ctx.db, args.stood);
     const writer = Bytes.of(args.writer);
     const secret = Secret.open(ctx.db);
     const replicas = await Replicas.open(ctx.db, secret, args);
-    if (!replicas.bound) throw Replicas.foreign();
+    if (replicas.answer() !== undefined) throw Replicas.unadmitted();
     const follow = async (answered: Answered, started: readonly string[]) =>
       Replicas.follow(
         new Capabilities(await secret),
@@ -407,9 +414,6 @@ export const enqueue = mutation({
         answered,
         started,
       );
-    const answered = replicas.answer();
-    if (answered !== undefined)
-      return { ...(await follow(answered, replicas.started)), queued: false };
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
     await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);
@@ -514,8 +518,10 @@ export const enqueue = mutation({
 /**
  * Settle a record whose handler threw, or that crossed a Convex limit alone: its counter is spent
  * and its receipt answers `outcome` with why, so its replica's later records are admitted in
- * order. Nothing is queued. A handler that threw read the `B` its read-ahead read on the push's
- * snapshot, whose oldest version it reads again (`stood`), as `enqueue` does.
+ * order. Nothing is queued. A record its replica's admission row does not admit is answered from it
+ * instead, writing nothing, `admitted` false ({@link Admitted}). A handler that threw read the `B`
+ * its read-ahead read on the push's snapshot, whose oldest version it reads again (`stood`), as
+ * `enqueue` does.
  */
 export const refuse = mutation({
   args: {
@@ -528,14 +534,29 @@ export const refuse = mutation({
     acked: v.number(),
     error: errorValidator,
     stood: stoodValidator,
+    epoch: epochValidator,
   },
-  returns: answerValidator,
+  returns: admittedValidator,
   handler: async (ctx, args) => {
+    await Stamp.pushed(ctx.db, args.epoch);
     await Stamp.admit(ctx);
     await Tops.stood(ctx.db, args.stood);
-    const replicas = await Replicas.open(ctx.db, Secret.open(ctx.db), args);
+    const secret = Secret.open(ctx.db);
+    const replicas = await Replicas.open(ctx.db, secret, args);
+    const answered = replicas.answer();
+    if (answered !== undefined)
+      return {
+        ...Replicas.follow(
+          new Capabilities(await secret),
+          args.identity,
+          replicas.record,
+          answered,
+          replicas.started,
+        ),
+        admitted: false,
+      };
     const outcome = args.error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
-    return replicas.answer() ?? (await replicas.settle(outcome, undefined, args.error));
+    return { ...(await replicas.settle(outcome, undefined, args.error)), admitted: true };
   },
 });
 
@@ -546,7 +567,7 @@ export const refuse = mutation({
  * the replica's admission row, which the call's first read-ahead reads on the push's snapshot and
  * so outside its conflicts, so another push of the replica that settles a record still retries
  * this one, whose answers to the records that do not run stand on it; a push one of whose records
- * ran read it there, and calls this only for its pins. It writes only the replica's own pins.
+ * settled read it there, and calls this only for its pins. It writes only the replica's own pins.
  */
 export const begin = mutation({
   args: {
@@ -554,9 +575,11 @@ export const begin = mutation({
     identity: v.optional(v.string()),
     pins: v.array(pinValidator),
     handles: v.optional(handlesValidator),
+    epoch: epochValidator,
   },
   returns: v.array(pinAnswerValidator),
-  handler: async (ctx, { writer, identity, pins, handles }) => {
+  handler: async (ctx, { writer, identity, pins, handles, epoch }) => {
+    await Stamp.pushed(ctx.db, epoch);
     await Stamp.admit(ctx);
     const hex = new Writer(Bytes.of(writer)).hex;
     await Replicas.row(ctx.db, hex);
@@ -575,9 +598,11 @@ export const fold = mutation({
   args: {
     writer: v.bytes(),
     records: v.array(v.object({ counter: v.number(), since: v.number() })),
+    epoch: epochValidator,
   },
   returns: v.null(),
-  handler: async (ctx, { writer, records }) => {
+  handler: async (ctx, { writer, records, epoch }) => {
+    await Stamp.pushed(ctx.db, epoch);
     await Stamp.admit(ctx);
     await Folds.hand(ctx, new Writer(Bytes.of(writer)), records);
     return null;
@@ -1400,9 +1425,10 @@ export const opened = internalQuery({
  * the opener's `pending` records it holds ({@link InstallLaw}).
  */
 export const open = mutation({
-  args: { ...openArgs, handles: v.optional(handlesValidator) },
+  args: { ...openArgs, handles: v.optional(handlesValidator), epoch: epochValidator },
   returns: openReturns,
-  handler: async (ctx, { handles, ...args }): Promise<Infer<typeof openReturns>> => {
+  handler: async (ctx, { handles, epoch, ...args }): Promise<Infer<typeof openReturns>> => {
+    await Stamp.pushed(ctx.db, epoch);
     await Stamp.admit(ctx);
     await new Owed(ctx, handles).check();
     const read: Infer<typeof openingValidator> = await ctx.runQuery(
@@ -1470,9 +1496,11 @@ export const close = mutation({
     identity: v.optional(v.string()),
     holds: v.array(v.object({ hold: v.string(), cap: v.optional(v.string()) })),
     handles: v.optional(handlesValidator),
+    epoch: epochValidator,
   },
   returns: v.array(v.union(v.null(), Fieldwise.refusedValidator)),
-  handler: async (ctx, { identity, holds, handles }) => {
+  handler: async (ctx, { identity, holds, handles, epoch }) => {
+    await Stamp.pushed(ctx.db, epoch);
     await Stamp.admit(ctx);
     await new Owed(ctx, handles).check();
     const snapshots = new Snapshots(ctx.db);

@@ -38,6 +38,18 @@ Alone:
     device commit order.
   from: [mutations/admission.Verdict, principles.Deterministic]
 
+Admitted:
+  rule: >-
+    A record's admission is decided in the transaction of its settle, which reads its replica's
+    admission row: a record that row does not admit (a receipt, an acknowledged, reclaimed,
+    out-of-order or clock-refused counter, an unbound root) has its run rolled back, writing nothing,
+    and is answered from that row, as is one whose handler throws. A call reads ahead only what its
+    records name: the `B` of the collaborative fields each reads or writes, and the admission of its
+    records only once one of them was not admitted, so a plain record's push makes one component
+    call, its settle.
+  from: [Alone, mutations/admission.Verdict, principles.Cost]
+  checked: [edited]
+
 Run:
   rule: >-
     Each admitted record runs its mutation through its transport in a nested `ctx.runMutation` of its

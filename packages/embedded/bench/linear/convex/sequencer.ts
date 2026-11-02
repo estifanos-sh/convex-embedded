@@ -113,10 +113,12 @@ export const begin = mutationGeneric({
   handler: async (ctx, { handles }) => {
     const writer = new Uint8Array(17).fill(0x5a);
     writer[0] = 0x01;
+    const epoch = await ctx.runQuery(components.embedded.contracts.epoch, {});
     await ctx.runMutation(components.embedded.sequencer.begin, {
       writer: writer.buffer,
       pins: [],
       handles,
+      epoch: epoch?.id ?? null,
     });
     return null;
   },

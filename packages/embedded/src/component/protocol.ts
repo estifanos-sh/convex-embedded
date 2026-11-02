@@ -11,7 +11,7 @@ import {
 } from "./joins";
 import { Pass } from "./pass";
 import { ReplicaId } from "./replicas";
-import { basesValidator, readValidator } from "./sequenced/answers";
+import { basesValidator, epochValidator, readValidator } from "./sequenced/answers";
 import { Fields } from "./sequenced/fields";
 import { Replicas } from "./sequenced/replicas";
 import {
@@ -26,9 +26,10 @@ import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
 export const reserve = mutation({
-  args: { request: reserveRequestValidator },
+  args: { request: reserveRequestValidator, epoch: epochValidator },
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, args) => {
+    await Stamp.pushed(ctx.db, args.epoch);
     await Stamp.admit(ctx);
     return await new Uploads(ctx).reserve(args.request);
   },
@@ -36,9 +37,10 @@ export const reserve = mutation({
 
 /** Bind the file an upload URL stored to its reservation, answering the file bound. */
 export const bind = mutation({
-  args: { request: bindRequestValidator },
+  args: { request: bindRequestValidator, epoch: epochValidator },
   returns: v.string(),
   handler: async (ctx, args) => {
+    await Stamp.pushed(ctx.db, args.epoch);
     await Stamp.admit(ctx);
     return await new Uploads(ctx).bind(args.request);
   },

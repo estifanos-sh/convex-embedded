@@ -297,7 +297,12 @@ row shown within 4x of plain Convex's at both, and the documents the open's `emb
 acks) write a row shown, counted from the function log, at 640 rows within 1.5x of those at 64
 (one first pin a field the open discloses, docs/spec/fields/pins.yaml, Held); docs/spec/sync/pages.yaml,
 Detected, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/pins.yaml, Held,
-`bench/listed.ts`), `touched` (a device holds 100 and then
+`bench/listed.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
+row's plain field 8 times, each once the other shows the last: each edit takes one push, which
+makes one component call, counted off the function log through a bench-only log of the bench
+application's nested calls (`bench/linear/convex/calls.ts`), and the other device receives one
+page answer a change, as Convex's client receives one query result, docs/spec/mutations/replay.yaml,
+Admitted and docs/spec/sync/pages.yaml, Detected, `bench/edited.ts`), `touched` (a device holds 100 and then
 1,000 pages of 64 plain rows, once as a paginated list loaded a page at a time from the cursor the
 page before answered and once as as many queries of a page each asked at once, and the deployment
 rewrites a row of the middle page; plain Convex's client holds the same pages beside it: the bytes

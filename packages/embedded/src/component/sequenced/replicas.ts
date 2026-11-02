@@ -18,6 +18,7 @@ import type {
   Bound,
   Writer as WriterLaw,
 } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Admitted } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /** One record a push carries: its bytes, and what its claim names of the mutation that ran it. */
@@ -165,11 +166,13 @@ export class Replicas {
     return { outcome: "unbound", seq: 0, readyThrough: -1 };
   }
 
-  /** {@link Bound} */
-  static foreign(this: void): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string }> {
+  /** {@link Admitted} */
+  static unadmitted(
+    this: void,
+  ): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string }> {
     return new ConvexError({
       code: "EMBEDDED_INVALID_ARGUMENT",
-      message: "a replica's records are pushed only by the identity its root is bound to",
+      message: "a record its replica's admission row answers is not run",
     });
   }
 

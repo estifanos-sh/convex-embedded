@@ -353,7 +353,9 @@ again, is the event that empties it.
 
 Each push that writes (a batch, an upload's reservation or binding, a snapshot's open or close)
 names the epoch its store replicated, and the deployment refuses one naming another
-`EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing: a push the session sends
+`EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing: each component write the
+push makes reads the epoch in its own transaction, before the state's stamp, so a push that writes
+nothing reads none. A push the session sends
 again on a new connection after a reset, as Convex resends every unanswered mutation, is held
 (Held), and its record replays from the reopened store's outbox. A store that has read no epoch
 sends none of them: the session's first identity read, whose answer names the epoch, ends the wait.

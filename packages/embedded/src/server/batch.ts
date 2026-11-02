@@ -4,6 +4,7 @@ import { checkpointValidator, countersValidator } from "../component/joins";
 import {
   answerValidator,
   basesValidator,
+  epochValidator,
   pinAnswerValidator,
   pinValidator,
   readValidator,
@@ -15,7 +16,6 @@ import { namedValidator } from "../component/sequenced/lineage";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 
 /**
@@ -84,12 +84,6 @@ export const pushedValidator = v.object({
 export type Pushed = Infer<typeof pushedValidator>;
 
 /**
- * The epoch of the deployment's state the device's store replicated, which every push that writes
- * names ({@link Pushed}): `null` before any reset.
- */
-export const epochValidator = v.union(v.string(), v.null());
-
-/**
  * A device's batch: its replica and the root that replica was first minted as, which a reclaim's
  * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
  * answer it holds, and its records.
@@ -145,6 +139,7 @@ export const replayValidator = v.object({
   replicaId: v.string(),
   replicaRoot: v.string(),
   contractId: v.string(),
+  epoch: epochValidator,
   acked: v.number(),
   /** The record as its device pushed it, but its arguments, which the call itself carries. */
   pushed: pushedValidator.omit("args"),

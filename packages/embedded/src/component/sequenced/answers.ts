@@ -47,6 +47,12 @@ export type Effects = Infer<typeof effectsValidator>;
  * `error.data`), or it crossed a
  * Convex limit (`EMBEDDED_INADMISSIBLE` `limitExceeded`, with Convex's text).
  */
+/**
+ * The epoch of the deployment's state a device's store replicated, which every push that writes
+ * names: `null` before any reset.
+ */
+export const epochValidator = v.union(v.string(), v.null());
+
 export const errorValidator = v.object({
   code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_INADMISSIBLE")),
   refusal: v.optional(v.literal("limitExceeded")),
@@ -117,6 +123,9 @@ export type Answered = Infer<typeof answerValidator>;
 
 /** An `enqueue`'s answer: the record's, and whether it queued a write a batch places. */
 export const enqueuedValidator = v.object({ ...answerValidator.fields, queued: v.boolean() });
+
+/** A refused record's answer, and whether its replica's admission row admitted it. */
+export const admittedValidator = v.object({ ...answerValidator.fields, admitted: v.boolean() });
 
 /**
  * `B` as a push reads it at seq `base`, sealed for the push that compiles against it: a text's

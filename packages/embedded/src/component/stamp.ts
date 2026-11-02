@@ -10,6 +10,7 @@ import type {
   Declared as DeclaredLaw,
   Epoch,
   Job,
+  Pushed,
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
 
@@ -118,6 +119,25 @@ export class Stamp {
     if (latest === null) return null;
     const first = await this.db.query("epochs").order("asc").first();
     return { id: latest._id, first: first?._id === latest._id };
+  }
+
+  /**
+   * Refuses a push naming another epoch than the state is at ({@link Pushed}); one naming none is
+   * of a store that read the state before its first stamp, which the first epoch continues and a
+   * reset ends ({@link Adopted}). Read in the transaction of the push's write, before its stamp.
+   */
+  static async pushed(this: void, db: QueryCtx["db"], epoch: string | null): Promise<void> {
+    const latest = await db.query("epochs").order("desc").first();
+    const refused =
+      epoch === null
+        ? latest !== null && (await db.query("epochs").order("asc").first())?._id !== latest._id
+        : epoch !== latest?._id;
+    if (refused)
+      throw new ConvexError({
+        code: EMBEDDED_PROTOCOL_MISMATCH,
+        expected: [CURRENT_WIRE_CONTRACT_ID],
+        message: "The push names another epoch of the deployment's embedded state than it holds.",
+      });
   }
 
   /**

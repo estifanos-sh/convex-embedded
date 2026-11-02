@@ -44,6 +44,7 @@ import type { Replace } from "../../../../docs/spec/search/versions.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Window } from "../../../../docs/spec/fields/base.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
+import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -224,10 +225,11 @@ export class Mutation {
   }
 
   /**
-   * The run of a device's record, once its batch admitted it: the handler runs on the data the
-   * records before it left, its collaborative reads answered by `B`, its writes compiled against
-   * it, and the record settles with what the run did, its nested calls' writes included. A
-   * handler that throws writes nothing here, and the batch settles the record refused.
+   * The run of a device's record: the handler runs on the data the records before it left, its
+   * collaborative reads answered by `B`, its writes compiled against it, and the record settles
+   * with what the run did, its nested calls' writes included, where its admission is read
+   * ({@link Admitted}). A handler that throws, or a settle that does not admit the record, writes
+   * nothing here, and the batch answers the record through `refuse`.
    */
   async replay(
     ctx: Ctx,
@@ -295,6 +297,7 @@ export class Mutation {
       ),
       stood: replay.stood,
       ...(await this.installation.search.handed()),
+      epoch: replay.epoch,
     });
     await this.#version(ctx, capture);
     await new Detach(ctx, this.installation).rows(await capture.deleted());
