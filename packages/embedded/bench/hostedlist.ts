@@ -11,7 +11,8 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Write } from "../../../docs/spec/fields/hosted.yaml";
 import type { Items } from "../../../docs/spec/runtime/limits/fields.yaml";
-import type { Unhosted } from "../../../docs/spec/fields/lineage.yaml";
+import type { Lookup, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
+import type { Pass } from "../../../docs/spec/fields/floor.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -20,6 +21,7 @@ const create = makeFunctionReference<"mutation">("papers:create");
 const blocks = makeFunctionReference<"mutation">("papers:seed");
 const order = makeFunctionReference<"mutation">("papers:order");
 const arrange = makeFunctionReference<"mutation">("papers:arrange");
+const copy = makeFunctionReference<"mutation">("papers:copy");
 
 /** The list sizes each timed append is written at: the last ends on Convex's 8,192 array items. */
 const SIZES = [1_000, 2_000, 4_000, 8_182];
@@ -46,8 +48,11 @@ const FILLS = [
  * placing an item past them, refused `limitExceeded` before it places anything. Last, a paper's
  * list of 8,192 block ids reordered in one hosted write whose cut is the whole list
  * ({@link Unhosted}): its last 100 moved first, applied within the deployment's index ranges, and
- * all of it reversed, refused `limitExceeded` as a record past 256 commands. The report's rows
- * are each timed write's wall time, as the client waited for it.
+ * all of it reversed, refused `limitExceeded` as a record past 256 commands. Then a paper inserted
+ * listing all 8,192 ids and an empty paper written with them ({@link Lookup}): each applied, or
+ * refused `limitExceeded` before Convex refuses its reads. The seeding's floor passes are held
+ * below Convex's warning line ({@link Pass}). The report's rows are each timed write's wall time,
+ * as the client waited for it.
  *
  * The run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.hosted-list.json`
  * and exits 1 when red.
@@ -165,6 +170,19 @@ export class HostedListCheck {
         if (!HostedListCheck.#limited(error))
           failures.push(`${stage}: refused otherwise: ${String(error).slice(0, 300)}`);
       }
+      stage = `insert a paper listing ${ids.length} block ids`;
+      failures.push(
+        ...(await HostedListCheck.#introduce(stage, async () => {
+          await hosted.mutation(copy, { run, ids });
+        })),
+      );
+      stage = `write ${ids.length} block ids into an empty paper`;
+      failures.push(
+        ...(await HostedListCheck.#introduce(stage, async () => {
+          const empty = String(await hosted.mutation(create, { run }));
+          await hosted.mutation(arrange, { paper: empty, ids });
+        })),
+      );
     } catch (error) {
       failures.push(`${stage} failed: ${String(error).slice(0, 300)}`);
     }
@@ -180,6 +198,7 @@ export class HostedListCheck {
     clearTimeout(guard);
     const report = {
       browser: "node",
+      scale,
       rows,
       timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
       check: {
@@ -200,6 +219,24 @@ export class HostedListCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  static async #introduce(
+    this: void,
+    stage: string,
+    write: () => Promise<void>,
+  ): Promise<string[]> {
+    const from = performance.now();
+    try {
+      await write();
+      console.log(`hosted-list: ${stage}: applied in ${(performance.now() - from).toFixed(0)} ms`);
+      return [];
+    } catch (error) {
+      if (!HostedListCheck.#limited(error))
+        return [`${stage}: refused otherwise: ${String(error).slice(0, 300)}`];
+      console.log(`hosted-list: ${stage}: refused limitExceeded: ${String(error).slice(0, 300)}`);
+      return [];
+    }
   }
 
   static #limited(this: void, error: unknown): boolean {

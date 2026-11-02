@@ -41,25 +41,26 @@ export class Retention {
 
   /**
    * The floor pass: move `doc`'s floor to where its pins, holds and queued records let it, unless a
-   * record is queued, whose batch moves it, and have it swept below it.
+   * record is queued, whose batch moves it, and have it swept below it, settling as `meter` allows.
    */
-  async pass(doc: Head): Promise<void> {
+  async pass(doc: Head, meter: Meter): Promise<void> {
     const db = this.ctx.db;
     const queued = await db
       .query("queue")
       .withIndex("by_field", (q) => q.eq("field", doc.field))
       .first();
     if (queued !== null) return;
-    const kept = await new Floors(db).of(doc.field);
+    const row = await new Floors(db).row(doc.field);
+    const kept = row?.floor ?? 0;
     const floor = await Retention.settle(
       db,
       doc.field,
       await Retention.floor(db, doc, kept, doc.seq),
       kept,
-      new Meter(this.ctx),
+      meter,
     );
     if (floor <= kept) return;
-    await Floors.move(db, doc.field, floor);
+    await Floors.move(db, doc.field, floor, row);
     await new Sweeps(this.ctx).owe(doc.field, floor);
   }
 

@@ -14,6 +14,13 @@ export const create = replicated.mutation({
   handler: async (ctx, { run }) => await ctx.db.insert("papers", { run, body: {} }),
 });
 
+/** A paper of `run` whose body lists `ids`. */
+export const copy = replicated.mutation({
+  args: { run: v.string(), ids: v.array(v.id("paragraphs")) },
+  handler: async (ctx, { run, ids }) =>
+    await ctx.db.insert("papers", { run, body: { blocks: ids } }),
+});
+
 /** A new block of `text` in the paper's body, after `after` (first when null). */
 export const insert = replicated.mutation({
   args: { paper: v.id("papers"), after: v.union(v.id("paragraphs"), v.null()), text: v.string() },

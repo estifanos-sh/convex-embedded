@@ -150,10 +150,10 @@ export class MarkRead {
       second = (await Compile.text(ctx.db, write, writer, new Mint(head, 0))).edits;
     });
     const single = await measure(async (ctx, write) => {
-      of = await Compile.of(ctx.db, record(undefined), writer, [write]);
+      of = await Compile.of(ctx, record(undefined), writer, [write]);
     });
     await measure(async (ctx, write) => {
-      merged = await Compile.of(ctx.db, record(first), writer, [write]);
+      merged = await Compile.of(ctx, record(first), writer, [write]);
     });
     const same = (queued: Compiled | undefined, outcome: string, edits: Edit[]): number =>
       queued?.outcome === outcome &&

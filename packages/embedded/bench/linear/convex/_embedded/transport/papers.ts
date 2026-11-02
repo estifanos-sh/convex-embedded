@@ -9,6 +9,7 @@ const $transports = Transport.of($app, "papers", [
   "arrange",
   "bold",
   "clear",
+  "copy",
   "create",
   "insert",
   "order",
@@ -19,8 +20,20 @@ const $transports = Transport.of($app, "papers", [
   "type",
 ]);
 
-export const { arrange, bold, clear, create, insert, order, outline, page, seed, split, type } =
-  $transports;
+export const {
+  arrange,
+  bold,
+  clear,
+  copy,
+  create,
+  insert,
+  order,
+  outline,
+  page,
+  seed,
+  split,
+  type,
+} = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

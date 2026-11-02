@@ -22,6 +22,16 @@ Settle:
   from: [Stands, principles.Cost]
   checked: [drain-text]
 
+Pass:
+  rule: >-
+    The floor pass takes the fields of one transaction's events in order, each field a step: past
+    the first, a field and the versions it settles start only while the transaction holds back, past
+    a step's reserve, what lies past the line at which Convex warns of a transaction near any of its
+    limits (runtime/limits/transactions.yaml, Line), and the fields left go to a pass of their own,
+    so a pass passes the line only when its first field alone needs more.
+  from: [Stands, Settle, runtime/limits/transactions.Line, principles.OnePath]
+  checked: [hosted-list]
+
 Retained:
   rule: >-
     No version from the one that replaced a row reads it, so collection never takes a row a kept

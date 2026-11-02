@@ -10,11 +10,12 @@ import type { Step } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { Members } from "../../sequence/v2/keyed";
+import { Meter } from "../meter";
 import type { QueryCtx } from "../server";
 import { Lineage } from "./lineage";
 import type { Reach } from "./reach";
 import type { Windowed } from "./windowed";
-import type { Unhosted as UnhostedLaw } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Lookup, Unhosted as UnhostedLaw } from "../../../../../docs/spec/fields/lineage.yaml";
 
 /** A hosted id the run wrote and could not name by its lineage, at its pointer from the row. */
 export const unnamedValidator = v.object({ path: v.string(), table: v.string(), id: v.string() });
@@ -27,11 +28,11 @@ interface Pool {
   named?: Map<string, string>;
 }
 
-/** {@link UnhostedLaw} */
+/** {@link UnhostedLaw}, {@link Lookup} */
 export class Unhosted {
   static async of(
     this: void,
-    db: QueryCtx["db"],
+    ctx: QueryCtx,
     reach: Reach,
     kind: Kind,
     windowed: Windowed | undefined,
@@ -52,7 +53,7 @@ export class Unhosted {
         if (table !== undefined) minted.set(held, { table, lineage: held });
       }
     const rows = [...minted.values()];
-    const hosted = rows.length === 0 ? [] : await new Lineage(db).hosted(rows);
+    const hosted = rows.length === 0 ? [] : await new Lineage(ctx.db).hosted(rows);
     const found = new Map(rows.map(({ lineage }, at) => [lineage, hosted[at] ?? null]));
     const lineages: (string | undefined)[] = unnamed.map(({ id }, at) => {
       const pool = pools[at];
@@ -62,7 +63,8 @@ export class Unhosted {
     });
     const rest = unnamed.flatMap((ref, at) => (lineages[at] === undefined ? [{ ref, at }] : []));
     if (rest.length > 0) {
-      const inserted = await new Lineage(db).of(rest.map(({ ref }) => ref));
+      await new Meter(ctx).hold({ databaseQueries: rest.length, documentsRead: rest.length });
+      const inserted = await new Lineage(ctx.db).of(rest.map(({ ref }) => ref));
       rest.forEach(({ at }, index) => {
         lineages[at] = inserted[index];
       });

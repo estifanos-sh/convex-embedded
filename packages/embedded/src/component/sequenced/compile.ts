@@ -94,7 +94,7 @@ export interface Compiled {
 export class Compile {
   static async of(
     this: void,
-    db: QueryCtx["db"],
+    ctx: QueryCtx,
     record: Record,
     writer: Writer,
     writes: readonly Written[],
@@ -120,8 +120,8 @@ export class Compile {
     const compile = async (write: Written, from: number) => {
       const text = write.base.text !== undefined;
       const { edits, again } = text
-        ? await Compile.text(db, write, writer, new Mint(writer, from))
-        : await Compile.field(db, write, writer, new Mint(writer, from));
+        ? await Compile.text(ctx.db, write, writer, new Mint(writer, from))
+        : await Compile.field(ctx, write, writer, new Mint(writer, from));
       const bytes = Compile.#text(edits);
       Compile.logged(text, edits, bytes.changes);
       return {
@@ -257,7 +257,7 @@ export class Compile {
    */
   static async field(
     this: void,
-    db: QueryCtx["db"],
+    ctx: QueryCtx,
     write: Written,
     writer: Writer,
     mint: Mint,
@@ -271,7 +271,7 @@ export class Compile {
       });
     const windows = write.windows ?? [];
     const { reach, pages } = await Composite.open(
-      db,
+      ctx.db,
       write.field,
       write.kind,
       Bytes.of(state),
@@ -281,7 +281,7 @@ export class Compile {
     const written =
       write.unnamed === undefined
         ? write.written
-        : await Unhosted.of(db, reach, write.kind, windowed, write.written, write.unnamed);
+        : await Unhosted.of(ctx, reach, write.kind, windowed, write.written, write.unnamed);
     const placing = {
       writer,
       base,

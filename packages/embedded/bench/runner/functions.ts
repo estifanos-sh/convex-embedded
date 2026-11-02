@@ -337,7 +337,7 @@ export class Verdicts {
       if (report !== undefined && record(report.check) && row !== undefined) {
         const host =
           row.browser === undefined || row.browser === "node" ? "" : ` ${text(row.browser)}`;
-        rows.push([`${text(row.scale)}${host} ${text(row.workload)}`, report]);
+        rows.push([`${text(report.scale ?? row.scale)}${host} ${text(row.workload)}`, report]);
       }
     }
     const named = new Set(rows.map(([name]) => name));
@@ -353,6 +353,7 @@ export class Verdicts {
     "drain-kinds",
     "blocks",
     "reset",
+    "hosted-list",
   ]);
 
   passed(name: string, report: Json): boolean {

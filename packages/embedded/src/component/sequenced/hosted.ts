@@ -164,11 +164,11 @@ export class Hosted {
       await this.#admit(ctx.db, admission, counter, clock + minted);
       return true;
     }
-    const cut = Windows.cut(this.kind, read, await this.#named(ctx.db, read, written, unnamed));
+    const cut = Windows.cut(this.kind, read, await this.#named(ctx, read, written, unnamed));
     const write = { field: this.field, kind: this.kind, base: read, ...cut };
     const mint = new Mint(this.writer, clock);
     // The placement takes the pages the compile read.
-    const { edits, pages } = await Compile.field(ctx.db, write, this.writer, mint, read.value);
+    const { edits, pages } = await Compile.field(ctx, write, this.writer, mint, read.value);
     const changes = resolvedBytes(edits);
     Compile.logged(false, edits, changes);
     if (edits.length === 0) return false;
@@ -182,15 +182,21 @@ export class Hosted {
   }
 
   async #named(
-    db: QueryCtx["db"],
+    ctx: QueryCtx,
     read: Based,
     written: Value,
     unnamed: readonly Unnamed[] | undefined,
   ): Promise<Value> {
     if (unnamed === undefined || this.kind === undefined || read.state === undefined)
       return written;
-    const { reach } = await Composite.open(db, this.field, this.kind, Bytes.of(read.state), true);
-    return await Unhosted.of(db, reach, this.kind, undefined, written, unnamed);
+    const { reach } = await Composite.open(
+      ctx.db,
+      this.field,
+      this.kind,
+      Bytes.of(read.state),
+      true,
+    );
+    return await Unhosted.of(ctx, reach, this.kind, undefined, written, unnamed);
   }
 
   /**

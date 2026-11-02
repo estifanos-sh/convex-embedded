@@ -303,20 +303,20 @@ export class Kinds3 {
     const base = await measure(async () => {});
     const once = await measure(async (ctx, read) => {
       first = (
-        await Compile.field(ctx.db, wrote(read), device.writer, new Mint(device.writer, rec.clock))
+        await Compile.field(ctx, wrote(read), device.writer, new Mint(device.writer, rec.clock))
       ).edits;
     });
     const twice = await measure(async (ctx, read) => {
       first = (
-        await Compile.field(ctx.db, wrote(read), device.writer, new Mint(device.writer, rec.clock))
+        await Compile.field(ctx, wrote(read), device.writer, new Mint(device.writer, rec.clock))
       ).edits;
-      second = (await Compile.field(ctx.db, wrote(read), device.writer, new Mint(head, 0))).edits;
+      second = (await Compile.field(ctx, wrote(read), device.writer, new Mint(head, 0))).edits;
     });
     const single = await measure(async (ctx, read) => {
-      of = await Compile.of(ctx.db, record([]), device.writer, [wrote(read)]);
+      of = await Compile.of(ctx, record([]), device.writer, [wrote(read)]);
     });
     await measure(async (ctx, read) => {
-      merged = await Compile.of(ctx.db, record(first), device.writer, [wrote(read)]);
+      merged = await Compile.of(ctx, record(first), device.writer, [wrote(read)]);
     });
     const mismatches =
       (of?.outcome === "head" &&
@@ -520,7 +520,7 @@ export class Kinds3 {
       JSON.stringify(cut.windows).length;
     const compile = async (write: Value, windows: readonly Window[]) => {
       try {
-        return await Compile.of(ctx.db, record, device.writer, [
+        return await Compile.of(ctx, record, device.writer, [
           { field: FIELD, kind: this.kind, base: read, written: write, windows },
         ]);
       } catch (error) {

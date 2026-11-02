@@ -231,7 +231,12 @@ export class Meter {
   }
 
   async #call(): Promise<void> {
-    const message = await this.shortfall(Meter.CALL);
+    await this.hold(Meter.CALL);
+  }
+
+  /** Refuse `limitExceeded`, naming the limit it would cross, unless the transaction holds `reserve` back. */
+  async hold(reserve: Partial<Usage>): Promise<void> {
+    const message = await this.shortfall(reserve);
     if (message === undefined) return;
     throw new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
   }

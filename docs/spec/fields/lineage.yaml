@@ -63,6 +63,15 @@ Unhosted:
     insertion's index range.
   from: [Rendered, Shared, fields/base.Window, principles.Cost]
 
+Lookup:
+  rule: >-
+    Each hosted id a write names that no lookup of its call knows and its `B` does not hold there
+    (an initializer's, a blind write's) costs its insertion's index range: a write naming more than
+    its transaction holds ranges and documents for is refused `EMBEDDED_INADMISSIBLE`
+    `limitExceeded` with Convex's text before any is read, writing nothing.
+  from: [Unhosted, runtime/limits/transactions.Replay, principles.OnePath]
+  checked: [hosted-list]
+
 Unpaired:
   rule: >-
     A device that writes a hosted id it holds no pair for (one a plain field, an argument or another

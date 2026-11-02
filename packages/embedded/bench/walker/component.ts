@@ -374,7 +374,7 @@ export class Simulation {
       this.otherwise.has(rec.counter) && typeof rec.written === "string"
         ? `${rec.written}!`
         : rec.written;
-    const compiled = await Compile.of(ctx.db, record, device.writer, [
+    const compiled = await Compile.of(ctx, record, device.writer, [
       { field: FIELD, base: read, written },
     ]);
     this.outcomes[compiled.outcome] += 1;

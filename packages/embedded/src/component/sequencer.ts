@@ -95,7 +95,8 @@ import type {
 } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
-import type { Settle } from "../../../../docs/spec/fields/floor.yaml";
+import type { Pass as PassLaw, Settle } from "../../../../docs/spec/fields/floor.yaml";
+import type { Lookup } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
 import type {
@@ -438,7 +439,7 @@ export const enqueue = mutation({
       }
       writes.push({ field, kind, base: based, written, windows, unnamed });
     }
-    const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
+    const compiled = await Compile.of(ctx, replicas.record, new Writer(writer), writes);
     const placed = new Set(compiled.queued.map(({ field }) => field));
     for (const { field, kind, place, search, lineage } of started.values())
       if (!placed.has(field)) await fields.start(field, kind, place, search, lineage);
@@ -589,26 +590,28 @@ export const fold = mutation({
   },
 });
 
+const LATER = Meter.plus(Meter.STEP, Meter.LINE);
+
 /**
  * The floor pass of fields of any kind (`Retention.pass`), one transaction's events that may let
  * their floors move (pins released, a hold closed, a hosted mutation's writes) on fields no queued
  * record will move them for. A pass that finds a record queued, or a floor that would not move,
- * writes nothing to the field; the fields the meter leaves no room for go to a pass of their own.
+ * writes nothing to the field ({@link PassLaw}).
  */
 export const floor = internalMutation({
   args: { fields: v.array(v.string()) },
   returns: v.null(),
   handler: async (ctx, { fields }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    const meter = new Meter(ctx);
+    const lined = new Meter(ctx, Meter.LINE);
     const retention = new Retention(ctx);
     for (const [at, field] of fields.entries()) {
-      if (at > 0 && !(await meter.reserve(Meter.STEP))) {
+      if (at > 0 && !(await lined.reserve(LATER))) {
         await Retention.wake(ctx, fields.slice(at));
         break;
       }
       const doc = await new Fields(ctx.db).row(field);
-      if (doc !== null) await retention.pass(doc);
+      if (doc !== null) await retention.pass(doc, at === 0 ? new Meter(ctx) : lined);
     }
     return null;
   },
@@ -756,11 +759,17 @@ export const write = mutation({
   },
 });
 
-/** Each row's lineage id, which names it inside collaborative values and names its fields. */
+/**
+ * Each row's lineage id, which names it inside collaborative values and names its fields
+ * ({@link Lookup}).
+ */
 export const lineages = query({
   args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
   returns: v.array(v.string()),
-  handler: async (ctx, { rows }) => await new Lineage(ctx.db).of(rows),
+  handler: async (ctx, { rows }) => {
+    await new Meter(ctx).hold({ databaseQueries: rows.length, documentsRead: rows.length });
+    return await new Lineage(ctx.db).of(rows);
+  },
 });
 
 /** The hosted id each lineage id names, or `null` for one no replay has inserted yet. */
