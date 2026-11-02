@@ -1764,6 +1764,12 @@ export class List {
     });
   }
 
+  /** The leaves of list `parent`, in order: a whole-value read. */
+  leaves(parent: Id | undefined): Leaf[] {
+    this.#whole();
+    return this.list(parent)?.view.all() ?? [];
+  }
+
   /** The items list `parent` renders, in order. */
   items(parent: Id | undefined): Id[] {
     this.#whole();

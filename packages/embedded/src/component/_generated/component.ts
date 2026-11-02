@@ -1473,6 +1473,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fields: Array<{
                 base: {
                   base: number;
+                  chain?: {
+                    at: number;
+                    edits?: Array<
+                      | { path: Array<number>; value: string }
+                      | {
+                          from: number;
+                          members: Array<string>;
+                          path: Array<number>;
+                          to: number;
+                        }
+                    >;
+                    json?: string;
+                    whole: boolean;
+                  };
                   fixes?: ArrayBuffer;
                   folded?: number;
                   frame?: ArrayBuffer;

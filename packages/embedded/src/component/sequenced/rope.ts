@@ -41,10 +41,28 @@ interface Slot {
 }
 
 /** A replacement in a string: `del` scalars at scalar `at` give way to `text`. */
-interface Splice {
+export interface Splice {
   readonly at: number;
   readonly del: number;
   readonly text: string;
+}
+
+/** A rendered JSON text's members, where `Rope.splice` finds an edit's place in it. */
+export interface Members {
+  count(): Promise<number>;
+  /**
+   * Where member `index` of the container opening at `container`, its commas at `level`, starts;
+   * or where it closes, when it holds no more members than `index`.
+   */
+  member(
+    container: number,
+    level: number,
+    index: number,
+  ): Promise<{ readonly at: number; readonly end: boolean }>;
+  /** Where the value of member `index` of the container opening at `container` starts. */
+  valued(container: number, level: number, index: number): Promise<number>;
+  /** Where the value starting at `at`, its commas at `level`, ends. */
+  closing(at: number, level: number): Promise<number>;
 }
 
 interface Entry {
@@ -197,7 +215,7 @@ function composed(a: readonly number[], b: readonly number[]): number[] {
  * beside its count, so a field's edit (`render`) finds the members it names along one path a
  * level. Nothing is written until `write`.
  */
-export class Rope {
+export class Rope implements Members {
   readonly #slots = new Map<number, Slot>();
   /** The stored nodes this rope's splices took out, by part, deleted at `write`. */
   readonly #gone = new Map<number, { readonly id: Id<"rendered">; readonly size: number }>();
@@ -407,24 +425,30 @@ export class Rope {
    */
   async render(edits: readonly Spliced[]): Promise<void> {
     const splices: Splice[] = [];
-    for (const edit of edits) splices.push(await this.#splice(edit));
+    for (const edit of edits) splices.push(await Rope.splice(edit, this));
     splices.sort((a, b) => a.at - b.at);
     await this.apply(splices);
   }
 
-  async #splice(edit: Spliced): Promise<Splice> {
+  /** Where `edit` splices the text `members` holds, each place found in the text before any edit. */
+  static async splice(this: void, edit: Spliced, members: Members): Promise<Splice> {
     const last = edit.path.length - 1;
+    const start = async (path: readonly number[]): Promise<number> => {
+      let at = 0;
+      for (const [depth, index] of path.entries()) at = await members.valued(at, depth + 1, index);
+      return at;
+    };
     if ("value" in edit) {
-      if (last < 0) return { at: 0, del: await this.count(), text: edit.value };
-      const container = await this.#start(edit.path.slice(0, last));
-      const at = await this.#value(container, edit.path.length, read(edit.path, last));
-      const end = await this.#find(at, { kind: "level", level: edit.path.length, k: 1 });
-      return { at, del: end.at - at, text: edit.value };
+      if (last < 0) return { at: 0, del: await members.count(), text: edit.value };
+      const container = await start(edit.path.slice(0, last));
+      const at = await members.valued(container, edit.path.length, read(edit.path, last));
+      const end = await members.closing(at, edit.path.length);
+      return { at, del: end - at, text: edit.value };
     }
-    const container = await this.#start(edit.path);
+    const container = await start(edit.path);
     const level = edit.path.length + 1;
-    const from = await this.#member(container, level, edit.from);
-    const to = await this.#member(container, level, edit.to);
+    const from = await members.member(container, level, edit.from);
+    const to = await members.member(container, level, edit.to);
     const join = edit.members.join(",");
     const some = edit.members.length > 0;
     if (!to.end) return { at: from.at, del: to.at - from.at, text: some ? `${join},` : "" };
@@ -433,25 +457,17 @@ export class Rope {
     return { at: from.at - 1, del: to.at - from.at + 1, text: some ? `,${join}` : "" };
   }
 
-  /** Where the container at `path` opens. */
-  async #start(path: readonly number[]): Promise<number> {
-    let at = 0;
-    for (const [depth, index] of path.entries()) at = await this.#value(at, depth + 1, index);
-    return at;
-  }
-
-  /** Where the value of member `index` of the container opening at `container` starts. */
-  async #value(container: number, level: number, index: number): Promise<number> {
-    const member = await this.#member(container, level, index);
+  async valued(container: number, level: number, index: number): Promise<number> {
+    const member = await this.member(container, level, index);
     if ((await this.#find(container, { kind: "char" })).char !== "{") return member.at;
     return (await this.#find(member.at, { kind: "colon" })).at + 1;
   }
 
-  /**
-   * Where member `index` of the container opening at `container`, its commas at `level`, starts;
-   * or where it closes, when it holds no more members than `index`.
-   */
-  async #member(
+  async closing(at: number, level: number): Promise<number> {
+    return (await this.#find(at, { kind: "level", level, k: 1 })).at;
+  }
+
+  async member(
     container: number,
     level: number,
     index: number,

@@ -10,12 +10,14 @@ import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import {
   type Answered,
+  type LinkedRead,
   type PinAnswer,
   type Read,
   type Refused,
   stood,
 } from "../component/sequenced/answers";
 import { Fieldwise } from "../component/sequenced/fieldwise";
+import { Links } from "../component/sequenced/links";
 import { runValidator, shownValidator } from "../component/sequenced/shown";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import {
@@ -147,7 +149,7 @@ type Request = Infer<typeof pushRequestValidator>;
 interface Prepared {
   readonly from: number;
   readonly answers: readonly (Answered | null)[];
-  readonly reads: readonly Read[];
+  readonly reads: readonly LinkedRead[];
   /** Each record's `B` reads by their stored pages, by its `bases` (`sequencer.prepare`). */
   readonly pages: readonly (readonly number[])[];
   readonly crossed?: string;
@@ -275,6 +277,7 @@ export class Push {
       return { answers: request.records.map(() => Push.#unbound()), pinned: [] };
     const caller = identity === undefined ? {} : { identity };
     let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [], refused: [] };
+    let links = new Links();
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
     let predicted = true;
@@ -323,6 +326,7 @@ export class Push {
           predicted,
           reserve,
         );
+        links = new Links();
       }
       if (prepared.crossed !== undefined) {
         if (at === 0)
@@ -358,7 +362,7 @@ export class Push {
         continue;
       }
       const { args, ...rest } = pushed;
-      const reads = predicted ? (prepared.reads[at - prepared.from] ?? []) : [];
+      const reads = predicted ? await links.whole(prepared.reads[at - prepared.from] ?? []) : [];
       lineages.clear();
       await lineages.find([args, reads]);
       const authored = await lineages.bind(recordOf(args) ?? {});

@@ -8,6 +8,7 @@
  */
 import type { Value } from "convex/values";
 
+import { LIMITS } from "../../src/lib/limits";
 import { Values } from "../../src/sequence/values";
 import { OrderPage } from "../../src/sequence/v2/order";
 import { ViewPage } from "../../src/sequence/v2/view";
@@ -109,6 +110,21 @@ export class CompositeCost {
     });
     if (device.inflight.length === from) throw new Error("the write authored nothing");
     return await simulation.headReads(0, from);
+  }
+
+  /**
+   * A list of `size` maps, then a read-ahead segment of records each appending one item, read as one
+   * segment: the bytes a linked record's `B` answers, on average past the segment's first.
+   */
+  static async chain(size: number): Promise<number> {
+    const simulation = await CompositeCost.#seed(size, false);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    for (let at = 0; at < LIMITS.sequencerBatch; at++)
+      simulation.write(0, (value) => [...items(value), { n: 1, v: at }]);
+    const [, ...links] = await simulation.chain(0, from);
+    return Math.round(links.reduce((sum, bytes) => sum + bytes, 0) / Math.max(links.length, 1));
   }
 
   /** One item of the middle of the list written a new plain value. */

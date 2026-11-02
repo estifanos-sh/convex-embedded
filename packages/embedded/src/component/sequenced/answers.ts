@@ -10,6 +10,7 @@ import type {
   Verdict,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Chained } from "../../../../../docs/spec/fields/base.yaml";
 import type { Twice } from "../../../../../docs/spec/storage/component/heads.md";
 
 /**
@@ -141,7 +142,7 @@ export const baseValidator = v.object({
    */
   pin: v.optional(v.number()),
   /**
-   * Any other kind's: `B`'s pages (`Composite.frame`), which its compile opens in the component,
+   * Any other kind's: `B`'s pages (`Composite.read`), which its compile opens in the component,
    * and the value it renders, which the run's handler reads.
    */
   state: v.optional(v.bytes()),
@@ -187,16 +188,49 @@ export const basesValidator = v.array(
 );
 export type Bases = Infer<typeof basesValidator>;
 
+const splicedValidator = v.union(
+  v.object({ path: v.array(v.number()), value: v.string() }),
+  v.object({
+    path: v.array(v.number()),
+    from: v.number(),
+    to: v.number(),
+    members: v.array(v.string()),
+  }),
+);
+
+/** {@link Chained} */
+const linkedValidator = v.object({
+  ...baseValidator.fields,
+  chain: v.optional(
+    v.object({
+      at: v.number(),
+      whole: v.boolean(),
+      json: v.optional(v.string()),
+      edits: v.optional(v.array(splicedValidator)),
+    }),
+  ),
+});
+export type Linked = Infer<typeof linkedValidator>;
+
+const rowRead = { table: v.string(), rowId: v.string(), lineage: v.string() };
+
 /** Each row's lineage and its fields' `B`, as a record's handler reads them. */
 export const readValidator = v.array(
   v.object({
-    table: v.string(),
-    rowId: v.string(),
-    lineage: v.string(),
+    ...rowRead,
     fields: v.array(v.object({ field: v.string(), ref: v.string(), base: baseValidator })),
   }),
 );
 export type Read = Infer<typeof readValidator>;
+
+/** {@link Chained} */
+export const linkedReadValidator = v.array(
+  v.object({
+    ...rowRead,
+    fields: v.array(v.object({ field: v.string(), ref: v.string(), base: linkedValidator })),
+  }),
+);
+export type LinkedRead = Infer<typeof linkedReadValidator>;
 
 /**
  * Each field a record's read-ahead read on the push's snapshot (`sequencer.prepare`), with the

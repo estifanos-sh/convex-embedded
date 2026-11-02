@@ -285,6 +285,7 @@ const EXACT = 2 ** 53;
 /** A field's containers in tables a clone shares, so a version or a `B` costs a count. */
 export class Field implements Base {
   #nodes = new Slots<Node>();
+  #since: Field | undefined;
   /** Each list item's or tree node's container, by its id; its node names its list. */
   #items = new Ids();
   /**
@@ -2076,7 +2077,7 @@ export class Field implements Base {
         fits(depth, 1);
         const list = body.list;
         if (list.tree) return this.#forestJson(handle, list, undefined, new Set(), depth + 1);
-        const items = list.list(undefined)?.view.all() ?? [];
+        const items = list.leaves(undefined);
         return `[${items.map((leaf) => this.#itemJson(handle, list, leaf, depth + 1, undefined)).join(",")}]`;
       }
       case "map":
@@ -2151,7 +2152,7 @@ export class Field implements Base {
     depth: number,
   ): string {
     const out: string[] = [];
-    for (const leaf of list.list(parent)?.view.all() ?? []) {
+    for (const leaf of list.leaves(parent)) {
       const item = Id.decode(leaf.key);
       if (item === undefined || seen.has(item.key)) continue;
       seen.add(item.key);
@@ -2166,11 +2167,17 @@ export class Field implements Base {
    * version's node and is passed over, and a changed one's members are read off its views' changed
    * pages against the version's (`View.changes`): the edits cost what changed and a logarithmic
    * path. Neighbouring stretches of one container's members are one edit, so no two edits meet.
+   * `since`, a clone taken earlier, stands for the version where it loaded the container.
    */
-  edits(): Spliced[] {
+  edits(since?: Field): Spliced[] {
     this.root(new Hashes());
     const edits: Spliced[] = [];
-    this.#edits(0, [], 0, edits);
+    this.#since = since;
+    try {
+      this.#edits(0, [], 0, edits);
+    } finally {
+      this.#since = undefined;
+    }
     const out: Spliced[] = [];
     for (const edit of edits) {
       const last = out.at(-1);
@@ -2191,6 +2198,8 @@ export class Field implements Base {
 
   /** Container `handle` as the version held it: none for one made since. */
   #was(handle: number): Node | undefined {
+    const since = this.#since;
+    if (since !== undefined && handle < since.#nodes.length) return since.#nodes.get(handle);
     const node = this.#held(handle);
     return node.owner === PRISTINE ? node : node.origin;
   }

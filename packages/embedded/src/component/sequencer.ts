@@ -22,7 +22,8 @@ import {
   errorValidator,
   pinAnswerValidator,
   pinValidator,
-  type Read,
+  type LinkedRead,
+  linkedReadValidator,
   readValidator,
   type Refused,
   renderedRowsValidator,
@@ -159,7 +160,7 @@ export const prepare = query({
   },
   returns: v.object({
     answers: v.array(v.union(v.null(), answerValidator)),
-    reads: v.array(readValidator),
+    reads: v.array(linkedReadValidator),
     /** Each record's `B` reads by their stored pages, a read each, by its `bases`. */
     pages: v.array(v.array(v.number())),
     /** Each admitted record refused before its run ({@link Based}), by its place in `records`. */
@@ -190,7 +191,7 @@ export const prepare = query({
         ? answered
         : Replicas.follow(capabilities, identity, record, answered, started);
     });
-    const base = new Base(ctx.db, secret);
+    const base = new Base(ctx.db, secret, true);
     const refused: { at: number; error: Refused }[] = [];
     if (capabilities !== undefined)
       for (const [at, { bases }] of records.entries()) {
@@ -203,7 +204,7 @@ export const prepare = query({
     const author = new Writer(Bytes.of(writer));
     const meter = new Meter(ctx);
     const batch = new Map<string, Folded[]>();
-    const reads: Read[] = [];
+    const reads: LinkedRead[] = [];
     const lineages = new Map<string, string>();
     let costliest: Partial<Usage> = {};
     let dearest = 0;

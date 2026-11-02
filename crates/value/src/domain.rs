@@ -75,6 +75,8 @@ impl Domain {
     pub const VISIBLE_LEVEL: Self = Self::new(b"convex-embedded/visible/level\0");
     /// A ledger record's claim.
     pub const RECORD_CLAIM: Self = Self::new(b"convex-embedded/ledger/record-claim\0");
+    /// A page a sealed base's frame carries, which its token names by this digest.
+    pub const BASE_PAGE: Self = Self::new(b"convex-embedded/ledger/base-page\0");
     /// An author's id.
     pub const AUTHOR: Self = Self::new(b"convex-embedded/identity/author\0");
 
@@ -116,6 +118,7 @@ impl Domain {
         ("VISIBLE_VIEW", Self::VISIBLE_VIEW),
         ("VISIBLE_LEVEL", Self::VISIBLE_LEVEL),
         ("RECORD_CLAIM", Self::RECORD_CLAIM),
+        ("BASE_PAGE", Self::BASE_PAGE),
         ("AUTHOR", Self::AUTHOR),
     ];
 }

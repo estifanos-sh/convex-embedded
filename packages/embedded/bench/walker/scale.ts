@@ -325,6 +325,14 @@ export class Scale {
         small: count(few),
         large: count(many),
       });
+    gates.push({
+      item: "C1",
+      name: "composite read-ahead link bytes",
+      unit: "bytes a linked record answers",
+      n: 200,
+      small: await CompositeCost.chain(200),
+      large: await CompositeCost.chain(2_000),
+    });
     const [hostedFew, hostedMany] = [await HostedCost.append(800), await HostedCost.append(8_000)];
     for (const [name, unit, count] of [
       [

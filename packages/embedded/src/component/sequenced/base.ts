@@ -5,7 +5,7 @@ import { Keyed } from "../../lib/domain";
 import { Writer } from "../../sequence/id";
 import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
-import type { Based } from "./answers";
+import type { Based, Linked } from "./answers";
 import { Branch, type Folded } from "./branch";
 import { Folds, type Span } from "./folds";
 import { Composite } from "./composite";
@@ -20,8 +20,8 @@ import type { Deployment, Empty } from "../../../../../docs/spec/fields/base.yam
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Ahead } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
-/** {@link Ahead}, in microseconds, fitted on the `inserts` check's read-aheads (2026-11-01). */
-const RATE = { byte: 0.115, folded: 17, placed: 91 };
+/** {@link Ahead}, in microseconds, fitted on the `inserts` check's answered bytes (2026-11-01). */
+const RATE = { byte: 0.12, folded: 11, placed: 121 };
 
 /**
  * The batch's records whose `B` were read, by field: each one's write of the field as it merges
@@ -29,8 +29,8 @@ const RATE = { byte: 0.115, folded: 17, placed: 91 };
  */
 export type Batched = ReadonlyMap<string, readonly Folded[]>;
 
-/** A `B` as read, before a device's record's is sealed. */
-export type Unsealed = Omit<Based, "token">;
+/** A `B` as read, before a device's record's is sealed, with the digest a link's seal covers. */
+export type Unsealed = Omit<Linked, "token"> & { readonly digest?: Uint8Array };
 
 /**
  * `B` for a record queued for the sequencer ({@link Deployment}): canonical at its
@@ -64,6 +64,8 @@ export class Base {
     private readonly db: QueryCtx["db"],
     /** None before any field exists: no head stands to seal a `B` of. */
     private readonly secret: Uint8Array | undefined,
+    /** {@link Chained} */
+    private readonly chained = false,
   ) {
     this.#ancestry = new Ancestry(db);
   }
@@ -87,11 +89,12 @@ export class Base {
   }
 
   /** `read` sealed for `writer` and `field`: the `B` a device's record compiles against. */
-  seal(writer: Uint8Array, field: string, read: Unsealed): Based {
-    return { ...read, token: this.#token(writer, field, read) };
+  seal(writer: Uint8Array, field: string, read: Unsealed): Linked {
+    const { digest, ...unsealed } = read;
+    return { ...unsealed, token: this.#token(writer, field, read, digest) };
   }
 
-  #token(writer: Uint8Array, field: string, read: Unsealed): string {
+  #token(writer: Uint8Array, field: string, read: Unsealed, digest?: Uint8Array): string {
     if (this.secret === undefined)
       throw new EmbeddedInvariantError("sequencer: a base sealed before any field");
     const hasher = Hasher.keyed(Keyed.BASE_TOKEN, this.secret)
@@ -112,7 +115,10 @@ export class Base {
     else
       hasher
         .fixed(Uint8Array.of(1))
-        .bytes(Bytes.of(read.state ?? new ArrayBuffer(0)))
+        .bytes(
+          digest ??
+            (read.state === undefined ? new Uint8Array(0) : Composite.digest(Bytes.of(read.state))),
+        )
         .bytes(Bytes.of(read.fixes ?? new ArrayBuffer(0)));
     return Hex.encode(hasher.finish());
   }
@@ -187,12 +193,24 @@ export class Base {
       batch.get(field) ?? [],
     );
     const placed = composite.placed;
-    const { frame, value } = await composite.read(author, standing, folds, stand, whole, cursor);
-    this.worked += Base.#work(frame.length, folds.length, composite.placed - placed);
+    const { frame, value, chain, digest } = await composite.read(
+      author,
+      standing,
+      folds,
+      stand,
+      whole,
+      cursor,
+      this.chained,
+    );
+    const rendered =
+      chain?.json?.length ?? (chain?.edits === undefined ? 0 : JSON.stringify(chain.edits).length);
+    this.worked += Base.#work(frame.length + rendered, folds.length, composite.placed - placed);
     return {
       base: standing,
       state: Bytes.buffer(frame),
-      value,
+      ...(value === undefined ? {} : { value }),
+      ...(chain === undefined ? {} : { chain }),
+      ...(digest === undefined ? {} : { digest }),
       folded: (cursor?.folded ?? 0) + folds.length,
       pin,
       needs: pin,

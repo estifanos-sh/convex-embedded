@@ -19,9 +19,11 @@ import { Hashes } from "../../src/sequence/v2/view";
 import { Values } from "../../src/sequence/values";
 import type { Id, MutationCtx } from "../../src/component/server";
 import type { Audited } from "../../../../docs/spec/sync/drift.yaml";
+import type { Chained } from "../../../../docs/spec/fields/base.yaml";
 import { Audit } from "../../src/component/sequenced/audit";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
+import type { Folded } from "../../src/component/sequenced/branch";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Compile } from "../../src/component/sequenced/compile";
 import { Composite } from "../../src/component/sequenced/composite";
@@ -306,6 +308,37 @@ export class Kinds3 {
       for (const rec of device.inflight.slice(from)) await this.#read(base, device, rec);
     });
     return spent;
+  }
+
+  /**
+   * The bytes each of device `w`'s records from `from` answers, read ahead as one segment
+   * ({@link Chained}): each read folds the records before it as merged, as `sequencer.prepare` does.
+   */
+  async chain(w: number, from: number): Promise<number[]> {
+    const device = this.devices[w] as Device;
+    const answered: number[] = [];
+    await this.deployment.run("chain", async (ctx: MutationCtx) => {
+      const base = new Base(ctx.db, SECRET, true);
+      const mates: Folded[] = [];
+      for (const rec of device.inflight.slice(from)) {
+        const span = { since: rec.since, counter: rec.counter };
+        const batch = new Map([[FIELD, mates]]);
+        const read = await base.read(
+          FIELD,
+          this.kind,
+          device.writer.bytes,
+          rec.base,
+          batch,
+          span,
+          true,
+        );
+        const value = read.chain?.json ?? JSON.stringify(read.chain?.edits ?? read.value ?? null);
+        answered.push((read.state?.byteLength ?? 0) + value.length);
+        const { counter, base: at, pin, edits, clock } = rec;
+        mates.push({ counter, base: at, pin, edits, clock, merged: true });
+      }
+    });
+    return answered;
   }
 
   async #read(base: Base, device: Device, rec: Rec): ReturnType<Base["read"]> {

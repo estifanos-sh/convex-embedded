@@ -2,7 +2,7 @@ import { Writer } from "../../sequence/id";
 import { type Record, writeMinted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
-import type { Based, Read, Rows } from "./answers";
+import type { Linked, LinkedRead, Rows } from "./answers";
 import type { Span } from "./folds";
 import { Base } from "./base";
 import type { Folded } from "./branch";
@@ -46,7 +46,7 @@ export class Reads {
   }
 
   /** The `B` of each field of `rows`. */
-  async read(rows: Rows): Promise<Read> {
+  async read(rows: Rows): Promise<LinkedRead> {
     const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
     const unread = rows.filter(({ table, rowId }) => !this.lineages.has(key(table, rowId)));
     const found = await new Lineage(this.db).of(
@@ -78,7 +78,7 @@ export class Reads {
     );
   }
 
-  async #field(ref: string, kind: Kind | undefined): Promise<Based> {
+  async #field(ref: string, kind: Kind | undefined): Promise<Linked> {
     let base = this.bases.get(ref);
     const span: Span | undefined =
       base === undefined && this.span !== undefined ? { ...this.span, head: true } : this.span;
@@ -110,7 +110,7 @@ export class Reads {
    * Take `record`'s writes of the fields `read` holds as merged, so the `B` a later record of the
    * batch reads stands on them, as the record rows its push writes when it merges.
    */
-  merged(record: Record, read: Read): void {
+  merged(record: Record, read: LinkedRead): void {
     const based = new Map(
       read.flatMap((row) => row.fields.map((field) => [field.ref, field.base])),
     );

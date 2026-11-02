@@ -146,6 +146,11 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "A ledger record's claim.",
   },
+  basePage: {
+    path: "ledger/base-page",
+    hash: "sha256",
+    about: "A page a sealed base's frame carries, which its token names by this digest.",
+  },
   baseToken: {
     path: "ledger/base-token",
     hash: "hmac",

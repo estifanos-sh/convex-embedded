@@ -34,7 +34,10 @@ Flat:
 Sealed:
   rule: >-
     `B` reaches the compile sealed by the deployment's secret, exactly as the handler read it, so no
-    caller hands the compile a base of its own.
+    caller hands the compile a base of its own. A field's of any kind but text seals its frame by a
+    digest of its version, tops and lists and of each page's key and digest in key order, so a
+    frame rebuilt from a chain (Chained) seals as the same frame read whole; one naming a page twice
+    is refused.
   from: [principles.Authorization]
 
 Once:
@@ -63,3 +66,14 @@ Batched:
     before it); each `B` folds only the batch-mates since the record before it read the field.
   from: [Device, Once]
   checked: [drain-kinds, batched]
+
+Chained:
+  rule: >-
+    A push's read-ahead answers the `B` of a field of any kind but text as a chain: the first record
+    of its segment to read the field on a branch gets it whole, its value as the rendered JSON
+    (storage/component/rendered.md, Json), and each later record reading the same branch gets only
+    the frame's pages no record before it got as they stand and its value's edits since the record
+    before (`Field.edits`). The push rebuilds each `B` whole before its record runs, so the run and
+    its compile read exactly the `B` read whole: a segment pays the field's whole once, and each
+    record after it what changed. A text's `B` is answered whole.
+  from: [Batched, Flat, Sealed, principles.Cost]
