@@ -127,6 +127,11 @@ export class Slice {
     return (await this.meter.shortfall(Meter.plus(this.#reserve, need))) === undefined;
   }
 
+  /** Admit `need`, which {@link holds} held beside the rows read for it. */
+  held(need: Partial<Usage>): void {
+    this.#next = Slice.ROW * (need.documentsWritten ?? 0);
+  }
+
   /** {@link admits} against the metrics {@link begin} read, with no syscall. */
   holds(need: Partial<Usage>): boolean {
     if (!this.#moved || this.#metrics === undefined) return false;

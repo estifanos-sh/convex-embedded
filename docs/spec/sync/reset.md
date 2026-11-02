@@ -53,7 +53,8 @@ together and none waits on another's conflict.
 ## Cleared
 
 It clears, detached markers first, each with its field's head and the value kept for it, whose row
-is gone, then heads, each head's value kept as it goes (Kept), every table a contract shaped: the
+is gone, then heads, each head's value kept as it goes (Kept) and the rows read to render it deleted
+with it, so no later step reads them again, every table a contract shaped: the
 detached markers, the sequenced fields' heads, the plans placing kept values (Planned), rendered
 values and starts, floors, sweeps, what refused handles left owed, snapshot holds, pins, queue and its names, records, placements, log pages,
 versions, standing tracks, fold cursors and spaces, id index, retirement entries and pages; each
@@ -110,7 +111,8 @@ lineage's `fieldRef` at its row, of the kind the release declares and searched w
 (Declared), in its own placement: its head, first version and rendered copy written once, at the
 write's seq, and no empty version before them (storage/component/versions.md, First). A value its
 kind's empty one holds whole plans no write, and its field starts empty at seq 0 as a hosted write
-starts a field with no head. Each is deleted once its last write is placed. The stamp
+starts a field with no head. Each is deleted once its last write is placed: a value of one write in the
+slice placing it, by the rows its plan read, which a slice handing the plan on hands with it. The stamp
 names the contract restoring, so a release landing while it does clears and keeps again what an older
 one restored.
 
@@ -162,10 +164,11 @@ Opaque), is refused, and ends a rejected revision with its code kept on its devi
 Every step of a slice starts only while the slice holds back, past the writes of `Meter.STEP`, the reset's row and the slice's (Job) it reads to end the slice, and what an earlier step owes, and under the line at
 which Convex warns of a transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of
 each), what a count read before it says it spends, never what a step before it spent, each row
-a write deletes, patches or replaces read again as Convex reads it: a delete the row it read; a keep its field's rendered copy, which its head counts (storage/component/heads.md, Head: `shown`, a
-rich text's every row), its admission, the header and parts its Convex JSON writes (at most six
+a write deletes, patches or replaces read again as Convex reads it: a delete the row it read, and no byte written (convex-backend `Transaction::delete_inner` reads the document whole); a keep its field's rendered copy, which its head counts (storage/component/heads.md, Head: `shown`, a
+rich text's every row), each of its rows again as the keep deletes it, its admission, the header and parts its Convex JSON writes (at most six
 bytes for each byte of a text's copy, a composite's copy itself) and the value kept for it before;
-a plan the kept value's parts, which its header counts, and its refusal; an empty field's start its head, version, rendered
+a plan the kept value's parts, which its header counts, and its refusal; a drop each kept row,
+twice where no slice handed it the rows its plan read; an empty field's start its head, version, rendered
 root, empty pages and ids, each at most a page (`BUDGET`) beside the names its header holds, and,
 for the slice's first start of a field, empty or by its first write, the secret row as read before it, once, written when none is yet; a plan's writes, once made, the rows that hold them; a write every row its field's version reaches, which its head counts
 (`stored`), each read, every bucket of its ids probed at each level, and written again, the rendered
@@ -196,12 +199,13 @@ moved nothing schedules the next. Every write fits a fresh slice: the largest fi
 and one write stay under the line, which the reset check measures. Each kind of step reports, once
 a slice, what its steps were admitted on beside what they spent, which the reset check holds, and no step runs again smaller. A delete step takes, of the rows its table's read reaches, as many as
 the slice holds by the metrics its last step read and those rows, so the slice reads its metrics
-once a run of rows, never once a row.
+once a run of rows, never once a row, and deletes every row it read but the one past them: each row it
+deletes is read once by the step and once by Convex's delete, and no later slice reads it again.
 
 ## Work
 
 A slice's steps take on work counted before each starts, never timed: a keep the bytes of the value
-its head counts, a plan the bytes of the kept value, an empty field's start, and a write its changes,
+its head counts and each row of it the keep deletes, a plan the bytes of the kept value, an empty field's start, and a write its changes,
 what its plan counts its leaves and rendered copy to add, each at a rate of Convex's own execution
 the reset check fitted over the check's slices, beside a value's, a start's or a write's own, a write
 starting its field at a rate of its own; a nested call, a searched write's or a versions step's,

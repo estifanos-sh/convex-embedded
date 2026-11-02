@@ -60,6 +60,12 @@ const RATE = {
 /** A kept value's first row, which names its field and row, and its refusal once unplaced. */
 export type Header = Doc<"kept">;
 
+/** A value a head renders, and the rows read for it, which its keep deletes ({@link KeptLaw}). */
+export interface Rendering {
+  readonly value: Value;
+  readonly rows: readonly Id<"orderPages" | "viewPages" | "ids" | "rendered">[];
+}
+
 export interface Shared {
   readonly secret: Doc<"keys"> | null;
 }
@@ -93,17 +99,18 @@ export class Kept {
     };
   }
 
-  static dropping(this: void, header: Header | null): Partial<Usage> {
+  /** {@link Cost}: each row deleted, found by its `ref` unless its `rows` were read. */
+  static dropping(this: void, header: Header | null, rows?: readonly unknown[]): Partial<Usage> {
     if (header === null) return {};
     const parts = Kept.#parts(header.bytes ?? LIMITS.documentBytes);
     const bytes =
       Store.size(header) + (header.bytes ?? LIMITS.documentBytes) + parts * Kept.#part(header.ref);
+    const found = rows === undefined ? 2 : 1;
     return {
-      databaseQueries: parts + 2,
-      documentsRead: 2 * (parts + 1),
-      bytesRead: 2 * bytes,
+      databaseQueries: parts + found,
+      documentsRead: found * (parts + 1),
+      bytesRead: found * bytes,
       documentsWritten: parts + 1,
-      bytesWritten: bytes,
     };
   }
 
@@ -112,14 +119,17 @@ export class Kept {
     head: Doc<"heads">,
     header: Header | null,
   ): Partial<Usage> | undefined {
-    const gone = Meter.plus(Slice.again(Store.size(head)), {
-      documentsWritten: 1,
-      bytesWritten: Store.size(head),
-    });
+    const gone = Meter.plus(Slice.again(Store.size(head)), { documentsWritten: 1 });
     if (head.table === undefined || header?.tried === "") return gone;
     const text = Texts.of(head.kind);
     const shown = text === "rich" ? head.stored : head.shown;
     if (shown === undefined) return undefined;
+    const taken = {
+      databaseQueries: shown.rows,
+      documentsRead: shown.rows,
+      bytesRead: shown.bytes,
+      documentsWritten: shown.rows,
+    };
     const json = text === undefined ? shown.bytes : 6 * shown.bytes + 2;
     const parts = Kept.#parts(json);
     const writer = new Hosted(head.field, undefined).writer.hex;
@@ -128,7 +138,7 @@ export class Kept {
       bytesWritten: json + parts * Kept.#part(head.field),
     });
     return Meter.plus(
-      Meter.plus(Kept.#read(shown, text), written),
+      Meter.plus(Kept.#read(shown, text), Meter.plus(written, taken)),
       Meter.plus(Kept.dropping(header), gone),
     );
   }
@@ -244,7 +254,11 @@ export class Kept {
       case "keep": {
         const { head } = of;
         const shown = Texts.of(head.kind) === "rich" ? head.stored : head.shown;
-        return RATE.kept + RATE.keptByte * (shown?.bytes ?? LIMITS.documentBytes);
+        return (
+          RATE.kept +
+          RATE.keptByte * (shown?.bytes ?? LIMITS.documentBytes) +
+          Slice.ROW * (shown?.rows ?? 0)
+        );
       }
       case "plan":
         return RATE.plannedByte * (of.header.bytes ?? LIMITS.documentBytes);
@@ -362,20 +376,28 @@ export class Kept {
       .unique();
   }
 
-  /** The value `head` renders: a text's from its roots, any other kind's from its rendered copy. */
-  async render(head: Doc<"heads">): Promise<Value | undefined> {
+  /**
+   * The value `head` renders, a text's from its roots, any other kind's from its rendered copy, and
+   * the rows read for it.
+   */
+  async render(head: Doc<"heads">): Promise<Rendering | undefined> {
     const rich = Texts.of(head.kind);
-    if (rich === undefined) return (await new Rendered(this.ctx.db).shown(head))?.value;
+    if (rich === undefined) {
+      const read = await new Rendered(this.ctx.db).read(head);
+      return read === undefined ? undefined : { value: read.shown.value, rows: read.rows };
+    }
     if (head.roots === undefined) return undefined;
     const roots = decodeRoots(Bytes.of(head.roots));
-    return await Texts.value(
+    const store = new Store(this.ctx.db, head.field, "", head.seq, undefined, Store.carried(head));
+    const value = await Texts.value(
       this.ctx.db,
       head.field,
       head.seq,
       roots,
       rich === "rich",
-      new Store(this.ctx.db, head.field, "", head.seq, undefined, Store.carried(head)),
+      store,
     );
+    return { value, rows: store.owned() };
   }
 
   /** What keeping `json` writes: its header and parts, and its UTF-8 bytes. */
@@ -390,11 +412,17 @@ export class Kept {
    * Keep `json`, the Convex JSON of the value `head` renders, in place of the value an earlier
    * reset kept unplaced for its field when one is `held`: what its field holds now is newer. Its
    * restore mints past the clock its hosted writer reached, so no id it mints is one that writer
-   * minted before.
+   * minted before. The rows `read` rendering it go with it ({@link Cost}).
    */
-  async keep(head: Doc<"heads">, json: string, held: boolean): Promise<void> {
+  async keep(
+    head: Doc<"heads">,
+    json: string,
+    held: boolean,
+    read: Rendering["rows"],
+  ): Promise<void> {
     const { table, rowId, name, lineage } = head;
     const db = this.ctx.db;
+    for (const row of read) await db.delete(row);
     if (held) await this.drop(head.field);
     const admission = await db
       .query("admissions")

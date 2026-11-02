@@ -1,4 +1,4 @@
-import { type Infer, v, type Value } from "convex/values";
+import { type Infer, v } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import {
@@ -9,7 +9,7 @@ import {
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { type Header, Kept } from "./kept";
+import { type Header, Kept, type Rendering } from "./kept";
 import { Meter } from "./meter";
 import { Plan, type Planned } from "./plan";
 import type { declaredValidator } from "./schema";
@@ -45,6 +45,7 @@ export type Declared = Infer<typeof declaredValidator>;
 /** {@link PlannedLaw} */
 export const handedValidator = v.object({
   ref: v.string(),
+  rows: v.optional(v.array(v.id("kept"))),
   writes: v.array(
     v.object({
       changes: v.bytes(),
@@ -63,7 +64,7 @@ export type Handed = Infer<typeof handedValidator>;
 interface Planning {
   readonly held: boolean;
   readonly writes: readonly Planned[];
-  readonly rows: readonly Id<"kept">[] | undefined;
+  readonly rows: Id<"kept">[] | undefined;
 }
 
 /**
@@ -161,7 +162,8 @@ export class Reset {
       }
       await slice.run("keep", need ?? {}, async () => {
         const keeping = await this.#keepable(kept, head, header);
-        if (keeping !== undefined) await kept.keep(head, Kept.json(keeping.value), keeping.held);
+        if (keeping !== undefined)
+          await kept.keep(head, Kept.json(keeping.value), keeping.held, keeping.rows);
         await ctx.db.delete("heads", head._id);
       });
     }
@@ -184,22 +186,14 @@ export class Reset {
           need = more;
           gone.push(next.value);
         }
-        let taken = gone.length;
-        while (!(await slice.admits(need))) {
-          if (taken === 1) {
-            await this.#defer(slice);
-            return false;
-          }
-          taken = Math.ceil(taken / 2);
-          need = gone.slice(0, taken).reduce((sum, row) => Meter.plus(sum, Reset.#gone(row)), {});
-        }
-        await slice.run("delete", Meter.plus(need, read), async () => {
-          for (const row of gone.slice(0, taken)) await ctx.db.delete(table, row._id);
-        });
-        if (taken < gone.length) {
-          await this.#next();
+        if (gone.length > 1) slice.held(need);
+        else if (!(await slice.admits(need))) {
+          await this.#defer(slice);
           return false;
         }
+        await slice.run(`delete.${table}`, Meter.plus(need, read), async () => {
+          for (const row of gone) await ctx.db.delete(table, row._id);
+        });
       }
     }
     await slice.begin();
@@ -258,6 +252,8 @@ export class Reset {
         planning = planned;
         holding ||= planned.held;
       }
+      const rows = planning?.rows;
+      const dropping = Kept.dropping(header, rows);
       const [unheld] = planning?.held === false ? planning.writes : [];
       if (unheld !== undefined) {
         const shared = await kept.shared();
@@ -266,9 +262,13 @@ export class Reset {
         const write = { ...unheld, ref: header.ref, write: 0, changes };
         const need = Kept.placing(header, null, write, search !== undefined, shared);
         const work = Kept.work({ step: "create", write, searched: search !== undefined });
-        if (need === undefined || !(await slice.admits(need, work))) {
+        if (need === undefined || !(await slice.admits(Meter.plus(need, dropping), work))) {
           if (slice.moved)
-            return await this.#next({ ref: header.ref, writes: [{ ...unheld, changes }] });
+            return await this.#next({
+              ref: header.ref,
+              ...(rows === undefined ? {} : { rows }),
+              writes: [{ ...unheld, changes }],
+            });
           throw new EmbeddedInvariantError("reset: a fresh slice holds back no write of a value");
         }
         await slice.run(
@@ -310,16 +310,15 @@ export class Reset {
         const shared = await kept.shared();
         await slice.begin();
         const starting = Kept.starting(header, shared);
-        if (!(await slice.admits(starting, Kept.work({ step: "start" }))))
+        if (!(await slice.admits(Meter.plus(starting, dropping), Kept.work({ step: "start" }))))
           return await this.#defer(slice);
         await slice.run("start", starting, async () => {
           await kept.start(header, target.kind, search, shared);
         });
       }
       await slice.begin();
-      const dropping = Kept.dropping(header);
       if (!(await slice.admits(dropping))) return await this.#defer(slice);
-      await slice.run("drop", dropping, async () => await kept.drop(header.ref, planning?.rows));
+      await slice.run("drop", dropping, async () => await kept.drop(header.ref, rows));
     }
     await ctx.db.replace("contracts", row._id, {
       wire: CURRENT_WIRE_CONTRACT_ID,
@@ -343,11 +342,12 @@ export class Reset {
       return (await this.#refuse(slice, kept, header, attempt, "EMBEDDED_INADMISSIBLE", refusal))
         ? "refused"
         : undefined;
-    let planned: Planned[] | "refused" | undefined =
-      handed?.ref === header.ref
-        ? handed.writes.map((write) => ({ ...write, changes: Bytes.of(write.changes) }))
-        : undefined;
-    let rows: Id<"kept">[] | undefined;
+    const carried = handed?.ref === header.ref ? handed : undefined;
+    let planned: Planned[] | "refused" | undefined = carried?.writes.map((write) => ({
+      ...write,
+      changes: Bytes.of(write.changes),
+    }));
+    let rows = carried?.rows;
     if (planned === undefined) {
       await slice.begin();
       const need = Meter.plus(
@@ -397,6 +397,7 @@ export class Reset {
         throw new EmbeddedInvariantError("reset: a fresh slice holds back no plan of a value");
       return {
         ref: header.ref,
+        ...(rows === undefined ? {} : { rows }),
         writes: writes.map((write) => ({ ...write, changes: Bytes.buffer(write.changes) })),
       };
     }
@@ -437,8 +438,7 @@ export class Reset {
 
   static #gone(this: void, doc: object | null): Partial<Usage> {
     if (doc === null) return {};
-    const bytes = Store.size({ ...doc });
-    return Meter.plus(Slice.again(bytes), { documentsWritten: 1, bytesWritten: bytes });
+    return Meter.plus(Slice.again(Store.size({ ...doc })), { documentsWritten: 1 });
   }
 
   /**
@@ -450,11 +450,11 @@ export class Reset {
     kept: Kept,
     head: Doc<"heads">,
     header: Header | null,
-  ): Promise<{ readonly value: Value; readonly held: boolean } | undefined> {
+  ): Promise<(Rendering & { readonly held: boolean }) | undefined> {
     if (head.table === undefined) return undefined;
     if (header !== null && header.tried === "") return undefined;
-    const value = await kept.render(head);
-    return value === undefined ? undefined : { value, held: header !== null };
+    const rendering = await kept.render(head);
+    return rendering === undefined ? undefined : { ...rendering, held: header !== null };
   }
 
   static #plain(this: void, doc: Doc<Cleared>): boolean {

@@ -331,6 +331,14 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     return new Map([...this.#rows].map(([key, { page }]) => [key, page]));
   }
 
+  /** The rows of its own space read, pages and `ids` rows alike. */
+  owned(): Id<Table | "ids">[] {
+    const rows: Id<Table | "ids">[] = [];
+    for (const { id, own } of this.#rows.values()) if (own) rows.push(id);
+    for (const { read } of this.#buckets.values()) if (read) rows.push(read._id);
+    return rows;
+  }
+
   read(key: Key): Page {
     const page = this.held(key);
     if (page === undefined) throw new Missing(key);

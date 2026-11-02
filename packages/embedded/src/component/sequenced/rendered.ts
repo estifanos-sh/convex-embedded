@@ -1,7 +1,7 @@
 import { type JSONValue, jsonToConvex, type Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
-import type { Doc, MutationCtx, QueryCtx } from "../server";
+import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
 import type { Kind } from "../../sequence/schema";
 import { type Body, type Lazy, type Node, Rope, type Root } from "./rope";
@@ -34,15 +34,22 @@ export class Rendered<D extends Db = Db> {
   constructor(private readonly db: D) {}
 
   async held(head: Head): Promise<string | undefined> {
+    return (await this.#read(head))?.held;
+  }
+
+  async #read(
+    head: Head,
+  ): Promise<{ readonly held: string; readonly nodes: Doc<"rendered">[] } | undefined> {
     const root = head.rendered;
     if (root === undefined) return undefined;
+    const docs = root.parts === undefined ? [] : await this.#nodes(head.field);
     const nodes = new Map<number, Root | Node>([[0, root]]);
-    if (root.parts !== undefined)
-      for (const doc of await this.#nodes(head.field)) nodes.set(doc.part, doc);
-    return Rope.join((part) => {
+    for (const doc of docs) nodes.set(doc.part, doc);
+    const held = Rope.join((part) => {
       const node = nodes.get(part);
       return node === undefined ? undefined : Rope.body(node);
     });
+    return { held, nodes: docs };
   }
 
   /**
@@ -50,12 +57,19 @@ export class Rendered<D extends Db = Db> {
    * it in one range when it has any; nothing while the head holds no root.
    */
   async shown(head: Head): Promise<Shown | undefined> {
-    const held = await this.held(head);
-    if (held === undefined) return undefined;
+    return (await this.read(head))?.shown;
+  }
+
+  /** {@link shown}, and the documents below its root it read. */
+  async read(
+    head: Head,
+  ): Promise<{ readonly shown: Shown; readonly rows: Id<"rendered">[] } | undefined> {
+    const read = await this.#read(head);
+    if (read === undefined) return undefined;
+    const value = Rendered.#value(read.held, head.rendered?.json === true);
     return {
-      ref: head.field,
-      seq: head.seq,
-      value: Rendered.#value(held, head.rendered?.json === true),
+      shown: { ref: head.field, seq: head.seq, value },
+      rows: read.nodes.map((node) => node._id),
     };
   }
 

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -22,11 +22,13 @@ import type { Row as Measured } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Instruments } from "./linear/threaded";
 import { FOREIGN } from "./linear/tamper";
+import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type {
   Begin,
   Cleared,
+  Cost,
   Declared,
   Ended,
   Ids,
@@ -249,7 +251,7 @@ export class ResetCheck {
       guardMs,
     );
     if (out === undefined) verdict.fail("the reset check reads the function log beside its report");
-    const log = `${out}.backend.functions.jsonl`;
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
     await ResetCheck.fresh();
     const started = performance.now();
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -457,7 +459,7 @@ export class ResetCheck {
     await late.destroy();
     phase = "slices";
     diagnose = () => "";
-    const detected = await ResetCheck.slices(log, since, hosted);
+    const detected = await ResetCheck.slices(marks, since, hosted);
 
     await reader.idle();
     await reader.destroy();
@@ -498,7 +500,7 @@ export class ResetCheck {
     const rotationRows = (await hosted.query(rows, { run })) as Kinds[];
     const rotationSized = await measured();
     const rotationKept = await leftover();
-    const rotationSlices = await ResetCheck.slices(log, rotationSince, hosted);
+    const rotationSlices = await ResetCheck.slices(marks, rotationSince, hosted);
 
     phase = "survivor";
     const survived = `${run}:survivor`;
@@ -600,7 +602,7 @@ export class ResetCheck {
     const heldLate = await reviver.tamper(null);
     await reviver.destroy();
     phase = "held slices";
-    const heldSlices = await ResetCheck.slices(log, heldSince, hosted);
+    const heldSlices = await ResetCheck.slices(marks, heldSince, hosted);
 
     phase = "standing";
     const standingSent = new Sent();
@@ -698,7 +700,7 @@ export class ResetCheck {
     });
     await hosted.mutation(remove, { run: goneRun, n: 0 });
     await goneCollected;
-    const schemaSlices = await ResetCheck.slices(log, schemaSince, hosted);
+    const schemaSlices = await ResetCheck.slices(marks, schemaSince, hosted);
     phase = "schema again";
     const SET = [7, 8];
     await hosted.mutation(put, { run: schemaRun, n: 0, set: SET });
@@ -754,6 +756,11 @@ export class ResetCheck {
     check(
       unfit.length === 0,
       `${unfit.length} writes were admitted on more than a fresh slice holds: ${JSON.stringify(unfit.slice(0, 4))}`,
+    );
+    const reread = phases.flatMap((slices) => ResetCheck.reread(slices));
+    check(
+      reread.length === 0,
+      `${reread.length} delete steps read rows past each one they take, once and once by its delete, and one past them: ${JSON.stringify(reread.slice(0, 4))}`,
     );
     const overworked = phases.flatMap((slices) => ResetCheck.overworked(slices));
     check(
@@ -1070,26 +1077,11 @@ export class ResetCheck {
    * Every slice of the reset the function log holds from `since`: once a mutation called after
    * the last slice is in it, the log holds each slice before it.
    */
-  static async slices(log: string, since: number, hosted: ConvexHttpClient): Promise<Slice[]> {
-    const lines = () => ResetCheck.#completions(log, since);
-    const marks = lines().filter((event) => event.identifier === "sequencer:mark").length;
+  static async slices(marks: Marks, since: number, hosted: ConvexHttpClient): Promise<Slice[]> {
+    const before = marks.count();
     await hosted.mutation(mark, {});
-    const marked = () =>
-      lines().filter((event) => event.identifier === "sequencer:mark").length > marks;
-    // The watch is armed before the log is read: a line written between a read and a later watch
-    // wakes nothing, and nothing writes after the mark. It watches the log itself: on macOS a
-    // directory's watch misses an append through a descriptor already open.
-    await new Promise<void>((resolve) => {
-      const watcher = watch(log, () => {
-        if (!marked()) return;
-        watcher.close();
-        resolve();
-      });
-      if (!marked()) return;
-      watcher.close();
-      resolve();
-    });
-    return lines()
+    await marks.after(before);
+    return ResetCheck.#completions(marks, since)
       .filter((event) => event.componentPath === "embedded" && event.identifier === "steps:reset")
       .map((event) => {
         const usage = record(event.usageStats) ?? {};
@@ -1106,21 +1098,14 @@ export class ResetCheck {
       });
   }
 
-  static ran(this: void, log: string, since: number, identifier: string): number {
-    return ResetCheck.#completions(log, since).filter(
+  static ran(this: void, marks: Marks, since: number, identifier: string): number {
+    return ResetCheck.#completions(marks, since).filter(
       (event) => event.componentPath === "embedded" && event.identifier === identifier,
     ).length;
   }
 
-  static #completions(this: void, log: string, since: number): Json[] {
-    return (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).flatMap((line) => {
-      try {
-        const event = record(JSON.parse(line));
-        return event?.kind === "Completion" && Number(event.timestamp) >= since ? [event] : [];
-      } catch {
-        return [];
-      }
-    });
+  static #completions(this: void, marks: Marks, since: number): Json[] {
+    return marks.lines().filter((event) => Number(event.timestamp) >= since);
   }
 
   static steps(this: void, lines: unknown): Step[] {
@@ -1129,7 +1114,7 @@ export class ResetCheck {
       return Array.isArray(held) ? held.map(String) : [];
     });
     return messages.flatMap((message) => {
-      const found = /^'?reset (\w+) (\{.*\})'?$/.exec(message);
+      const found = /^'?reset ([\w.]+) (\{.*\})'?$/.exec(message);
       if (found === null) return [];
       const parsed = record(JSON.parse(found[2] ?? "{}")) ?? {};
       const counts = (held: unknown): Counts => {
@@ -1208,6 +1193,28 @@ export class ResetCheck {
           (step.step === "place" || step.step === "create") &&
           COUNTED.some((metric) => step.largest[metric] > fresh[metric]),
       ),
+    );
+  }
+
+  /** {@link Cost}: the delete steps of a slice reading a row they did not take, or one twice. */
+  static reread(
+    this: void,
+    slices: readonly Slice[],
+  ): { slice: number; step: string; read: number; deleted: number; count: number }[] {
+    return slices.flatMap((slice, at) =>
+      slice.steps
+        .filter(
+          (step) =>
+            step.step.startsWith("delete.") &&
+            step.spent.documentsRead > 2 * step.spent.documentsWritten + step.count,
+        )
+        .map((step) => ({
+          slice: at,
+          step: step.step,
+          read: step.spent.documentsRead,
+          deleted: step.spent.documentsWritten,
+          count: step.count,
+        })),
     );
   }
 

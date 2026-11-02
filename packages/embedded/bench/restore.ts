@@ -9,6 +9,7 @@ import { Slice } from "../src/component/slice";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { FOREIGN } from "./linear/tamper";
+import { Marks } from "./marks";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
@@ -39,7 +40,10 @@ interface Measured {
   readonly failed: number;
   readonly documentsRead: number;
   readonly documentsWritten: number;
+  readonly bytesRead: number;
   readonly bytesWritten: number;
+  readonly bytesKept: number;
+  readonly readPerKept: number;
   readonly perSlice: { documents: number; ms: number; userMs: number; work: number };
   readonly most: { documents: number; ms: number; userMs: number; work: number };
   readonly perBlock: { slices: number; documents: number; ms: number };
@@ -51,8 +55,8 @@ interface Measured {
  * The `restore` scale gate ({@link Slices}, {@link Work}): a paper of `scale` blocks, as the notes
  * demo's note, every third bold, beside as many searched titles, then the same at `10 × scale`;
  * after each, the component's stamp names another wire contract and a reset runs to the end. Each reset's slices, documents and
- * milliseconds per slice, and per block, are reported: none fails, and every cost per block and per
- * slice at 10N stays within {@link LINEAR} of N's. Then the app deletes the larger paper's rows
+ * milliseconds per slice and per block, and its bytes read per byte kept, are reported: none fails,
+ * and each of them at 10N stays within {@link LINEAR} of N's. Then the app deletes the larger paper's rows
  * and a reset runs while their collection is pending: it restores only the rows that stand
  * ({@link KeptLaw}).
  */
@@ -70,7 +74,7 @@ export class RestoreCheck {
     );
     if (out === undefined)
       verdict.fail("the restore check reads the function log beside its report");
-    const log = `${out}.backend.functions.jsonl`;
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
     await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     const live = new ConvexClient(url);
@@ -117,7 +121,7 @@ export class RestoreCheck {
       phase = `reset ${blocks}`;
       const since = Date.now() / 1000;
       await resetting(`${blocks} blocks`);
-      const slices = await ResetCheck.slices(log, since, hosted);
+      const slices = await ResetCheck.slices(marks, since, hosted);
       const after: string[] = await hosted.query(outline, { paper });
       if (after.length !== blocks)
         failures.push(`the paper of ${blocks} holds ${after.length} blocks after its reset`);
@@ -132,11 +136,11 @@ export class RestoreCheck {
     const deleted = 3 * large.blocks + 1;
     await RestoreCheck.clear(hosted, papers[1] ?? "", `${run}:${large.blocks}`);
     await resetting("deleted blocks");
-    const goneSlices = await ResetCheck.slices(log, goneSince, hosted);
+    const goneSlices = await ResetCheck.slices(marks, goneSince, hosted);
     const gone = {
       ...RestoreCheck.counted(goneSlices),
-      reaps: ResetCheck.ran(log, goneSince, "sequencer:reap"),
-      collects: ResetCheck.ran(log, goneSince, "sequencer:collect"),
+      reaps: ResetCheck.ran(marks, goneSince, "sequencer:reap"),
+      collects: ResetCheck.ran(marks, goneSince, "sequencer:collect"),
     };
     const left: string[] = await hosted.query(outline, { paper: papers[0] ?? "" });
     if (left.length !== small.blocks)
@@ -160,6 +164,7 @@ export class RestoreCheck {
       slicesPerBlock: large.perBlock.slices / small.perBlock.slices,
       documentsPerBlock: large.perBlock.documents / small.perBlock.documents,
       documentsPerSlice: large.perSlice.documents / small.perSlice.documents,
+      readPerKept: large.readPerKept / small.readPerKept,
       userMsPerSlice: large.perSlice.userMs / small.perSlice.userMs,
     };
     const walls = {
@@ -231,6 +236,13 @@ export class RestoreCheck {
     const work = (slice: Sliced[number]) =>
       slice.steps.reduce((total, step) => total + step.work, 0) / 1000;
     const count = Math.max(1, slices.length);
+    const bytesRead = sum((slice) => slice.bytesRead);
+    const bytesKept = sum((slice) =>
+      slice.steps.reduce(
+        (kept, step) => kept + (step.step === "keep" ? step.spent.bytesWritten : 0),
+        0,
+      ),
+    );
     const fits = slices
       .filter((slice) => work(slice) > 0)
       .map((slice) => slice.userMs / work(slice));
@@ -248,7 +260,10 @@ export class RestoreCheck {
       failed: slices.filter((slice) => slice.failed).length,
       documentsRead: sum((slice) => slice.documentsRead),
       documentsWritten: sum((slice) => slice.documentsWritten),
+      bytesRead,
       bytesWritten: sum((slice) => slice.bytesWritten),
+      bytesKept,
+      readPerKept: bytesRead / Math.max(1, bytesKept),
       perSlice: {
         documents: sum(documents) / count,
         ms: sum((slice) => slice.ms) / count,
