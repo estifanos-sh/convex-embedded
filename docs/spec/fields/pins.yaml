@@ -2,10 +2,15 @@
 
 Carried:
   rule: >-
-    Every push carries, per field whose pin the deployment holds otherwise, the lowest floor of the
-    device's unresolved records of it and of its queued mutations' reads, else the seq the device
-    holds it at, so nothing the device may still push stands below it.
-  from: [fields/floor.Stands, principles.NoLoss]
+    A call of pins alone carries, per field whose pin the deployment holds otherwise, the lowest
+    floor of the device's unresolved records of it and of its queued mutations' reads, else the seq
+    the device holds it at, so nothing the device may still push stands below it. It goes only
+    while no mutation is queued, so a record never waits behind a pin call not yet sent: while
+    records queue, its pins wait and their floors stay lower, and they go once the queue drains.
+    It carries at most as many pins as the last such call took, none before the first, and one
+    sequencer batch more (sync/push.yaml, Carried).
+  from: [fields/floor.Stands, sync/push.Carried, principles.NoLoss, principles.Cost]
+  checked: [pushes]
 
 RecordFloor:
   rule: >-
@@ -45,9 +50,11 @@ Retired:
 Disclosed:
   rule: >-
     A first pin shows the capability a page, feed or push handed the device, and goes in a push or
-    in the hold of the page that disclosed it (Held); a field held unsealed at seq 0 is pinned only
-    by its push's `follow`.
-  from: [fields/disclosure.Capability, fields/disclosure.Follow]
+    in the hold of the page that disclosed it (Held); a field held at seq 0, sealed or not, takes
+    none, since a record at base 0 reads the same past any floor (fields/base.yaml, Empty): it is
+    pinned by its push's `follow`, or once the device holds it past 0.
+  from: [fields/disclosure.Capability, fields/disclosure.Follow, fields/base.Empty]
+  checked: [pushes]
 
 Held:
   rule: >-

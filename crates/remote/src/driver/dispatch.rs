@@ -211,9 +211,11 @@ pub(crate) struct PushLane {
     failure: Failed,
     /// How many records the last call answered (docs/spec/sync/push.yaml, Carried).
     answered: Option<usize>,
-    /// The pins a call held back while mutations are queued, by field, for the batch that carries
-    /// them (docs/spec/fields/pins.yaml, Carried): each computed once, again only when its field is
-    /// looked at again.
+    /// How many pins the last call of pins answered (docs/spec/fields/pins.yaml, Carried).
+    took: usize,
+    /// The pins held back while mutations are queued or past what the last pin call took, by
+    /// field, for the next call of pins (docs/spec/fields/pins.yaml, Carried): each computed once,
+    /// again only when its field is looked at again.
     deferred: BTreeMap<String, Pin>,
     /// What a settle that failed had settled, durably, for the host to see before the driver
     /// ends.
@@ -538,6 +540,9 @@ impl PushLane {
         }
         // A call that went under another replica than the one the lane holds pins for answers
         // pins the lane does not hold: `load` looks at every field again for the store's replica.
+        if !call.pins.is_empty() {
+            self.took = pinned.len();
+        }
         let current = self.replica.as_ref() == Some(&call.replica);
         let mut taken = Vec::with_capacity(pinned.len());
         let mut carried = std::mem::take(&mut call.pins).into_iter();
@@ -769,7 +774,8 @@ impl PushLane {
                 }
                 continue;
             };
-            if held.is_some_and(|held| held >= kept) {
+            // docs/spec/fields/pins.yaml, Disclosed
+            if held.map_or(seq == 0, |held| held >= kept) {
                 continue;
             }
             rising.push((field, held, seq, capability.clone()));
@@ -798,8 +804,8 @@ impl PushLane {
         Ok(pins)
     }
 
-    /// The pins a call carries: those held back while mutations were queued, but a field a feed's
-    /// page carries the pin of since, under `fresh`, which the fields looked at again computed.
+    /// The pins a call carries: those held back, but a field a feed's page carries the pin of
+    /// since, under `fresh`, which the fields looked at again computed.
     fn joined(&mut self, fresh: Vec<Pin>, feeds: &Feeds) -> Vec<Pin> {
         let mut pins = std::mem::take(&mut self.deferred);
         pins.retain(|field, _| !feeds.ridden(field));
@@ -827,8 +833,8 @@ impl PushLane {
         session.store.partition().map(Some)
     }
 
-    /// Send the pins alone: the device holds no record that can go now. While mutations are
-    /// `queued`, the batch that carries them carries the pins (docs/spec/fields/pins.yaml, Carried).
+    /// Send the pins alone, once no mutation is `queued`, as many as the last call took and one
+    /// sequencer batch more (docs/spec/fields/pins.yaml, Carried).
     fn pin(
         &mut self,
         session: &mut Session,
@@ -842,7 +848,11 @@ impl PushLane {
                 .extend(pins.into_iter().map(|pin| (pin.field.clone(), pin)));
             return Ok(());
         }
-        let pins = self.joined(pins, feeds);
+        let mut pins = self.joined(pins, feeds);
+        let carries = self.took.saturating_add(Limits::SEQUENCER_BATCH);
+        let rest = pins.split_off(carries.min(pins.len()));
+        self.deferred
+            .extend(rest.into_iter().map(|pin| (pin.field.clone(), pin)));
         if pins.is_empty() || !self.connect(session, &pins)? {
             return Ok(());
         }
@@ -932,7 +942,6 @@ impl PushLane {
             self.pin(session, feeds, pins, &epoch, queued)?;
             return Ok(tick);
         }
-        let pins = self.joined(pins, feeds);
         if !self.connect(session, &pins)? {
             return Ok(tick);
         }
@@ -956,7 +965,7 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: self.acked,
             pending: &[],
-            pins: &pins,
+            pins: &[],
             records: Vec::new(),
         }
         .measure();
@@ -982,7 +991,9 @@ impl PushLane {
         };
         self.wait = None;
         self.remainder = cut;
-        self.send(session, replica, pins, ready, &pending, base)
+        self.deferred
+            .extend(pins.into_iter().map(|pin| (pin.field.clone(), pin)));
+        self.send(session, replica, ready, &pending, base)
     }
 
     /// Put the call carrying `ready` on the wire, under `replica` and its writer's `base`.
@@ -990,7 +1001,6 @@ impl PushLane {
         &mut self,
         session: &mut Session,
         replica: ReplicaId,
-        pins: Vec<Pin>,
         mut ready: Vec<Ready>,
         pending: &[u64],
         base: u64,
@@ -1017,7 +1027,7 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: self.acked,
             pending,
-            pins: &pins,
+            pins: &[],
             records: ready.iter().map(|ready| Json::Raw(&ready.entry)).collect(),
         }
         .args();
@@ -1027,7 +1037,7 @@ impl PushLane {
             sent,
             replica,
             base,
-            pins,
+            pins: Vec::new(),
             result: None,
             sent_at: session.clock.monotonic_ms(),
             answers: None,

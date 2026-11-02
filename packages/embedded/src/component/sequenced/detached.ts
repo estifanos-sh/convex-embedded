@@ -123,16 +123,18 @@ export class Detached {
       await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
       return;
     }
+    let room = await meter.room(Number.POSITIVE_INFINITY);
     for (const [, range] of Detached.#held(this.ctx.db, field))
       for (;;) {
-        const room = await meter.room(Number.POSITIVE_INFINITY);
         if (room === 0) {
           await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
           return;
         }
         const held = await range(room);
-        for (const doc of held) await this.ctx.db.delete(doc._id);
-        if (held.length < room) break;
+        await Promise.all(held.map((doc) => this.ctx.db.delete(doc._id)));
+        const filled = held.length === room;
+        room -= held.length;
+        if (!filled) break;
       }
     await this.ctx.db.delete(marker._id);
   }

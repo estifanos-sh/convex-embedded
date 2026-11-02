@@ -14,9 +14,6 @@ import type { Stands } from "../../../../../docs/spec/fields/floor.yaml";
 import type { Retired as RetiredLaw } from "../../../../../docs/spec/fields/pins.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
-/** What one pin spends before its floor's walk: its own row read and written. */
-const PIN = { databaseQueries: 3, documentsRead: 3, documentsWritten: 1 };
-
 /**
  * What a text keeps ({@link Stands}): the newest version at or below its floor, the
  * floor being the lowest pin, open snapshot and queued record's base, everything past it, and the
@@ -159,13 +156,13 @@ export class Retention {
   }
 
   /**
-   * Apply `writer`'s carried pins in order, one at a time while the transaction holds room for
-   * one past a step's reserve; answers each one it took up, in order, and the device carries the
-   * rest again, so no call reads past what it holds. A pin raises the writer's own, releases it,
-   * or, for a field the writer holds no pin of, starts one once its capability is this
-   * deployment's for `identity`: a replica pins only a field a page disclosed to it. A first pin
-   * the capability does not prove pins nothing and is answered with its refusal. A retired writer
-   * takes none ({@link RetiredLaw}).
+   * Apply `writer`'s carried pins in order, as many as the transaction holds room for past a
+   * step's reserve, their rows and floors read together; answers each one it took up, in order,
+   * and the device carries the rest again, so no call reads past what it holds. A pin raises the
+   * writer's own, releases it, or, for a field the writer holds no pin of, starts one once its
+   * capability is this deployment's for `identity`: a replica pins only a field a page disclosed
+   * to it. A first pin the capability does not prove pins nothing and is answered with its
+   * refusal. A retired writer takes none ({@link RetiredLaw}).
    */
   static async apply(
     this: void,
@@ -178,39 +175,34 @@ export class Retention {
   ): Promise<PinAnswer[]> {
     const db = ctx.db;
     if (await new Retired(db).has(writer)) return [];
-    const meter = new Meter(ctx);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const floors = new Floors(db);
-    const answers: PinAnswer[] = [];
+    const detached = new Detached(ctx, handles);
+    const taking = await Pins.room(ctx, pins);
+    const rows = await Pins.rows(db, writer, taking);
     const released: string[] = [];
-    for (const { field, seq, capability } of pins) {
-      if (!(await meter.reserve(Meter.plus(Meter.STEP, PIN)))) break;
-      const held = await db
-        .query("pins")
-        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
-        .unique();
-      if (seq === undefined) {
-        if (held !== null) {
-          await db.delete(held._id);
-          await new Detached(ctx, handles).wake(field);
-          released.push(field);
+    const answers = await Promise.all(
+      taking.map(async ({ field, seq, capability }, at): Promise<PinAnswer> => {
+        const held = rows[at] ?? null;
+        if (seq === undefined) {
+          if (held !== null) {
+            await db.delete(held._id);
+            await detached.wake(field);
+            released.push(field);
+          }
+          return null;
         }
-        answers.push(null);
-        continue;
-      }
-      if (held === null) {
-        const refusal = await Pins.refusal(capabilities, floors, identity, field, capability);
-        if (refusal !== undefined) {
-          answers.push({ code: "EMBEDDED_INVALID_ARGUMENT", refusal });
-          continue;
+        if (held === null) {
+          const refusal = await Pins.refusal(capabilities, floors, identity, field, capability);
+          if (refusal !== undefined) return { code: "EMBEDDED_INVALID_ARGUMENT", refusal };
         }
-      }
-      // A raise wakes no floor pass: the field's next placement, a batch's or a hosted write's,
-      // moves its floor past it, so a pin raised on every push schedules nothing.
-      if (held === null) await db.insert("pins", { field, writer, seq });
-      else if (seq > held.seq) await db.patch(held._id, { seq });
-      answers.push(null);
-    }
+        // A raise wakes no floor pass: the field's next placement, a batch's or a hosted write's,
+        // moves its floor past it, so a pin raised on every push schedules nothing.
+        if (held === null) await db.insert("pins", { field, writer, seq });
+        else if (seq > held.seq) await db.patch(held._id, { seq });
+        return null;
+      }),
+    );
     await Retention.wake(ctx, released);
     return answers;
   }

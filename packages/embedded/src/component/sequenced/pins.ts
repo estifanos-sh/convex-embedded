@@ -11,11 +11,8 @@ import type {
 } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
-const HELD = Meter.plus(Meter.plus(Meter.STEP, Meter.LINE), {
-  databaseQueries: 3,
-  documentsRead: 3,
-  documentsWritten: 1,
-});
+/** What one pin spends: its own row read and written, and its field's floor read. */
+const PIN = { databaseQueries: 3, documentsRead: 3, documentsWritten: 1 };
 
 /**
  * Each replica's pin of each field its device holds (`pins`, {@link Carried}): the lowest
@@ -77,33 +74,57 @@ export class Pins {
   ): Promise<PinAnswer[]> {
     const db = ctx.db;
     if (await new Retired(db).has(writer)) return [];
-    const meter = new Meter(ctx);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const floors = new Floors(db);
-    const answers: PinAnswer[] = [];
-    for (const { field, seq, capability } of pins) {
-      if (!(await meter.reserve(HELD))) break;
-      const held = await db
-        .query("pins")
-        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
-        .unique();
-      if (held !== null) {
-        answers.push(null);
-        continue;
-      }
-      if (seq === undefined || capability === undefined) {
-        answers.push({ code: "EMBEDDED_INVALID_ARGUMENT", refusal: "capabilityMissing" });
-        continue;
-      }
-      const refusal = await Pins.refusal(capabilities, floors, identity, field, capability);
-      if (refusal !== undefined) {
-        answers.push({ code: "EMBEDDED_INVALID_ARGUMENT", refusal });
-        continue;
-      }
-      await db.insert("pins", { field, writer, seq });
-      answers.push(null);
+    const taking = await Pins.room(ctx, pins);
+    const held = await Pins.rows(db, writer, taking);
+    return await Promise.all(
+      taking.map(async ({ field, seq, capability }, at): Promise<PinAnswer> => {
+        if (held[at] !== null) return null;
+        if (seq === undefined || capability === undefined)
+          return { code: "EMBEDDED_INVALID_ARGUMENT", refusal: "capabilityMissing" };
+        const refusal = await Pins.refusal(capabilities, floors, identity, field, capability);
+        if (refusal !== undefined) return { code: "EMBEDDED_INVALID_ARGUMENT", refusal };
+        await db.insert("pins", { field, writer, seq });
+        return null;
+      }),
+    );
+  }
+
+  /** The first of `pins` one metrics read finds room for ({@link PIN}), up to a field named again. */
+  static async room<Each extends { field: string }>(
+    this: void,
+    ctx: MutationCtx,
+    pins: readonly Each[],
+  ): Promise<Each[]> {
+    const metrics = await new Meter(ctx).metrics();
+    const reserve = Meter.plus(Meter.STEP, Meter.LINE);
+    const room =
+      Meter.short(metrics, reserve) === undefined ? Meter.many(metrics, PIN, reserve) : 0;
+    const taking: Each[] = [];
+    const named = new Set<string>();
+    for (const pin of pins) {
+      if (taking.length >= room || named.has(pin.field)) break;
+      named.add(pin.field);
+      taking.push(pin);
     }
-    return answers;
+    return taking;
+  }
+
+  static async rows(
+    this: void,
+    db: QueryCtx["db"],
+    writer: string,
+    pins: readonly { field: string }[],
+  ) {
+    return await Promise.all(
+      pins.map(({ field }) =>
+        db
+          .query("pins")
+          .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
+          .unique(),
+      ),
+    );
   }
 
   /** Why `capability` does not show `field` disclosed to `identity`; nothing when it does. */
