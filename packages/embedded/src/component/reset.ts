@@ -254,6 +254,7 @@ export class Reset {
       }
       const rows = planning?.rows;
       const dropping = Kept.dropping(header, rows);
+      const drop = Slice.ROW * (dropping.documentsWritten ?? 0);
       const [unheld] = planning?.held === false ? planning.writes : [];
       if (unheld !== undefined) {
         const shared = await kept.shared();
@@ -262,7 +263,7 @@ export class Reset {
         const write = { ...unheld, ref: header.ref, write: 0, changes };
         const need = Kept.placing(header, null, write, search !== undefined, shared);
         const work = Kept.work({ step: "create", write, searched: search !== undefined });
-        if (need === undefined || !(await slice.admits(Meter.plus(need, dropping), work))) {
+        if (need === undefined || !(await slice.admits(Meter.plus(need, dropping), work + drop))) {
           if (slice.moved)
             return await this.#next({
               ref: header.ref,
@@ -310,7 +311,9 @@ export class Reset {
         const shared = await kept.shared();
         await slice.begin();
         const starting = Kept.starting(header, shared);
-        if (!(await slice.admits(Meter.plus(starting, dropping), Kept.work({ step: "start" }))))
+        if (
+          !(await slice.admits(Meter.plus(starting, dropping), Kept.work({ step: "start" }) + drop))
+        )
           return await this.#defer(slice);
         await slice.run("start", starting, async () => {
           await kept.start(header, target.kind, search, shared);

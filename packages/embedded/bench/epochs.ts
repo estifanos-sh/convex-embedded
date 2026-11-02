@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -10,6 +10,7 @@ import { record, text } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { Marks } from "./marks";
 import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
@@ -77,6 +78,7 @@ export class EpochsCheck {
     const failures: string[] = [];
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
+    const marks = out === undefined ? undefined : new Marks(`${out}.backend.functions.jsonl`);
     await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     const live = new ConvexClient(url);
@@ -279,10 +281,7 @@ export class EpochsCheck {
     const pushed = {
       landed: landedPushed,
       unnamed,
-      refused:
-        out === undefined
-          ? 0
-          : await EpochsCheck.refused(`${out}.backend.functions.jsonl`, pushedSince, hosted),
+      refused: marks === undefined ? 0 : await EpochsCheck.refused(marks, pushedSince, hosted),
     };
     if (landedPushed !== 1)
       failures.push(`${stage}: the write landed ${landedPushed} times, not once`);
@@ -423,28 +422,16 @@ export class EpochsCheck {
   }
 
   /**
-   * How many `embedded:push` calls the function log at `log` holds from `since` that the
+   * How many `embedded:push` calls the function log holds from `since` that the
    * deployment refused `EMBEDDED_PROTOCOL_MISMATCH`, once a mutation called after them is in it.
    */
-  static async refused(log: string, since: number, hosted: ConvexHttpClient): Promise<number> {
-    const lines = (): Record<string, unknown>[] =>
-      (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).flatMap((line) => {
-        try {
-          const event = record(JSON.parse(line));
-          return event?.kind === "Completion" && Number(event.timestamp) >= since ? [event] : [];
-        } catch {
-          return [];
-        }
-      });
-    const marks = () => lines().filter((event) => event.identifier === "sequencer:mark").length;
-    const before = marks();
-    await hosted.mutation(mark, {});
-    // The backend writes its function log in batches a directory watch may coalesce with the
-    // read before it, so the log is read again until the mark is in it.
-    while (marks() <= before) await new Promise((resolve) => setTimeout(resolve, 50));
-    return lines().filter(
-      (event) =>
-        event.identifier === "embedded:push" && (text(event.error) ?? "").includes(MISMATCH),
-    ).length;
+  static async refused(marks: Marks, since: number, hosted: ConvexHttpClient): Promise<number> {
+    await marks.fence(hosted);
+    return marks
+      .lines(since)
+      .filter(
+        (event) =>
+          event.identifier === "embedded:push" && (text(event.error) ?? "").includes(MISMATCH),
+      ).length;
   }
 }

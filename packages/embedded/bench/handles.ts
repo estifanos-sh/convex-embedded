@@ -1,4 +1,3 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, watch } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -11,6 +10,7 @@ import { record } from "../src/lib/record";
 import { type Json, text } from "./runner/json";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
+import { Marks } from "./marks";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
@@ -25,7 +25,6 @@ const archive = makeFunctionReference<"query">("titles:archive");
 const stats = makeFunctionReference<"query">("sequencer:stats");
 const handed = makeFunctionReference<"query">("sequencer:handles");
 const begin = makeFunctionReference<"mutation">("sequencer:begin");
-const mark = makeFunctionReference<"mutation">("sequencer:mark");
 
 /**
  * The marks that fail a title's versions (`linear/convex/embedded.ts`): `POISON` by an untyped
@@ -99,7 +98,7 @@ export class HandlesCheck {
     );
     if (out === undefined)
       verdict.fail("the handles check reads the function log beside its report");
-    const log = `${out}.backend.functions.jsonl`;
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
     const started = performance.now();
     const failures: string[] = [];
     const hosted = new ConvexHttpClient(url);
@@ -127,7 +126,7 @@ export class HandlesCheck {
 
     phase = "poison";
     console.info("handles: phase poison");
-    const fenceA = await HandlesCheck.fence(log, hosted);
+    const fenceA = await marks.fence(hosted);
     const first = new Replica(join(stores, `handles-first-${run}.db`), url);
     await first.open(true);
     await first.until<Titled[]>(ids, { run: poisonRun }, (rows) => rows.length === 1);
@@ -157,7 +156,7 @@ export class HandlesCheck {
       failures.push(`poison: the untyped throw archived ${untyped.code} ${text(untyped.data)}`);
     if (await first.ahead([poisonPlace]))
       failures.push("poison: the device still waits on a record");
-    const eventsA = await HandlesCheck.window(log, fenceA, hosted);
+    const eventsA = await HandlesCheck.window(marks, fenceA, hosted);
     const poisonA = HandlesCheck.poison(eventsA);
     if (poisonA.rejected !== 1) failures.push(`poison: ${poisonA.rejected} refusals, not 1`);
     if (poisonA.after > 0)
@@ -166,14 +165,14 @@ export class HandlesCheck {
 
     phase = "stale";
     console.info("handles: phase stale");
-    const fenceB = await HandlesCheck.fence(log, hosted);
+    const fenceB = await marks.fence(hosted);
     const real = (await hosted.query(handed, {})) as Handles;
     const stale = {
       version: HandlesCheck.stale(real.version),
       retire: HandlesCheck.stale(real.retire),
     };
     await poison(first, cleared.length, "w".repeat(BACKLOG), TYPED_POISON);
-    await HandlesCheck.until(log, fenceB, (events) =>
+    await marks.until(fenceB, (events) =>
       events.some(
         (event) =>
           event.identifier === "sequencer:sequence" && text(event.error).includes("poisoned"),
@@ -182,12 +181,8 @@ export class HandlesCheck {
     await hosted.mutation(begin, { handles: stale });
     phase = "superseded";
     console.info("handles: phase superseded");
-    await HandlesCheck.until(
-      log,
-      fenceB,
-      (events) => HandlesCheck.superseded(events) !== undefined,
-    );
-    const eventsB = await HandlesCheck.window(log, fenceB, hosted);
+    await marks.until(fenceB, (events) => HandlesCheck.superseded(events) !== undefined);
+    const eventsB = await HandlesCheck.window(marks, fenceB, hosted);
     const terms = HandlesCheck.terms(eventsB);
     if (terms.late > 1)
       failures.push(`stale: the superseded term started ${terms.late} batches past the newer one`);
@@ -197,7 +192,7 @@ export class HandlesCheck {
 
     phase = "begin";
     console.info("handles: phase begin");
-    const fenceC = await HandlesCheck.fence(log, hosted);
+    const fenceC = await marks.fence(hosted);
     await hosted.mutation(begin, { handles: real });
     const done = `${"w".repeat(BACKLOG)}${cleared}`;
     await HandlesCheck.landed(live, poisonRun, (rows) => rows[0]?.title === done);
@@ -213,7 +208,7 @@ export class HandlesCheck {
       failures.push(`begin: the ConvexError archived ${JSON.stringify(typedRefusal)}`);
     if (await first.ahead([poisonPlace]))
       failures.push("begin: the device still waits on a record");
-    const eventsC = await HandlesCheck.window(log, fenceC, hosted);
+    const eventsC = await HandlesCheck.window(marks, fenceC, hosted);
     const poisonC = HandlesCheck.poison(eventsC);
     const countedC = HandlesCheck.counted(eventsC);
     clearTimeout(guard);
@@ -410,73 +405,10 @@ export class HandlesCheck {
     return [`${scheme}${spelled}`, ...named].join("#");
   }
 
-  /** The function log's completions from `since` on. */
-  static lines(log: string, since: number): Json[] {
-    return HandlesCheck.parse(existsSync(log) ? readFileSync(log, "utf8") : "", since);
-  }
-
-  static parse(this: void, written: string, since: number): Json[] {
-    return written.split("\n").flatMap((line) => {
-      try {
-        const event = record(JSON.parse(line));
-        return event?.kind === "Completion" && Number(event.timestamp) >= since ? [event] : [];
-      } catch {
-        return [];
-      }
-    });
-  }
-
-  /**
-   * Resolves with the log's completions from `since` once they satisfy `reached`, reading only
-   * what each change of the file appended.
-   */
-  static until(log: string, since: number, reached: (events: Json[]) => boolean) {
-    return new Promise<Json[]>((resolve) => {
-      const events: Json[] = [];
-      let read = 0;
-      let partial = "";
-      const check = () => {
-        const size = statSync(log).size;
-        const fresh = Buffer.alloc(size - read);
-        const file = openSync(log, "r");
-        readSync(file, fresh, 0, fresh.length, read);
-        closeSync(file);
-        read = size;
-        const appended = partial + fresh.toString("utf8");
-        const end = appended.lastIndexOf("\n") + 1;
-        partial = appended.slice(end);
-        events.push(...HandlesCheck.parse(appended.slice(0, end), since));
-        if (!reached(events)) return false;
-        watcher.close();
-        resolve(events);
-        return true;
-      };
-      // The file is watched before it is read: a line written between a read and a later watch
-      // wakes nothing. A directory's watch reports no append on macOS.
-      const watcher = watch(log, () => void check());
-      check();
-    });
-  }
-
-  /** A fence in the function log: the time from which a phase's completions count. */
-  static async fence(log: string, hosted: ConvexHttpClient): Promise<number> {
-    const since = Date.now() / 1000;
-    const marks = HandlesCheck.lines(log, since).filter(
-      (event) => event.identifier === "sequencer:mark",
-    ).length;
-    await hosted.mutation(mark, {});
-    await HandlesCheck.until(
-      log,
-      since,
-      (events) => events.filter((event) => event.identifier === "sequencer:mark").length > marks,
-    );
-    return since;
-  }
-
   /** The log's completions from `since` to a fence written now. */
-  static async window(log: string, since: number, hosted: ConvexHttpClient): Promise<Json[]> {
-    const to = await HandlesCheck.fence(log, hosted);
-    return HandlesCheck.lines(log, since).filter((event) => Number(event.timestamp) < to);
+  static async window(marks: Marks, since: number, hosted: ConvexHttpClient): Promise<Json[]> {
+    const to = await marks.fence(hosted);
+    return marks.lines(since).filter((event) => Number(event.timestamp) < to);
   }
 
   /**

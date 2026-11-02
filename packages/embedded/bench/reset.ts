@@ -49,7 +49,6 @@ const rows = makeFunctionReference<"query">("resets:rows");
 const texts = makeFunctionReference<"query">("resets:texts");
 const tie = makeFunctionReference<"mutation">("ties:insert");
 const ties = makeFunctionReference<"query">("ties:page");
-const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const standing = makeFunctionReference<"query">("sequencer:standing");
 const titleSeed = makeFunctionReference<"mutation">("titles:seed");
 const titleSearch = makeFunctionReference<"query">("titles:search");
@@ -1078,10 +1077,9 @@ export class ResetCheck {
    * the last slice is in it, the log holds each slice before it.
    */
   static async slices(marks: Marks, since: number, hosted: ConvexHttpClient): Promise<Slice[]> {
-    const before = marks.count();
-    await hosted.mutation(mark, {});
-    await marks.after(before);
-    return ResetCheck.#completions(marks, since)
+    await marks.fence(hosted);
+    return marks
+      .lines(since)
       .filter((event) => event.componentPath === "embedded" && event.identifier === "steps:reset")
       .map((event) => {
         const usage = record(event.usageStats) ?? {};
@@ -1099,13 +1097,10 @@ export class ResetCheck {
   }
 
   static ran(this: void, marks: Marks, since: number, identifier: string): number {
-    return ResetCheck.#completions(marks, since).filter(
-      (event) => event.componentPath === "embedded" && event.identifier === identifier,
-    ).length;
-  }
-
-  static #completions(this: void, marks: Marks, since: number): Json[] {
-    return marks.lines().filter((event) => Number(event.timestamp) >= since);
+    return marks
+      .lines(since)
+      .filter((event) => event.componentPath === "embedded" && event.identifier === identifier)
+      .length;
   }
 
   static steps(this: void, lines: unknown): Step[] {

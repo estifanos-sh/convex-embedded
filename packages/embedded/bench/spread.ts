@@ -12,6 +12,8 @@ import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
+import type { Idle } from "../../../docs/spec/sync/status.yaml";
+import type { Kept } from "../../../docs/spec/sync/reset.md";
 
 const seed = makeFunctionReference<"mutation">("spreads:seed");
 const spread = makeFunctionReference<"mutation">("spreads:spread");
@@ -22,8 +24,6 @@ const place = makeFunctionReference<"action">("local/spreads:place");
 const ROWS = 4;
 /** The keystrokes each of two devices types at once, each awaited but none settled. */
 const BURST = 30;
-/** What every row reads once each of `text` was typed into all of them. */
-const typed = (text: string): string => JSON.stringify(Array.from({ length: ROWS }, () => text));
 /** The document fields of a `spreads` row, which hold no system field of the row. */
 const FIELDS = ["children", "nested"] as const;
 
@@ -35,10 +35,12 @@ const FIELDS = ["children", "nested"] as const;
  * the first seeds a block with a child, places another child from a device action as the demo
  * places an image, and types into every row, online, settled and offline; the second, a store
  * opened afresh, types once it holds the rows, online and offline; both type a burst at once,
- * each keystroke awaited and none settled; the first reopens its store and types again. Then the component's stamp names another wire contract
- * (`ResetCheck.stamp`), and a third device, its store emptied as a release's is, types online and
- * offline once the reset left the rows. Every write must land, and every read, on each device and
- * the deployment, must hold no `_id` or `_creationTime` in a document field outside a list item.
+ * each keystroke awaited and none settled; the first reopens its store and types again, and each
+ * device's rows come to read the deployment's, which an idle device does not wait on ({@link Idle}).
+ * Then the component's stamp names another wire contract (`ResetCheck.stamp`), and a third device,
+ * its store emptied as a release's is, types online and offline once the reset restored each row's
+ * text ({@link Kept}). Every write must land, and every read, on each device and the deployment,
+ * must hold no `_id` or `_creationTime` in a document field outside a list item.
  * Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
  * `PREFIX.backend.SCALE.spread.json` and exits 1 when red.
  */
@@ -190,7 +192,9 @@ export class SpreadCheck {
     const texts = (answer: unknown) => JSON.stringify(shown(answer));
     const plain = shown(there).map((text) => text.replace(/[xy]/g, ""));
     if (JSON.stringify(plain) !== JSON.stringify(["abcdef", "abcdef", "abcdef", "cdef"]))
-      failures.push(`landed: the deployment holds ${texts(there)}`);
+      failures.push(
+        `landed: the deployment holds ${texts(there)}; the first device archived ${JSON.stringify(first.retained)}`,
+      );
     for (const key of ["x", "y"])
       if (shown(there).some((text) => text.split(key).length - 1 !== BURST))
         failures.push(`landed: the deployment holds ${texts(there)}, not ${BURST} of ${key} each`);
@@ -198,6 +202,11 @@ export class SpreadCheck {
       ["first", first],
       ["second", second],
     ] as const) {
+      await bounded(
+        device,
+        `the ${name} device to read the deployment's rows`,
+        device.until(rows, { run }, (answer) => texts(answer) === texts(there)),
+      );
       const here = await device.query(rows, { run }).catch((error: unknown) => {
         failures.push(`${stage}: the ${name} device's read: ${String(error)}`);
         return [];
@@ -215,15 +224,8 @@ export class SpreadCheck {
     await third.open(true);
     await bounded(
       third,
-      "the third device to hold every row reset",
-      third.until(
-        rows,
-        { run },
-        (answer) =>
-          Array.isArray(answer) &&
-          answer.length === ROWS &&
-          answer.every((row: { content: { text: string } }) => row.content.text === ""),
-      ),
+      "the third device to hold every row's kept text",
+      third.until(rows, { run }, (answer) => texts(answer) === texts(there)),
     );
     await type(third, "g");
     await bounded(third, "the third device to settle", third.idle());
@@ -234,13 +236,14 @@ export class SpreadCheck {
     await bounded(third, "the third device to settle", third.idle());
 
     stage = "reset landed";
+    const typed = JSON.stringify(shown(there).map((text) => `${text}gh`));
     const live = new ConvexClient(url);
     await bounded(
       third,
       "the deployment to hold the third device's writes",
       new Promise<void>((resolve) => {
         const stop = live.onUpdate(rows, { run }, (answer: unknown) => {
-          if (texts(answer) !== typed("gh")) return;
+          if (texts(answer) !== typed) return;
           stop();
           resolve();
         });
@@ -249,8 +252,7 @@ export class SpreadCheck {
     await live.close();
     const reset = await hosted.query(rows, { run });
     scan("the deployment", reset);
-    if (texts(reset) !== typed("gh"))
-      failures.push(`reset landed: the deployment holds ${texts(reset)}`);
+    if (texts(reset) !== typed) failures.push(`reset landed: the deployment holds ${texts(reset)}`);
     const here = await third.query(rows, { run }).catch((error: unknown) => {
       failures.push(`${stage}: the third device's read: ${String(error)}`);
       return [];

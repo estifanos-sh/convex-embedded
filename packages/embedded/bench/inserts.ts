@@ -17,7 +17,6 @@ const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
 const outline = makeFunctionReference<"query">("papers:outline");
 const type = makeFunctionReference<"mutation">("papers:type");
-const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const plainCreate = makeFunctionReference<"mutation">("plain:create");
 const plainInsert = makeFunctionReference<"mutation">("plain:insert");
 
@@ -302,9 +301,7 @@ export class InsertsCheck {
     hosted: ConvexHttpClient,
     until = Infinity,
   ): Promise<Measured["calls"]> {
-    const before = marks.count();
-    await hosted.mutation(mark, {});
-    await marks.after(before);
+    await marks.fence(hosted);
     const calls: Measured["calls"] = {};
     for (const event of marks.lines()) {
       const at = Number(event.timestamp);
