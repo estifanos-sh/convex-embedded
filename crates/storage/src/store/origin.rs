@@ -78,6 +78,17 @@ impl Txn<'_> {
         })
     }
 
+    pub(super) fn origin_delete_held(
+        &self,
+        kind: OriginKind,
+        record_key: &[u8],
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.origin_delete_held(keys.generation, &identity, kind as i64, record_key)
+        })
+    }
+
     pub(super) fn origin_record_put(
         &self,
         record_key: &[u8],
@@ -271,7 +282,6 @@ impl Txn<'_> {
                 let generation = keys.generation;
                 keys.origin_clear(generation, &identity, OriginKind::QueuedBase as i64)?;
                 keys.origin_clear(generation, &identity, OriginKind::QueuedRuntimes as i64)?;
-                keys.origin_clear(generation, &identity, OriginKind::PushAuthor as i64)?;
             }
             Ok(())
         })

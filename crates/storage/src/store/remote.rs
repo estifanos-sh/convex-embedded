@@ -781,7 +781,7 @@ impl Txn<'_> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         self.watermark_delete(&push_watermark)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
-        self.origin_delete(OriginKind::PushAuthor, op_id.as_bytes())?;
+        self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;
         self.queued_drain()
     }
 
