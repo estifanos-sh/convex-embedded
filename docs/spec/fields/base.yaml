@@ -63,8 +63,9 @@ Window:
     first (a set, a text, a map's plain keys), so the law runs once and not once a page of them.
     The run cuts the values as its handler read and wrote them, ids hosted: a hosted id names one
     row and a row one lineage id, so the cut is the lineage values' cut, and only the cut is mapped
-    back to lineage ids. It validates the cut, every container but a window's middle whole, and
-    validates the whole written value only to name a refusal as Convex names it.
+    back to lineage ids. The whole written value is validated and measured first
+    (runtime/limits/fields.yaml, Fits), as Convex and the device validate a document whatever part
+    of it a write changed.
   from: [fields/kinds.Diff, Sealed, principles.Cost]
 
 Once:

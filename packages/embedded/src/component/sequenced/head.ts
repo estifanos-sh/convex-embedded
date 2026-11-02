@@ -46,6 +46,8 @@ export const headFields = {
    * page its tops reach.
    */
   pages: v.optional(v.number()),
+  /** Any other kind's: those pages' bytes, which a compile reads again by key. */
+  bytes: v.optional(v.number()),
   /**
    * The rows its version reaches and their bytes, as Convex counts them: every page of its trees,
    * its `ids` rows and its rendered copy's nodes. Absent on a head written before it was counted.

@@ -118,17 +118,7 @@ export class Writes {
       return { written: value, ...(unnamed.length === 0 ? {} : { unnamed }) };
     }
     const read = await this.source.hosted(table, field, based);
-    const cut = Windows.of(kind, read, written);
-    try {
-      this.#valid(table, field, cut.written);
-    } catch (error) {
-      this.#valid(table, field, written);
-      throw error;
-    }
-    const bytes = await this.source.bytes(table, field, based, kind);
-    Writes.#limited(() => {
-      Fits.cut(kind, read, bytes, cut.written, cut.windows);
-    });
+    const cut = Windows.of(kind, read, this.#value(table, field, kind, written));
     const { value, unnamed } = lineages.known(table, field, cut.written);
     return {
       written: value,
@@ -143,12 +133,6 @@ export class Writes {
 
   /** {@link FitsLaw} */
   #value(table: string, field: string, kind: Kind | undefined, value: Value): Value {
-    this.#valid(table, field, value);
-    if (kind !== undefined) Writes.#limited(() => Fits.check(kind, value));
-    return value;
-  }
-
-  #valid(table: string, field: string, value: Value): void {
     const definition = this.installation.mergeFields.get(table)?.get(field);
     const path = `${table}.${field}`;
     if (definition?.kind === "text") {
@@ -162,6 +146,8 @@ export class Writes {
     } else if (definition?.kind === "doc") this.#check(value, definition.projection, path);
     else if (definition?.kind === "count" && typeof value !== "number")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
+    if (kind !== undefined) Writes.#limited(() => Fits.check(kind, value));
+    return value;
   }
 
   /**

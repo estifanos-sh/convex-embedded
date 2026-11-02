@@ -215,6 +215,8 @@ export default defineSchema({
      * every page its tops reach.
      */
     pages: v.number(),
+    /** Any other kind's: those pages' bytes, which a compile reads again by key. */
+    bytes: v.optional(v.number()),
     /** A rich text's: its roots name a mark view too. */
     rich: v.optional(v.boolean()),
   }).index("by_field_and_seq", ["field", "seq"]),

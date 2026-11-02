@@ -17,8 +17,6 @@ import type { Range } from "../../src/sequence/v2/resolve";
 import { Tag } from "../../src/sequence/v2/tag";
 import { Hashes } from "../../src/sequence/v2/view";
 import { Values } from "../../src/sequence/values";
-import { Fits } from "../../src/sequence/fits";
-import { LIMITS } from "../../src/lib/limits";
 import { pointerPart } from "../../src/schema/id";
 import type { Id, MutationCtx } from "../../src/component/server";
 import type { Audited } from "../../../../docs/spec/sync/drift.yaml";
@@ -579,30 +577,6 @@ export class Kinds3 {
       }
     };
     const compiled = await compile(cut.written, cut.windows);
-    if (this.check && read.value !== undefined) {
-      const size = (measure: () => number): number | string => {
-        try {
-          return measure();
-        } catch (error) {
-          return String(error);
-        }
-      };
-      const { reach } = await Composite.open(
-        ctx.db,
-        FIELD,
-        this.kind,
-        Bytes.of(read.state ?? new ArrayBuffer(0)),
-        true,
-      );
-      const bytes = new DocumentSize().utf8(await reach.read((field) => field.json()));
-      if (bytes !== Fits.size(this.kind, read.value)) this.unequal += 1;
-      const whole = size(() => Fits.size(this.kind, written));
-      const fits = size(() =>
-        Fits.cut(this.kind, read.value ?? null, bytes, cut.written, cut.windows),
-      );
-      if (typeof whole === "number" && whole <= LIMITS.documentBytes && whole !== fits)
-        this.unequal += 1;
-    }
     if (this.check) {
       const whole = await compile(written, []);
       const shown = (out: typeof whole): string =>

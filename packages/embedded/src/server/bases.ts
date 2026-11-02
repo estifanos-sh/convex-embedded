@@ -1,9 +1,6 @@
 import { jsonToConvex, type Value } from "convex/values";
 
 import { Value as Values } from "../client/value";
-import { DocumentSize } from "../lib/size";
-import { Fits } from "../sequence/fits";
-import type { Kind } from "../sequence/schema";
 
 import type { Based, Read, Rows } from "../component/sequenced/answers";
 import { Heads, type Row, type Source } from "./heads";
@@ -12,7 +9,6 @@ import type { Absent } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Reads } from "../../../../docs/spec/fields/merge.yaml";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /** One field's `B` as a mutation read it: its `fieldRef`, and the base it compiles against. */
 export interface Base {
@@ -191,14 +187,6 @@ export class Bases implements Source {
       this.#hosted.set(based.ref, hosted);
     }
     return hosted;
-  }
-
-  /** {@link FitsLaw} */
-  async bytes(table: string, field: string, based: Base, kind: Kind): Promise<number> {
-    const { json } = based.base;
-    return json === undefined
-      ? Fits.size(kind, await this.hosted(table, field, based))
-      : new DocumentSize().utf8(json);
   }
 
   /** {@link Shared} */

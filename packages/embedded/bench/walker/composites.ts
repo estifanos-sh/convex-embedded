@@ -242,6 +242,17 @@ export class CompositeCost {
       const held = Values.object(same(base).at(at));
       return held === undefined ? null : { ...held };
     };
+    const nan = new Float64Array(new BigUint64Array([0x7ff8_0000_0000_0001n]).buffer)[0] ?? NaN;
+    const bytes = (at: number): ArrayBuffer => Uint8Array.of(at % 3, 0xff).buffer;
+    const seeds: Record<string, (at: number) => Value> = {
+      "zeroes negated": (at) => at % 3,
+      "NaN moved": (at) => (at % 3 === 0 ? NaN : at % 3),
+      "NaN of other bits": (at) => (at % 3 === 0 ? NaN : at % 3),
+      "lone surrogate for its replacement": (at) => ["\uFFFD", "\uD800", "k"][at % 3] ?? null,
+      "lone surrogate inside an object": (at) => ({ s: at % 3 === 0 ? "\uFFFD" : `k${at % 3}` }),
+      "bytes moved": bytes,
+      "bytes changed": bytes,
+    };
     const ids: [string, (base: Value) => Value][] = [
       ["copied", (base) => [...same(base), ...same(base)]],
       ["reversed then kept", (base) => [...same(base).reverse(), ...same(base)]],
@@ -263,6 +274,27 @@ export class CompositeCost {
       ["last to first", (base) => [same(base).at(-1) ?? null, ...same(base).slice(0, -1)]],
       ["emptied", () => []],
       ["zeroes negated", (base) => same(base).map((value) => (value === 0 ? -0 : value))],
+      ["NaN moved", (base) => [...same(base).slice(1), same(base)[0] ?? null]],
+      [
+        "NaN of other bits",
+        (base) => same(base).map((value) => (Number.isNaN(value) ? nan : value)),
+      ],
+      [
+        "lone surrogate for its replacement",
+        (base) => same(base).map((value) => (value === "\uFFFD" ? "\uD800" : value)),
+      ],
+      [
+        "lone surrogate inside an object",
+        (base) =>
+          same(base).map((value) =>
+            Values.get(value, "s") === "\uFFFD" ? { s: "\uD800" } : value,
+          ),
+      ],
+      ["bytes moved", (base) => [same(base).at(-1) ?? null, ...same(base).slice(0, -1)]],
+      [
+        "bytes changed",
+        (base) => same(base).map((value, at) => (at === 1 ? Uint8Array.of(9).buffer : value)),
+      ],
     ];
     const lists: [string, (base: Value) => Value, boolean][] = [
       ["first to last", (base) => [...same(base).slice(1), same(base)[0] ?? null], false],
@@ -288,10 +320,10 @@ export class CompositeCost {
     ];
     let wrong = 0;
     for (const [name, make] of ids) {
-      const numbers = name === "zeroes negated";
+      const seed = seeds[name] ?? ((at: number) => `k${at % 3}`);
       wrong += await CompositeCost.#edge(
         "ids",
-        Array.from({ length: size }, (_, at) => (numbers ? at % 3 : `k${at % 3}`)),
+        Array.from({ length: size }, (_, at) => seed(at)),
         make,
         false,
       );

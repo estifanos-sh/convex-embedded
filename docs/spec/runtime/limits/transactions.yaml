@@ -58,9 +58,10 @@ Line:
     A push holds every record after its first, a read-ahead after the first record, its fold and its
     detaching of a refused record's gone rows (sync/drift.yaml, Elsewhere) below the line at which Convex warns of a transaction near any of its limits
     (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), a refusal's settling cost held back below it: a
-    later record that would cross it ends the call at its boundary and runs first in the next, so a
-    call passes the line only when its first record alone needs more, as that mutation's own Convex
-    run would. An open's read holds each open after its first, and each piece of a page after its
+    later record that would cross it, counting the pages its compile reads of its `B` again and
+    their bytes (fields/base.yaml, Sealed), ends the call at its boundary and runs first in the
+    next, so a call passes the line only when its first record alone needs more, as that
+    mutation's own Convex run would. An open's read holds each open after its first, and each piece of a page after its
     first, below the line the same way: an open it leaves goes in the replica's next read, and a piece
     stands pending.
   from: [Replay, principles.Convex, principles.OnePath]

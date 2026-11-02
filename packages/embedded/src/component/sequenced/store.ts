@@ -77,8 +77,8 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   readonly #opened: number;
   /** How many stored view pages the last `flush` added to the version, less those it retired. */
   pages = 0;
-  /** How many stored pages of every tree the last `flush` added to the version, less those it retired. */
-  rows = 0;
+  /** The stored pages of every tree the last `flush` added to the version, less those it retired. */
+  paged: Count = { rows: 0, bytes: 0 };
   /**
    * What the last `flush` added to the rows the version reaches (its pages and `ids` rows), less
    * what it retired, and to its view pages alone (a text's rendered copy).
@@ -563,7 +563,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     }
     const filed = await this.#file(before, after);
     this.pages = views;
-    this.rows = rows;
+    this.paged = { rows, bytes };
     this.stored = { rows: rows + filed.rows, bytes: bytes + filed.bytes };
     this.shown = { rows: views, bytes: shown };
     // One entry a version, but for one past a document's bound.
