@@ -623,6 +623,9 @@ impl<'a, 'e> Session<'a, 'e> {
                 .resolve(minted.unwrap_or_default(), row)
                 .map_err(typed)?;
             unmapped = matches!(filing, Filing::Unbound { .. });
+            if unmapped {
+                self.state.tracker.unnamed(vec![id.to_owned()]);
+            }
             filing.into_id()
         } else {
             return Err(fault(
@@ -992,7 +995,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// them built: `at` the index in `ids` of each row holding one, `values` its value, and
     /// `pending` the index of each row beside `read`, the one the handler read, holding a field
     /// the device lacks.
-    fn built(&self, argument: &Value) -> Result<Value, Fault> {
+    fn built(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let ids = argument
             .get("ids")
@@ -1023,12 +1026,14 @@ impl<'a, 'e> Session<'a, 'e> {
             .first()
             .and_then(|field| field.split('.').next())
             .unwrap_or_default();
-        let built = self
+        let builds = self
             .env
             .store
             .doc()
             .built(table, &rows, text(argument, "read"), root, &fields)
             .map_err(typed)?;
+        self.state.tracker.unnamed(builds.unnamed);
+        let built = builds.built;
         let mut at = Vec::with_capacity(built.len());
         let mut values = Vec::with_capacity(built.len());
         let mut pending = Vec::new();

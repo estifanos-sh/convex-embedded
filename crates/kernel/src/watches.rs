@@ -367,6 +367,13 @@ impl Watches {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
+        let mut reads = reads;
+        let copied = entry.view.unnamed();
+        if !copied.is_empty() {
+            reads.unnamed.extend(copied);
+            reads.unnamed.sort_unstable();
+            reads.unnamed.dedup();
+        }
         entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Loading));
         if entry.reads != reads {
             self.readers.refile(watch, &entry.reads, &reads);
@@ -392,12 +399,7 @@ impl Watches {
     /// some collaborative fields travels without one, since it moves none of the row's keys.
     pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
         self.turned(tick);
-        // docs/spec/queries/watches.yaml, Kept
-        if tick.named > 0 {
-            for entry in self.watched.values_mut() {
-                entry.kept = None;
-            }
-        }
+        self.named(&tick.named, outbox);
         if let Some(shown) = &mut self.shown {
             shown.extend(tick.shown.iter().cloned());
         }
@@ -442,13 +444,28 @@ impl Watches {
         }
     }
 
+    /// docs/spec/storage/ids.md, Unnamed
+    fn named(&mut self, named: &[String], outbox: &mut Outbox) {
+        let mut hit: BTreeSet<Reader> = BTreeSet::new();
+        for id in named {
+            self.readers.named(id, &mut hit);
+        }
+        if !hit.is_empty() {
+            self.owe(hit, outbox);
+        }
+    }
+
     /// Takes a change: every watch it reaches owes an answer for it and runs again. Answers the
     /// sequence it took.
     fn reach(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
-        self.version += 1;
-        let at = self.version;
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
         self.readers.reach(change, &mut hit);
+        self.owe(hit, outbox)
+    }
+
+    fn owe(&mut self, hit: BTreeSet<Reader>, outbox: &mut Outbox) -> u64 {
+        self.version += 1;
+        let at = self.version;
         for watch in hit {
             outbox.owe(watch, at);
             self.again(watch);

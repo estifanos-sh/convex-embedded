@@ -82,4 +82,6 @@ pub struct PlanAnswer {
     pub middle: Option<Vec<ColValue>>,
     /// The collaborative fields a filter read.
     pub disclosed: Vec<String>,
+    /// docs/spec/storage/ids.md, Unnamed
+    pub unnamed: Vec<String>,
 }

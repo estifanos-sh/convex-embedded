@@ -59,7 +59,7 @@ pub use migration::target::{Check, Target};
 #[cfg(feature = "bench")]
 pub use records::Samples;
 pub(crate) use txn::Txn;
-pub use views::{doc::Built, maintenance::MaintenanceStep, FieldAt};
+pub use views::{doc::Builds, doc::Built, maintenance::MaintenanceStep, FieldAt};
 
 #[cfg(not(target_arch = "wasm32"))]
 use lease::owner_lease;
@@ -81,7 +81,7 @@ fn contract_matches_current_layout(contract: &StoreContract) -> bool {
 struct ProjectionRemoteIdMapping {
     local_id: String,
     stale_document_ids: FxHashSet<String>,
-    named: bool,
+    named: Option<String>,
 }
 
 struct DirtyHead {

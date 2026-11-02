@@ -298,6 +298,8 @@ pub(super) struct Retained<'a> {
     reading: &'a Reading,
     /// The mapping each hosted id outside the result's rows resolved to, read once per read-back.
     locals: BTreeMap<(String, String), Option<Local>>,
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) unnamed: Vec<Arc<str>>,
 }
 
 impl<'a> Retained<'a> {
@@ -311,6 +313,7 @@ impl<'a> Retained<'a> {
             store,
             reading,
             locals: BTreeMap::new(),
+            unnamed: Vec::new(),
         }
     }
 
@@ -385,13 +388,14 @@ impl<'a> Retained<'a> {
             let Some(local) = self.local(&field.table, &field.row_id)? else {
                 return Ok(None);
             };
-            let Some(value) =
+            let Some((value, unnamed)) =
                 self.store
                     .fields()
                     .canonical(&field.table, &local.id, &field.field, field.seq)?
             else {
                 return Ok(None);
             };
+            self.unnamed.extend(unnamed.into_iter().map(Arc::from));
             put(&mut root, &field.path, value.pointer(&field.at).cloned());
         }
         self.localize(&mut root, returns)?;

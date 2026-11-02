@@ -527,8 +527,8 @@ pub struct AuthoritativeApplyResult {
     /// Documents the server authoritatively re-rooted (a CAS reject): the local edit lost and was
     /// preserved as an archived rev. Surfaced as a conflict the app can act on.
     pub reroots: Vec<RetainedRevision>,
-    /// Lineage pairs the rows filed (docs/spec/queries/watches.yaml, Kept).
-    pub named: usize,
+    /// docs/spec/storage/ids.md, Unnamed
+    pub named: Vec<String>,
 }
 
 /// A server re-root: a local edit lost a compare-and-swap and was archived instead of destroyed.

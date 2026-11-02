@@ -1,5 +1,7 @@
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { Reader } from "../../src/lib/reader";
 import { record } from "../../src/lib/record";
+import { Writer } from "../../src/lib/writer";
 
 /**
  * What the tamper breaks in each page answer the device receives:
@@ -29,6 +31,9 @@ import { record } from "../../src/lib/record";
  * - `binds`: the first binding of an uploaded file names a reservation the deployment holds
  *   none of, which it refuses `EMBEDDED_INVALID_ARGUMENT`, and a new reservation cures (the
  *   `stored` check).
+ * - `named`: each feed answer and opened snapshot arrives without the lineage pairs it carries
+ *   beside its bytes, so the device files a pair only from the row its page delivers, as it did
+ *   after a reset whose snapshot it rendered before the rows (the `minted` check).
  */
 export type Breaks =
   | "rows"
@@ -38,6 +43,7 @@ export type Breaks =
   | "answer"
   | "answers"
   | "binds"
+  | "named"
   | { grant: string }
   | { mutation: string };
 
@@ -189,6 +195,7 @@ export class Tamper {
     if (this.speaks === "unstamped") return this.unstamp(text);
     const breaks = this.breaks;
     if (breaks === "answers") return this.doubled(text);
+    if (breaks === "named") return this.unpaired(text);
     if (
       breaks === null ||
       breaks === "pushes" ||
@@ -236,6 +243,7 @@ export class Tamper {
 
   /** The frames to hand the device on receiving `text`, in order, holding back in `withheld`. */
   order(text: string, withheld: string[]): string[] {
+    if (this.breaks === "named") return this.joined(text, withheld);
     if (!this.late) return [text];
     const frame = record(JSON.parse(text));
     if (
@@ -249,6 +257,23 @@ export class Tamper {
     }
     if (withheld.length === 0 || !ended(frame)) return [text];
     return [text, ...withheld.splice(0)];
+  }
+
+  /** A chunked transition is unpaired whole, at its last chunk. */
+  private joined(text: string, withheld: string[]): string[] {
+    const frame = record(JSON.parse(text));
+    if (frame?.type !== "TransitionChunk") return [text];
+    withheld.push(String(frame.chunk));
+    if (Number(frame.partNumber) + 1 < Number(frame.totalParts)) return [];
+    return [this.unpaired(withheld.splice(0).join(""))];
+  }
+
+  private unpaired(text: string): string {
+    if (!text.includes('"named"') && !text.includes('"opened"')) return text;
+    const frame: unknown = JSON.parse(text);
+    if (!unpair(frame)) return text;
+    this.tampered += 1;
+    return JSON.stringify(frame);
   }
 
   private doubled(text: string): string {
@@ -408,6 +433,35 @@ export class Tamper {
     for (const field of Object.values(fields)) found = this.alter(field, breaks) || found;
     return found;
   }
+}
+
+/** A snapshot's pairs are inside its encoded bytes, a feed answer's in its JSON. */
+function unpair(value: unknown): boolean {
+  if (Array.isArray(value)) return value.map(unpair).some(Boolean);
+  const fields = record(value);
+  if (fields === undefined) return false;
+  let found = false;
+  for (const [key, item] of Object.entries(fields)) {
+    const pairs =
+      key === "named" &&
+      Array.isArray(item) &&
+      item.length > 0 &&
+      item.every((pair) => record(pair)?.lineage !== undefined);
+    if (pairs) fields[key] = [];
+    const encoded = key === "opened" ? record(item)?.$bytes : undefined;
+    if (typeof encoded === "string") {
+      const opened = new Reader(Uint8Array.from(Buffer.from(encoded, "base64"))).value();
+      if (unpair(opened)) {
+        fields[key] = {
+          $bytes: Buffer.from(Writer.encode((out) => out.value(opened), 256)).toString("base64"),
+        };
+        found = true;
+      }
+      continue;
+    }
+    found = pairs || unpair(item) || found;
+  }
+  return found;
 }
 
 /** Whether `frame` is a transition carrying an identity answer that names no reset. */

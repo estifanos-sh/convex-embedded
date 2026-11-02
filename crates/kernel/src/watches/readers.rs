@@ -129,6 +129,8 @@ pub(crate) struct Readers {
     windows: ByTable<ByTable<Index>>,
     /// The id each window was filed under and its lower end, so it leaves exactly that.
     filed: BTreeMap<(Reader, usize), (u64, Option<End>)>,
+    /// docs/spec/storage/ids.md, Unnamed
+    unnamed: ByRow<Filers>,
 }
 
 impl Readers {
@@ -143,6 +145,7 @@ impl Readers {
         }
         self.add_points(reader, reads);
         self.add_windows(reader, reads);
+        self.add_unnamed(reader, &reads.unnamed);
     }
 
     pub(crate) fn delete(&mut self, reader: Reader, reads: &ReadSet) {
@@ -156,6 +159,7 @@ impl Readers {
         }
         self.delete_points(reader, reads);
         self.delete_windows(reader, reads);
+        self.delete_unnamed(reader, &reads.unnamed);
     }
 
     /// Moves `reader` from what `old` read to what `new` read, touching only what differs: a rerun
@@ -243,6 +247,30 @@ impl Readers {
             self.delete_windows(reader, old);
             self.add_windows(reader, new);
         }
+        if old.unnamed != new.unnamed {
+            let (gone, came) = differ(&old.unnamed, &new.unnamed);
+            self.delete_unnamed(reader, &gone);
+            self.add_unnamed(reader, &came);
+        }
+    }
+
+    fn add_unnamed(&mut self, reader: Reader, ids: &[Arc<str>]) {
+        for id in ids {
+            self.unnamed
+                .entry(Arc::clone(id))
+                .or_default()
+                .insert(reader);
+        }
+    }
+
+    fn delete_unnamed(&mut self, reader: Reader, ids: &[Arc<str>]) {
+        for id in ids {
+            leave(&mut self.unnamed, id, reader);
+        }
+    }
+
+    pub(crate) fn named(&self, id: &str, into: &mut Set) {
+        extend(into, self.unnamed.get(id));
     }
 
     fn enter_table(&mut self, reader: Reader, table: &str) {

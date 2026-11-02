@@ -93,15 +93,23 @@ impl Fields<'_> {
     }
 
     /// The field of row `row` named `field` as the deployment renders it at exactly `seq`, which a
-    /// retained result names by reference: none while the device holds it at another seq.
+    /// retained result names by reference, each id in it named as a run's read names it, and the
+    /// minted ids it left unnamed (docs/spec/storage/ids.md, Unnamed): none while the device holds
+    /// it at another seq.
     pub fn canonical(
         &self,
         table: &str,
         row: &str,
         field: &str,
         seq: u64,
-    ) -> Result<Option<Value>, StorageError> {
-        self.store.lock().fields_canonical(table, row, field, seq)
+    ) -> Result<Option<(Value, Vec<String>)>, StorageError> {
+        let txn = self.store.lock();
+        let Some(mut value) = txn.fields_canonical(table, row, field, seq)? else {
+            return Ok(None);
+        };
+        let def = txn.store().def(table)?;
+        txn.localize_ids(&def, field, &mut value)?;
+        Ok(Some((value, txn.unnamed())))
     }
 
     /// A mutation's writes to collaborative fields, each value diffed against its field's overlay

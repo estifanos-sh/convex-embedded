@@ -13,7 +13,8 @@ use super::meter::{End, Interval};
 
 /// What a watched query's run read, in the terms a commit's rows are matched against: a table read
 /// whole, the rows read by id, the collaborative fields disclosed, the scans with a leading
-/// equality and the windows of index keys a page or range read covered.
+/// equality, the windows of index keys a page or range read covered, and the minted ids it met
+/// with no lineage pair naming them, in order (docs/spec/storage/ids.md, Unnamed).
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadSet {
     pub(crate) whole: Vec<String>,
@@ -21,6 +22,7 @@ pub(crate) struct ReadSet {
     pub(crate) disclosed: Vec<ReadFields>,
     pub(crate) points: Vec<ReadPoint>,
     pub(crate) windows: Vec<ReadWindow>,
+    pub(crate) unnamed: Vec<Arc<str>>,
 }
 
 impl ReadSet {
@@ -31,6 +33,7 @@ impl ReadSet {
             disclosed: Vec::new(),
             points: Vec::new(),
             windows: Vec::new(),
+            unnamed: Vec::new(),
         }
     }
 }
@@ -187,6 +190,7 @@ pub(crate) struct Tracker {
     points: Vec<(String, String, ColValue, Match)>,
     windows: Vec<(String, String, Vec<String>, Interval, Match)>,
     disclosed: BTreeMap<String, BTreeSet<String>>,
+    unnamed: BTreeSet<String>,
     pub(crate) pages: Vec<Paged>,
     pub(crate) waiting: bool,
     /// Whether the evaluation read what the local store could not answer by itself.
@@ -234,6 +238,10 @@ impl Tracker {
             .entry(table.to_owned())
             .or_default()
             .insert(field.to_owned());
+    }
+
+    pub(crate) fn unnamed(&mut self, ids: Vec<String>) {
+        self.unnamed.extend(ids);
     }
 
     pub(crate) fn read_point(&mut self, present: bool, id: Option<&str>) {
@@ -305,6 +313,7 @@ impl Tracker {
                 .collect(),
             points,
             windows,
+            unnamed: self.unnamed.into_iter().map(Arc::from).collect(),
         };
         (set, self.pages, self.misses.into_iter().collect())
     }

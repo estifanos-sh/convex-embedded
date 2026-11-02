@@ -575,7 +575,7 @@ impl Session<'_, '_> {
         let take = stream.hint.min(limit - stream.emitted).max(1);
         let plan = self.plan_of(stream, take)?;
         let read = self.env.store.doc().plan().read(&plan);
-        let answer = read.map_err(|error| self.unread(&stream.def, error))?;
+        let mut answer = read.map_err(|error| self.unread(&stream.def, error))?;
         self.state
             .meter
             .rows(&stream.def.name, answer.read, answer.bytes)
@@ -584,6 +584,9 @@ impl Session<'_, '_> {
         for field in &answer.disclosed {
             self.state.tracker.read(&stream.def.name, field);
         }
+        self.state
+            .tracker
+            .unnamed(std::mem::take(&mut answer.unnamed));
         let fields = stream.def.merge_fields.len();
         if self.state.mutation && fields > 0 && self.state.meter.replaying() {
             for document in answer.rows.iter() {
@@ -968,7 +971,7 @@ impl Session<'_, '_> {
         };
         let (rows, last_key, last, middle, cut, exhausted, scanned) = match read {
             None => (Buffer::default(), None, None, None, false, true, (0, 0)),
-            Some(read) => {
+            Some(mut read) => {
                 self.state
                     .meter
                     .paged(&stream.def.name, read.read, read.bytes)
@@ -977,6 +980,9 @@ impl Session<'_, '_> {
                 for field in &read.disclosed {
                     self.state.tracker.read(&stream.def.name, field);
                 }
+                self.state
+                    .tracker
+                    .unnamed(std::mem::take(&mut read.unnamed));
                 let last_key = match (read.cut, read.rows.iter().last()) {
                     (false, Some(row)) => match Value::decode(row.bytes) {
                         Ok(Value::Object(document)) => Some(key_of(&document, &fields)),

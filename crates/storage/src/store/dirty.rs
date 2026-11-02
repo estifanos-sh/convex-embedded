@@ -252,7 +252,11 @@ impl Txn<'_> {
                 if !tables.iter().any(|table| table == minted.table) {
                     return Ok(None);
                 }
-                return self.lineage_read(minted.table, id);
+                let hosted = self.lineage_read(minted.table, id)?;
+                if hosted.is_none() {
+                    self.unname(id);
+                }
+                return Ok(hosted);
             }
             self.local_for(tables, id, super::id::Alias::Derive)
         })?;

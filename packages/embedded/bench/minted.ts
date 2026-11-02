@@ -8,7 +8,7 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import type { Named } from "../../../docs/spec/storage/ids.md";
+import type { Named, Unnamed } from "../../../docs/spec/storage/ids.md";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
@@ -41,8 +41,11 @@ const minted = (id: string) => id.includes("|");
  * stands, A inserts 10 blocks one at a time, 360 more, and 10 more one at a time: every later
  * answer B gives names no minted id, the last is the deployment's outline, and the pairs B receives
  * per change (the `named` text of its feed answers and snapshots) at 400 ids stay within twice
- * those at 40, each crossing once with the entry that introduced its id. It writes
- * `PREFIX.backend.SCALE.minted.json` and exits 1 when red.
+ * those at 40, each crossing once with the entry that introduced its id. Last, a fresh device C
+ * whose feed answers and snapshots arrive without their pairs (`tamper.ts`, `named`) watches the
+ * second paper's outline, which answers the ids A minted ({@link Unnamed}); once C holds a page of
+ * the paper's blocks, whose rows file the pairs, its watch must answer the deployment's outline.
+ * It writes `PREFIX.backend.SCALE.minted.json` and exits 1 when red.
  */
 export class MintedCheck {
   constructor(private readonly setting: Setting) {}
@@ -269,8 +272,50 @@ export class MintedCheck {
       mintedAnswers: stood,
       pairs: { atN, at10N, total: received },
     });
+
+    stage = "unnamed";
+    const second = papers[1] ?? "";
+    const c = new Replica(join(stores, `minted-${run}`, "c.db"), url);
+    await c.open(true);
+    await bounded(
+      "device C to come online",
+      c.idle().then(() => true),
+    );
+    await c.tamper("named");
+    const outlined: string[][] = [];
+    const answered = (settled: (order: string[]) => boolean) =>
+      new Promise<true>((resolve) => {
+        const check = () => {
+          const last = outlined.at(-1);
+          if (last !== undefined && settled(last)) resolve(true);
+          else setTimeout(check, 10);
+        };
+        check();
+      });
+    c.watch(outline, { paper: second }, (order: string[]) => outlined.push(order));
+    await bounded(
+      "device C's watch to answer the outline",
+      answered((order) => order.length === blocks),
+    );
+    const unpaired = outlined.at(-1)?.filter(minted).length ?? 0;
+    if (unpaired === 0)
+      failures.push(`${stage}: device C's outline, its pairs left out, named no minted id`);
+    c.watch(page, { paper: second, paginationOpts: { numItems: 100, cursor: null } }, () => {});
+    const deployment = JSON.stringify(there[1] ?? []);
+    const renamed = await bounded(
+      "device C's watch to answer the deployment's outline once its rows filed their pairs",
+      answered((order) => JSON.stringify(order) === deployment),
+    );
+    const tampered = await c.tamper(null);
+    report.push({
+      paper: 1,
+      unpaired,
+      tampered,
+      answers: outlined.length,
+      stillMinted: renamed === undefined ? (outlined.at(-1)?.filter(minted).length ?? 0) : 0,
+    });
     clearTimeout(guard);
-    await Promise.all([a.destroy(), b.destroy()]);
+    await Promise.all([a.destroy(), b.destroy(), c.destroy()]);
 
     for (const failure of failures) console.error(`minted: ${failure}`);
     const row: Row = {

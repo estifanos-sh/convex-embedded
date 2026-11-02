@@ -99,6 +99,8 @@ pub(super) struct View {
     anchors: Vec<String>,
     /// The rows, by table and local id, whose remote change may move its subscription.
     filed: BTreeSet<(String, String)>,
+    /// docs/spec/storage/ids.md, Unnamed
+    unnamed: Vec<Arc<str>>,
 }
 
 impl View {
@@ -125,7 +127,12 @@ impl View {
             ends: BTreeMap::new(),
             anchors: Vec::new(),
             filed: BTreeSet::new(),
+            unnamed: Vec::new(),
         }
+    }
+
+    pub(super) fn unnamed(&mut self) -> Vec<Arc<str>> {
+        std::mem::take(&mut self.unnamed)
     }
 
     #[cfg(feature = "bench")]
@@ -1304,7 +1311,9 @@ impl Watches {
             Some((registry, function)) => registry.declared(function)?.returns_walk.as_ref(),
             None => None,
         };
-        match retained.reconstruct(returns) {
+        let reconstructed = retained.reconstruct(returns);
+        entry.view.unnamed = retained.unnamed;
+        match reconstructed {
             // A field the result names is held at another seq: the copy is read once it reaches it.
             Ok(None) => Ok(None),
             Ok(Some(value)) => {
@@ -1701,6 +1710,7 @@ fn untouched(reads: &Reads) -> bool {
         && reads.set.docs.is_empty()
         && reads.set.points.is_empty()
         && reads.set.windows.is_empty()
+        && reads.set.unnamed.is_empty()
 }
 
 /// Whether the answer is a field the device holds only as a manifest.

@@ -19,6 +19,8 @@ pub(crate) struct Txn<'a> {
     /// The operation lock, which a snapshot read does not take.
     _guard: Option<MutexGuard<'a, super::core::Found>>,
     pub(super) depth: Cell<u32>,
+    /// docs/spec/storage/ids.md, Unnamed
+    unnamed: RefCell<Vec<String>>,
 }
 
 /// Where a transaction's keyspace work runs: the driver's open transaction under the store's
@@ -59,6 +61,14 @@ impl<'a> Txn<'a> {
     pub(super) const fn pinned(&self) -> bool {
         self.driver.snapshot.is_some()
     }
+
+    pub(super) fn unname(&self, id: &str) {
+        self.unnamed.borrow_mut().push(id.to_owned());
+    }
+
+    pub(super) fn unnamed(&self) -> Vec<String> {
+        self.unnamed.take()
+    }
 }
 
 impl EmbeddedStore {
@@ -72,6 +82,7 @@ impl EmbeddedStore {
             identity_key: &self.identity_key,
             _guard: Some(self.operation_lock.lock()),
             depth: Cell::new(0),
+            unnamed: RefCell::new(Vec::new()),
         }
     }
 
@@ -96,6 +107,7 @@ impl EmbeddedStore {
             identity_key: &self.identity_key,
             _guard: None,
             depth: Cell::new(0),
+            unnamed: RefCell::new(Vec::new()),
         })
     }
 }

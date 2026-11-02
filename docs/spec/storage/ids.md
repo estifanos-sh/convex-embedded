@@ -111,6 +111,15 @@ validator types `v.id`, so an open or a feed of any other reads no rendered valu
 feed's lookups are metered with its pages, which end where the transaction holds no more room, and
 an open of a field that writes a rendered value, every kind but a text, finds it at the head's seq.
 
+## Unnamed
+
+A run's render, and the deployment's copy a watch reads back over the store, name each id in a
+collaborative value alike: one another replica minted by the hosted id its pair names (Named). One
+left as it is, no pair naming it yet, is recorded among what the query read, as a `get` that misses
+it is; filing its pair, from a feed answer, a snapshot, a row's lineage or a settlement, runs again
+exactly the queries that recorded it, whether they answered or are kept. A read records one key per
+such id and a pair raises one change: no scan.
+
 ## Cost
 
 Localizing a row costs the references it holds, never a table's size.

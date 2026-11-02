@@ -24,6 +24,12 @@ pub enum Built {
     Pending,
 }
 
+/// docs/spec/storage/ids.md, Unnamed
+pub struct Builds {
+    pub built: Vec<Built>,
+    pub unnamed: Vec<String>,
+}
+
 impl Doc<'_> {
     /// Reads the documents of `table` that `ids` names, in that order, from one snapshot,
     /// materialising only the merge `fields` the caller discloses (`None` keeps every declared
@@ -51,9 +57,13 @@ impl Doc<'_> {
         read: Option<&str>,
         root: &str,
         fields: &[String],
-    ) -> Result<Vec<Built>, StorageError> {
-        self.store
-            .snapshot(|txn| txn.doc_built(table, rows, read, root, fields))
+    ) -> Result<Builds, StorageError> {
+        self.store.snapshot(|txn| {
+            Ok(Builds {
+                built: txn.doc_built(table, rows, read, root, fields)?,
+                unnamed: txn.unnamed(),
+            })
+        })
     }
 
     /// The plain fields of the document `id` of `table`, its id and creation time among them;
@@ -91,7 +101,11 @@ impl DocPlan<'_> {
         &self,
         plan: &crate::types::Plan,
     ) -> Result<crate::types::PlanAnswer, StorageError> {
-        self.store.read(|txn| txn.plan_read(plan))
+        self.store.read(|txn| {
+            let mut answer = txn.plan_read(plan)?;
+            answer.unnamed = txn.unnamed();
+            Ok(answer)
+        })
     }
 }
 

@@ -1194,9 +1194,11 @@ impl Feeds {
             return Ok(());
         };
         let named = std::mem::take(&mut page.named);
-        tick.named += session
-            .store
-            .write(move |store| Ok(store.id().name(&named)?))?;
+        tick.named.extend(
+            session
+                .store
+                .write(move |store| Ok(store.id().name(&named)?))?,
+        );
         let reaches = page.capability.seq;
         let capability = page.capability.bytes().map(|cap| (reaches, cap));
         let raised = feed
@@ -2014,9 +2016,11 @@ impl Feeds {
             }
         }
         let (mut opened, page, named) = Opened::decode(opened, &install.pending)?;
-        tick.named += session
-            .store
-            .write(move |store| Ok(store.id().name(&named)?))?;
+        tick.named.extend(
+            session
+                .store
+                .write(move |store| Ok(store.id().name(&named)?))?,
+        );
         let hold = opened.hold.take();
         tick.merge(self.read(
             session,

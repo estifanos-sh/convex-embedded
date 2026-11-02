@@ -579,20 +579,25 @@ impl Txn<'_> {
             )?;
         }
         self.remote_settled_write(projections)?;
+        let mut named = Vec::new();
         for projection in projections
             .iter()
             .filter(|projection| projection.row.is_none())
         {
-            self.projection_map_remote_id(
-                &projection.table,
-                &projection.server_document_id,
-                projection.local_document_id.as_deref(),
-                settlement.now_ms,
-                projection.logical_clock,
-            )?;
+            named.extend(
+                self.projection_map_remote_id(
+                    &projection.table,
+                    &projection.server_document_id,
+                    projection.local_document_id.as_deref(),
+                    settlement.now_ms,
+                    projection.logical_clock,
+                )?
+                .named,
+            );
         }
         let mut projection =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
+        projection.named.extend(named);
         projection.committed.extend(self.remote_settle_uncarried(
             settlement,
             projections,
@@ -999,7 +1004,7 @@ impl Txn<'_> {
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
-        let mut named = 0;
+        let mut named = Vec::new();
         self.hosted_numbers_note(&records)?;
         for mut record in records {
             if record.table == super::revision::REVISIONS {
@@ -1012,7 +1017,7 @@ impl Txn<'_> {
                 record.received_time,
                 None,
             )?;
-            named += usize::from(mapping.named);
+            named.extend(mapping.named);
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
             self.localize(&mut record)?;
@@ -1741,7 +1746,7 @@ impl Txn<'_> {
         let adopted = self.remote_doc_page_write(adopting)?;
         projection.committed.extend(adopted.committed);
         projection.reroots.extend(adopted.reroots);
-        projection.named += adopted.named;
+        projection.named.extend(adopted.named);
         match self
             .remote_page_disclosure_verify(carried, unmapped)?
             .into_iter()
@@ -1808,17 +1813,18 @@ impl Txn<'_> {
         // row does not replace: one a newer pull already answered, or one the deployment's run
         // left as the device last pulled it. Each is written as the deployment holds it.
         let mut settled = Vec::new();
+        let mut named = Vec::new();
         for projection in projections {
             self.store().def(&projection.table)?;
-            let local_id = self
-                .projection_map_remote_id(
-                    &projection.table,
-                    &projection.server_document_id,
-                    projection.local_document_id.as_deref(),
-                    projection.received_time,
-                    projection.logical_clock,
-                )?
-                .local_id;
+            let mapping = self.projection_map_remote_id(
+                &projection.table,
+                &projection.server_document_id,
+                projection.local_document_id.as_deref(),
+                projection.received_time,
+                projection.logical_clock,
+            )?;
+            named.extend(mapping.named);
+            let local_id = mapping.local_id;
             if self
                 .read_dirty_head(&projection.table, &local_id)?
                 .is_some_and(|head| head.updated_commit_seq != expected_commit_seq)
@@ -1839,6 +1845,7 @@ impl Txn<'_> {
         }
         let mut result =
             self.remote_doc_page_write(applicable.into_iter().map(Cow::Borrowed).collect())?;
+        result.named.extend(named);
         for (table, local_id, now_ms) in settled {
             let accepted = if self.remote_doc_read(&table, &local_id)?.is_some() {
                 self.origin_accepted_row(&table, &local_id)?
@@ -1986,14 +1993,14 @@ impl Txn<'_> {
         };
         let lineage = proposed_local_document_id
             .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some());
-        let mut named = false;
+        let mut named = None;
         if let Some(lineage) = lineage.filter(|_| local_id == server_document_id) {
             if self.lineage_read(table, server_document_id)?.as_deref() != Some(lineage) {
                 let identity = self.identity_key.read();
                 self.driver.keys(&mut |keys| {
                     keys.lineage_write(&identity, table, server_document_id, lineage)
                 })?;
-                named = true;
+                named = Some(lineage.to_owned());
             }
         }
         let mut stale_document_ids = FxHashSet::default();

@@ -55,14 +55,17 @@ impl Id<'_> {
     /// Named): the hosted id of a row another replica minted, so a value naming it renders that
     /// id whether or not the store holds the row. A lineage this replica minted names the row it
     /// holds under it (docs/spec/fields/lineage.yaml, Pair), so its pair is never filed. Answers
-    /// how many pairs it filed.
-    pub fn name(&self, named: &[crate::types::RemoteIdMapping]) -> Result<usize, StorageError> {
+    /// the lineage of each pair it filed.
+    pub fn name(
+        &self,
+        named: &[crate::types::RemoteIdMapping],
+    ) -> Result<Vec<String>, StorageError> {
         if named.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         self.store.read(|txn| {
             txn.atomic(|| {
-                let mut filed = 0;
+                let mut filed = Vec::new();
                 for pair in named {
                     let (table, hosted, lineage) = (
                         pair.table.as_str(),
@@ -78,7 +81,7 @@ impl Id<'_> {
                     let identity = txn.identity_key.read();
                     txn.driver
                         .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
-                    filed += 1;
+                    filed.push(lineage.to_owned());
                 }
                 Ok(filed)
             })

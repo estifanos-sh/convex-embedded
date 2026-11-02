@@ -205,9 +205,9 @@ pub struct RemoteTick {
     /// Records of this replica a push answered whose entries a feed page or a snapshot placed:
     /// each may end the wait of a deferred mutation (docs/spec/mutations/online.yaml, Barrier).
     pub placed: usize,
-    /// Lineage pairs a feed page, a snapshot or a row filed (docs/spec/storage/ids.md, Named): a
-    /// value rendered before them may name a row by the id another replica minted.
-    pub named: usize,
+    /// The lineage of each pair a feed page, a snapshot or a row filed (docs/spec/storage/ids.md,
+    /// Unnamed): a value rendered before it named the row by the id another replica minted.
+    pub named: Vec<String>,
     pub sent: usize,
     pub store_jobs: usize,
     /// Longest hosted round trip among the settlements.
@@ -236,7 +236,7 @@ impl RemoteTick {
     /// What a page or settlement wrote: its commits' rows, and the lineage pairs it filed.
     pub(crate) fn projected(&mut self, projection: &storage::AuthoritativeApplyResult) {
         self.rows_applied += projection.committed.len();
-        self.named += projection.named;
+        self.named.extend(projection.named.iter().cloned());
         for commit in &projection.committed {
             self.committed(commit);
         }
@@ -331,7 +331,7 @@ impl RemoteTick {
         self.push_failed += other.push_failed;
         self.push_rebases += other.push_rebases;
         self.placed += other.placed;
-        self.named += other.named;
+        self.named.extend(other.named);
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);
