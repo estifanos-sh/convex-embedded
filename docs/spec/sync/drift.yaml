@@ -21,12 +21,23 @@ Elsewhere:
     A row deleted without the replicated functions (a plain or internal mutation, the dashboard)
     detaches nothing at its delete. A device record whose run is refused, not past a limit, detaches
     every field it names that the component holds undetached while that field's row is gone, in the
-    push's transaction, by the pass a replicated delete starts (mutations/delete.yaml, Collected).
+    push's transaction, by the pass a replicated delete starts (mutations/delete.yaml, Collected),
+    under half of what the call has left past a refusal's reserve (runtime/limits/transactions.yaml,
+    Line), so the refusal never fails for it: a call without that room, or whose detaching crosses a
+    limit, detaches nothing, and the field stays undetached until a record naming it is refused in
+    a call with room.
     The device then meets the field as any deleted row's (mutations/delete.yaml, Gone): its write
     is archived `rejected`, its feed or open is refused `capabilityStale` once the field is
     collected, and the row leaves it with the page that no longer holds it; nothing it wrote is
     lost and nothing is sent again.
-  from: [mutations/delete.Collected, mutations/delete.Gone, principles.NoLoss, principles.Events]
+  from:
+    [
+      mutations/delete.Collected,
+      mutations/delete.Gone,
+      runtime/limits/transactions.Line,
+      principles.NoLoss,
+      principles.Events,
+    ]
   checked: [raw]
 
 Audited:

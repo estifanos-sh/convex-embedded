@@ -330,7 +330,8 @@ impl<'a, 'e> Session<'a, 'e> {
             .store
             .doc()
             .read(&def.name, &[id.to_owned()], Some(&[]), false)
-            .map_err(|error| self.unread(def, error))?;
+            .map_err(|error| self.unread(def, error))?
+            .page;
         Ok(self.documents(&page)?.into_iter().next())
     }
 

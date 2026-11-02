@@ -357,7 +357,9 @@ impl<'a> Retained<'a> {
         }
         let mut documents: BTreeMap<(&str, String), Object> = BTreeMap::new();
         for (table, ids) in &by_table {
-            let page = self.store.doc().read(table, ids, None, false)?;
+            let read = self.store.doc().read(table, ids, None, false)?;
+            self.unnamed.extend(read.unnamed.into_iter().map(Arc::from));
+            let page = read.page;
             let names = self.store.doc().names(page.shape)?;
             for document in rows::documents(&names, &page).map_err(|refusal| {
                 StorageError::Invariant(format!("a page of {table}: {refusal}"))

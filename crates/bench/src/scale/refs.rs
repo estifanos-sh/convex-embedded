@@ -400,14 +400,17 @@ fn rekeyed_text(dir: &Path, edits: usize) -> Result<(u64, u64), StorageError> {
     let hosted = convex_id(1 << 40);
     let unsettled = store
         .doc()
-        .read(TEXTS, std::slice::from_ref(&target), None, false)?;
+        .read(TEXTS, std::slice::from_ref(&target), None, false)?
+        .page;
     let measured = settled(&store, TEXTS, &target, &hosted, seq)?;
     let page = store
         .doc()
-        .read(TEXTS, std::slice::from_ref(&hosted), None, false)?;
+        .read(TEXTS, std::slice::from_ref(&hosted), None, false)?
+        .page;
     let gone = store
         .doc()
-        .read(TEXTS, std::slice::from_ref(&target), None, false)?;
+        .read(TEXTS, std::slice::from_ref(&target), None, false)?
+        .page;
     if page.rows.len() + target.len() != unsettled.rows.len() + hosted.len()
         || gone.rows.len() + edits >= unsettled.rows.len()
     {
@@ -468,7 +471,7 @@ fn rekeyed_file(dir: &Path, k: usize) -> Result<(u64, u64), StorageError> {
         usage.blocks,
         store.maintenance().counters().operations - operations,
     );
-    let page = store.doc().read(ATTACHMENTS, &rows, None, false)?;
+    let page = store.doc().read(ATTACHMENTS, &rows, None, false)?.page;
     let bytes: Vec<u8> = page.rows.pieces().concat();
     let names = |id: &str| {
         bytes

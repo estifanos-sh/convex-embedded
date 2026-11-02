@@ -59,7 +59,7 @@ pub use migration::target::{Check, Target};
 #[cfg(feature = "bench")]
 pub use records::Samples;
 pub(crate) use txn::Txn;
-pub use views::{doc::Builds, doc::Built, maintenance::MaintenanceStep, FieldAt};
+pub use views::{doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep, FieldAt};
 
 #[cfg(not(target_arch = "wasm32"))]
 use lease::owner_lease;

@@ -60,6 +60,7 @@ import type { Adopted, Begin, Pushed } from "../../../../docs/spec/sync/reset.md
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
+import type { Elsewhere } from "../../../../docs/spec/sync/drift.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Line, Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -453,7 +454,11 @@ export class Push {
         answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal, standing));
         for (const top of standing) settled.add(Push.#top(top));
         if (limit === undefined)
-          await new Detach(ctx, this.installation).gone(pushed.bases.map(({ ref }) => ref));
+          await this.#gone(
+            ctx,
+            pushed.bases.map(({ ref }) => ref),
+            meter,
+          );
       }
     }
     if (answers.length < request.records.length && answers.length > folded)
@@ -556,6 +561,24 @@ export class Push {
       { writer, pins: request.pins, ...caller, ...(await this.installation.search.handed()) },
       { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
     );
+  }
+
+  /** {@link Elsewhere} */
+  async #gone(ctx: Ctx, refs: readonly string[], meter: Meter): Promise<void> {
+    if (refs.length === 0) return;
+    const load = Meter.plus(
+      Push.#LATER,
+      Meter.plus(Meter.plus(Meter.CALL, Meter.CALL), Meter.times(Meter.FIELD, refs.length)),
+    );
+    if ((await meter.shortfall(load)) !== undefined) return;
+    try {
+      await new Detach(ctx, this.installation).gone(
+        refs,
+        Push.#half(await meter.residual(Push.#LATER)),
+      );
+    } catch (error) {
+      if ((await Push.#limit(meter, error)) === undefined) throw error;
+    }
   }
 
   /** Whether half of what the call has left, less `reserve`, holds a call's load. */

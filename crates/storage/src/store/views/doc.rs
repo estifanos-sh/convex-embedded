@@ -30,6 +30,12 @@ pub struct Builds {
     pub unnamed: Vec<String>,
 }
 
+/// docs/spec/storage/ids.md, Unnamed
+pub struct Documents {
+    pub page: Page,
+    pub unnamed: Vec<String>,
+}
+
 impl Doc<'_> {
     /// Reads the documents of `table` that `ids` names, in that order, from one snapshot,
     /// materialising only the merge `fields` the caller discloses (`None` keeps every declared
@@ -41,9 +47,13 @@ impl Doc<'_> {
         ids: &[String],
         fields: Option<&[String]>,
         early: bool,
-    ) -> Result<Page, StorageError> {
-        self.store
-            .snapshot(|txn| txn.doc_rows_by_id(table, ids, fields, early))
+    ) -> Result<Documents, StorageError> {
+        self.store.snapshot(|txn| {
+            Ok(Documents {
+                page: txn.doc_rows_by_id(table, ids, fields, early)?,
+                unnamed: txn.unnamed(),
+            })
+        })
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,

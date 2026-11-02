@@ -351,7 +351,7 @@ export class Rope {
           if (level === undefined) continue;
           if (char === "," && level === 1) member = json.length;
           else if ((char === "{" || char === "[") && level === 0) member = json.length;
-          else if ((char === "{" || char === "[") && level === 1) {
+          else if (kind.kind === "map" && (char === "{" || char === "[") && level === 1) {
             const key = json.slice(member, json.length - 1);
             const parsed: unknown = JSON.parse(key.slice(0, key.lastIndexOf(":")));
             if (typeof parsed !== "string") throw missing();

@@ -57,6 +57,7 @@ impl Reads<'_> {
                 let page: binding::Page = store
                     .doc()
                     .read(&table, &ids, merge.as_deref(), early == Some(true))?
+                    .page
                     .try_into()?;
                 tally.page(&page);
                 ReadAnswer::Page { page }
