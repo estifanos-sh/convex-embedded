@@ -109,6 +109,10 @@ impl QueryResults {
         self.held(subscriber).map(|(stamp, _)| *stamp)
     }
 
+    pub(crate) fn holds(&self, query: QueryId) -> bool {
+        self.results.contains_key(&query)
+    }
+
     fn held(&self, subscriber: &SubscriberId) -> Option<&(u64, Held)> {
         if !self.subscribers.contains(subscriber) {
             return None;

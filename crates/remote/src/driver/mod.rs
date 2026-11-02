@@ -1066,7 +1066,8 @@ impl RemoteDriver {
         Ok(received)
     }
 
-    /// Names the console output the frame carried and releases it to the clients that print it.
+    /// Names the console output the frame carried and releases it to the clients that print it
+    /// (docs/spec/sync/hosted.yaml, Printed).
     fn heard(&mut self) -> RemoteResult<()> {
         for heard in self.session.base.take_heard() {
             let waiting = match heard.asked {
@@ -1077,17 +1078,23 @@ impl RemoteDriver {
                 Asked::Query(query) => self.hosted.sharing(query),
                 Asked::Request(_) => Vec::new(),
             };
-            let pages = &self.rows;
             let watched = match heard.asked {
-                Asked::Query(query) => pages.watched_page(query),
+                Asked::Query(query) => self.rows.watched_page(query),
                 Asked::Request(_) => None,
             };
+            if let Some((page_id, _)) = &watched {
+                if !self.rows.prints(page_id, &self.session.base, heard.lines()) {
+                    continue;
+                }
+            }
+            let pages = &self.rows;
             let opened = match heard.asked {
                 Asked::Query(query) => pages.opens_of(query),
                 Asked::Request(_) => None,
             };
             let named = match (watched, opened) {
-                (Some(page), _) => vec![heard.held(page)],
+                (Some((_, page)), _) => vec![heard.held(page)],
+                (None, Some(_)) if heard.again => Vec::new(),
                 (None, Some(opens)) => heard.opened(opens),
                 (None, None) => heard.named(&|page| pages.page_of(page)),
             };

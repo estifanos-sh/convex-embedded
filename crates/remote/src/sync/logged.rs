@@ -33,6 +33,8 @@ pub enum Asked {
 pub struct Heard {
     pub function: Function,
     pub asked: Asked,
+    /// Whether the query's subscription had answered before this answer.
+    pub again: bool,
     path: UdfPath,
     args: SerializedArgs,
     lines: Vec<String>,
@@ -51,6 +53,7 @@ impl Heard {
     pub(crate) fn new(
         function: Function,
         asked: Asked,
+        again: bool,
         path: &UdfPath,
         args: &SerializedArgs,
         lines: LogLinesMessage,
@@ -61,10 +64,16 @@ impl Heard {
         Some(Self {
             function,
             asked,
+            again,
             path: path.clone(),
             args: args.clone(),
             lines: lines.0,
         })
+    }
+
+    #[must_use]
+    pub fn lines(&self) -> &[String] {
+        &self.lines
     }
 
     /// The lines of a held page that runs `function` into the retained result `key`.

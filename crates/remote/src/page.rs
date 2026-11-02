@@ -722,6 +722,15 @@ impl Watch {
         })
     }
 
+    /// Whether the watch's answer changes nothing of its page.
+    pub(crate) fn stands(value: &Value) -> bool {
+        matches!(value.get("changes"), Some(Value::Array(changes)) if changes.is_empty())
+            && value.get("removed").is_none_or(
+                |removed| matches!(removed, Value::Array(removed) if removed.is_empty()),
+            )
+            && value.get("result").is_none()
+    }
+
     /// The watch's answer, read from the result the subscription held.
     pub fn decode(value: Value) -> RemoteResult<Watched> {
         let rebase = matches!(value.get("kind"), Some(Value::String(kind)) if kind == "era");

@@ -11,12 +11,14 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
-import type { Logs } from "../../../docs/spec/sync/hosted.yaml";
+import type { Logs, Printed } from "../../../docs/spec/sync/hosted.yaml";
 
 const watched = makeFunctionReference<"query">("logs:watched");
 const write = makeFunctionReference<"mutation">("logs:write");
 const seed = makeFunctionReference<"mutation">("watch:seed");
 
+/** The deployment's changes of the Node device's page before its own write. */
+const CHANGES = 4;
 const WATCHED = /^\[CONVEX Q\(logs:watched\)\] \[LOG\] 'watched' (\d+)$/;
 const RECORD = String.raw`^\[CONVEX M\(logs:write\)\] `;
 
@@ -39,7 +41,7 @@ function record(mark: string): RegExp[] {
 }
 
 /** The lines one client printed through Convex's logger, each `[CONVEX ...] [LEVEL] text`. */
-class Printed {
+class Lines {
   readonly lines: string[] = [];
   private readonly waiters = new Set<() => void>();
 
@@ -99,7 +101,7 @@ class Printed {
   }
 }
 
-/** The `logs` product check (`bench/SPEC.md`, {@link Logs}): exits 1 when red. */
+/** The `logs` product check (`bench/SPEC.md`, {@link Logs}, {@link Printed}): exits 1 when red. */
 export class LogsCheck {
   constructor(
     private readonly setting: Setting,
@@ -134,7 +136,7 @@ export class LogsCheck {
     const printed: Record<string, string[]> = {};
 
     if (this.browser === undefined) {
-      const heard = new Printed();
+      const heard = new Lines();
       const plain = console.log;
       console.log = (...args: unknown[]) => {
         heard.take(args);
@@ -144,6 +146,15 @@ export class LogsCheck {
       await settles(device.open(true), "the open");
       const stop = device.watch(watched, { run, n: 0 }, () => undefined);
       await settles(heard.watched(0, 1), "the watch's first line");
+      await settles(device.idle(), "idle after the open");
+      for (let change = 1; change <= CHANGES; change += 1) {
+        await hosted.mutation(seed, { run, count: 1, bytes: 8, from: 100 * change });
+        await settles(
+          heard.watched(0, 1 + change),
+          `the line of the deployment's change ${change}`,
+        );
+        await settles(device.idle(), `idle after the deployment's change ${change}`);
+      }
       await settles(device.mutation(write, { run, mark: mark("node") }), "the write");
       await settles(device.idle(), "idle after the write");
       await settles(heard.holding(mark("node")), "the record's lines");
@@ -152,12 +163,17 @@ export class LogsCheck {
       console.log = plain;
       failures.push(...heard.judge(mark("node"), true, "the device"));
       if (heard.ns.some((n) => n !== 0)) failures.push("the device printed another watch's lines");
+      const runs = heard.ns.length;
+      if (runs !== CHANGES + 2)
+        failures.push(
+          `the device printed its page ${runs} times for its open and ${CHANGES + 1} changes`,
+        );
       printed.device = heard.lines;
     } else {
       const device = new BrowserReplica(this.browser.name, at, this.browser.built, url, 2);
-      const heard = new Map<Page, Printed>();
-      const listen = (page: Page): Printed => {
-        const lines = new Printed();
+      const heard = new Map<Page, Lines>();
+      const listen = (page: Page): Lines => {
+        const lines = new Lines();
         heard.set(page, lines);
         page.on("console", (message) => {
           void Promise.all(message.args().map((arg) => arg.jsonValue())).then(

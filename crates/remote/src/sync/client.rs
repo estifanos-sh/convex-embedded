@@ -816,6 +816,7 @@ impl SyncClient {
             self.heard.extend(Heard::new(
                 function,
                 Asked::Request(request),
+                false,
                 udf_path,
                 args,
                 lines,
@@ -830,6 +831,7 @@ impl SyncClient {
         self.heard.extend(Heard::new(
             Function::Query,
             Asked::Query(query_id),
+            self.results.holds(query_id),
             &query.path,
             &query.args,
             lines,

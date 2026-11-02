@@ -137,6 +137,8 @@ struct PageWatch {
     subscriber_id: SubscriberId,
     /// The stamp of the answer taken up.
     taken: Option<u64>,
+    /// The console output the watch's answers last printed.
+    printed: Option<Vec<String>>,
 }
 
 const PAGINATION: &str = "paginationOpts";
@@ -797,9 +799,46 @@ pub(crate) struct RowsLane {
 }
 
 impl RowsLane {
-    /// The application function and retained result of the page the sync query `query` watches.
-    pub(crate) fn watched_page(&self, query: QueryId) -> Option<(String, String)> {
-        self.page_of(self.watching.get(&query)?)
+    /// The page the sync query `query` watches, its application function and retained result.
+    pub(crate) fn watched_page(&self, query: QueryId) -> Option<(Arc<str>, (String, String))> {
+        let page_id = self.watching.get(&query)?;
+        Some((Arc::clone(page_id), self.page_of(page_id)?))
+    }
+
+    /// Whether the latest answer of `page_id`'s watch prints `lines` (docs/spec/sync/hosted.yaml,
+    /// Printed).
+    pub(crate) fn prints(&mut self, page_id: &str, base: &SyncClient, lines: &[String]) -> bool {
+        let owed = (page_id.to_owned(), 0)..=(page_id.to_owned(), u64::MAX);
+        let acking = matches!(
+            &self.asking,
+            Some(Asking { then: Then::Ack { pages, .. }, .. })
+                if pages.iter().any(|(acked, _)| acked == page_id)
+        );
+        let fenced = self
+            .fences
+            .get(page_id)
+            .copied()
+            .flatten()
+            .is_some_and(|at| base.version().ts < at);
+        if self.acks.contains_key(page_id)
+            || self.staged.range(owed).next().is_some()
+            || acking
+            || fenced
+        {
+            return false;
+        }
+        let Some(watch) = self.watches.get_mut(page_id) else {
+            return true;
+        };
+        let stands = matches!(
+            base.latest_results().get(&watch.subscriber_id),
+            Some(FunctionResult::Value(value)) if Watch::stands(value)
+        );
+        let same = watch.printed.as_deref() == Some(lines);
+        if !same {
+            watch.printed = Some(lines.to_vec());
+        }
+        !(stands && same)
     }
 
     /// The application function and retained result of each open the read `query` names.
@@ -3611,6 +3650,7 @@ impl RowsLane {
                 PageWatch {
                     subscriber_id,
                     taken: None,
+                    printed: None,
                 },
             );
         }
