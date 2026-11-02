@@ -296,6 +296,8 @@ export class Push {
     let reclaimed: number | undefined;
     /** The records the writer's fold cursors hold, from the call's first. */
     let folded = 0;
+    /** Whether a record past `folded` names a field or queued a write, whose fold is handed on. */
+    let owed = false;
     /** The records answered without running, from what the read-ahead read on the snapshot. */
     let unrun = 0;
     /**
@@ -313,7 +315,6 @@ export class Push {
       if (taken) return;
       admitted = false;
       predicted = false;
-      unrun += 1;
       if (answered.outcome === "reclaimed" || answered.outcome === "acked")
         reclaimed = Math.max(reclaimed ?? answered.readyThrough, answered.readyThrough);
       prepared = { ...prepared, answers: prepared.answers.slice(0, at + 1 - prepared.from) };
@@ -337,19 +338,22 @@ export class Push {
             );
           break;
         }
-        if (at > folded)
+        if (at > folded && owed) {
           folded = await this.#fold(ctx, request, writer, records, meter, folded, at);
+          owed = folded < at;
+        }
+        const plain = this.#plain(request, records, at);
+        owed ||= !plain;
         prepared = await this.#prepare(
           ctx,
           request,
           writer,
-          records,
           envelopes,
           meter,
           caller,
           at,
           predicted,
-          admitted,
+          admitted && plain,
           reserve,
         );
         links = new Links(hosting);
@@ -473,6 +477,7 @@ export class Push {
         for (const top of standing) settled.add(Push.#top(top));
         predicted &&= answer.outcome === "merge";
         woken ||= queued;
+        owed ||= queued;
         answers.push(answer);
       } catch (error) {
         predicted = false;
@@ -490,7 +495,7 @@ export class Push {
           );
       }
     }
-    if (answers.length < request.records.length && answers.length > folded)
+    if (owed && answers.length < request.records.length && answers.length > folded)
       await this.#fold(ctx, request, writer, records, meter, folded, answers.length);
     // A record that ran read the replica's admission row in this transaction (`enqueue`,
     // `refuse`); when none did, `begin` reads it, which the answers read on the snapshot stand on.
@@ -638,6 +643,18 @@ export class Push {
     );
   }
 
+  /** Whether no record of the segment from `from` names a collaborative field ({@link Admitted}). */
+  #plain(request: Batch, records: readonly Authored[], from: number): boolean {
+    return request.records
+      .slice(from, from + LIMITS.sequencerBatch)
+      .every(
+        ({ bases, reads }, at) =>
+          records[from + at]?.fields.length === 0 &&
+          bases.length === 0 &&
+          reads.every(({ table }) => Heads.fields(this.installation, table).length === 0),
+      );
+  }
+
   /**
    * The admission and reads ahead of one sequencer batch of the call's records from `from`
    * (`LIMITS.sequencerBatch`, as many as the sequencer places of a field at once), as they stand
@@ -656,32 +673,24 @@ export class Push {
    * a later commit could change under it the transaction reads again: the admission row its
    * answers stand on (`begin`), and the oldest version each record's `B` stands on, in the
    * record's settle (`stood`), once in the call. A later segment reads what the call's records
-   * wrote, so it reads in the transaction. A segment none of whose records names a collaborative
-   * field, while every record of the call so far was `admitted`, reads nothing: each record runs,
-   * and its settle reads its admission ({@link Admitted}).
+   * wrote, so it reads in the transaction. A `plain` segment reads nothing: each record runs, and
+   * its settle reads its admission ({@link Admitted}).
    */
   async #prepare(
     ctx: Ctx,
     request: Batch,
     writer: ArrayBuffer,
-    authored: readonly Authored[],
     envelopes: ReturnType<typeof Envelopes.of>[],
     meter: Meter,
     caller: { identity?: string },
     from: number,
     predicted: boolean,
-    admitted: boolean,
+    plain: boolean,
     reserve: Partial<Usage>,
   ): Promise<Prepared> {
     const { component } = this.installation;
     const segment = request.records.slice(from, from + LIMITS.sequencerBatch);
-    const plain = segment.every(
-      ({ bases, reads }, at) =>
-        authored[from + at]?.fields.length === 0 &&
-        bases.length === 0 &&
-        reads.every(({ table }) => Heads.fields(this.installation, table).length === 0),
-    );
-    if (admitted && plain)
+    if (plain)
       return {
         from,
         answers: segment.map(() => null),

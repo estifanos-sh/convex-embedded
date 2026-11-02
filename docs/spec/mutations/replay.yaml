@@ -45,9 +45,11 @@ Admitted:
     out-of-order or clock-refused counter, an unbound root) has its run rolled back, writing nothing,
     and is answered from that row, as is one whose handler throws. A call reads ahead only what its
     records name: the `B` of the collaborative fields each reads or writes, and the admission of its
-    records only once one of them was not admitted, so a plain record's push makes one component
-    call, its settle.
-  from: [Alone, mutations/admission.Verdict, principles.Cost]
+    records only once one of them was not admitted; and it hands its fold on (fields/cost.yaml,
+    Cursor) only for records past the last it handed that name a field or whose run queued a write,
+    so a plain record's push makes one component call, its settle, and a batch of plain records one
+    a record.
+  from: [Alone, mutations/admission.Verdict, fields/cost.Cursor, principles.Cost]
   checked: [edited]
 
 Run:

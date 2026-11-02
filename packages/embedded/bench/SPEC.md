@@ -300,8 +300,9 @@ Detected, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/
 `bench/listed.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
 row's plain field 8 times, each once the other shows the last: each edit takes one push, which
 makes one component call, counted off the function log through a bench-only log of the bench
-application's nested calls (`bench/linear/convex/calls.ts`), and the other device receives one
-page answer a change, as Convex's client receives one query result, docs/spec/mutations/replay.yaml,
+application's calls into its component (`bench/linear/convex/calls.ts`), and the other device receives one
+page answer a change, as Convex's client receives one query result; then 96 such edits made offline
+and sent at once make one component call a record, no read-ahead and no fold among them, docs/spec/mutations/replay.yaml,
 Admitted and docs/spec/sync/pages.yaml, Detected, `bench/edited.ts`), `touched` (a device holds 100 and then
 1,000 pages of 64 plain rows, once as a paginated list loaded a page at a time from the cursor the
 page before answered and once as as many queries of a page each asked at once, and the deployment

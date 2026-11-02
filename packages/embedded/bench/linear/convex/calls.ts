@@ -1,11 +1,13 @@
 /**
- * Bench-only: each nested call a deployment run makes as a line of its function log, so the
- * `edited` check counts a push's component calls (Convex logs a nested query or mutation as no
- * completion of its own). On a device, whose `Convex` refuses every read, and outside a Convex
- * runtime, nothing is installed.
+ * Bench-only: each call a deployment run makes into a component as a line of its function log, so
+ * the `edited` check counts a push's component calls (Convex logs a nested query or mutation as no
+ * completion of its own). Only component calls: Convex keeps a run's first 256 log lines, whose
+ * limit warnings the checks under the line read. On a device, whose `Convex` refuses every read,
+ * and outside a Convex runtime, nothing is installed.
  */
 export class Calls {
   static readonly MARK = "embedded-bench-call";
+  static readonly COMPONENT = "_reference/childComponent/";
 
   static install(this: void): void {
     let syscalls: unknown;
@@ -32,7 +34,8 @@ export class Calls {
           typeof called === "object" && called !== null
             ? (Reflect.get(called, "reference") ?? Reflect.get(called, "name"))
             : undefined;
-        console.log(Calls.MARK, kind, typeof target === "string" ? target : "handle");
+        if (typeof target === "string" && target.startsWith(Calls.COMPONENT))
+          console.log(Calls.MARK, kind, target);
       }
       return Reflect.apply(raw, syscalls, [op, arg]);
     };
