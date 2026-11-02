@@ -58,6 +58,7 @@ import {
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type { Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unread } from "../schema/disclosure";
@@ -341,6 +342,8 @@ interface Span {
   outlined?: readonly string[];
   /** {@link Returned} */
   predicted?: true;
+  /** {@link Logs} */
+  tag?: string;
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -519,7 +522,7 @@ export class Page {
   }
 
   /** The pieces an open tiles its page into, read at `ctx`'s snapshot ({@link Predicted}). */
-  private async opened(ctx: Reader, request: Opening, carry: ArrayBuffer) {
+  private async opened(ctx: Reader, request: Opening, carry: ArrayBuffer, tag: string) {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -554,6 +557,7 @@ export class Page {
       end: undefined,
       ...(boundary === undefined ? {} : { boundary }),
       ...learned,
+      tag,
     };
     const pin = typeof numItems === "number" ? request.end : undefined;
     // A page pinned at the range's end reads to it, whatever its count.
@@ -647,7 +651,7 @@ export class Page {
         let pieces: Piece[];
         let answered: PageResult[];
         try {
-          pieces = await this.opened(ctx, opening, carry);
+          pieces = await this.opened(ctx, opening, carry, String(index));
           answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
         } catch (error) {
           const why = Page.failed(error);
@@ -1166,6 +1170,7 @@ export class Page {
         carry,
         span.returned,
         span.outlined,
+        span.tag,
       );
     const answered = record(ran.result);
     const continueCursor =

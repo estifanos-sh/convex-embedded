@@ -256,6 +256,11 @@ export class BrowserReplica implements ReplicaPort {
     });
   }
 
+  /** The open tabs in the order they opened: the first leads while it stands. */
+  get pages(): readonly Page[] {
+    return this.tabs;
+  }
+
   /** The calling tab, for a check that drives the application's own page. */
   get page(): Page {
     return this.calling();

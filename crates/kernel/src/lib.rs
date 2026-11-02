@@ -134,7 +134,7 @@ pub struct Core {
     /// The workers of the scope this core leads.
     scope: Scope,
     /// The provider that made each replicated mutation the deployment has not settled, by the
-    /// mutation: its client prints the lines the deployment's run of its record wrote.
+    /// mutation, when its call names no worker (docs/spec/sync/hosted.yaml, Logs).
     authors: BTreeMap<String, u32>,
     /// The mutation and provider of each replicated call the engine is running, by call, which
     /// `authors` takes once the run recorded a write.
@@ -1095,7 +1095,11 @@ impl Core {
                     }
                     request.stand = binding::Stand::Any;
                 }
-                match self.outbox.fan.join(subscriber, provider, &request, hosted) {
+                match self
+                    .outbox
+                    .fan
+                    .join((subscriber, asked), provider, &request, hosted)
+                {
                     Joined::Opened(watch) => CoreInput::Watch {
                         watch,
                         provider,

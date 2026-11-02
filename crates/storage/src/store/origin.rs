@@ -271,6 +271,7 @@ impl Txn<'_> {
                 let generation = keys.generation;
                 keys.origin_clear(generation, &identity, OriginKind::QueuedBase as i64)?;
                 keys.origin_clear(generation, &identity, OriginKind::QueuedRuntimes as i64)?;
+                keys.origin_clear(generation, &identity, OriginKind::PushAuthor as i64)?;
             }
             Ok(())
         })

@@ -44,6 +44,7 @@ const surface = (surface: Json): boolean => {
     }
   }
   if (surface.errors.length === 0) return false;
+  if (!/^[a-z-]+:$/.test(String(surface.recordTag))) return false;
   return Object.keys(surface.endpoints).every((name) =>
     ["Args", "Returns"].every((part) =>
       /^sha256:[0-9a-f]{64}$/.test(String(surface.validators[`${name}${part}`])),

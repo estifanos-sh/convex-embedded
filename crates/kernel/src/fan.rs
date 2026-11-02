@@ -90,13 +90,15 @@ pub(crate) struct Fan {
     /// yet, by that provider, with what they asked: its first source makes them again as it.
     early: BTreeMap<(u32, u32), (CallRequest, bool)>,
     early_of: BTreeMap<u32, u32>,
+    /// The provider of the client each subscriber is, whatever identity its watch reads as.
+    clients: BTreeMap<u32, u32>,
 }
 
 impl Fan {
-    /// Files `subscriber` under the watch of `provider` and `request`.
+    /// Files `subscriber`, a subscriber of `client`'s, under the watch of `provider` and `request`.
     pub(crate) fn join(
         &mut self,
-        subscriber: u32,
+        (subscriber, client): (u32, u32),
         provider: u32,
         request: &CallRequest,
         hosted: bool,
@@ -104,6 +106,7 @@ impl Fan {
         if self.by_subscriber.contains_key(&subscriber) {
             return Joined::Held;
         }
+        self.clients.insert(subscriber, client);
         let key = key(provider, request);
         if let Some(&watch) = self.by_key.get(&key) {
             self.by_subscriber.insert(subscriber, watch);
@@ -179,6 +182,7 @@ impl Fan {
         if let Some(provider) = self.early_of.remove(&subscriber) {
             self.early.remove(&(provider, subscriber));
         }
+        self.clients.remove(&subscriber);
         let Some(watch) = self.by_subscriber.remove(&subscriber) else {
             return Left::Unknown;
         };
@@ -203,6 +207,15 @@ impl Fan {
         let watch = *self.by_subscriber.get(&subscriber)?;
         let (at, last) = self.shared.get(&watch)?.last.as_ref()?;
         Some((watch, *at, last.answer()))
+    }
+
+    /// The providers of the clients that subscribe to `watch`.
+    pub(crate) fn clients(&self, watch: u32) -> impl Iterator<Item = u32> + '_ {
+        self.shared
+            .get(&watch)
+            .into_iter()
+            .flat_map(|shared| shared.subscribers.keys())
+            .filter_map(|subscriber| self.clients.get(subscriber).copied())
     }
 
     /// Whether any subscriber of `watch` asks for the deployment's copy; `None` for a watch no

@@ -56,7 +56,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
   --workloads W,...         after load: hydrate, list, filter, point, detail, write, text, items,
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
-                            in the browsers converge, offline, failover, reload, unlanded,
+                            in the browsers converge, offline, failover, reload, unlanded, logs,
                             restart, settled, handshake, session, editor
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
@@ -117,6 +117,7 @@ const CHECKS = [
   "unread",
   "disclosed",
   "unlanded",
+  "logs",
   "signin",
   "refs",
   "spread",
@@ -176,6 +177,7 @@ const BROWSER_CHECKS = [
   "failover",
   "reload",
   "unlanded",
+  "logs",
   "restart",
   "settled",
   "handshake",

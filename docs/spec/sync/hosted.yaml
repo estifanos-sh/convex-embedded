@@ -54,9 +54,19 @@ Logs:
     and the text, and only by the client whose call it answers, never broadcast: a hosted call's and
     a forwarded write's to the provider that made it, a hosted query's to the providers watching it,
     a replayed record's to the provider that authored its mutation, and a held page's to the
-    providers watching the application query it runs. A protocol call is named by the application
-    function it runs: the deployment prefixes each line a record's run writes with
-    `embedded-record:` and the record's mutation id, which the device strips, and a page by the
-    query it holds (a call it cannot name is named by its own path). The native libraries print
-    none, as Convex's mobile clients print none until the application asks for their log.
+    providers whose watches answer into the retained result it files under, so a page of one
+    query's arguments prints for its own watches and never for another's. A follower tab's write
+    names that tab's worker beside its queued push until it settles, so its lines reach the tab
+    in whatever term the push is answered, as each Convex client prints its own mutations whatever
+    another tab does; a write whose page is gone (closed or reloaded) prints nowhere, as a Convex
+    client's unanswered mutation goes with its page. A protocol call is named by the application
+    function it runs: the deployment prefixes what a record's run writes with the wire surface's
+    `recordTag` and the record's mutation id, and what each open of a read writes with the tag and
+    the open's place in the read, as the first argument of `log`, `info`, `warn`, `error`, `debug`
+    and `trace` and before the label of `time`, `timeLog` and `timeEnd`, the console Convex's
+    runtime has (`udf-runtime/src/02_console.ts`), which the device strips to the line Convex
+    prints, a timer's warning among them, so the opens one read batches print each for its own
+    page's watches; a page is named by the query it holds (a call it cannot name is named by its
+    own path). The native libraries print none, as
+    Convex's mobile clients print none until the application asks for their log.
   from: [principles.Convex]

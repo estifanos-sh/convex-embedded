@@ -7,7 +7,7 @@ use crate::store::{
     RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn,
     REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::{Holding, Membership};
+use crate::types::{Holding, Membership, Origin, OriginKind};
 
 /// What a write that moves no row answers.
 fn unwritten() -> RemotePageWriteResult {
@@ -319,6 +319,28 @@ impl Envelope<'_> {
                 .driver
                 .keys(&mut |keys| keys.remote_read(&identity, &watermark))?;
             Ok(row.filter(|row| row.queued).map(|row| row.commit_seq))
+        })
+    }
+
+    /// The worker whose page made the queued push `mutation_id`, when a follower's did.
+    pub fn author(&self, mutation_id: &str) -> Result<Option<String>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            let record = txn.driver.keys(&mut |keys| {
+                keys.origin_read(
+                    keys.generation,
+                    &identity,
+                    OriginKind::PushAuthor as i64,
+                    mutation_id.as_bytes(),
+                )
+            })?;
+            match record
+                .map(|record| Origin::decode(record.kind, &record.payload))
+                .transpose()?
+            {
+                Some(Origin::PushAuthor(worker)) => Ok(Some(worker)),
+                _ => Ok(None),
+            }
         })
     }
 

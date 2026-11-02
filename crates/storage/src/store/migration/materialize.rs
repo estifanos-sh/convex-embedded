@@ -149,7 +149,7 @@ impl Txn<'_> {
             Origin::PushEnvelope(envelope) => {
                 self.materialize_push_envelope(generation, record, &envelope)
             }
-            Origin::QueuedBase(_) | Origin::QueuedRuntimes(_) => Ok(()),
+            Origin::QueuedBase(_) | Origin::QueuedRuntimes(_) | Origin::PushAuthor(_) => Ok(()),
             Origin::RemoteProjection { head, row } => {
                 self.materialize_remote_projection(&head, row)
             }

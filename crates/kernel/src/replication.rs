@@ -7,6 +7,7 @@
 //! that provider, or its source, changes. From the same facts it derives the one `status` every
 //! host reports and the reachability the watches answer by.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Stand, Status};
@@ -335,12 +336,26 @@ impl Core {
     /// provider and never to another (docs/spec/sync/hosted.yaml, Logs).
     fn print(&mut self, logs: Vec<(Owner, remote::sync::Logged)>) {
         for (owner, logged) in logs {
-            let providers = match owner {
+            let providers: Vec<Option<u32>> = match owner {
                 Owner::Provider(provider) => vec![provider],
-                Owner::Mutation(mutation) => vec![self.authors.get(&mutation).copied()],
-                Owner::Function(function) => self
+                Owner::Record {
+                    worker: Some(worker),
+                    ..
+                } => self.scope.provider(&worker).map(Some).into_iter().collect(),
+                Owner::Record {
+                    mutation,
+                    worker: None,
+                } => self
+                    .authors
+                    .get(&mutation)
+                    .map(|provider| Some(*provider))
+                    .into_iter()
+                    .collect(),
+                Owner::Page(key) => self
                     .watches
-                    .holders(&function)
+                    .holders(&key)
+                    .flat_map(|watch| self.outbox.fan.clients(watch))
+                    .collect::<BTreeSet<_>>()
                     .into_iter()
                     .map(Some)
                     .collect(),

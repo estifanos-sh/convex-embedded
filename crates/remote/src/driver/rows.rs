@@ -732,6 +732,8 @@ pub(crate) struct RowsLane {
     detectors: BTreeMap<QueryId, Detector>,
     detected: BTreeMap<Arc<str>, QueryId>,
     kept: BTreeMap<Option<u64>, (SubscriberId, u64)>,
+    /// The function and retained result of each open a subscribed read names, by its query.
+    opened: BTreeMap<QueryId, Vec<(String, String)>>,
     dropped: Vec<SubscriberId>,
     /// docs/spec/fields/feeds.yaml, Parked
     undetected: Vec<QueryId>,
@@ -795,16 +797,26 @@ pub(crate) struct RowsLane {
 }
 
 impl RowsLane {
-    /// The application function of the page the sync query `query` watches.
-    pub(crate) fn watched_function(&self, query: QueryId) -> Option<String> {
-        self.function_of(self.watching.get(&query)?)
+    /// The application function and retained result of the page the sync query `query` watches.
+    pub(crate) fn watched_page(&self, query: QueryId) -> Option<(String, String)> {
+        self.page_of(self.watching.get(&query)?)
     }
 
-    /// The application function of the held page `page_id`.
-    pub(crate) fn function_of(&self, page_id: &str) -> Option<String> {
+    /// The application function and retained result of each open the read `query` names.
+    pub(crate) fn opens_of(&self, query: QueryId) -> Option<&[(String, String)]> {
+        self.opened.get(&query).map(Vec::as_slice)
+    }
+
+    /// The read `query` was answered and let go of.
+    pub(crate) fn released(&mut self, query: QueryId) {
+        self.opened.remove(&query);
+    }
+
+    /// The application function and retained result of the held page `page_id`.
+    pub(crate) fn page_of(&self, page_id: &str) -> Option<(String, String)> {
         self.pages
             .get(page_id)
-            .map(|page| page.function().to_owned())
+            .map(|page| (page.function().to_owned(), page.result_key().to_owned()))
     }
 
     /// The store subscription a page's rows are held under.
@@ -1019,6 +1031,7 @@ impl RowsLane {
 
     fn unsubscribe(&mut self, session: &mut Session) {
         for subscriber_id in std::mem::take(&mut self.dropped) {
+            self.opened.remove(&subscriber_id.query());
             session.base.unsubscribe(subscriber_id);
         }
     }
@@ -2060,6 +2073,7 @@ impl RowsLane {
             }
         }
         self.watching.clear();
+        self.opened.clear();
         self.unheld.clear();
         self.untaken.clear();
         self.parked.clear();
@@ -2788,7 +2802,16 @@ impl RowsLane {
                 }
             }
             self.unsubscribe(session);
-            session.query_args(waiter, path, args)?;
+            let subscriber = session.query_args(waiter, path, args)?;
+            if let Then::Open { opens, .. } = &then {
+                self.opened.insert(
+                    subscriber.query(),
+                    opens
+                        .iter()
+                        .map(|held| (held.function().to_owned(), held.result_key().to_owned()))
+                        .collect(),
+                );
+            }
             Asked::Read
         } else {
             session.mutation(waiter, protocol::page_function()?, args)?;

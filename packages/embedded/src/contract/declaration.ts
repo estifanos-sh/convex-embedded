@@ -13,6 +13,7 @@ export const WIRE_DECLARATION = {
       push: "embedded:push",
     },
     transport: "_embedded/transport",
+    recordTag: "embedded-record:",
     pull: {
       identity: {
         fields: ["contractIds", "kind"],

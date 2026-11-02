@@ -74,11 +74,14 @@ pub(crate) struct Report {
 }
 
 /// The client that prints the lines of a deployment answer: the provider that made the call, or
-/// one the core finds from the mutation a record ran or the query a page runs.
+/// one the core finds from the author of a record or the watches of a page's retained result.
 pub(crate) enum Owner {
     Provider(Option<u32>),
-    Mutation(String),
-    Function(String),
+    Record {
+        mutation: String,
+        worker: Option<String>,
+    },
+    Page(String),
 }
 
 /// An answer of the session's identity read: the provider the session authenticated with when it
@@ -549,8 +552,8 @@ impl Client {
                 }
                 providers.into_iter().map(Owner::Provider).collect()
             }
-            Route::Mutation(mutation) => vec![Owner::Mutation(mutation)],
-            Route::Function(function) => vec![Owner::Function(function)],
+            Route::Record { mutation, worker } => vec![Owner::Record { mutation, worker }],
+            Route::Page(key) => vec![Owner::Page(key)],
         }
     }
 

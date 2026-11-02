@@ -277,14 +277,18 @@ enum Event<'a> {
 }
 
 /// Whose client prints the lines of a deployment answer: the host's call that asked for it, the
-/// host's queries it answers, the record of a mutation a batch ran, or the holders of the
-/// application's query a page runs (docs/spec/sync/hosted.yaml, Logs).
+/// host's queries it answers, the author of a record a batch ran (the worker the store names, or
+/// the mutation the core ran), or the watches answering into the retained result a held page
+/// files under (docs/spec/sync/hosted.yaml, Logs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Call(u64),
     Queries(Vec<u64>),
-    Mutation(String),
-    Function(String),
+    Record {
+        mutation: String,
+        worker: Option<String>,
+    },
+    Page(String),
 }
 
 /// What the driver asks of its host, in order.
@@ -705,7 +709,7 @@ impl RemoteDriver {
                 if self.credit == Some(socket) {
                     self.credit = None;
                 }
-                match self.received(socket, text, tick) {
+                match self.received(socket, text, tick)? {
                     Received::Answered(answered) => self.route(answered, tick)?,
                     Received::Transition => {
                         self.ready(tick)?;
@@ -1051,14 +1055,19 @@ impl RemoteDriver {
     }
 
     /// One frame of `socket`, its console output released before the answer it carries is routed.
-    fn received(&mut self, socket: OpId, text: &str, tick: &mut RemoteTick) -> Received {
+    fn received(
+        &mut self,
+        socket: OpId,
+        text: &str,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<Received> {
         let received = self.session.frame(socket, text, tick);
-        self.heard();
-        received
+        self.heard()?;
+        Ok(received)
     }
 
     /// Names the console output the frame carried and releases it to the clients that print it.
-    fn heard(&mut self) {
+    fn heard(&mut self) -> RemoteResult<()> {
         for heard in self.session.base.take_heard() {
             let waiting = match heard.asked {
                 Asked::Request(request) => self.session.ops.waiting(request),
@@ -1070,20 +1079,31 @@ impl RemoteDriver {
             };
             let pages = &self.rows;
             let watched = match heard.asked {
-                Asked::Query(query) => pages.watched_function(query),
+                Asked::Query(query) => pages.watched_page(query),
                 Asked::Request(_) => None,
             };
-            let named = match watched {
-                Some(function) => vec![heard.held(function)],
-                None => heard.named(&|page| pages.function_of(page)),
+            let opened = match heard.asked {
+                Asked::Query(query) => pages.opens_of(query),
+                Asked::Request(_) => None,
+            };
+            let named = match (watched, opened) {
+                (Some(page), _) => vec![heard.held(page)],
+                (None, Some(opens)) => heard.opened(opens),
+                (None, None) => heard.named(&|page| pages.page_of(page)),
             };
             for named in named {
-                let route = match (waiting, &named.mutation, named.application) {
-                    (_, Some(mutation), _) => Route::Mutation(mutation.clone()),
+                let route = match (waiting, named.mutation, named.page) {
+                    (_, Some(mutation), _) => {
+                        let worker = self
+                            .session
+                            .store
+                            .read(|store| Ok(store.remote().envelope().author(&mutation)?))?;
+                        Route::Record { mutation, worker }
+                    }
                     (Some(Waiter::Mutation { call } | Waiter::Action { call }), None, _) => {
                         Route::Call(call)
                     }
-                    (_, None, Some(function)) => Route::Function(function),
+                    (_, None, Some(page)) => Route::Page(page),
                     _ if !queries.is_empty() => Route::Queries(queries.clone()),
                     _ => continue,
                 };
@@ -1093,6 +1113,7 @@ impl RemoteDriver {
                 });
             }
         }
+        Ok(())
     }
 
     /// Routes a mutation's answer to the lane whose round trip it answers.
@@ -1188,6 +1209,9 @@ impl RemoteDriver {
                 self.rows
                     .keep(&mut self.session, subscriber, waiter.front())
             } else {
+                if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {
+                    self.rows.released(subscriber.query());
+                }
                 self.session.base.take(subscriber)
             };
             let Some(result) = result else {

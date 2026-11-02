@@ -566,6 +566,7 @@ impl Run {
                 revision_checkpoints,
             },
             now_ms,
+            author: self.call.as_ref().map(|call| call.owner.clone()),
             after_images_commit_ts,
         })
     }

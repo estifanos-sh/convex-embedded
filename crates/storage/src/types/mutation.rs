@@ -24,6 +24,8 @@ pub struct CommitPush {
     pub(crate) mutation_id: String,
     pub(crate) record: super::push::Push,
     pub(crate) now_ms: i64,
+    /// The worker whose page made the call, when it crossed to the leader from a follower's.
+    pub(crate) author: Option<String>,
     /// Resolve markers only in each after-image's value, preserving the logical replay record.
     pub after_images_commit_ts: bool,
 }

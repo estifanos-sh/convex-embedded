@@ -52,6 +52,8 @@ pub(crate) enum Origin {
     QueuedBase(value::Value),
     /// A partition's queued runtimes, by the place a push names.
     QueuedRuntimes(Vec<crate::push::Runtime>),
+    /// The worker whose page made a queued push.
+    PushAuthor(String),
 }
 
 impl Origin {
@@ -62,6 +64,7 @@ impl Origin {
             Self::RemoteProjection { .. } => OriginKind::RemoteProjection,
             Self::QueuedBase(_) => OriginKind::QueuedBase,
             Self::QueuedRuntimes(_) => OriginKind::QueuedRuntimes,
+            Self::PushAuthor(_) => OriginKind::PushAuthor,
         }
     }
 
@@ -73,6 +76,7 @@ impl Origin {
             Self::Threshold(commit_seq) => record.flag(true).int(*commit_seq),
             Self::Marker => record.flag(false),
             Self::QueuedBase(image) => record.value(image),
+            Self::PushAuthor(worker) => record.text(worker),
             Self::QueuedRuntimes(runtimes) => {
                 runtimes
                     .iter()
@@ -145,6 +149,7 @@ impl Origin {
                 }
                 Self::QueuedRuntimes(runtimes)
             }
+            OriginKind::PushAuthor => Self::PushAuthor(values.text()?),
         };
         values.end()?;
         Ok(origin)

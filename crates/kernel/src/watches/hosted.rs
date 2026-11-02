@@ -489,6 +489,11 @@ impl Watches {
         }
     }
 
+    /// The watches that answer into the retained result `key`.
+    pub(crate) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + '_ {
+        self.hosts.scope.holders(key)
+    }
+
     /// The host moved whether `watch` reads the deployment's copy: whether it reads that copy
     /// from now on where it did not, `None` for a watch it does not run. A watch that does
     /// publishes its next answer, whatever it last published, which was not that copy.

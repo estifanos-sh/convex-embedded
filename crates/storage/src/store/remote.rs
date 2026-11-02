@@ -289,6 +289,7 @@ impl Txn<'_> {
             mutation_id,
             mut record,
             now_ms,
+            author,
             ..
         } = push;
         if record.mutation_id != mutation_id {
@@ -313,6 +314,12 @@ impl Txn<'_> {
             result.commit_seq,
             now_ms,
         )?;
+        if let Some(author) = author {
+            self.origin_record_put(
+                mutation_id.as_bytes(),
+                &crate::types::Origin::PushAuthor(author),
+            )?;
+        }
         self.origin_record_put(
             mutation_id.as_bytes(),
             &crate::types::Origin::PushEnvelope(encoded),
@@ -774,6 +781,7 @@ impl Txn<'_> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         self.watermark_delete(&push_watermark)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
+        self.origin_delete(OriginKind::PushAuthor, op_id.as_bytes())?;
         self.queued_drain()
     }
 

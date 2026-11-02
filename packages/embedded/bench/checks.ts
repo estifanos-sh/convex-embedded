@@ -27,6 +27,7 @@ import { StaleCheck } from "./stale";
 import { BasezeroCheck } from "./basezero";
 import { InsertsCheck } from "./inserts";
 import { LetgoCheck } from "./letgo";
+import { LogsCheck } from "./logs";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
 import { ResetCheck } from "./reset";
@@ -417,6 +418,7 @@ const SPECS: Record<string, Spec> = {
   unread: { devices: 1, notes: 0, into: one },
   disclosed: { devices: 1, notes: 0, into: one },
   unlanded: { devices: 1, notes: 0, into: one },
+  logs: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
   spread: { devices: 2, notes: 0, into: one },
@@ -681,6 +683,11 @@ if (workload === "search") {
   await new DisclosedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unlanded") {
   await new UnlandedCheck(
+    { url, scale, operations, out, stores, settleMs, guardMs },
+    browser === undefined || built === undefined ? undefined : { name: browser, built },
+  ).run();
+} else if (workload === "logs") {
+  await new LogsCheck(
     { url, scale, operations, out, stores, settleMs, guardMs },
     browser === undefined || built === undefined ? undefined : { name: browser, built },
   ).run();

@@ -323,6 +323,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             })
             .to_vec(),
         OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
+        OriginKind::PushAuthor => vec![Origin::PushAuthor("runner:worker".to_owned())],
         OriginKind::QueuedRuntimes => vec![Origin::QueuedRuntimes(vec![crate::push::Runtime {
             schema_hash: "schema".to_owned(),
             module_graph_hash: "graph".to_owned(),

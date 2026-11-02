@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use storage::json::{Json, Raw};
-use storage::{WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
+use storage::{WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_RECORD_TAG};
 
 use super::{LogLinesMessage, QueryId, SerializedArgs, SessionRequestSeqNumber, UdfPath};
 
@@ -28,10 +28,6 @@ pub enum Asked {
     Query(QueryId),
 }
 
-/// The tag the deployment puts first on each line a replayed record's run writes, followed by the
-/// record's mutation id (docs/spec/sync/hosted.yaml, Logs).
-pub const RECORD_TAG: &str = "embedded-record:";
-
 /// The console output of one answer, before it is named by what the call carried.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heard {
@@ -42,11 +38,13 @@ pub struct Heard {
     lines: Vec<String>,
 }
 
+/// Lines named for the client that prints them: a replayed record's by its mutation, a held
+/// page's by the retained result its watches answer into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
     pub logged: Logged,
     pub mutation: Option<String>,
-    pub application: Option<String>,
+    pub page: Option<String>,
 }
 
 impl Heard {
@@ -69,33 +67,65 @@ impl Heard {
         })
     }
 
+    /// The lines of a held page that runs `function` into the retained result `key`.
     #[must_use]
-    pub fn held(self, function: String) -> Named {
+    pub fn held(self, (function, key): (String, String)) -> Named {
         Named {
             logged: Logged {
                 function: self.function,
-                path: function.clone(),
+                path: function,
                 lines: self.lines,
             },
             mutation: None,
-            application: Some(function),
+            page: Some(key),
         }
+    }
+
+    /// The lines of a read that opens `opens`, each under the open whose run wrote it.
+    #[must_use]
+    pub fn opened(self, opens: &[(String, String)]) -> Vec<Named> {
+        let mut grouped: Vec<Named> = Vec::new();
+        for line in self.lines {
+            let Some((index, line)) = Self::untagged(&line) else {
+                continue;
+            };
+            let Some((function, key)) = index.parse::<usize>().ok().and_then(|at| opens.get(at))
+            else {
+                continue;
+            };
+            match grouped
+                .iter_mut()
+                .find(|named| named.page.as_deref() == Some(key.as_str()))
+            {
+                Some(named) => named.logged.lines.push(line),
+                None => grouped.push(Named {
+                    logged: Logged {
+                        function: self.function,
+                        path: function.clone(),
+                        lines: vec![line],
+                    },
+                    mutation: None,
+                    page: Some(key.clone()),
+                }),
+            }
+        }
+        grouped
     }
 
     /// Names the lines: a call's own path, or for a protocol call the application functions its
     /// request carries. A batch's lines go to the record that wrote each, `page` names the
-    /// function of a held page.
+    /// function and retained result of a held page.
     #[must_use]
-    pub fn named(self, page: &dyn Fn(&str) -> Option<String>) -> Vec<Named> {
+    pub fn named(self, page: &dyn Fn(&str) -> Option<(String, String)>) -> Vec<Named> {
         let path = self.path.get();
-        let whole = |path: String, application: Option<String>, lines| Named {
+        let whole = |path: String, page: Option<String>, lines| Named {
             logged: Logged {
                 function: self.function,
                 path,
                 lines,
             },
             mutation: None,
-            application,
+            page,
         };
         if ![WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH].contains(&path) {
             return vec![whole(path.to_owned(), None, self.lines)];
@@ -105,8 +135,8 @@ impl Heard {
         let Some(request) = Request::read(&text) else {
             return vec![whole(path.to_owned(), None, self.lines)];
         };
-        if let Some(function) = request.page.as_deref().and_then(page) {
-            return vec![whole(function.clone(), Some(function), self.lines)];
+        if let Some((function, key)) = request.page.as_deref().and_then(page) {
+            return vec![whole(function, Some(key), self.lines)];
         }
         if request.records.is_empty() {
             let path = match request.functions.as_slice() {
@@ -138,7 +168,7 @@ impl Heard {
                         lines: vec![line],
                     },
                     mutation: Some(id.to_owned()),
-                    application: None,
+                    page: None,
                 }),
             }
         }
@@ -148,13 +178,16 @@ impl Heard {
         grouped
     }
 
+    /// The run a line names and the line as Convex prints it: the tag leads the message, or
+    /// the label of a timer warning (`Timer '...' already exists`).
     fn untagged(line: &str) -> Option<(&str, String)> {
-        let (level, tagged) = line.split_once("] '")?;
-        let (id, rest) = tagged.strip_prefix(RECORD_TAG)?.split_once('\'')?;
-        Some((
-            id,
-            format!("{level}] {}", rest.strip_prefix(' ').unwrap_or(rest)),
-        ))
+        let (level, message) = line.split_once("] ")?;
+        ["", "Timer '"].into_iter().find_map(|lead| {
+            let tagged = message.strip_prefix(lead)?.strip_prefix('\'')?;
+            let (id, rest) = tagged.strip_prefix(WIRE_RECORD_TAG)?.split_once('\'')?;
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            Some((id, format!("{level}] {lead}{rest}")))
+        })
     }
 }
 

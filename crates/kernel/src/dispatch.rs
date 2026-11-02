@@ -338,8 +338,8 @@ impl Core {
         } else {
             None
         };
-        if let (Some((mutation_id, _)), Some(provider)) =
-            (&push, crate::provider_of(&request.stand))
+        if let (Some((mutation_id, _)), Some(provider), None) =
+            (&push, crate::provider_of(&request.stand), &request.replay)
         {
             self.authoring.insert(call, (mutation_id.clone(), provider));
         }

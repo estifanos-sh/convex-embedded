@@ -164,6 +164,11 @@ impl Scope {
             .collect()
     }
 
+    /// The provider `worker` attaches as now, while it is attached.
+    pub(crate) fn provider(&self, worker: &str) -> Option<u32> {
+        self.workers.get(worker)?.provider
+    }
+
     /// `worker` ended, after every call it made: answers the provider that retires, and whether
     /// its receipts go now, with no call that keeps one running.
     pub(crate) fn gone(&mut self, worker: &str) -> (Option<u32>, bool) {

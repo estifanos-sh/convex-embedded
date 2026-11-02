@@ -160,6 +160,7 @@ impl Outbox<'_> {
                         mutation_id: replayed.id.clone(),
                         record,
                         now_ms,
+                        author: None,
                         after_images_commit_ts: false,
                     }),
                     changes: CommitChanges::Omit,

@@ -23,15 +23,19 @@ pub(crate) enum OriginKind {
     /// The runtimes the pushes a partition holds ran under, each held once; a partition holding
     /// no push has none.
     QueuedRuntimes = 17,
+    /// The worker whose page made a queued push, when its call crossed to the leader from a
+    /// follower's (docs/spec/sync/hosted.yaml, Logs).
+    PushAuthor = 18,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
         Self::QueuedBase,
         Self::QueuedRuntimes,
+        Self::PushAuthor,
     ];
 
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
@@ -41,6 +45,7 @@ impl OriginKind {
             14 => Ok(Self::RemoteProjection),
             15 => Ok(Self::QueuedBase),
             17 => Ok(Self::QueuedRuntimes),
+            18 => Ok(Self::PushAuthor),
             _ => Err(StorageError::IncompatibleStore(format!(
                 "unknown originated record kind {value}"
             ))),
@@ -207,6 +212,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::RemoteProjection => "remote-projection-record",
         OriginKind::QueuedBase => "queued-base-record",
         OriginKind::QueuedRuntimes => "queued-runtimes-record",
+        OriginKind::PushAuthor => "push-author-record",
     }
 }
 

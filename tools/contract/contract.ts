@@ -179,7 +179,8 @@ const render = (
     `pub const WIRE_REASON_CHARS: usize = ${grouped(requests.reasonChars)};\n` +
     `pub const WIRE_ENDPOINT_PAGE: &str = ${JSON.stringify(endpoints.page)};\n` +
     `pub const WIRE_ENDPOINT_PULL: &str = ${JSON.stringify(endpoints.pull)};\n` +
-    `pub const WIRE_ENDPOINT_PUSH: &str = ${JSON.stringify(endpoints.push)};\n`;
+    `pub const WIRE_ENDPOINT_PUSH: &str = ${JSON.stringify(endpoints.push)};\n` +
+    `pub const WIRE_RECORD_TAG: &str = ${JSON.stringify(surface.recordTag)};\n`;
   Object.assign(outputs, limits(root, data.limits, data.clocks));
   outputs[join(root, FILES["domain.ts"])] = declaration.digests.typescript(HEADER);
   outputs[join(root, FILES["digests.txt"])] =

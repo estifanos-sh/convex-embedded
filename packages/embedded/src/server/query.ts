@@ -56,6 +56,7 @@ import { REPLICA_TABLE } from "../component/revision";
 import type { Again, Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Lean, Predicted } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import { Tagged } from "./tagged";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
@@ -131,6 +132,7 @@ const transportValidator = v.object({
   returned: v.optional(v.array(v.string())),
   outlined: v.optional(v.array(v.string())),
   carry: v.optional(v.bytes()),
+  tag: v.optional(v.string()),
 });
 
 const unreadValidator = v.object({
@@ -478,6 +480,7 @@ class QueryRun {
                           ? {}
                           : { built: [...transport.built, ...(transport.returned ?? [])] }),
                         ...(transport.carry === undefined ? {} : { carry: transport.carry }),
+                        ...(transport.tag === undefined ? {} : { tag: transport.tag }),
                       }),
                       options,
                     ),
@@ -502,20 +505,24 @@ class QueryRun {
     let value: unknown;
     let disclosure: Disclosure;
     try {
-      ({ value, disclosure } = await Disclosure.run(
-        pass,
-        built([...(transport?.built ?? []), ...predicted]),
-        undefined,
-        transport?.page === true && transport.stack.length === 0
-          ? built(transport.returned ?? [])
-          : undefined,
-        async (table) => {
-          if (capture === undefined)
-            throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
-          return await capture.fill(table);
-        },
-        built(transport?.outlined ?? []),
-      ));
+      const disclose = () =>
+        Disclosure.run(
+          pass,
+          built([...(transport?.built ?? []), ...predicted]),
+          undefined,
+          transport?.page === true && transport.stack.length === 0
+            ? built(transport.returned ?? [])
+            : undefined,
+          async (table) => {
+            if (capture === undefined)
+              throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
+            return await capture.fill(table);
+          },
+          built(transport?.outlined ?? []),
+        );
+      ({ value, disclosure } = await (transport?.tag === undefined
+        ? disclose()
+        : Tagged.run(transport.tag, disclose)));
       if (from !== undefined) QueryRun.#held(from, await meter.used(), heads.spent, paged);
     } catch (thrown) {
       // A run past a Convex limit is refused typed, naming the limit, as a write is.
@@ -598,6 +605,7 @@ export async function invokeQueryCapture(
   carry?: ArrayBuffer,
   returned?: readonly string[],
   outlined?: readonly string[],
+  tag?: string,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -625,6 +633,7 @@ export async function invokeQueryCapture(
         ...(returned === undefined ? {} : { returned: [...returned] }),
         ...(outlined === undefined || outlined.length === 0 ? {} : { outlined: [...outlined] }),
         ...(carry === undefined ? {} : { carry }),
+        ...(tag === undefined ? {} : { tag }),
       }),
       { transactionLimits: limits },
     ),
