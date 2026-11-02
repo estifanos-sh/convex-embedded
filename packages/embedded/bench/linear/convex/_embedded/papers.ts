@@ -12,6 +12,7 @@ export const { replicated, revisions } = new Module({
   manifest: {
     papers: {
       bold: "mutation",
+      clear: "mutation",
       create: "mutation",
       insert: "mutation",
       order: "mutation",

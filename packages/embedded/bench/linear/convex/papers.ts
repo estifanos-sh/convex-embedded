@@ -132,4 +132,19 @@ export const page = replicated.query({
       .paginate(paginationOpts),
 });
 
+/** Deletes `take` of the paper's blocks, and the paper once none is left: whether it is gone. */
+export const clear = replicated.mutation({
+  args: { paper: v.id("papers"), take: v.number() },
+  handler: async (ctx, { paper, take }) => {
+    const blocks = await ctx.db
+      .query("paragraphs")
+      .withIndex("by_paper", (q) => q.eq("paper", paper))
+      .take(take);
+    for (const block of blocks) await ctx.db.delete(block._id);
+    if (blocks.length === take) return false;
+    if ((await ctx.db.get(paper)) !== null) await ctx.db.delete(paper);
+    return true;
+  },
+});
+
 export const experimental_reuseContext = true;

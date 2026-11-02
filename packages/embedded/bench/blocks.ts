@@ -62,6 +62,7 @@ export class BlocksCheck {
     const failures: string[] = [];
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
+    await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     const a = new Replica(join(stores, `blocks-${run}`, "a.db"), url);
     const b = new Replica(join(stores, `blocks-${run}`, "b.db"), url);

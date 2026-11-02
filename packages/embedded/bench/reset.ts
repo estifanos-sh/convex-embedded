@@ -250,6 +250,7 @@ export class ResetCheck {
     );
     if (out === undefined) verdict.fail("the reset check reads the function log beside its report");
     const log = `${out}.backend.functions.jsonl`;
+    await ResetCheck.fresh();
     const started = performance.now();
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     const failures: string[] = [];
@@ -986,6 +987,23 @@ export class ResetCheck {
     await promisify(execFile)(convex, [...args, file], { cwd: project, env: process.env });
   }
 
+  /** Empties the backend to the state it held before any check ran: its export then. */
+  static async fresh(this: void): Promise<void> {
+    const {
+      EMBEDDED_BENCH_PROJECT: project,
+      EMBEDDED_BENCH_CONVEX: convex,
+      EMBEDDED_BENCH_EMPTY: empty,
+    } = process.env;
+    if (project === undefined || convex === undefined || empty === undefined)
+      throw new Error(
+        "a resetting check needs EMBEDDED_BENCH_PROJECT, EMBEDDED_BENCH_CONVEX and EMBEDDED_BENCH_EMPTY",
+      );
+    await promisify(execFile)(convex, ["import", empty, "--replace-all", "-y"], {
+      cwd: project,
+      env: process.env,
+    });
+  }
+
   /** Each collaborative field the bench app's schema declares, as its reset call hands them. */
   static declared(
     this: void,
@@ -1053,15 +1071,7 @@ export class ResetCheck {
    * the last slice is in it, the log holds each slice before it.
    */
   static async slices(log: string, since: number, hosted: ConvexHttpClient): Promise<Slice[]> {
-    const lines = (): Json[] =>
-      (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).flatMap((line) => {
-        try {
-          const event = record(JSON.parse(line));
-          return event?.kind === "Completion" && Number(event.timestamp) >= since ? [event] : [];
-        } catch {
-          return [];
-        }
-      });
+    const lines = () => ResetCheck.#completions(log, since);
     const marks = lines().filter((event) => event.identifier === "sequencer:mark").length;
     await hosted.mutation(mark, {});
     const marked = () =>
@@ -1094,6 +1104,23 @@ export class ResetCheck {
           steps: ResetCheck.steps(event.logLines),
         };
       });
+  }
+
+  static ran(this: void, log: string, since: number, identifier: string): number {
+    return ResetCheck.#completions(log, since).filter(
+      (event) => event.componentPath === "embedded" && event.identifier === identifier,
+    ).length;
+  }
+
+  static #completions(this: void, log: string, since: number): Json[] {
+    return (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).flatMap((line) => {
+      try {
+        const event = record(JSON.parse(line));
+        return event?.kind === "Completion" && Number(event.timestamp) >= since ? [event] : [];
+      } catch {
+        return [];
+      }
+    });
   }
 
   static steps(this: void, lines: unknown): Step[] {

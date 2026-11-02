@@ -12,7 +12,7 @@ import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Slices, Work } from "../../../docs/spec/sync/reset.md";
+import type { Kept as KeptLaw, Slices, Work } from "../../../docs/spec/sync/reset.md";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const seed = makeFunctionReference<"mutation">("papers:seed");
@@ -21,6 +21,8 @@ const bold = makeFunctionReference<"mutation">("papers:bold");
 const outline = makeFunctionReference<"query">("papers:outline");
 const titles = makeFunctionReference<"mutation">("titles:seedMany");
 const reset = makeFunctionReference<"mutation">("sequencer:reset");
+const clearPaper = makeFunctionReference<"mutation">("papers:clear");
+const clearTitles = makeFunctionReference<"mutation">("titles:clear");
 
 const CHUNK = 100;
 /** The ratio of a per-block or per-slice cost at 10N over N past which the reset is not linear. */
@@ -50,7 +52,9 @@ interface Measured {
  * demo's note, every third bold, beside as many searched titles, then the same at `10 × scale`;
  * after each, the component's stamp names another wire contract and a reset runs to the end. Each reset's slices, documents and
  * milliseconds per slice, and per block, are reported: none fails, and every cost per block and per
- * slice at 10N stays within {@link LINEAR} of N's.
+ * slice at 10N stays within {@link LINEAR} of N's. Then the app deletes the larger paper's rows
+ * and a reset runs while their collection is pending: it restores only the rows that stand
+ * ({@link KeptLaw}).
  */
 export class RestoreCheck {
   constructor(private readonly setting: Setting) {}
@@ -67,15 +71,30 @@ export class RestoreCheck {
     if (out === undefined)
       verdict.fail("the restore check reads the function log beside its report");
     const log = `${out}.backend.functions.jsonl`;
+    await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     const live = new ConvexClient(url);
     const run = crypto.randomUUID().slice(0, 8);
     const failures: string[] = [];
     const measured: Measured[] = [];
     let fields = 0;
+    const resetting = async (what: string): Promise<void> => {
+      await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+      let revived = 0;
+      const ended = ResetCheck.current(live, async () => {
+        revived += 1;
+        if (revived > 3)
+          verdict.fail(`the reset of ${what} stalled ${revived} times: no slice fits`);
+        return await hosted.mutation(reset, { declared: ResetCheck.declared() });
+      });
+      await hosted.mutation(reset, { declared: ResetCheck.declared() });
+      await ended;
+    };
+    const papers: string[] = [];
     for (const blocks of [scale, 10 * scale]) {
       phase = `seed ${blocks}`;
       const paper = await hosted.mutation(create, { run: `${run}:${blocks}` });
+      papers.push(paper);
       for (let from = 0; from < blocks; from += CHUNK) {
         const texts = Array.from(
           { length: Math.min(CHUNK, blocks - from) },
@@ -97,28 +116,38 @@ export class RestoreCheck {
 
       phase = `reset ${blocks}`;
       const since = Date.now() / 1000;
-      await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
-      let revived = 0;
-      const ended = ResetCheck.current(live, async () => {
-        revived += 1;
-        if (revived > 3)
-          verdict.fail(`the reset of ${blocks} blocks stalled ${revived} times: no slice fits`);
-        return await hosted.mutation(reset, { declared: ResetCheck.declared() });
-      });
-      await hosted.mutation(reset, { declared: ResetCheck.declared() });
-      await ended;
+      await resetting(`${blocks} blocks`);
       const slices = await ResetCheck.slices(log, since, hosted);
       const after: string[] = await hosted.query(outline, { paper });
       if (after.length !== blocks)
         failures.push(`the paper of ${blocks} holds ${after.length} blocks after its reset`);
       measured.push(RestoreCheck.measure(blocks, fields, slices));
     }
-    clearTimeout(guard);
-    await live.close();
-
     const [small, large] = measured;
     if (small === undefined || large === undefined)
       verdict.fail("the restore check measured no reset");
+
+    phase = "gone";
+    const goneSince = Date.now() / 1000;
+    const deleted = 3 * large.blocks + 1;
+    await RestoreCheck.clear(hosted, papers[1] ?? "", `${run}:${large.blocks}`);
+    await resetting("deleted blocks");
+    const goneSlices = await ResetCheck.slices(log, goneSince, hosted);
+    const gone = {
+      ...RestoreCheck.counted(goneSlices),
+      reaps: ResetCheck.ran(log, goneSince, "sequencer:reap"),
+      collects: ResetCheck.ran(log, goneSince, "sequencer:collect"),
+    };
+    const left: string[] = await hosted.query(outline, { paper: papers[0] ?? "" });
+    if (left.length !== small.blocks)
+      failures.push(`the paper of ${small.blocks} holds ${left.length} blocks after the reset`);
+    const restored = RestoreCheck.counted(large.steps).restored;
+    if (gone.restored !== restored - deleted)
+      failures.push(
+        `the reset after ${deleted} fields' rows were deleted restored ${gone.restored} values, not the ${restored - deleted} of the rows that stand`,
+      );
+    clearTimeout(guard);
+    await live.close();
     for (const at of measured)
       if (at.failed > 0)
         failures.push(`the reset of ${at.blocks} blocks failed ${at.failed} slices`);
@@ -157,6 +186,7 @@ export class RestoreCheck {
       rows: [row],
       scale,
       resets: measured,
+      gone: { deleted, ...gone },
       ratios,
       walls,
       check: { pass: failures.length === 0, failures },
@@ -167,6 +197,30 @@ export class RestoreCheck {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(report, null, 2));
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  static async clear(hosted: ConvexHttpClient, paper: string, run: string): Promise<void> {
+    for (let done = false; !done;) done = await hosted.mutation(clearPaper, { paper, take: CHUNK });
+    for (let done = false; !done;) done = await hosted.mutation(clearTitles, { run, take: CHUNK });
+  }
+
+  static counted(
+    this: void,
+    steps: Sliced | Measured["steps"],
+  ): { slices: number; restored: number; kept: number; detached: number } {
+    const tally: Record<string, number> = {};
+    const add = (step: string, count: number) => {
+      tally[step] = (tally[step] ?? 0) + count;
+    };
+    if (Array.isArray(steps))
+      for (const step of steps.flatMap((slice) => slice.steps)) add(step.step, step.count);
+    else for (const [step, { count }] of Object.entries(steps)) add(step, count);
+    return {
+      slices: Array.isArray(steps) ? steps.length : 0,
+      restored: tally.drop ?? 0,
+      kept: tally.keep ?? 0,
+      detached: tally.detached ?? 0,
+    };
   }
 
   static measure(this: void, blocks: number, fields: number, slices: Sliced): Measured {

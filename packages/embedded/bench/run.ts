@@ -823,13 +823,7 @@ const backendRace = async (
   browsers: readonly string[] | undefined,
 ): Promise<void> => {
   const known = browsers === undefined ? REPLICATION : BROWSER_CHECKS;
-  const order = (name: string): number => {
-    const at = known.indexOf(name);
-    return at === -1 ? known.length : at;
-  };
-  // In the order of a whole run, whatever order they are named in: every check that resets the
-  // deployment runs before `restore`, whose thousands of fields a reset would restore again.
-  const names = (list(values.workloads) ?? known).toSorted((a, b) => order(a) - order(b));
+  const names = list(values.workloads) ?? known;
   const unknown = names.filter(
     (name) => !known.includes(name) && (browsers !== undefined || !TYPISTS.test(name)),
   );
@@ -868,6 +862,11 @@ const backendRace = async (
   const foreign = names.includes("foreign") ? await foreignVenue() : undefined;
   try {
     project = await deploy(backend);
+    const empty = join(project, "empty.zip");
+    await workspace.must(workspace.bin("convex"), ["export", "--path", empty], {
+      cwd: project,
+      env: workspace.environment(backend.env),
+    });
     const log = openSync(functions, "w");
     // Without `--history` the CLI drops its first poll's entries, a check's mark among them.
     const logs = spawn(workspace.bin("convex"), ["logs", "--jsonl", "--success", "--history"], {
@@ -889,6 +888,7 @@ const backendRace = async (
         ...backend.env,
         EMBEDDED_BENCH_PROJECT: project,
         EMBEDDED_BENCH_CONVEX: workspace.bin("convex"),
+        EMBEDDED_BENCH_EMPTY: empty,
         ...demo?.env,
         ...foreign?.env,
       });

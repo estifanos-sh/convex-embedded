@@ -74,6 +74,7 @@ export class SpreadCheck {
     const failures: string[] = [];
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
+    await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     const first = new Replica(join(stores, `spread-${run}`, "first.db"), url);
     const second = new Replica(join(stores, `spread-${run}`, "second.db"), url);

@@ -77,6 +77,7 @@ export class EpochsCheck {
     const failures: string[] = [];
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
+    await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     const live = new ConvexClient(url);
     const device = (name: string, speaks?: "rotated") =>

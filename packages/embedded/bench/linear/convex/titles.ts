@@ -211,6 +211,19 @@ export const remove = replicated.mutation({
   },
 });
 
+/** Deletes `take` of the titles of `run`: whether none is left. */
+export const clear = replicated.mutation({
+  args: { run: v.string(), take: v.number() },
+  handler: async (ctx, { run, take }) => {
+    const titles = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(take);
+    for (const title of titles) await ctx.db.delete(title._id);
+    return titles.length < take;
+  },
+});
+
 /**
  * Each `rejected` revision of title `id`: the after-image's title its device archived, and the
  * code and `ConvexError` data the deployment refused it with.
