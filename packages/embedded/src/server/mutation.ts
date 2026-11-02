@@ -311,7 +311,7 @@ export class Mutation {
   #queued(writes: readonly Written[], windowed = false) {
     const queued = [];
     for (const written of writes) {
-      const { table, rowId, field, ref, lineage, kind, base, windows } = written;
+      const { table, rowId, field, ref, lineage, kind, base, windows, unnamed } = written;
       const search = this.installation.search.of(written);
       queued.push({
         field: ref,
@@ -321,6 +321,7 @@ export class Mutation {
         ...(base === undefined ? {} : { base: windowed ? Mutation.#sealed(base) : base }),
         written: written.written,
         ...(windows === undefined ? {} : { windows: [...windows] }),
+        ...(unnamed === undefined ? {} : { unnamed: [...unnamed] }),
         ...(search === undefined ? {} : { search }),
       });
     }

@@ -27,6 +27,7 @@ import { Kept } from "./kept";
 import { Bytes } from "./bytes";
 import { type Name, Named } from "./named";
 import { type Window, Windowed } from "./windowed";
+import { Unhosted, type Unnamed } from "./unhosted";
 import type { Rich } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Merged, Rooted } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -38,6 +39,7 @@ export interface Written {
   readonly base: Unsealed;
   readonly written: Value;
   readonly windows?: readonly Window[] | undefined;
+  readonly unnamed?: readonly Unnamed[] | undefined;
 }
 
 /** One field's write as the sequencer will place it: the record's, or the run's own (Head). */
@@ -276,6 +278,10 @@ export class Compile {
       windows.length === 0,
     );
     const windowed = windows.length === 0 ? undefined : await Windowed.read(reach, windows);
+    const written =
+      write.unnamed === undefined
+        ? write.written
+        : await Unhosted.of(db, reach, write.kind, windowed, write.written, write.unnamed);
     const placing = {
       writer,
       base,
@@ -290,11 +296,11 @@ export class Compile {
           windowed === undefined
             ? Diff.edits(
                 shown === undefined ? field : new Kept(field, shown),
-                write.written,
+                written,
                 to.writer,
                 to.clock,
               )
-            : windowed.ranked(Diff.edits(windowed.on(field), write.written, to.writer, to.clock)),
+            : windowed.ranked(Diff.edits(windowed.on(field), written, to.writer, to.clock)),
         );
         // A run cut by a load runs again on the field as it stood, the mint's walk with it.
         const start = to.clock;

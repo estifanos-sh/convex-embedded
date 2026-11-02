@@ -1168,6 +1168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             lineage: string;
             place: { field: string; rowId: string; table: string };
             search?: { field: string; id: string; table: string };
+            unnamed?: Array<{ id: string; path: string; table: string }>;
             windows?: Array<{ at: number; cut: number; path: Array<string> }>;
             written: any;
           }>;
@@ -1868,6 +1869,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             lineage: string;
             place: { field: string; rowId: string; table: string };
             search?: { field: string; id: string; table: string };
+            unnamed?: Array<{ id: string; path: string; table: string }>;
             written: any;
           }>;
         },

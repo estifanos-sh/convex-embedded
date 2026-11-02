@@ -9,6 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Named, Unnamed } from "../../../docs/spec/storage/ids.md";
+import type { Unpaired } from "../../../docs/spec/fields/lineage.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
@@ -16,6 +17,7 @@ const outline = makeFunctionReference<"query">("papers:outline");
 const page = makeFunctionReference<"query">("papers:page");
 const fill = makeFunctionReference<"mutation">("kinds:fill");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
+const arrange = makeFunctionReference<"mutation">("papers:arrange");
 const kinds = makeFunctionReference<"query">("kinds:get");
 
 type Page = { page: { _id: string }[]; isDone: boolean };
@@ -45,7 +47,10 @@ const minted = (id: string) => id.includes("|");
  * whose feed answers and snapshots arrive without their pairs (`tamper.ts`, `named`) watches the
  * second paper's outline, which answers the ids A minted ({@link Unnamed}); once C holds a page of
  * the paper's blocks, whose rows file the pairs, its watch must answer the deployment's outline.
- * It writes `PREFIX.backend.SCALE.minted.json` and exits 1 when red.
+ * Then B appends a block to the second paper and reverses it, and a fresh device D writes three of
+ * A's blocks, by the hosted ids a plain query gave it, into a third paper, which A, D and A reverse
+ * in turn ({@link Unpaired}): each write's outline is the deployment's on A and the writer, names no
+ * minted id, and archives no revision. It writes `PREFIX.backend.SCALE.minted.json` and exits 1 when red.
  */
 export class MintedCheck {
   constructor(private readonly setting: Setting) {}
@@ -314,8 +319,106 @@ export class MintedCheck {
       answers: outlined.length,
       stillMinted: renamed === undefined ? (outlined.at(-1)?.filter(minted).length ?? 0) : 0,
     });
+
+    stage = "foreign";
+    const foreign: Record<string, unknown>[] = [];
+    /** `write` on `device`, then the deployment's outline of `paper`, which A and `device` must answer. */
+    const written = async (
+      label: string,
+      device: Replica,
+      paper: string,
+      write: () => Promise<unknown>,
+      expected: (order: readonly string[]) => boolean,
+    ) => {
+      const from = device.retained.length;
+      const fromA = a.retained.length;
+      await write();
+      await bounded(
+        `device ${label} to read online and idle`,
+        device.idle().then(() => true),
+      );
+      const wrote = (await hosted.query(outline, { paper })) as string[];
+      const matches = (order: unknown) => JSON.stringify(order) === JSON.stringify(wrote);
+      const shownA = await bounded(
+        `device A to answer ${label}'s write`,
+        a.until(outline, { paper }, matches),
+      );
+      const shown = await bounded(
+        `device ${label} to answer its own write`,
+        device.until(outline, { paper }, matches),
+      );
+      if (!expected(wrote) || wrote.some(minted))
+        failures.push(
+          `${stage} ${label}: the deployment's outline is ${wrote.length} ids, ${wrote.filter(minted).length} minted, not the write`,
+        );
+      const archived =
+        device.retained.length - from + (device === a ? 0 : a.retained.length - fromA);
+      if (archived > 0)
+        failures.push(
+          `${stage} ${label}: ${archived} revisions archived, the write Head'ed or was refused`,
+        );
+      foreign.push({
+        label,
+        archived,
+        ids: wrote.length,
+        shownA: shownA !== undefined,
+        shown: shown !== undefined,
+      });
+    };
+    const prior = there[1] ?? [];
+    const same = (want: readonly string[]) => (order: readonly string[]) =>
+      JSON.stringify(order) === JSON.stringify(want);
+    await written(
+      "B append",
+      b,
+      second,
+      () => b.mutation(insert, { paper: second, after: prior.at(-1) ?? null, text: "b" }),
+      (order) => order.length === blocks + 1 && same(prior)(order.slice(0, blocks)),
+    );
+    const appended = (await hosted.query(outline, { paper: second })) as string[];
+    const reversed = [...appended].reverse();
+    await written(
+      "B reverse",
+      b,
+      second,
+      () => b.mutation(arrange, { paper: second, ids: reversed }),
+      same(reversed),
+    );
+    const third = String(await hosted.mutation(create, { run }));
+    const d = new Replica(join(stores, `minted-${run}`, "d.db"), url);
+    await d.open(true);
+    await bounded(
+      "device D to come online",
+      d.idle().then(() => true),
+    );
+    a.watch(outline, { paper: third }, () => {});
+    d.watch(outline, { paper: third }, () => {});
+    await d.until(outline, { paper: third }, () => true);
+    const loose = prior.slice(0, 3);
+    await written(
+      "D unpaired",
+      d,
+      third,
+      () => d.mutation(arrange, { paper: third, ids: loose }),
+      same(loose),
+    );
+    for (const [label, device] of [
+      ["A reverse", a],
+      ["D reverse", d],
+      ["A reverse again", a],
+    ] as const) {
+      const order = ((await hosted.query(outline, { paper: third })) as string[]).reverse();
+      await written(
+        label,
+        device,
+        third,
+        () => device.mutation(arrange, { paper: third, ids: order }),
+        same(order),
+      );
+    }
+    report.push({ paper: 1, foreign });
     clearTimeout(guard);
-    await Promise.all([a.destroy(), b.destroy(), c.destroy()]);
+    await Promise.all([a.destroy(), b.destroy(), c.destroy(), d.destroy()]);
 
     for (const failure of failures) console.error(`minted: ${failure}`);
     const row: Row = {

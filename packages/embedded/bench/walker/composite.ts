@@ -386,9 +386,9 @@ export class Kinds3 {
     };
     await this.deployment.run("handed", async (ctx: MutationCtx) => {
       const base = new Base(ctx.db, SECRET, true);
-      const links = new Links(async (_table, field, value) => {
-        count(value);
-        return hosting(field, value);
+      const links = new Links(async (_table, field, values) => {
+        values.forEach(count);
+        return values.map((value) => hosting(field, value));
       });
       const mates: Folded[] = [];
       for (const rec of device.inflight.slice(from)) {
@@ -434,7 +434,9 @@ export class Kinds3 {
     await this.deployment.run("mismatched", async (ctx: MutationCtx) => {
       const chained = new Base(ctx.db, SECRET, true);
       const whole = new Base(ctx.db, SECRET);
-      const links = new Links(async (_table, field, value) => hosting(field, value));
+      const links = new Links(async (_table, field, values) =>
+        values.map((value) => hosting(field, value)),
+      );
       const mates: Folded[] = [];
       for (const rec of device.inflight.slice(from)) {
         const span = { since: rec.since, counter: rec.counter };

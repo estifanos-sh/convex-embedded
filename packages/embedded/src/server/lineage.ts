@@ -5,9 +5,15 @@ import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import type { IdReference } from "../schema/id";
 import type { Named } from "../component/sequenced/lineage";
+import type { Unnamed } from "../component/sequenced/unhosted";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
-import type { Lineage, Rendered, Shared } from "../../../../docs/spec/fields/lineage.yaml";
+import type {
+  Lineage,
+  Rendered,
+  Shared,
+  Unhosted,
+} from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
@@ -88,6 +94,30 @@ export class Lineages {
     return Lineages.#rewrite(field, value, references, named);
   }
 
+  /** {@link Unhosted} */
+  known<T>(table: string, field: string, value: T): { value: T; unnamed: Unnamed[] } {
+    const references = this.#references(table, field, value);
+    const unnamed: Unnamed[] = [];
+    const named = new Map<string, string>();
+    for (const reference of references) {
+      const key = `${reference.table}\u0000${reference.id}`;
+      const lineage = this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key);
+      if (lineage === undefined) {
+        if (Minted.owner(reference.id) === undefined) unnamed.push(reference);
+      } else if (lineage !== null) named.set(key, lineage);
+    }
+    if (named.size === 0) return { value, unnamed };
+    return {
+      value: Lineages.#rewrite(
+        field,
+        value,
+        references,
+        ({ table: owner, id }) => named.get(`${owner}\u0000${id}`) ?? id,
+      ),
+      unnamed,
+    };
+  }
+
   /**
    * A row and its values as every replica names them: the row by its lineage id, and each id its
    * table's validator types inside the values by its lineage id.
@@ -150,7 +180,7 @@ export class Lineages {
    * lineage id no replay has inserted yet stays as it is: the row it names has not arrived.
    */
   async hosted<T>(table: string, field: string, value: T): Promise<T> {
-    const moved = await this.ids(table, field, value);
+    const [moved = []] = await this.ids(table, field, [value]);
     if (moved.length === 0) return value;
     const copy = Value.clone(value);
     const root: Record<string, T> = { [field]: copy };
@@ -158,18 +188,18 @@ export class Lineages {
     return root[field] ?? copy;
   }
 
-  /** Each id of `value` whose hosted id is another, by its path from the field ({@link Rendered}). */
+  /** Each id of each of `values` whose hosted id is another, by its path from the field ({@link Rendered}). */
   async ids(
     table: string,
     field: string,
-    value: unknown,
-  ): Promise<{ readonly path: string; readonly id: string }[]> {
-    const references = this.#references(table, field, value);
-    if (references.length === 0) return [];
+    values: readonly unknown[],
+  ): Promise<{ readonly path: string; readonly id: string }[][]> {
+    const references = values.map((value) => this.#references(table, field, value));
     const local = this.#minted;
     // A hosted id names its own row: only an id a replica minted is looked up, once.
     const found = await this.#look(
       references
+        .flat()
         .filter(
           ({ table: owner, id }) =>
             !local.has(id) &&
@@ -178,11 +208,13 @@ export class Lineages {
         )
         .map(({ table: owner, id }) => ({ table: owner, lineage: id })),
     );
-    return references.flatMap(({ path, table: owner, id }) => {
-      const hosted = local.get(id) ?? found.get(`${owner}\u0000${id}`) ?? id;
-      this.#read.set(`${owner}\u0000${hosted}`, id);
-      return hosted === id ? [] : [{ path, id: hosted }];
-    });
+    return references.map((held) =>
+      held.flatMap(({ path, table: owner, id }) => {
+        const hosted = local.get(id) ?? found.get(`${owner}\u0000${id}`) ?? id;
+        this.#read.set(`${owner}\u0000${hosted}`, id);
+        return hosted === id ? [] : [{ path, id: hosted }];
+      }),
+    );
   }
 
   /** Looks up at once each minted id `values` hold that no lookup answered yet ({@link Shared}). */

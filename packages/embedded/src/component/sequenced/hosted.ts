@@ -14,6 +14,7 @@ import { Batch } from "./batch";
 import { Bytes } from "./bytes";
 import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
+import { Composite } from "./composite";
 import { Branch } from "./branch";
 import type { Fresh, Head, Placing } from "./fields";
 import type { Handles } from "./handles";
@@ -22,6 +23,7 @@ import { Store } from "./store";
 import { Standing } from "./standing";
 import { Texts } from "./texts";
 import { Windows } from "./windows";
+import { Unhosted, type Unnamed } from "./unhosted";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 import type { Carried } from "../../../../../docs/spec/storage/component/heads.md";
 import type { Cost } from "../../../../../docs/spec/sync/reset.md";
@@ -138,6 +140,7 @@ export class Hosted {
     start: Fresh | undefined,
     fresh: boolean,
     handles: Handles | undefined,
+    unnamed?: readonly Unnamed[],
   ): Promise<boolean> {
     const head = read.head;
     const id = head === undefined ? null : ctx.db.normalizeId("heads", head._id);
@@ -161,7 +164,7 @@ export class Hosted {
       await this.#admit(ctx.db, admission, counter, clock + minted);
       return true;
     }
-    const cut = Windows.cut(this.kind, read, written);
+    const cut = Windows.cut(this.kind, read, await this.#named(ctx.db, read, written, unnamed));
     const write = { field: this.field, kind: this.kind, base: read, ...cut };
     const mint = new Mint(this.writer, clock);
     // The placement takes the pages the compile read.
@@ -176,6 +179,18 @@ export class Hosted {
       pages,
     );
     return true;
+  }
+
+  async #named(
+    db: QueryCtx["db"],
+    read: Based,
+    written: Value,
+    unnamed: readonly Unnamed[] | undefined,
+  ): Promise<Value> {
+    if (unnamed === undefined || this.kind === undefined || read.state === undefined)
+      return written;
+    const { reach } = await Composite.open(db, this.field, this.kind, Bytes.of(read.state), true);
+    return await Unhosted.of(db, reach, this.kind, undefined, written, unnamed);
   }
 
   /**

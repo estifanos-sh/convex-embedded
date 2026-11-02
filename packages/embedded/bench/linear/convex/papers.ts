@@ -99,6 +99,15 @@ export const order = replicated.mutation({
   },
 });
 
+/** Sets the paper's body to `ids`, in their order. */
+export const arrange = replicated.mutation({
+  args: { paper: v.id("papers"), ids: v.array(v.id("paragraphs")) },
+  handler: async (ctx, { paper, ids }) => {
+    await ctx.db.patch(paper, { body: { blocks: ids } });
+    return null;
+  },
+});
+
 /** Bold over each block's first four scalars, as the notes demo's `blocks:edit` writes it. */
 export const bold = replicated.mutation({
   args: { ids: v.array(v.id("paragraphs")) },

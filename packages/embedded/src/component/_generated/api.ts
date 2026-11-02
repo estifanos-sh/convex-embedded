@@ -86,6 +86,7 @@ import type * as sequenced_sweeps from "../sequenced/sweeps.js";
 import type * as sequenced_texts from "../sequenced/texts.js";
 import type * as sequenced_tops from "../sequenced/tops.js";
 import type * as sequenced_tracks from "../sequenced/tracks.js";
+import type * as sequenced_unhosted from "../sequenced/unhosted.js";
 import type * as sequenced_windowed from "../sequenced/windowed.js";
 import type * as sequenced_windows from "../sequenced/windows.js";
 import type * as sequenced_writes from "../sequenced/writes.js";
@@ -183,6 +184,7 @@ const fullApi: ApiFromModules<{
   "sequenced/texts": typeof sequenced_texts;
   "sequenced/tops": typeof sequenced_tops;
   "sequenced/tracks": typeof sequenced_tracks;
+  "sequenced/unhosted": typeof sequenced_unhosted;
   "sequenced/windowed": typeof sequenced_windowed;
   "sequenced/windows": typeof sequenced_windows;
   "sequenced/writes": typeof sequenced_writes;

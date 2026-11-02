@@ -4,6 +4,7 @@ import type { Based } from "../component/sequenced/answers";
 import { Lineage } from "../component/sequenced/lineage";
 import { Windows } from "../component/sequenced/windows";
 import type { Window } from "../component/sequenced/windowed";
+import type { Unnamed } from "../component/sequenced/unhosted";
 import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
 import { validateJson } from "../client/validate";
 import { Fits } from "../sequence/fits";
@@ -27,6 +28,8 @@ export interface Written {
   /** The value the mutation wrote last, each id inside it as its row's lineage id. */
   readonly written: Value;
   readonly windows?: readonly Window[];
+  /** The hosted ids in `written` the compile names by `B`'s lineage ids. */
+  readonly unnamed?: readonly Unnamed[];
 }
 
 /**
@@ -102,7 +105,11 @@ export class Writes {
     based: Base,
     written: Value,
     windowed: boolean,
-  ): Promise<{ readonly written: Value; readonly windows?: readonly Window[] }> {
+  ): Promise<{
+    readonly written: Value;
+    readonly windows?: readonly Window[];
+    readonly unnamed?: readonly Unnamed[];
+  }> {
     const { lineages } = this.capture;
     const { base } = based;
     const read =
@@ -113,10 +120,19 @@ export class Writes {
           : base.value === undefined
             ? undefined
             : await lineages.hosted(table, field, base.value);
-    if (kind === undefined || read === undefined)
-      return { written: await lineages.lineage(table, field, written) };
+    if (kind === undefined || read === undefined) {
+      if (windowed || kind === undefined || base.token === "" || base.state === undefined)
+        return { written: await lineages.lineage(table, field, written) };
+      const { value, unnamed } = lineages.known(table, field, written);
+      return { written: value, ...(unnamed.length === 0 ? {} : { unnamed }) };
+    }
     const cut = Windows.of(kind, read, written);
-    return { written: await lineages.lineage(table, field, cut.written), windows: cut.windows };
+    const { value, unnamed } = lineages.known(table, field, cut.written);
+    return {
+      written: value,
+      windows: cut.windows,
+      ...(unnamed.length === 0 ? {} : { unnamed }),
+    };
   }
 
   /** {@link FitsLaw} */

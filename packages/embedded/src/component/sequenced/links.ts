@@ -13,12 +13,12 @@ import { Scanned } from "./scanned";
 import type { Chained } from "../../../../../docs/spec/fields/base.yaml";
 import type { Shared } from "../../../../../docs/spec/fields/lineage.yaml";
 
-/** Each id in `value` the run's handler reads as another, by its pointer from `field`. */
+/** Each id in each of `values` the run's handler reads as another, by its pointer from `field`. */
 export type Hosting = (
   table: string,
   field: string,
-  value: Value,
-) => Promise<readonly { readonly path: string; readonly id: string }[]>;
+  values: readonly Value[],
+) => Promise<readonly (readonly { readonly path: string; readonly id: string }[])[]>;
 
 const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
@@ -36,6 +36,13 @@ interface Chain {
 }
 
 type Step = string | number;
+
+interface Placed {
+  readonly edit: Spliced;
+  readonly stub: Value;
+  readonly pointers: readonly string[];
+  readonly keyed: boolean;
+}
 
 /** A push's read-ahead rebuilt whole, link by link ({@link Chained}). */
 export class Links {
@@ -82,11 +89,11 @@ export class Links {
   }
 
   async #json(table: string, field: string, json: string): Promise<string> {
-    const ids = await this.hosting(table, field, jsonToConvex(JSON.parse(json)));
+    const [ids = []] = await this.hosting(table, field, [jsonToConvex(JSON.parse(json))]);
     return Links.#replace(json, `/${pointerPart(field)}`, ids);
   }
 
-  /** `json` with `edits` applied as `Rope.render` applies them. */
+  /** `json` with `edits` applied as `Rope.render` applies them, their ids hosted in one lookup. */
   async #apply(
     table: string,
     field: string,
@@ -94,11 +101,19 @@ export class Links {
     edits: readonly Spliced[],
   ): Promise<string> {
     const members = new Scanned(json);
+    const placed: Placed[] = [];
+    for (const edit of edits) placed.push(await Links.#placed(field, members, edit));
+    const hosted = await this.hosting(
+      table,
+      field,
+      placed.map(({ stub }) => stub),
+    );
     const splices: (Splice & { readonly index: number })[] = [];
-    for (const [index, edit] of edits.entries()) {
-      const hosted = await this.#edit(table, field, members, edit);
-      splices.push({ ...(await Rope.splice(hosted, members)), index });
-    }
+    for (const [index, place] of placed.entries())
+      splices.push({
+        ...(await Rope.splice(Links.#hosted(place, hosted[index] ?? []), members)),
+        index,
+      });
     splices.sort((a, b) => a.at - b.at || a.index - b.index);
     const parts: string[] = [];
     let from = 0;
@@ -111,9 +126,15 @@ export class Links {
   }
 
   /** `edit`'s members nested at their container's keys, so the schema walk reaches them. */
-  async #edit(table: string, field: string, members: Scanned, edit: Spliced): Promise<Spliced> {
+  static async #placed(field: string, members: Scanned, edit: Spliced): Promise<Placed> {
+    const parse = (text: string): Value => jsonToConvex(JSON.parse(text));
     if ("value" in edit && edit.path.length === 0)
-      return { ...edit, value: await this.#json(table, field, edit.value) };
+      return {
+        edit,
+        stub: parse(edit.value),
+        pointers: [`/${pointerPart(field)}`],
+        keyed: false,
+      };
     const container = "value" in edit ? edit.path.slice(0, -1) : edit.path;
     const steps: Step[] = [];
     let at = 0;
@@ -122,7 +143,6 @@ export class Links {
       at = await members.valued(at, depth + 1, index);
     }
     const level = container.length + 1;
-    const parse = (text: string): Value => jsonToConvex(JSON.parse(text));
     let placed: Value;
     let keys: readonly (string | undefined)[];
     if ("value" in edit) {
@@ -142,22 +162,32 @@ export class Links {
     let stub = placed;
     for (const step of [...steps].reverse())
       stub = typeof step === "number" ? [stub] : { [step]: stub };
-    const ids = await this.hosting(table, field, stub);
-    if (ids.length === 0) return edit;
-    const base = [field, ...steps].map((step) =>
-      typeof step === "number" ? "/0" : `/${pointerPart(step)}`,
-    );
-    const pointer = (index: number) => {
-      const key = keys[index];
-      return `${base.join("")}/${key === undefined ? ("value" in edit ? 0 : index) : pointerPart(key)}`;
+    const base = [field, ...steps]
+      .map((step) => (typeof step === "number" ? "/0" : `/${pointerPart(step)}`))
+      .join("");
+    return {
+      edit,
+      stub,
+      pointers: keys.map((key, index) => `${base}/${key === undefined ? index : pointerPart(key)}`),
+      keyed: !("value" in edit) && keys.some((key) => key !== undefined),
     };
-    if ("value" in edit) return { ...edit, value: Links.#replace(edit.value, pointer(0), ids) };
+  }
+
+  static #hosted(
+    this: void,
+    { edit, pointers, keyed }: Placed,
+    ids: readonly { readonly path: string; readonly id: string }[],
+  ): Spliced {
+    if (ids.length === 0) return edit;
+    if ("value" in edit)
+      return { ...edit, value: Links.#replace(edit.value, pointers[0] ?? "", ids) };
     return {
       ...edit,
       members: edit.members.map((text, index) => {
-        if (keys[index] === undefined) return Links.#replace(text, pointer(index), ids);
+        const pointer = pointers[index] ?? "";
+        if (!keyed) return Links.#replace(text, pointer, ids);
         const colon = Links.#colon(text);
-        return text.slice(0, colon) + Links.#replace(text.slice(colon), pointer(index), ids);
+        return text.slice(0, colon) + Links.#replace(text.slice(colon), pointer, ids);
       }),
     };
   }

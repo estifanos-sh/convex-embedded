@@ -74,6 +74,7 @@ import { Sweeps } from "./sequenced/sweeps";
 import { Texts } from "./sequenced/texts";
 import { Tops } from "./sequenced/tops";
 import { windowValidator } from "./sequenced/windowed";
+import { unnamedValidator } from "./sequenced/unhosted";
 import { Writes } from "./sequenced/writes";
 import { Stamp } from "./stamp";
 import {
@@ -381,6 +382,7 @@ export const enqueue = mutation({
         base: v.optional(baseValidator),
         written: v.any(),
         windows: v.optional(v.array(windowValidator)),
+        unnamed: v.optional(v.array(unnamedValidator)),
         /** Where a searched text's copy goes, for a field this write starts. */
         search: v.optional(searchValidator),
       }),
@@ -420,7 +422,7 @@ export const enqueue = mutation({
     const writes: Written[] = [];
     const started = new Map<string, (typeof args.writes)[number]>();
     for (const write of args.writes) {
-      const { field, kind, place, base: read, written, windows } = write;
+      const { field, kind, place, base: read, written, windows, unnamed } = write;
       if (read === undefined) Compile.seed(kind, place, written);
       else if (read.token !== "") base.verify(writer, field, read);
       let based = read ?? Base.empty(kind);
@@ -434,7 +436,7 @@ export const enqueue = mutation({
             );
         }
       }
-      writes.push({ field, kind, base: based, written, windows });
+      writes.push({ field, kind, base: based, written, windows, unnamed });
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
     const placed = new Set(compiled.queued.map(({ field }) => field));
@@ -716,6 +718,7 @@ export const write = mutation({
         /** The `B` its read handed over; absent for a field this mutation's insert starts. */
         base: v.optional(baseValidator),
         written: v.any(),
+        unnamed: v.optional(v.array(unnamedValidator)),
         /** Where a searched text's copy goes, for a field this write starts. */
         search: v.optional(searchValidator),
       }),
@@ -727,7 +730,7 @@ export const write = mutation({
     await Stamp.admit(ctx);
     const fields = new Writes(ctx.db);
     const placed: string[] = [];
-    for (const { field, kind, place, lineage, base: read, written, search } of writes) {
+    for (const { field, kind, place, lineage, base: read, written, unnamed, search } of writes) {
       if (read === undefined) Compile.seed(kind, place, written);
       else if (read.token === "" && (await fields.row(field)) !== null)
         throw new EmbeddedInvariantError(`sequencer: an empty base for ${field}, which has a head`);
@@ -742,6 +745,7 @@ export const write = mutation({
         start,
         read === undefined,
         handles,
+        unnamed,
       );
       if (wrote) placed.push(field);
       else if (start !== undefined) await fields.start(field, kind, place, search, lineage);

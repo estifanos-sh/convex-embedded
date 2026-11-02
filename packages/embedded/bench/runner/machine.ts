@@ -75,7 +75,7 @@ export const revisions = (
 ): Map<string, Record<string, number>> => {
   const out = new Map<string, Record<string, number>>();
   if (!existsSync(database)) return out;
-  const connection = new DatabaseSync(database, { readOnly: true });
+  const connection = new DatabaseSync(database);
   try {
     const names = new Map<string, string>();
     const statement = connection.prepare(
@@ -122,7 +122,7 @@ const integer = (value: unknown): bigint | undefined =>
 export const gaps = (database: string): { marks: number; fields: number; gapped: number } => {
   const empty = { marks: 0, fields: 0, gapped: 0 };
   if (!existsSync(database)) return empty;
-  const connection = new DatabaseSync(database, { readOnly: true });
+  const connection = new DatabaseSync(database);
   try {
     const tables: string[] = [];
     const statement = connection.prepare(

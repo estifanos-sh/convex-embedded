@@ -52,3 +52,23 @@ Shared:
     found is looked up again, since a later record may insert it.
   from: [Rendered, principles.Cost]
   checked: [inserts]
+
+Unhosted:
+  rule: >-
+    A run names each id its write hands the compile that the call already knows (a row the push
+    inserted, read or paired) and hands every other hosted id with its place in the field; the
+    compile names it by the lineage `B` holds there (a list's or set's members, a map's key, a cell),
+    a minted lineage looked up in its `mints` page, so a reorder of a list of rows other replicas
+    minted reads a page per 32 of their counters, and only an id `B` does not hold there costs its
+    insertion's index range.
+  from: [Rendered, Shared, fields/base.Window, principles.Cost]
+
+Unpaired:
+  rule: >-
+    A device that writes a hosted id it holds no pair for (one a plain field, an argument or another
+    query named) authors it as it is, and the deployment names that row by its lineage (Unhosted),
+    so the record merges rather than Heads; the feed entry it authored carries the pair
+    (storage/ids.md, Named), both replicas render the same hosted ids, and each later write from
+    either merges alike.
+  from: [Unhosted, Pair, fields/merge.Merged]
+  checked: [minted]

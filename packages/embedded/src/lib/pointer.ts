@@ -33,7 +33,8 @@ export class Pointer {
     return root;
   }
 
-  private static parts(pointer: string): string[] {
+  /** The pointer's segments, unescaped. */
+  static parts(pointer: string): string[] {
     if (pointer === "") return [];
     return pointer
       .slice(1)

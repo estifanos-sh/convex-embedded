@@ -278,8 +278,8 @@ export class Push {
     const caller = identity === undefined ? {} : { identity };
     let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [], refused: [] };
     const lineages = new Lineages(ctx, this.installation);
-    const hosting = (table: string, field: string, value: Value) =>
-      lineages.ids(table, field, value);
+    const hosting = (table: string, field: string, values: readonly Value[]) =>
+      lineages.ids(table, field, values);
     let links = new Links(hosting);
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */

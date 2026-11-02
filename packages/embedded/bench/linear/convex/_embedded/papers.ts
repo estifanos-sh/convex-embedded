@@ -11,6 +11,7 @@ export const { replicated, revisions } = new Module({
   schema,
   manifest: {
     papers: {
+      arrange: "mutation",
       bold: "mutation",
       clear: "mutation",
       create: "mutation",

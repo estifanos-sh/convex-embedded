@@ -11,13 +11,22 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Write } from "../../../docs/spec/fields/hosted.yaml";
 import type { Items } from "../../../docs/spec/runtime/limits/fields.yaml";
+import type { Unhosted } from "../../../docs/spec/fields/lineage.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
 const fill = makeFunctionReference<"mutation">("kinds:fill");
+const create = makeFunctionReference<"mutation">("papers:create");
+const blocks = makeFunctionReference<"mutation">("papers:seed");
+const order = makeFunctionReference<"mutation">("papers:order");
+const arrange = makeFunctionReference<"mutation">("papers:arrange");
 
 /** The list sizes each timed append is written at: the last ends on Convex's 8,192 array items. */
 const SIZES = [1_000, 2_000, 4_000, 8_182];
+/** Blocks each seeding call inserts into the reordered paper. */
+const SEEDED = 512;
+/** Blocks the timed reorder moves from the paper's end to its start. */
+const ROTATED = 100;
 /** Items each timed append adds. */
 const APPEND = 10;
 const ARRAY = 8_192;
@@ -34,7 +43,10 @@ const FILLS = [
  * be applied within the deployment's limits, which a mutation past its execution time is not. Then
  * the largest writes ({@link Items}): a row inserted with a list of 8,192 items, and one with a tree
  * of 8,192 nodes, each applied in one hosted write, within the component's 64 MB of memory; and one
- * placing an item past them, refused `limitExceeded` before it places anything. The report's rows
+ * placing an item past them, refused `limitExceeded` before it places anything. Last, a paper's
+ * list of 8,192 block ids reordered in one hosted write whose cut is the whole list
+ * ({@link Unhosted}): its last 100 moved first, applied within the deployment's index ranges, and
+ * all of it reversed, refused `limitExceeded` as a record past 256 commands. The report's rows
  * are each timed write's wall time, as the client waited for it.
  *
  * The run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.hosted-list.json`
@@ -114,18 +126,54 @@ export class HostedListCheck {
         memory: { process: Footprint.read() },
       });
     }
+    stage = "seed a paper of 8,192 blocks";
+    try {
+      const paper = String(await hosted.mutation(create, { run }));
+      const ids: string[] = [];
+      while (ids.length < ARRAY) {
+        const texts = Array.from({ length: Math.min(SEEDED, ARRAY - ids.length) }, () => "b");
+        const answer: unknown = await hosted.mutation(blocks, { paper, texts });
+        const added = Array.isArray(answer) ? answer.map(String) : [];
+        if (added.length === 0) throw new Error(`papers:seed answered ${String(answer)}`);
+        await hosted.mutation(order, { paper, ids: added });
+        ids.push(...added);
+      }
+      stage = `move ${ROTATED} of ${ids.length} block ids first`;
+      const from = performance.now();
+      await hosted.mutation(arrange, {
+        paper,
+        ids: [...ids.slice(-ROTATED), ...ids.slice(0, -ROTATED)],
+      });
+      const ms = performance.now() - from;
+      console.log(`hosted-list: ${stage} in ${ms.toFixed(0)} ms`);
+      rows.push({
+        browser: "node",
+        scale: ids.length,
+        subject: "embedded",
+        workload: "hosted-list reorder ids",
+        phase: "once",
+        ops: 1,
+        ms,
+        io: undefined,
+        memory: { process: Footprint.read() },
+      });
+      stage = `reverse ${ids.length} block ids`;
+      try {
+        await hosted.mutation(arrange, { paper, ids: [...ids].reverse() });
+        failures.push(`${stage}: a record of ${ids.length - 1} moves was applied`);
+      } catch (error) {
+        if (!HostedListCheck.#limited(error))
+          failures.push(`${stage}: refused otherwise: ${String(error).slice(0, 300)}`);
+      }
+    } catch (error) {
+      failures.push(`${stage} failed: ${String(error).slice(0, 300)}`);
+    }
     stage = "fill past one array";
     try {
       await hosted.mutation(fill, { run: `${run}:over`, list: ARRAY, tree: 1 });
       failures.push(`${stage}: a write placing ${ARRAY + 1} items was applied`);
     } catch (error) {
-      if (
-        !(error instanceof ConvexError) ||
-        typeof error.data !== "object" ||
-        error.data === null ||
-        !("refusal" in error.data) ||
-        error.data.refusal !== "limitExceeded"
-      )
+      if (!HostedListCheck.#limited(error))
         failures.push(`${stage}: refused otherwise: ${String(error).slice(0, 300)}`);
     }
     const ended = performance.now();
@@ -152,5 +200,15 @@ export class HostedListCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  static #limited(this: void, error: unknown): boolean {
+    return (
+      error instanceof ConvexError &&
+      typeof error.data === "object" &&
+      error.data !== null &&
+      "refusal" in error.data &&
+      error.data.refusal === "limitExceeded"
+    );
   }
 }
