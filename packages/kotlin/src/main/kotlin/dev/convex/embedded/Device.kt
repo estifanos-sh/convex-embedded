@@ -316,6 +316,7 @@ internal class Device private constructor(
       is CoreEffect.Deposed -> Unit
       is CoreEffect.Moved -> Unit
       is CoreEffect.Trace -> Unit
+      is CoreEffect.Log -> Unit
       is CoreEffect.Tick -> Unit
       is CoreEffect.Migrated -> Unit
       is CoreEffect.Status -> {
