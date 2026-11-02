@@ -1070,9 +1070,16 @@ impl RemoteDriver {
     /// (docs/spec/sync/hosted.yaml, Printed).
     fn heard(&mut self) -> RemoteResult<()> {
         for heard in self.session.base.take_heard() {
-            if matches!(heard.asked, Asked::Query(query) if self.rows.detecting(query)) {
+            let lone = match heard.asked {
+                Asked::Query(query) => self.rows.printed(query, &self.session.base),
+                Asked::Request(_) => None,
+            };
+            if lone.is_none()
+                && matches!(heard.asked, Asked::Query(query) if self.rows.detecting(query))
+            {
                 continue;
             }
+            let deferred = lone.as_ref().map(|(page_id, _)| Arc::clone(page_id));
             if let Asked::Query(query) = heard.asked {
                 self.rows.reread(query, heard.lines());
             }
@@ -1085,7 +1092,7 @@ impl RemoteDriver {
                 Asked::Request(_) => Vec::new(),
             };
             let watched = match heard.asked {
-                Asked::Query(query) => self.rows.watched_page(query),
+                Asked::Query(query) => self.rows.watched_page(query).or(lone),
                 Asked::Request(_) => None,
             };
             if let Some((page_id, _)) = &watched {
@@ -1120,10 +1127,14 @@ impl RemoteDriver {
                     _ if !queries.is_empty() => Route::Queries(queries.clone()),
                     _ => continue,
                 };
-                self.session.effects.push(Effect::Log {
+                let effect = Effect::Log {
                     route,
                     logged: named.logged,
-                });
+                };
+                match &deferred {
+                    Some(page_id) => self.rows.defer(page_id, effect),
+                    None => self.session.effects.push(effect),
+                }
             }
         }
         Ok(())
@@ -1713,7 +1724,12 @@ impl RemoteDriver {
             for (from, to) in self.rows.moved(&subscription) {
                 self.pulls.feeds.named(&from, &to);
             }
-            self.rows.landed(&subscription, read_at, generation);
+            self.rows.landed(
+                &subscription,
+                read_at,
+                generation,
+                self.session.base.latest_results(),
+            );
             self.rows_fence_release();
         } else if stale {
             self.rows.stale(&subscription);

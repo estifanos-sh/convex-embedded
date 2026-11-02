@@ -20,6 +20,8 @@ struct LocalQuery {
     /// The index in the newest subscriber's id; it only grows, so no two subscribers of one
     /// query ever share an id.
     issued: usize,
+    /// docs/spec/sync/pages.yaml, Detected
+    restated: Option<SerializedArgs>,
 }
 
 /// A mutation's or an action's answer as the deployment gave it: its request id, its result, and
@@ -191,11 +193,19 @@ impl SyncClient {
                 args,
                 subscribers: 1,
                 issued: 0,
+                restated: None,
             },
         );
         let subscriber = SubscriberId(id, 0);
         self.results.subscribers.insert(subscriber);
         subscriber
+    }
+
+    /// docs/spec/sync/pages.yaml, Detected
+    pub(crate) fn restate(&mut self, query: QueryId, args: SerializedArgs) {
+        if let Some(local) = self.queries.get_mut(&query) {
+            local.restated = Some(args);
+        }
     }
 
     pub(crate) fn query_of(&self, path: &UdfPath, args: &SerializedArgs) -> Option<QueryId> {
@@ -261,7 +271,10 @@ impl SyncClient {
             return None;
         }
         if let Some(query) = self.queries.remove(&id) {
-            self.keys.remove(&(query.path.canonical(), query.args));
+            let key = (query.path.canonical(), query.args);
+            if self.keys.get(&key) == Some(&id) {
+                self.keys.remove(&key);
+            }
         }
         self.older_queries.remove(&id);
         let removed = self.results.remove(id);
@@ -487,6 +500,20 @@ impl SyncClient {
             self.identify(token);
             self.older_auth = true;
             self.paused = None;
+        }
+        for (id, query) in &mut self.queries {
+            let Some(args) = query.restated.take() else {
+                continue;
+            };
+            let canonical = query.path.canonical();
+            let key = (
+                canonical.clone(),
+                std::mem::replace(&mut query.args, args.clone()),
+            );
+            if self.keys.get(&key) == Some(id) {
+                self.keys.remove(&key);
+            }
+            self.keys.entry((canonical, args)).or_insert(*id);
         }
         self.older_queries = self.queries.keys().copied().collect();
         for (request, passed) in &mut self.withheld {

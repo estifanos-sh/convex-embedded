@@ -67,7 +67,8 @@ Parked:
     writes what the open's run read of its head, and the field's floor never passes its head, and
     the pin keeps every entry past the seq disclosed for the feed to read once it joins. A store
     reopened while it is parked keeps it parked behind its pages' watches, which answer its row
-    again once its head moves. A page disclosing it at a later seq, a device record written in it,
+    again once its head moves. A page disclosing it at a later seq (an answer its lone open pushed
+    and the device took, sync/pages.yaml, Detected, among them), a device record written in it,
     a pin refused or left unanswered, or the field let go, has it join at once.
   from:
     [

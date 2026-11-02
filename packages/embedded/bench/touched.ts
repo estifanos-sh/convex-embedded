@@ -44,8 +44,8 @@ class Frames {
     if (frame.type === "Mutation") {
       this.mutating.add(Number(frame.requestId));
       const [arg] = Array.isArray(frame.args) ? frame.args : [];
-      if (record(arg) && record(arg.request) && arg.request.kind === "ack")
-        this.acks.add(Number(frame.requestId));
+      const kind = record(arg) && record(arg.request) ? arg.request.kind : undefined;
+      if (kind === "ack" || kind === "hold") this.acks.add(Number(frame.requestId));
       return;
     }
     if (frame.type !== "ModifyQuerySet") return;
@@ -249,7 +249,7 @@ export class TouchedCheck {
               edited(Array.isArray(held) ? held : held.page),
             ),
           );
-          await bounded("the page's ack to run its watch again", settled);
+          await bounded("the page's ack or hold to land", settled);
           changes.push({
             shape,
             subject: "embedded",

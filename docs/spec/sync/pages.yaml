@@ -19,26 +19,35 @@ Watch:
   rule: >-
     Each held page's watch (`embedded:pull` `watch`) answers whole the rows whose member hash
     differs and the rows it no longer returns, or `split`; a detected page is watched only once its
-    open answers anew.
+    detection fires (Detected).
   from: [principles.Deterministic, principles.Cost]
 
 Detected:
   rule: >-
     An open's answer carries, for each open it answered, a digest of what that open read but for
-    the snapshots it carried, and once it answers the read is let go of and each open's detection
-    subscribed in its place, one subscription an open as a query is one in Convex: that open and
-    its digest, whose run reads it again and answers only whether it reads otherwise. So a change
-    reruns only the detections whose open read it and watches only their pages, never those of the
-    opens read beside them. A page a detection stands for is not watched and stands at every
-    transition until the detection answers that its open reads otherwise or fails, when each of
-    its pages is watched, which answers against the members its hold recorded, the fields its
-    pages parked join their feeds (fields/feeds.yaml, Parked), and the detection is unsubscribed
-    once. A pending, refused or closed page is watched as any other; an open no page of which
-    answered rows, a page released, re-run or refused by the store, a rebase and a close let go of
-    its detection; a detection asked again with the same arguments first lets go of the one it
-    would share. A detection costs one run more than its open kept subscribed would, its first,
-    and answers a change in one boolean where that open's re-run answers rows and all.
-  from: [Watch, Staged, Applied, principles.Convex, principles.Cost, principles.Events]
+    the snapshots it carried. An open asked alone that answered one page stays subscribed as that
+    page's own detection, as
+    a Convex query stays subscribed, its read carrying a token so no other open shares it: Convex
+    sends its result again only when it differs, and the device takes that whole answer as a re-run
+    of the page reads it, held by the re-run's hold (Redeemed), when it reads the page's own range
+    (one page, ending where the page ends), so a change costs one run and one hold. An answer whose
+    digest is the one taken changes nothing; one whose range moved (a row in or out of the page)
+    fires, as does a failure, and a take whose hold does not land its page fires. The opens of a
+    read of several, or an open tiled in several pages, are let go of once it answers, and each open's detection subscribed in its
+    place: that open and its digest, whose run reads it again and answers only whether it reads
+    otherwise, so a change reruns only the detection whose open read it, never the opens read
+    beside them. A detection fires when it answers that its open reads otherwise, or fails. A page
+    a detection stands for is not watched and stands at every transition until it fires, a lone
+    open's only while the page holds its latest answer; once it fires each of its pages is
+    watched, which answers against the members its hold recorded, the fields its pages parked join
+    their feeds (fields/feeds.yaml, Parked), and the detection is unsubscribed once. A pending,
+    refused or closed page is watched as any other; an open no page of which answered rows, a page
+    released, re-run or refused by the store, a rebase and a close let go of its detection; a
+    detection asked again with the same arguments first lets go of the one it would share. A new
+    connection asks a lone open's subscription as its detection, with the digest last taken, so an
+    unchanged page answers one boolean there rather than its whole answer. A read of several costs
+    one run more an open, its detection's first.
+  from: [Watch, Staged, Redeemed, Applied, principles.Convex, principles.Cost, principles.Events]
   checked: [touched]
 
 Caller:
@@ -121,7 +130,9 @@ Redeemed:
   rule: >-
     A hold registers each group its read answered as the replica sends it back, under the caller's
     scope, and writes a group once, named by its digest, so a replay answers the pages it wrote
-    while they stand. An open reads no component state: the hold is its era check, answering
+    while they stand: an open's group by a redemption, a re-run's by the page it replaces, which
+    keeps the group last written over it, so a re-run leaves no record behind it. An open reads no
+    component state: the hold is its era check, answering
     `era` and registering nothing under a past one. A replica that forges a group registers no more
     than a read under its own identity runs, and its watch discloses only what the query's run
     returns (Watch).
@@ -284,7 +295,9 @@ Collected:
 Cost:
   rule: >-
     A re-run costs what the page returns, within a log factor, and an `ack` what the answers changed:
-    a change costs its page two runs, and K changes send K bodies, never K². The second run is the
+    a change costs a watched page two runs, and K changes send K bodies, never K²; a page its lone
+    open stands for costs one run and one hold a change, sending its page whole as Convex does
+    (Detected). The second run is the
     `ack`'s: a watch leaves out a row it already sent only by reading a fact that orders the
     device's `ack` against the row's change, which is either the `ack`'s own write, then in the
     read set of the run that sent the row, or a stamp every write to the page's rows carries, read

@@ -5,7 +5,7 @@ import type { Meter } from "./meter";
 import { Pass } from "./pass";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { WIRE_PAGE_ROWS } from "../contract/generated";
-import type { Lean } from "../../../../docs/spec/sync/pages.yaml";
+import type { Lean, Redeemed } from "../../../../docs/spec/sync/pages.yaml";
 
 const orderValidator = v.union(v.literal("asc"), v.literal("desc"));
 
@@ -91,6 +91,8 @@ export const storedPageValidator = v.object({
   ...pageFields,
   /** How many buckets its members are kept in (`members`), which an ack finds a row's by. */
   buckets: v.number(),
+  /** The re-run group last written over it and the pages it wrote. */
+  redeemed: v.optional(v.object({ grant: v.string(), pages: v.array(v.id("pages")) })),
 });
 
 /**
@@ -274,9 +276,25 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
+   * The pages a group named by `digest` wrote over `replaces`, while they stand: a replay of a
+   * re-run's hold answers them before its base is checked, since the write moved it
+   * ({@link Redeemed}).
+   */
+  async replayed(
+    scope: Scope,
+    replaces: Id<"pages">,
+    digest: string,
+  ): Promise<Id<"pages">[] | undefined> {
+    const redeemed = (await this.#owned(scope, replaces))?.redeemed;
+    if (redeemed?.grant !== digest) return undefined;
+    const standing = await Promise.all(redeemed.pages.map((id) => this.ctx.db.get("pages", id)));
+    return standing.every((page) => page !== null) ? redeemed.pages : undefined;
+  }
+
+  /**
    * Writes `pages`, the first over `replaces` when given, and answers their ids in order. A
    * registration group, named by its `digest`, writes once: a replay answers the pages it wrote
-   * while they stand.
+   * while they stand, an open's from its redemption, a re-run's from the page it replaced.
    */
   async write(
     this: Pages<MutationCtx>,
@@ -285,6 +303,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     pages: readonly PageInput[],
     digest: string,
   ): Promise<Id<"pages">[]> {
+    if (replaces !== undefined) return await this.#rewrite(scope, replaces, pages, digest);
     const redeemed = await this.ctx.db
       .query("redemptions")
       .withIndex("by_grant", (q) => q.eq("grant", digest))
@@ -297,29 +316,54 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       await this.ctx.db.delete("redemptions", redeemed._id);
     }
     const ids: Id<"pages">[] = [];
-    for (const [index, input] of pages.entries()) {
-      const { members, ...page } = input;
-      const buckets = Math.max(1, Math.ceil(members.length / WIRE_PAGE_ROWS));
-      const document = { ...scope, ...page, buckets };
-      const existing =
-        index === 0 && replaces !== undefined ? await this.#owned(scope, replaces) : null;
-      if (index === 0 && replaces !== undefined && existing === null) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "An embedded page re-ran a page its replica does not hold.",
-        );
-      }
-      let id: Id<"pages">;
-      if (existing === null) id = await this.ctx.db.insert("pages", document);
-      else {
-        id = existing._id;
-        await this.ctx.db.replace("pages", id, document);
-      }
-      await this.#hold(id, members, buckets, existing !== null);
-      ids.push(id);
-    }
+    for (const input of pages) ids.push(await this.#insert(scope, input));
     await this.ctx.db.insert("redemptions", { grant: digest, era: scope.era, pages: ids });
     return ids;
+  }
+
+  /**
+   * A re-run's pages, the first over `replaces`, which keeps their grant: a re-run writes no
+   * redemption, so a page re-run at every change leaves nothing behind it.
+   */
+  async #rewrite(
+    this: Pages<MutationCtx>,
+    scope: Scope,
+    replaces: Id<"pages">,
+    pages: readonly PageInput[],
+    digest: string,
+  ): Promise<Id<"pages">[]> {
+    const existing = await this.#owned(scope, replaces);
+    const [first, ...pieces] = pages;
+    if (existing === null || first === undefined) {
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "An embedded page re-ran a page its replica does not hold.",
+      );
+    }
+    const ids = [replaces];
+    for (const input of pieces) ids.push(await this.#insert(scope, input));
+    const { members, ...page } = first;
+    const buckets = Pages.#count(members);
+    await this.ctx.db.replace("pages", replaces, {
+      ...scope,
+      ...page,
+      buckets,
+      redeemed: { grant: digest, pages: ids },
+    });
+    await this.#hold(replaces, members, buckets, true);
+    return ids;
+  }
+
+  async #insert(this: Pages<MutationCtx>, scope: Scope, input: PageInput): Promise<Id<"pages">> {
+    const { members, ...page } = input;
+    const buckets = Pages.#count(members);
+    const id = await this.ctx.db.insert("pages", { ...scope, ...page, buckets });
+    await this.#hold(id, members, buckets, false);
+    return id;
+  }
+
+  static #count(this: void, members: readonly Member[]): number {
+    return Math.max(1, Math.ceil(members.length / WIRE_PAGE_ROWS));
   }
 
   /**

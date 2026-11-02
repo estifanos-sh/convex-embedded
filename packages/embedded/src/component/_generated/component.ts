@@ -793,6 +793,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               >;
             };
             query: string;
+            redeemed?: { grant: string; pages: Array<string> };
             replicaId: string;
             result?: string;
             returned?: Array<string>;

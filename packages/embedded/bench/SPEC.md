@@ -299,7 +299,7 @@ docs/spec/fields/feeds.yaml, Carried, `bench/listed.ts`), `touched` (a device ho
 page before answered and once as as many queries of a page each asked at once, and the deployment
 rewrites a row of the middle page; plain Convex's client holds the same pages beside it: the bytes
 the device receives and the page subscriptions it adds for the change, counted until its `ack` ran
-the page's watch again, and the runs of `embedded:pull` and documents they read over the change,
+the page's watch again or the hold of the answer its open pushed answered, and the runs of `embedded:pull` and documents they read over the change,
 counted from the backend's log beside plain Convex's runs of the same queries, at 1,000 pages stay
 those at 100, docs/spec/sync/pages.yaml, Detected, `bench/touched.ts`), `written`
 (a device loads a paginated list of `--scales` rows 40 a page over a hop 50 ms each way, and while

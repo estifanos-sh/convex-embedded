@@ -1410,7 +1410,15 @@ impl Deployment {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &add["args"][0]["request"];
                     match request["kind"].as_str() {
-                        Some("open") => updates.push((query, self.opened(request, "h"))),
+                        Some("open") => {
+                            if request["token"].is_string() {
+                                self.detections.push((
+                                    query,
+                                    request["opens"][0]["args"]["n"].as_u64().unwrap_or(0),
+                                ));
+                            }
+                            updates.push((query, self.opened(request, "h")));
+                        }
                         Some("detect") => {
                             updates.push((query, r#"{"detected":false}"#.to_owned()));
                             self.detections

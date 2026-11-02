@@ -73,6 +73,12 @@ export const hold = mutation({
     const held: (Id<"pages">[] | "closed")[] = [];
     const writes: { at: number; replaces?: Id<"pages">; pages: PageInput[]; digest: string }[] = [];
     for (const { digest, replaces, pages: registered } of groups) {
+      const replayed =
+        replaces === undefined ? undefined : await pages.replayed(scope, replaces, digest);
+      if (replayed !== undefined) {
+        held.push(replayed);
+        continue;
+      }
       const inputs = await pages.registered(scope, replaces, registered);
       if (inputs === undefined) {
         held.push("closed");

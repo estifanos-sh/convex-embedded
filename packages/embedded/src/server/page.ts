@@ -113,6 +113,8 @@ export const openValidator = v.object({
   kind: v.literal("open"),
   ...scope,
   opens: v.array(openingValidator),
+  /** {@link Detected} */
+  token: v.optional(v.string()),
 });
 
 /** {@link Detected} */
