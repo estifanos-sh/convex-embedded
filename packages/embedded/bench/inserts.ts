@@ -10,6 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Ahead } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
@@ -45,13 +46,16 @@ interface Measured {
     written: number;
     ms: number;
   };
+  /** The push's documents read and execution for each record it was sent ({@link Ahead}). */
+  readonly perRecord: { pushMs: number; pushRead: number };
 }
 
 /**
  * The `inserts` product check and scale gate: a device holding a paper's outline inserts `scale`
  * blocks one after another, each after the last, then `10 × scale`: every insert lands, the device
  * reads `idle` with none left unsent, and pushes, records, store jobs and the deployment's documents
- * per insert at 10N stay within {@link LINEAR} of N's, beside plain Convex inserting as many blocks
+ * per insert, and the push's documents read per record, at 10N stay within {@link LINEAR} of N's
+ * (its execution per record reported beside them), beside plain Convex inserting as many blocks
  * (`linear/convex/plain.ts`). Then a device holding the outline, reopened against a deployment it
  * cannot reach, inserts offline: each insert resolves on the device.
  */
@@ -161,6 +165,7 @@ export class InsertsCheck {
       const written = Object.values(calls).reduce((total, call) => total + call.written, 0);
       const pushes = calls["/embedded:push"]?.count ?? 0;
       const records = delta("remote.tick.push.attempted");
+      const pushed = calls["/embedded:push"] ?? { count: 0, read: 0, written: 0, ms: 0 };
       const storeJobs = delta("remote.tick.store.jobs");
       measured.push({
         inserts,
@@ -181,6 +186,7 @@ export class InsertsCheck {
           written: written / inserts,
           ms: ms / inserts,
         },
+        perRecord: { pushMs: pushed.ms / records, pushRead: pushed.read / records },
       });
       await at.destroy();
     }
@@ -244,7 +250,9 @@ export class InsertsCheck {
       storeJobsPerInsert: large.perInsert.storeJobs / small.perInsert.storeJobs,
       readPerInsert: large.perInsert.read / small.perInsert.read,
       writtenPerInsert: large.perInsert.written / small.perInsert.written,
+      pushReadPerRecord: large.perRecord.pushRead / small.perRecord.pushRead,
     };
+    const timed = { pushMsPerRecord: large.perRecord.pushMs / small.perRecord.pushMs };
     for (const [name, ratio] of Object.entries(ratios))
       if (!(ratio <= LINEAR))
         failures.push(`${name} at 10N is ${ratio.toFixed(2)}x N's, past ${LINEAR}x: not linear`);
@@ -266,6 +274,7 @@ export class InsertsCheck {
       scale,
       runs: measured,
       ratios,
+      timed,
       offline,
       unanswered,
       check: { pass: failures.length === 0, failures },

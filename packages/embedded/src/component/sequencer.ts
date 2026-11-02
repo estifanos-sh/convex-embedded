@@ -11,6 +11,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Joins } from "./joins";
 import { Meter } from "./meter";
+import { Slice } from "./slice";
 import {
   type Answered,
   answerValidator,
@@ -109,7 +110,7 @@ import type {
   Returned,
 } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
-import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Ahead, Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Ranged, Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md";
 
@@ -129,10 +130,11 @@ import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md"
 /**
  * A device batch's records before their handlers run, in order: what each gets without
  * running (`admit`: a receipt, an acknowledged, out-of-order or clock-refused counter), and,
- * while the transaction holds room for one more record as costly as the costliest before it and
- * its answer holds the read ({@link Whole}), the `B` of every field of each row the admitted
- * record's run reads, as it stands once the records before it in the batch merged as they were
- * authored, which is exactly the record rows each one's push writes when it merges. A later
+ * while the transaction holds room for one more record as costly as the costliest before it, its
+ * answer holds the read ({@link Whole}) and its counted work the line ({@link Ahead}), the `B` of
+ * every field of each row the admitted record's run reads, as it stands once the records before it
+ * in the batch merged as they were authored, which is exactly the record rows each one's push
+ * writes when it merges. A later
  * record's `B` holds only while every record before it merged; past one that did not, its handler
  * reads `ahead`. It reads only the fields the device names, at the seqs it names them, from
  * documents a later batch never rewrites and collects only once a floor passes them; a field the
@@ -203,6 +205,7 @@ export const prepare = query({
     const reads: Read[] = [];
     const lineages = new Map<string, string>();
     let costliest: Partial<Usage> = {};
+    let dearest = 0;
     let carried = DocumentSize.value({
       answers,
       reads,
@@ -213,6 +216,8 @@ export const prepare = query({
       const record = claimed[at]?.record;
       if (answers[at] !== null || record === undefined || at >= runs) break;
       if (at > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, costliest)))) break;
+      if (at > 0 && base.worked + dearest > Slice.WORK) break;
+      const worked = base.worked;
       const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
       const reader = new Reads(
         ctx.db,
@@ -232,6 +237,7 @@ export const prepare = query({
       if (carried > LIMITS.functionResultBytes) break;
       reads.push(read);
       reader.merged(record, read);
+      dearest = Math.max(dearest, base.worked - worked);
     }
     // The versions are immutable rows a batch only adds past these seqs: no batch meets this.
     const pages: number[][] = [];

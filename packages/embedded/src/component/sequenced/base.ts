@@ -18,6 +18,10 @@ import { Ancestry } from "./ancestry";
 import { Tops } from "./tops";
 import type { Deployment, Empty } from "../../../../../docs/spec/fields/base.yaml";
 import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
+import type { Ahead } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
+
+/** {@link Ahead}, in microseconds, fitted on the `inserts` check's read-aheads (2026-11-01). */
+const RATE = { byte: 0.115, folded: 17, placed: 91 };
 
 /**
  * The batch's records whose `B` were read, by field: each one's write of the field as it merges
@@ -42,6 +46,8 @@ export type Unsealed = Omit<Based, "token">;
  * placement reads and what `B` holds.
  */
 export class Base {
+  /** {@link Ahead} */
+  worked = 0;
   /** Each text field's branch, which a later batch-mate's read of the field folds on from. */
   readonly #branches = new Map<string, Branch>();
   /** Each text field's read under way, which its next read waits for. */
@@ -180,7 +186,9 @@ export class Base {
       span,
       batch.get(field) ?? [],
     );
+    const placed = composite.placed;
     const { frame, value } = await composite.read(author, standing, folds, stand, whole, cursor);
+    this.worked += Base.#work(frame.length, folds.length, composite.placed - placed);
     return {
       base: standing,
       state: Bytes.buffer(frame),
@@ -225,7 +233,13 @@ export class Base {
       span,
       batch.get(field) ?? [],
     );
+    const placed = branch.placed;
     const read = await branch.read(author, standing, folds, cursor, stand);
+    this.worked += Base.#work(
+      read.frame.length + read.text.length,
+      folds.length,
+      branch.placed - placed,
+    );
     return {
       base: standing,
       text: read.text,
@@ -235,6 +249,10 @@ export class Base {
       pin,
       needs: pin,
     };
+  }
+
+  static #work(this: void, bytes: number, folds: number, placed: number): number {
+    return RATE.byte * bytes + RATE.folded * folds + RATE.placed * placed;
   }
 
   /** {@link Empty}, for a field another push started after this record's read-ahead. */

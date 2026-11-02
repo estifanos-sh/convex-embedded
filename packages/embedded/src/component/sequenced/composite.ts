@@ -92,6 +92,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /** The last `B` read, which a later batch-mate's read at the same base folds on from. */
   #held: Held<D> | undefined;
+  /** The writer's records `read` folded, each once. */
+  placed = 0;
 
   constructor(
     private readonly db: D,
@@ -186,6 +188,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       const at = held.folded;
       await held.reach.run((field) => Composite.fold(field, writer, folded, at));
       held.folded++;
+      this.placed++;
     }
     await Composite.#move(held, writer);
     return held;

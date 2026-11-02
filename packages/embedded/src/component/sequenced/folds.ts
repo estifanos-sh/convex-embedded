@@ -67,6 +67,8 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   #known: { readonly from: number; readonly to: number; readonly rows: Folded[] } | undefined;
   /** The cursor read, once a read asked for it. */
   #held: Doc<"folds"> | null | undefined;
+  /** Each `#lacking` that met a lacking record, by writer, `from` and `stand`: a later `to` answers the same. */
+  readonly #lacks = new Map<string, { readonly to: number; readonly low: number }>();
 
   async #row(writer: Writer): Promise<Doc<"folds"> | null> {
     this.#held ??= await this.db
@@ -224,8 +226,12 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * writer's backlog, and nothing a batch placing other records writes.
    */
   async #lacking(writer: Writer, from: number, to: number, stand: number): Promise<number> {
+    const key = `${writer.hex}:${from}:${stand}`;
+    const known = this.#lacks.get(key);
+    if (known !== undefined && known.to <= to) return known.low;
     let low = from;
     let high = to;
+    let lacked = false;
     while (low < high) {
       const middle = Math.floor((low + high) / 2);
       const record = await this.db
@@ -242,9 +248,12 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         high = middle;
         continue;
       }
-      if (await this.#lacked(writer, record, stand)) high = middle;
-      else low = record.counter + 1;
+      if (await this.#lacked(writer, record, stand)) {
+        high = middle;
+        lacked = true;
+      } else low = record.counter + 1;
     }
+    if (lacked) this.#lacks.set(key, { to, low });
     return low;
   }
 

@@ -77,6 +77,18 @@ Execution:
       what: the execution time limit
       url: https://docs.convex.dev/production/state/limits
 
+Ahead:
+  rule: >-
+    A push's read-ahead reads a record's `B` only while the work its records before it counted,
+    with one more as costly as the costliest of them, stays under Convex's warning line on its 1 s
+    execution limit over six, the reset's (sync/reset.md, Work): each `B` counted, never timed, by
+    the bytes of its frame and text, the writer's records it folds past its cursor and those it
+    folds anew, at rates fitted on the local backend's execution. Its first record reads whatever
+    it takes; past the line it stops before the record and answers what it read, and the push reads
+    ahead again from there, so no read-ahead runs past Convex's limit and fails its segment whole.
+  from: [Line, principles.Events, principles.Cost]
+  checked: [inserts]
+
 Whole:
   rule: >-
     What the deployment's run takes back from a component call and hands its record's run, a

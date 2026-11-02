@@ -610,9 +610,11 @@ export class Push {
         const push = envelopes[from + at];
         if (push === undefined) return [];
         const rows = predicted
-          ? pushed.reads.flatMap(({ table, rowId }) =>
-              Heads.rows(this.installation, table, [rowId]),
-            )
+          ? [
+              ...new Map(
+                pushed.reads.map((row) => [`${row.table}\u0000${row.rowId}`, row]),
+              ).values(),
+            ].flatMap(({ table, rowId }) => Heads.rows(this.installation, table, [rowId]))
           : [];
         return [{ record: pushed.record, push, rows, bases: pushed.bases }];
       });

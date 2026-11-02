@@ -81,6 +81,8 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
         moved: Writer | undefined;
       }
     | undefined;
+  /** The writer's records `branch` folded, each once. */
+  placed = 0;
 
   constructor(
     private readonly db: D,
@@ -152,6 +154,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       const at = held.folded;
       await held.descent.run((text) => Branch.fold(text, folded.writer ?? writer, folded, at));
       held.folded++;
+      this.placed++;
     }
     await Branch.#move(held, writer);
     return held;
