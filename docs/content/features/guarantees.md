@@ -326,8 +326,8 @@ snapshot of a field whose page does not check.
   page stays held until the deployment has released it: no row leaves the device while it is
   offline.
 - A row the device's own pending write stands on stays in its store whatever page stops listing it,
-  until the write settles; then, applied, until every held page has answered after the deployment
-  committed it, or, refused and archived as a `rejected` revision, until the next release, and from
+  until the write settles; then, applied, until every held page of a query the app subscribes has
+  answered after the deployment committed it, or, refused and archived as a `rejected` revision, until the next release, and from
   then only while a held query lists it. A query the app swaps for another in one scope write (a
   list for its detail) keeps the rows the new one discloses in the store throughout.
 - A replicated query the deployment refuses, one whose page size no query can ask, and a later page

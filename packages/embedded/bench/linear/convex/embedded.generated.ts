@@ -256,6 +256,7 @@ export const embeddedManifest = {
     ids: { kind: "query", placement: "replicated", visibility: "public" },
     kept: { kind: "query", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
+    mark: { kind: "mutation", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     one: { kind: "query", placement: "replicated", visibility: "public" },
     paged: { kind: "query", placement: "replicated", visibility: "public" },
@@ -267,6 +268,7 @@ export const embeddedManifest = {
     seedMany: { kind: "mutation", placement: "replicated", visibility: "public" },
     stagedSearch: { kind: "mutation", placement: "replicated", visibility: "public" },
     twice: { kind: "mutation", placement: "replicated", visibility: "public" },
+    window: { kind: "query", placement: "replicated", visibility: "public" },
   },
   unlanded: {
     blind: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -289,7 +291,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "48f81152b3b24d8eb1a331712a0d01b604c8c8b20bee90fa595fdb256d44c17c";
+export const moduleGraphHash = "d59e3e75387b2ca1f07c51f744b97ed7d7f9ac05cdeff2f894f1bc07f45b9c0a";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

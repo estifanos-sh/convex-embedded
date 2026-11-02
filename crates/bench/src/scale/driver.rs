@@ -332,13 +332,44 @@ fn crowded(
 /// A driver whose socket is connected.
 pub(super) fn linked(
     store: Arc<EmbeddedStore>,
+    entropy: value::Entropy,
+) -> Result<(RemoteDriver, u32), String> {
+    scoped(store, entropy, Vec::new())
+}
+
+pub(super) fn listed() -> Arc<RemoteSubscription> {
+    Arc::new(RemoteSubscription {
+        pull_fn: "notes:list".to_owned(),
+        pull_args: Value::Object(Object::new()),
+        result_cache_key: "notes:list".to_owned(),
+        cursor: None,
+        end: None,
+    })
+}
+
+/// docs/spec/sync/pages.yaml, `CatchUp`
+pub(super) fn scoped(
+    store: Arc<EmbeddedStore>,
     mut entropy: value::Entropy,
+    hold: Vec<Arc<RemoteSubscription>>,
 ) -> Result<(RemoteDriver, u32), String> {
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
+    if !hold.is_empty() {
+        driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 0,
+                command: Command::Scope(RemoteScope {
+                    hold,
+                    release: Vec::new(),
+                }),
+            },
+        );
+    }
     driver.input(
         value::Time::ZERO,
         Input::Call {
@@ -404,7 +435,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
         }
         let page = RemoteHeldPage {
             subscription: "page:s".to_owned(),
-            scope: "notes:list".to_owned(),
+            scope: listed().key(),
             function: "notes:list".to_owned(),
             args: Value::Object(Object::new()),
             position: String::new(),
@@ -459,7 +490,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
         Ok::<_, storage::StorageError>(())
     })()
     .map_err(|error| error.to_string())?;
-    let (mut driver, socket) = linked(store, entropy)?;
+    let (mut driver, socket) = scoped(store, entropy, vec![listed()])?;
     let ping = || Input::Frame {
         socket,
         text: "{\"type\":\"Ping\"}",
@@ -1161,6 +1192,7 @@ pub(super) struct Deployment {
     pub(super) detections: Vec<(u64, u64)>,
     /// Whether a hold's answer has every detection answer that its opens read otherwise.
     pub(super) fires: bool,
+    pub(super) added: usize,
     pub(super) blocks: u64,
     pub(super) allocated: u64,
 }
@@ -1190,6 +1222,7 @@ impl Deployment {
             acked: 0,
             detections: Vec::new(),
             fires: true,
+            added: 0,
             blocks: 0,
             allocated: 0,
         }
@@ -1305,7 +1338,17 @@ impl Deployment {
                 return Ok(());
             }
             for frame in frames {
-                self.answer(&frame)?;
+                let frame: serde_json::Value =
+                    serde_json::from_str(&frame).map_err(|e| e.to_string())?;
+                self.added += frame["modifications"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|add| {
+                        add["type"] == "Add" && add["args"][0]["request"]["kind"] != "identity"
+                    })
+                    .count();
+                self.answer(&frame);
             }
         }
     }
@@ -1397,8 +1440,7 @@ impl Deployment {
         ))
     }
 
-    fn answer(&mut self, frame: &str) -> Result<(), String> {
-        let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
+    fn answer(&mut self, frame: &serde_json::Value) {
         match frame["type"].as_str() {
             Some("ModifyQuerySet") => {
                 let new = u32::try_from(frame["newVersion"].as_u64().unwrap_or(0)).unwrap_or(0);
@@ -1499,7 +1541,6 @@ impl Deployment {
             }
             _ => {}
         }
-        Ok(())
     }
 }
 

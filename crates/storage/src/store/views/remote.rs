@@ -156,6 +156,14 @@ impl HeldPage<'_> {
         })
     }
 
+    pub fn ordinal(&self, subscription: &str) -> Result<Option<u64>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.membership_page(&identity, subscription))
+        })
+    }
+
     /// The rows `subscription`'s page holds that it discloses a collaborative field of, each with
     /// those fields' `fieldRef`s, as the page's last landed write left them.
     pub fn disclosed(

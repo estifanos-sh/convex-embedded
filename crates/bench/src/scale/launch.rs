@@ -8,7 +8,7 @@ use std::sync::Arc;
 use storage::{EmbeddedStore, RemoteHeldPage, RemotePageReceipt, RemotePageWrite, Value};
 use value::Object;
 
-use super::driver::{disclosing, linked, prepare, report, store};
+use super::driver::{disclosing, listed, prepare, report, scoped, store};
 use crate::fixture::device::{field_at, schema};
 use crate::HEAP;
 
@@ -24,7 +24,7 @@ fn held(
 ) -> Result<(), storage::StorageError> {
     let record = RemoteHeldPage {
         subscription: subscription.to_owned(),
-        scope: "notes:list".to_owned(),
+        scope: listed().key(),
         function: "notes:list".to_owned(),
         args: Value::Object(Object::new()),
         position: String::new(),
@@ -96,7 +96,7 @@ fn launched(dir: &Path, n: usize) -> Result<(u64, u64), String> {
         page(&store, n)
     })()
     .map_err(|error| error.to_string())?;
-    let (usage, linked) = HEAP.measure(|| linked(Arc::clone(&store), entropy));
+    let (usage, linked) = HEAP.measure(|| scoped(Arc::clone(&store), entropy, vec![listed()]));
     linked?;
     Ok((usage.blocks, usage.allocated))
 }

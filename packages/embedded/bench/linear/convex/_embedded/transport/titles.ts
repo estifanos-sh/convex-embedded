@@ -15,6 +15,7 @@ const $transports = Transport.of($app, "titles", [
   "ids",
   "kept",
   "list",
+  "mark",
   "move",
   "one",
   "paged",
@@ -26,6 +27,7 @@ const $transports = Transport.of($app, "titles", [
   "seedMany",
   "stagedSearch",
   "twice",
+  "window",
 ]);
 
 export const {
@@ -38,6 +40,7 @@ export const {
   ids,
   kept,
   list,
+  mark,
   move,
   one,
   paged,
@@ -49,6 +52,7 @@ export const {
   seedMany,
   stagedSearch,
   twice,
+  window,
 } = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no

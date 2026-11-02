@@ -1,9 +1,12 @@
 //! `rewatch`: a store holding `n` pages opened again, the driver fed inputs as a host would and
-//! a deployment played in process. Every held page is watched again on connect, as Convex's
-//! client runs its query set again, and each watch answers in one transition. The store's
-//! commits from the connect until every answer is taken up stay those of one page whatever `n`
-//! is: an answer that changes nothing writes nothing, and one page that changed costs its own
-//! write. Each count prints one `gate` line.
+//! a deployment played in process. The app subscribes every held query again, so every held page
+//! is watched on connect, as Convex's client runs its query set again, and each watch answers in
+//! one transition. The store's commits from the connect until every answer is taken up stay
+//! those of one page whatever `n` is: an answer that changes nothing writes nothing, and one page
+//! that changed costs its own write. Each count prints one `gate` line.
+//!
+//! `relaunch`: the same store opened again while the app subscribes one of its `n` queries: the
+//! launch adds that query's watch alone, never one a held page the app did not ask for.
 //!
 //! `repacked`: the store is opened again under a pack whose hashes moved, so the app's watch reads
 //! its retained result under another key than the held page filed it under. The page's watch
@@ -21,6 +24,7 @@
 //!
 //! docs/spec/sync/pages.yaml, Unchanged
 //! docs/spec/sync/pages.yaml, Held
+//! docs/spec/sync/pages.yaml, `CatchUp`
 
 use std::path::Path;
 use std::sync::Arc;
@@ -54,22 +58,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
     let seeded = watching(dir, &name, n, None)?;
     let store = Arc::clone(&seeded.store);
     drop(seeded);
-    let mut entropy = value::Entropy::new([7; 32]);
-    let mut driver = open(
-        Arc::clone(&store),
-        value::Entropy::new(entropy.read()),
-        remote::Operations::default(),
-    )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the reopened driver asked for no socket")?;
+    let (driver, socket) = relaunch(&store, n)?;
     let before = (commits(&store)?, super::store::files(&path));
     let mut deployment = Deployment::new(driver, Arc::clone(&store), socket);
     deployment.input(Input::Connected {
@@ -115,6 +104,70 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
         blocks: deployment.blocks,
         allocated: deployment.allocated,
     })
+}
+
+fn entry(at: usize) -> Arc<RemoteSubscription> {
+    Arc::new(RemoteSubscription {
+        pull_fn: "notes:list".to_owned(),
+        pull_args: Value::Object(
+            std::iter::once((
+                "n".to_owned(),
+                Value::Float64(f64::from(u32::try_from(at).unwrap_or(0))),
+            ))
+            .collect(),
+        ),
+        result_cache_key: format!("notes:list:{at}"),
+        cursor: None,
+        end: None,
+    })
+}
+
+fn relaunch(
+    store: &Arc<EmbeddedStore>,
+    opens: usize,
+) -> Result<(remote::RemoteDriver, u32), String> {
+    let mut entropy = value::Entropy::new([7; 32]);
+    let mut driver = open(
+        Arc::clone(store),
+        value::Entropy::new(entropy.read()),
+        remote::Operations::default(),
+    )?;
+    for (call, command) in [
+        (
+            1,
+            Command::Scope(RemoteScope {
+                hold: (0..opens).map(entry).collect(),
+                release: Vec::new(),
+            }),
+        ),
+        (
+            2,
+            Command::Pull {
+                local_progress: false,
+            },
+        ),
+    ] {
+        driver.input(value::Time::ZERO, Input::Call { call, command });
+    }
+    let socket = connected(&driver.effects()).ok_or("the reopened driver asked for no socket")?;
+    Ok((driver, socket))
+}
+
+fn relaunched(dir: &Path, n: usize) -> Result<usize, String> {
+    let seeded = watching(dir, &format!("relaunch-{n}"), n, None)?;
+    let store = Arc::clone(&seeded.store);
+    drop(seeded);
+    let (driver, socket) = relaunch(&store, 1)?;
+    let mut deployment = Deployment::new(driver, store, socket);
+    deployment.input(Input::Connected {
+        socket,
+        result: Ok(()),
+    });
+    deployment.drain()?;
+    if !deployment.watching.iter().any(|(_, id)| id == "pg0") {
+        return Err("the query the app subscribed is not watched".to_owned());
+    }
+    Ok(deployment.added)
 }
 
 /// A store holding one page opened again under a pack whose hashes moved: whether the result its
@@ -431,6 +484,16 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         )
     );
     held &= left == 1;
+    let (small, large) = (relaunched(dir, n)?, relaunched(dir, 10 * n)?);
+    held &= super::driver::report(
+        "relaunch: one query opened of those held",
+        "queries the launch adds",
+        n,
+        i64::try_from(small).unwrap_or(i64::MAX),
+        i64::try_from(large).unwrap_or(i64::MAX),
+        "= 1",
+        small == 1 && large == 1,
+    );
     for (changed, name) in [(0, "rewatch: unchanged"), (1, "rewatch: one changed")] {
         let (small, large) = (
             rewatched(dir, n, changed)?,

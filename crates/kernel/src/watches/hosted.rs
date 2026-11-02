@@ -1440,11 +1440,14 @@ impl Watches {
         });
         let mut ends = BTreeMap::new();
         for read in &reads.pages {
+            if emptied {
+                continue;
+            }
             if let Some(pinned) = entry.view.ends.get(&read.key) {
                 ends.insert(read.key.clone(), pinned.clone());
                 continue;
             }
-            if read.pinned || emptied {
+            if read.pinned {
                 continue;
             }
             let (done, continued) = answered

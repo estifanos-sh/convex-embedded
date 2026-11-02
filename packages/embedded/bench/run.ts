@@ -154,6 +154,7 @@ const CHECKS = [
   "open",
   "listed",
   "touched",
+  "relaunch",
   "written",
   "collect",
   "sweep",

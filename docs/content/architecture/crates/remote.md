@@ -128,8 +128,9 @@ core combines them.
 - The scope and the re-run backlog are keyed maps, so a change finds the pages it reaches by
   lookup, not by walking every held page. Reconciling watches costs only the pages that came and
   went.
-- What grows with data: held pages, one watch subscription per held page, one feed subscription
-  per disclosed field.
+- What grows with data: held pages, one watch subscription per held page of a query the app
+  subscribes, one feed subscription per field such a page discloses. A reopened store watches the
+  pages of the queries the app opens, never every page it holds.
 - Push arguments are written as JSON once, from borrowed values.
 - `Claims` keeps an ordered index of the providers that can hold the session, by rank then by
   the stamp of their latest source, so finding the holder or moving one claim costs a logarithm of

@@ -722,6 +722,9 @@ pub(crate) struct RowsLane {
     /// pages: a page restored at open stays held, its rows kept, until the app subscribes to its
     /// query and drops it again.
     subscribed: BTreeSet<Arc<str>>,
+    /// docs/spec/sync/pages.yaml, `CatchUp`
+    dormant: BTreeSet<Arc<str>>,
+    woken: Vec<String>,
     /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
     refusals: BTreeMap<Arc<str>, Option<Refused>>,
     /// Entries whose first page landed since the turn last reported them: a host holding an entry
@@ -1024,7 +1027,13 @@ impl RowsLane {
         if page.fresh.is_some() {
             self.fresh.insert(Arc::clone(&page_id));
         }
-        if !page.answered {
+        let dormant = !self.subscribed.contains(&page.scope);
+        if dormant {
+            self.dormant.insert(Arc::clone(&page_id));
+        } else if self.dormant.remove(&page_id) {
+            self.woken.push(Self::key(&page_id));
+        }
+        if !page.answered && !dormant {
             self.pendings
                 .insert((page.function().to_owned(), Arc::clone(&page_id)));
             self.pend(&page.scope, true);
@@ -1048,7 +1057,8 @@ impl RowsLane {
             }
         }
         // docs/spec/sync/pages.yaml, Staged
-        if !self.watches.contains_key(&page_id)
+        if !dormant
+            && !self.watches.contains_key(&page_id)
             && !PageRead::staged(&page_id)
             && !self.detected.contains_key(&page_id)
         {
@@ -1095,6 +1105,7 @@ impl RowsLane {
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> bool {
         self.undetect(page_id);
+        self.dormant.remove(page_id);
         self.untold(page_id);
         self.landed.remove(page_id);
         self.unlanded.remove(page_id);
@@ -1672,7 +1683,9 @@ impl RowsLane {
             let Some(subscription) = scope.get(key) else {
                 continue;
             };
-            self.subscribed.insert(Arc::clone(key));
+            if self.subscribed.insert(Arc::clone(key)) {
+                self.rouse(key);
+            }
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(Arc::clone(key));
             }
@@ -1730,6 +1743,24 @@ impl RowsLane {
                 self.front.push(key);
             }
         }
+    }
+
+    /// docs/spec/sync/pages.yaml, `CatchUp`
+    fn rouse(&mut self, key: &str) {
+        let dormant = self
+            .entry_pages(key)
+            .filter(|(_, page_id)| self.dormant.contains(*page_id))
+            .map(|(_, page_id)| Arc::clone(page_id))
+            .collect::<Vec<_>>();
+        for page_id in dormant {
+            if let Some(page) = self.pages.get(&page_id).cloned() {
+                self.hold(page_id, page);
+            }
+        }
+    }
+
+    pub(crate) fn woken(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.woken)
     }
 
     fn unmark(&mut self, page_id: &Arc<str>, held: &HeldPage) {
@@ -2398,7 +2429,7 @@ impl RowsLane {
         let Some(page) = self.pages.get(page_id) else {
             return;
         };
-        if let Some(at) = read_at.filter(|at| at.is_finite()) {
+        if let Some(at) = read_at.filter(|at| at.is_finite() && !self.dormant.contains(page_id)) {
             let at = at.max(0.0).to_bits();
             let id = self.page_key(page_id);
             if let Some(before) = self.answered.insert(Arc::clone(&id), at) {
@@ -2539,7 +2570,7 @@ impl RowsLane {
         self.unwatched = self
             .pages
             .keys()
-            .filter(|page_id| !PageRead::staged(page_id))
+            .filter(|page_id| !PageRead::staged(page_id) && !self.dormant.contains(*page_id))
             .cloned()
             .collect();
         self.refusing.clear();
@@ -2610,7 +2641,7 @@ impl RowsLane {
             return Some(latest);
         }
         // A staged id sorts after every id the deployment mints, so the last key finds one.
-        if self.answered.len() != self.pages.len()
+        if self.answered.len() + self.dormant.len() != self.pages.len()
             || self
                 .pages
                 .keys()
@@ -2673,6 +2704,7 @@ impl RowsLane {
         self.fresh.clear();
         self.pendings.clear();
         self.landed.clear();
+        self.dormant.clear();
         self.unlanded.clear();
         self.orphans.clear();
         self.rereading.clear();

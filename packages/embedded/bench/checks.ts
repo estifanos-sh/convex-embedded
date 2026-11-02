@@ -67,6 +67,7 @@ import { BlocksCheck } from "./blocks";
 import { MintedCheck } from "./minted";
 import { ListedCheck } from "./listed";
 import { TouchedCheck } from "./touched";
+import { RelaunchCheck } from "./relaunch";
 import { DivergedCheck } from "./diverged";
 import { EpochsCheck } from "./epochs";
 import { ForeignCheck } from "./foreign";
@@ -89,7 +90,14 @@ import type {
   StoreRefused,
   Transition,
 } from "../../../docs/spec/queries/watches.yaml";
-import type { Detected, Held, Order, Release, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type {
+  CatchUp,
+  Detected,
+  Held,
+  Order,
+  Release,
+  Withheld,
+} from "../../../docs/spec/sync/pages.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
 import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
@@ -189,6 +197,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   shown within 1.5x of those at 64 (`listed.ts`).
  * - `touched`: {@link Detected}: one change to 1,000 held pages, paged or asked at once, costs the
  *   device the bytes and page subscriptions it does at 100, beside plain Convex's (`touched.ts`).
+ * - `relaunch`: {@link CatchUp}: a store holding 640 queries' pages, opened again while the
+ *   application subscribes one, adds the queries it does holding 64 (`relaunch.ts`).
  * - `spread`: {@link Plain}: a document field reads exactly its declared object on a device and
  *   the deployment, so a write that spreads it back as read lands, online, offline, on a fresh
  *   store and a reopened one (`spread.ts`).
@@ -467,6 +477,7 @@ const SPECS: Record<string, Spec> = {
   open: { devices: 1, notes: 0, into: one },
   listed: { devices: 1, notes: 0, into: one },
   touched: { devices: 1, notes: 0, into: one },
+  relaunch: { devices: 1, notes: 0, into: one },
   written: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   sweep: { devices: 1, notes: 0, into: one },
@@ -809,6 +820,8 @@ if (workload === "search") {
   await new ListedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "touched") {
   await new TouchedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "relaunch") {
+  await new RelaunchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "written") {
   await new WrittenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "held") {

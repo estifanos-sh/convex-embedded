@@ -29,7 +29,7 @@ type Item = { n: number; body: string };
 type Page = { page: Item[]; isDone: boolean; continueCursor: string };
 
 /** A device's frames: the page subscriptions they add, and the answers a change waits on ({@link Cost}). */
-class Frames {
+export class Frames {
   readonly kinds: Record<string, number> = {};
   private readonly asking = new Set<number>();
   private readonly mutating = new Set<number>();

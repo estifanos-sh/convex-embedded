@@ -53,11 +53,14 @@ Joined:
     The fields one page's write begins following share one feed, cut only at Convex's argument
     limits, so the fields a page discloses cost its load one run, not one each. A reopened store
     begins the fields it follows in one feed per held page, each field under the first page held
-    that discloses it, so a feed no field of which moved asks exactly what it asked before the
-    store closed, which the deployment answers from its query cache: an unchanged reopen reads
-    nothing for its fields, and a moved field costs its own page's feed.
-  from: [Feed, Durable, principles.Cost, principles.OnePath]
-  checked: [resumed]
+    that discloses it, once that page's query is subscribed (sync/pages.yaml, CatchUp), so a feed
+    no field of which moved asks exactly what it asked before the store closed, which the
+    deployment answers from its query cache: an unchanged reopen reads nothing for its fields, a
+    moved field costs its own page's feed, and a field whose first page the app has not subscribed
+    costs nothing until it does, or until a subscribed page's watch answers its row again and so
+    discloses it again.
+  from: [Feed, Durable, sync/pages.CatchUp, principles.Cost, principles.OnePath]
+  checked: [resumed, relaunch]
 
 Parked:
   rule: >-
@@ -200,7 +203,8 @@ Durable:
   rule: >-
     Each disclosure is stored with its row in the page's write, a write changing it only for the rows
     it carries or lets go of, so a crash before the `ack` loses none and a reopened or moved store
-    follows every disclosed field again and releases the rest. The capability a feed answer or an
+    follows every disclosed field again once a subscribed page discloses it (Joined) and releases
+    the rest. The capability a feed answer or an
     installed snapshot hands is stored with what it applies, in its transaction, so a reopened store
     follows each field under the newest it held, never one its pins let the log collect past. The
     page's write also keeps which held pages disclose each field, and marks each field a reopen owes

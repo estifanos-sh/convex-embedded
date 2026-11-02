@@ -87,6 +87,12 @@ pub struct RemoteSubscription {
 }
 
 impl RemoteSubscription {
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn key(&self) -> String {
+        remote_subscription_key(self)
+    }
+
     /// Whether held pages can serve this query: an unpaginated query, or a page of any whole
     /// number of rows, which the deployment opens in pieces. A later page opens after the held
     /// page its cursor continues. Any other entry is refused.
@@ -1379,6 +1385,9 @@ impl RemoteDriver {
         self.unreachable();
         for query in self.rows.undetected() {
             self.pulls.feeds.unpark(query);
+        }
+        for page in self.rows.woken() {
+            self.pulls.feeds.wake(&self.session, &page)?;
         }
         if !mismatched {
             self.pulls.feeds.follow(&mut self.session)?;

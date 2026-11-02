@@ -259,9 +259,11 @@ Swap:
 Applied:
   rule: >-
     An applied write's rows, collaborative-only writes included, are released once every held page
-    has answered at or after its commit, the row taking the deployment's last answer; until then the
-    write answers over a held result read before its commit, as a pending one does.
-  from: [Release]
+    a scope of this session names has answered at or after its commit, the row taking the
+    deployment's last answer; until then the write answers over a held result read before its
+    commit, as a pending one does. A page no scope names yet (CatchUp) waits on nothing, and keeps
+    the rows it lists.
+  from: [Release, CatchUp]
 
 Rejected:
   rule: >-
@@ -285,9 +287,13 @@ Adopt:
 CatchUp:
   rule: >-
     A held page not watched (offline, reopened) is caught up by its watch once watched again, and its
-    fields by their feeds from the stored seq, or a snapshot.
-  from: [Watch, principles.Cost]
-  checked: [paged]
+    fields by their feeds from the stored seq, or a snapshot. A page is watched, and its fields
+    followed, only once a scope written this session names its query, as Convex runs only the
+    queries its client holds: a store reopened holds every page it held, but a launch watches the
+    pages of the queries the app subscribes and nothing else, and a page whose query it has not
+    subscribed stands as the store holds it, the device's truth for it as offline, until it does.
+  from: [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost]
+  checked: [paged, relaunch]
 
 Collected:
   rule: >-

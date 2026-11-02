@@ -301,7 +301,13 @@ rewrites a row of the middle page; plain Convex's client holds the same pages be
 the device receives and the page subscriptions it adds for the change, counted until its `ack` ran
 the page's watch again or the hold of the answer its open pushed answered, and the runs of `embedded:pull` and documents they read over the change,
 counted from the backend's log beside plain Convex's runs of the same queries, at 1,000 pages stay
-those at 100, docs/spec/sync/pages.yaml, Detected, `bench/touched.ts`), `written`
+those at 100, docs/spec/sync/pages.yaml, Detected, `bench/touched.ts`), `relaunch` (a device
+holds 64 and then 640 queries of a page each, as plain rows 64 a page and as collaborative titles
+8 a page each moved once while held, closes, and opens its store again while the application
+subscribes one of the queries and edits its first row at once: the queries the launch adds,
+counted on the wire by kind, at 640 stay those at 64; the opened page's first rows, the edit's
+settle and the backend's runs over each launch are reported, docs/spec/sync/pages.yaml, CatchUp,
+`bench/relaunch.ts`), `written`
 (a device loads a paginated list of `--scales` rows 40 a page over a hop 50 ms each way, and while
 its third page is on the wire inserts a row past the list's end, or removes one of its first page:
 every page still loads, 40 rows each, to the deployment's end, and the write lands,

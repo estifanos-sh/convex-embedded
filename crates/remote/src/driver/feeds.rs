@@ -153,6 +153,8 @@ pub(crate) struct Feeds {
     riding: BTreeMap<String, Vec<Pin>>,
     ridden: BTreeSet<String>,
     answers: BTreeMap<String, (ReplicaId, Vec<Pinned>)>,
+    /// docs/spec/fields/feeds.yaml, Joined
+    asleep: BTreeMap<u64, BTreeSet<String>>,
     /// docs/spec/fields/feeds.yaml, Parked
     parked: BTreeMap<QueryId, BTreeSet<String>>,
     parking: BTreeMap<String, QueryId>,
@@ -381,30 +383,51 @@ impl Feeds {
             Ok((followed, fields.pinning()?, fields.parked()?))
         })?;
         let mut parked = parked.into_iter().collect::<BTreeSet<_>>();
-        let mut pages = BTreeMap::<u64, BTreeSet<String>>::new();
+        let mut undisclosed = BTreeSet::new();
         for (page, field) in followed {
             let reference = self.adopted(field);
             if parked.remove(&reference) {
                 self.watched.insert(reference.clone());
             }
-            pages
-                .entry(page.unwrap_or(u64::MAX))
-                .or_default()
-                .insert(reference);
+            match page {
+                Some(page) => {
+                    self.asleep.entry(page).or_default().insert(reference);
+                }
+                None => {
+                    undisclosed.insert(reference);
+                }
+            }
         }
         for field in pinning {
             self.adopted(field);
         }
         self.marks
             .extend(parked.into_iter().map(|reference| (reference, false)));
-        for page in pages.into_values() {
-            self.group();
-            for reference in page {
-                self.disclosed(&reference);
-            }
+        self.group();
+        for reference in undisclosed {
+            self.disclosed(&reference);
         }
         self.group();
         Ok(tick)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Joined
+    pub(crate) fn wake(&mut self, session: &Session, subscription: &str) -> RemoteResult<()> {
+        if self.asleep.is_empty() {
+            return Ok(());
+        }
+        let page = session
+            .store
+            .read(|store| Ok(store.remote().held().ordinal(subscription)?))?;
+        let Some(fields) = page.and_then(|page| self.asleep.remove(&page)) else {
+            return Ok(());
+        };
+        self.group();
+        for reference in fields {
+            self.disclosed(&reference);
+        }
+        self.group();
+        Ok(())
     }
 
     fn adopted(&mut self, field: storage::Disclosed) -> String {

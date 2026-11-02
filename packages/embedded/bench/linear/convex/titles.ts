@@ -98,6 +98,29 @@ export const ids = replicated.query({
   },
 });
 
+/** The titles of `run` with `lo <= n < hi`. */
+export const window = replicated.query({
+  args: { run: v.string(), lo: v.number(), hi: v.number() },
+  handler: async (ctx, { run, lo, hi }) =>
+    await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run).gte("n", lo).lt("n", hi))
+      .collect(),
+});
+
+/** Every title of `run` with `lo <= n < hi` and `n` a multiple of `every` retitled `title`. */
+export const mark = replicated.mutation({
+  args: { run: v.string(), lo: v.number(), hi: v.number(), every: v.number(), title: v.string() },
+  handler: async (ctx, { run, lo, hi, every, title }) => {
+    const rows = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run).gte("n", lo).lt("n", hi))
+      .collect();
+    for (const row of rows) if (row.n % every === 0) await ctx.db.patch(row._id, { title });
+    return null;
+  },
+});
+
 /** `n` titles of `run` reading `title`, in one mutation. */
 export const seedMany = replicated.mutation({
   args: { run: v.string(), n: v.number(), title: v.string(), from: v.optional(v.number()) },
