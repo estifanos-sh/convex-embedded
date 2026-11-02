@@ -7,6 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Adopted, Epoch, Foreign } from "../../../docs/spec/sync/reset.md";
 
@@ -23,8 +24,8 @@ type Kinds = { run: string; text: string; count: number };
 
 /**
  * The `foreign` product check: {@link Epoch}, Principles 3 and 5, on a Node device against two
- * private backends of the bench's application, `A` (the race's) and `B` (`foreign`), each holding
- * state of its own.
+ * private backends of the bench's application, `A` (the race's, emptied first: a push naming no
+ * epoch is a first epoch's alone, {@link Adopted}) and `B` (`foreign`), each holding state of its own.
  *
  * A device holding a row it wrote on A, and the feed of its collaborative fields, makes
  * {@link OFFLINE} writes offline, then opens the same store against B, as an application pointed
@@ -60,6 +61,7 @@ export class ForeignCheck {
     const failures: string[] = [];
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
+    await ResetCheck.fresh();
     const path = join(stores, `foreign-${run}`, "device.db");
     const onA = new ConvexHttpClient(url);
     const onB = new ConvexHttpClient(this.foreign);
