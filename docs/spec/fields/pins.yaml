@@ -69,6 +69,15 @@ Held:
     carries none of those pins while the hold is on the wire, and the rest once it answers.
   from: [Disclosed, Carried, Refused, sync/pages.Hold, principles.NoLoss, principles.Cost]
 
+Written:
+  rule: >-
+    Each first pin a hold or push takes is a row of its own, since a field's floor ranges its pins
+    by field and a device that goes offline after its hold sends nothing more: no fewer writes keep
+    every floor below what an offline device holds while each field's retention stays bound by the
+    replicas holding it. A replica writes it once a field (Kept), never on a reopen; the hold reads
+    each pin's row and its field's floor in one batch.
+  from: [Held, Kept, fields/floor.Stands, principles.Cost]
+
 Kept:
   rule: >-
     The device keeps only the pins taken, so a reopened replica raises or releases what it no longer

@@ -293,8 +293,11 @@ docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Sna
 shown beside plain Convex's answer of the same query, and the bytes the device receives until it
 shows the edit counted by the answer that carried them; the gate holds the bytes the open's own
 subscription sends for the change at 640 rows within 1.5x of those at 64, and the open's bytes per
-row shown within 4x of plain Convex's at both; docs/spec/sync/pages.yaml, Detected and Lean,
-docs/spec/fields/feeds.yaml, Carried, `bench/listed.ts`), `touched` (a device holds 100 and then
+row shown within 4x of plain Convex's at both, and the documents the open's `embedded:page` calls (its holds and
+acks) write a row shown, counted from the function log, at 640 rows within 1.5x of those at 64
+(one first pin a field the open discloses, docs/spec/fields/pins.yaml, Held); docs/spec/sync/pages.yaml,
+Detected, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/pins.yaml, Held,
+`bench/listed.ts`), `touched` (a device holds 100 and then
 1,000 pages of 64 plain rows, once as a paginated list loaded a page at a time from the cursor the
 page before answered and once as as many queries of a page each asked at once, and the deployment
 rewrites a row of the middle page; plain Convex's client holds the same pages beside it: the bytes

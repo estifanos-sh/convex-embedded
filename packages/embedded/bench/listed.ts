@@ -5,12 +5,15 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { convexToJson, type Value } from "convex/values";
 
+import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { Marks } from "./marks";
 import type { Setting } from "./search";
 import type { Carried } from "../../../docs/spec/fields/feeds.yaml";
-import type { Detected, Lean } from "../../../docs/spec/sync/pages.yaml";
+import type { Held } from "../../../docs/spec/fields/pins.yaml";
+import type { Detected, Hold, Lean } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seedMany");
 const paged = makeFunctionReference<"query">("titles:paged");
@@ -63,7 +66,10 @@ class Tally {
   }
 }
 
-/** The `listed` check ({@link Detected}, {@link Lean}); `bench/SPEC.md` names what it counts. */
+/**
+ * The `listed` check ({@link Detected}, {@link Lean}, {@link Hold}, {@link Held}); `bench/SPEC.md`
+ * names what it counts.
+ */
 export class ListedCheck {
   constructor(private readonly setting: Setting) {}
 
@@ -75,6 +81,11 @@ export class ListedCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
+    if (out === undefined) {
+      console.error("listed: the check reads the function log beside its report");
+      process.exit(1);
+    }
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
@@ -115,6 +126,7 @@ export class ListedCheck {
         device.idle().then(() => true),
       );
       tally.take();
+      const since = await marks.fence(hosted);
       device.watch(paged, args, () => {});
       await bounded(
         "the list to show every row",
@@ -125,6 +137,7 @@ export class ListedCheck {
         device.idle().then(() => true),
       );
       const opened = tally.take();
+      const held = await ListedCheck.held(marks, since, hosted);
       stage = `change ${rows}`;
       const [first] = (await hosted.query(ids, { run: list, count: 1 })) as { id: string }[];
       if (first === undefined) failures.push(`${stage}: the list holds no row`);
@@ -149,6 +162,7 @@ export class ListedCheck {
         openedPerRow: Math.round(opened.open / rows),
         changed,
         detection: changed.open + changed.detect,
+        held,
       });
     }
     clearTimeout(guard);
@@ -184,6 +198,22 @@ export class ListedCheck {
       pass:
         lists.length === 2 && lists.every((list) => list.openedPerRow <= OPEN * list.plainPerRow),
     };
+    const perRow = (list: { rows: number; held: { written: number } } | undefined) =>
+      list === undefined ? Infinity : list.held.written / list.rows;
+    const holds = {
+      gate: "listed: documents an open's embedded:page calls write per row shown",
+      unit: "documents written per row shown",
+      n: ROWS,
+      m: 10 * ROWS,
+      at: small?.held.written,
+      atM: large?.held.written,
+      bound: "per row <= 1.5x",
+      pass: perRow(large) <= 1.5 * perRow(small),
+    };
+    if (!holds.pass)
+      failures.push(
+        `an open's embedded:page calls wrote ${large?.held.written} documents for ${10 * ROWS} rows shown against ${small?.held.written} for ${ROWS}`,
+      );
     for (const list of lists)
       if (list.openedPerRow > OPEN * list.plainPerRow)
         failures.push(
@@ -192,6 +222,7 @@ export class ListedCheck {
     for (const failure of failures) console.error(`listed: ${failure}`);
     console.log(`gate ${JSON.stringify(gate)}`);
     console.log(`gate ${JSON.stringify(open)}`);
+    console.log(`gate ${JSON.stringify(holds)}`);
     const row: Row = {
       browser: "node",
       scale,
@@ -210,6 +241,7 @@ export class ListedCheck {
       lists,
       gate,
       open,
+      holds,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {
@@ -219,5 +251,31 @@ export class ListedCheck {
     }
     console.log(JSON.stringify(lists));
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /**
+   * The `embedded:page` calls (holds and acks) completed from `since` on: how many, the documents
+   * they wrote and read, ms.
+   */
+  static async held(
+    this: void,
+    marks: Marks,
+    since: number,
+    hosted: ConvexHttpClient,
+  ): Promise<{ holds: number; written: number; read: number; ms: number }> {
+    await marks.fence(hosted);
+    const holds = marks
+      .lines(since)
+      .filter((event) => event.componentPath == null && event.identifier === "embedded:page");
+    const sum = (of: (event: Record<string, unknown>) => number) =>
+      holds.reduce((total, event) => total + of(event), 0);
+    const usage = (event: Record<string, unknown>, key: string) =>
+      Number(record(event.usageStats)?.[key] ?? 0);
+    return {
+      holds: holds.length,
+      written: sum((event) => usage(event, "databaseWriteDocuments")),
+      read: sum((event) => usage(event, "databaseReadDocuments")),
+      ms: Math.round(sum((event) => Number(event.executionTime ?? 0) * 1000)),
+    };
   }
 }

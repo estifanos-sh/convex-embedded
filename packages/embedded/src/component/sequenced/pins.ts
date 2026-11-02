@@ -9,6 +9,7 @@ import type {
   Carried,
   Held,
   Retired as RetiredLaw,
+  Written,
 } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
@@ -64,7 +65,10 @@ export class Pins {
     }
   }
 
-  /** {@link Held}, {@link RetiredLaw} */
+  /**
+   * {@link Held}, {@link Written}: a hold's first pins, its caller having read `writer` unretired
+   * ({@link RetiredLaw}).
+   */
   static async held(
     this: void,
     ctx: MutationCtx,
@@ -74,18 +78,25 @@ export class Pins {
     pins: readonly Pin[],
   ): Promise<PinAnswer[]> {
     const db = ctx.db;
-    if (await new Retired(db).has(writer)) return [];
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const floors = new Floors(db);
     const taking = await Pins.room(ctx, pins, PIN);
-    const held = await Pins.rows(db, writer, taking);
+    const [held, refusals] = await Promise.all([
+      Pins.rows(db, writer, taking),
+      Promise.all(
+        taking.map(async ({ field, seq, capability }): Promise<CapabilityCode | undefined> =>
+          seq === undefined
+            ? "capabilityMissing"
+            : await Pins.refusal(capabilities, floors, identity, field, capability),
+        ),
+      ),
+    ]);
     return await Promise.all(
-      taking.map(async ({ field, seq, capability }, at): Promise<PinAnswer> => {
+      taking.map(async ({ field, seq }, at): Promise<PinAnswer> => {
         if (held[at] !== null) return null;
-        if (seq === undefined || capability === undefined)
-          return { code: "EMBEDDED_INVALID_ARGUMENT", refusal: "capabilityMissing" };
-        const refusal = await Pins.refusal(capabilities, floors, identity, field, capability);
-        if (refusal !== undefined) return { code: "EMBEDDED_INVALID_ARGUMENT", refusal };
+        const refusal = refusals[at];
+        if (refusal !== undefined || seq === undefined)
+          return { code: "EMBEDDED_INVALID_ARGUMENT", refusal: refusal ?? "capabilityMissing" };
         await db.insert("pins", { field, writer, seq });
         return null;
       }),
