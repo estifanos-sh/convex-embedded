@@ -1,16 +1,30 @@
 import type { Value } from "convex/values";
 
-import type { Window } from "../component/sequenced/windowed";
-import { Key } from "../sequence/key";
-import { type Kind, Schema } from "../sequence/schema";
-import { Values } from "../sequence/values";
-import type { Window as WindowLaw } from "../../../../docs/spec/fields/base.yaml";
+import { Key } from "../../sequence/key";
+import { type Kind, Schema } from "../../sequence/schema";
+import { Values } from "../../sequence/values";
+import type { Window as WindowLaw } from "../../../../../docs/spec/fields/base.yaml";
+import type { Based } from "./answers";
+import type { Window } from "./windowed";
 
 /** {@link WindowLaw} */
 export class Windows {
   readonly #windows: Window[] = [];
 
   private constructor() {}
+
+  /** `written` cut to its windows on `base`, when `base` is a sealed read of a field of `kind`. */
+  static cut(
+    this: void,
+    kind: Kind | undefined,
+    base: Pick<Based, "token" | "state" | "value">,
+    written: Value,
+  ): { readonly written: Value; readonly windows?: Window[] } {
+    if (kind === undefined || base.token === "" || base.state === undefined) return { written };
+    if (base.value === undefined) return { written };
+    const cut = Windows.of(kind, base.value, written);
+    return { written: cut.written, windows: [...cut.windows] };
+  }
 
   static of(
     this: void,
@@ -50,7 +64,7 @@ export class Windows {
   ): Value[] {
     const plain = Schema.plain(kind);
     const same = (a: Value, b: Value): boolean =>
-      plain ? a === b || Key.same(a, b) : Values.equal(a, b);
+      plain ? (typeof a === "string" ? a === b : Key.same(a, b)) : Values.equal(a, b);
     let prefix = 0;
     while (
       prefix < held.length &&

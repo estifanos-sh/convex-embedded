@@ -359,6 +359,23 @@ export class Scale {
       large: await CompositeCost.windowed(16),
       bound: 0,
     });
+    gates.push({
+      item: "C1",
+      name: "composite windowed edge cases that differ",
+      unit: "writes at a window's edges whose windowed compile differs from the whole law's",
+      n: 6,
+      small: await CompositeCost.edges(6),
+      large: await CompositeCost.edges(40),
+      bound: 0,
+    });
+    gates.push({
+      item: "C1",
+      name: "composite windowed law runs",
+      unit: "runs of the write law a compile of a list beside a set makes",
+      n: 2_000,
+      small: await CompositeCost.laws(2_000),
+      large: await CompositeCost.laws(8_000),
+    });
     const [hostedFew, hostedMany] = [await HostedCost.append(800), await HostedCost.append(8_000)];
     for (const [name, unit, count] of [
       [
@@ -371,6 +388,11 @@ export class Scale {
         "hosted append write restores",
         "item containers the write restored",
         (cost: Appended) => cost.written.restores,
+      ],
+      [
+        "hosted append write documents",
+        "documents the write read",
+        (cost: Appended) => cost.written.documents,
       ],
       [
         "hosted append write hashes",

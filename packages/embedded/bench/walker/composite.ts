@@ -27,6 +27,7 @@ import type { Folded } from "../../src/component/sequenced/branch";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Compile } from "../../src/component/sequenced/compile";
 import type { Window } from "../../src/component/sequenced/windowed";
+import { Windows } from "../../src/component/sequenced/windows";
 import { Composite } from "../../src/component/sequenced/composite";
 import { Floors } from "../../src/component/sequenced/floors";
 import { Kinds } from "../../src/component/sequenced/kinds";
@@ -35,7 +36,6 @@ import { Rope } from "../../src/component/sequenced/rope";
 import { Sweeps } from "../../src/component/sequenced/sweeps";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Meter } from "../../src/component/meter";
-import { Windows } from "../../src/server/windows";
 import { Apps } from "./apps";
 import { Deployment, type Spent } from "./deployment";
 import { named } from "./kinds";
@@ -148,6 +148,7 @@ export class Kinds3 {
   crossed = 0;
   check = false;
   unequal = 0;
+  tamper: ((base: Value) => Value) | undefined;
 
   constructor(
     readonly name: string,
@@ -424,6 +425,7 @@ export class Kinds3 {
         // The app's mutation reads a shape `B` may not hold yet: it writes the device's value.
       }
     }
+    if (this.tamper !== undefined && read.value !== undefined) written = this.tamper(read.value);
     const cut =
       read.value === undefined
         ? { written, windows: [] }

@@ -504,7 +504,7 @@ export default defineSchema({
    * `joins.ts`): a row only the run's own transaction holds, made at its first nested call and
    * deleted before it ends, so no call from outside that transaction can join it. It holds how far
    * the run has gone and, for a device's record, what its nested calls read of the replay; the
-   * rows below hold the replay's fields (each one's base and whether the record writes it) and
+   * rows below hold the replay's fields (each one's base) and
    * checkpoints, what the run and its nested calls wrote (a value's head, and its JSON in parts)
    * and the `B` they read (a row's, and its JSON in parts), each read by the call that reads it, and
    * a `sweep` pass deletes them once it ended.

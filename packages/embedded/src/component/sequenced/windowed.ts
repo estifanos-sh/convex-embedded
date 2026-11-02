@@ -3,6 +3,7 @@ import { type Infer, v, type Value } from "convex/values";
 import type { Base } from "../../sequence/diff";
 import { Id } from "../../sequence/id";
 import type { Edit, Path } from "../../sequence/op";
+import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Field } from "../../sequence/v2/field";
 import type { Leaf } from "../../sequence/v2/view";
@@ -43,7 +44,27 @@ export class Windowed implements Base {
       });
       for (let end = 0; end <= path.length; end++) over.add(Windowed.#name(path.slice(0, end)));
     }
+    await Windowed.#beyond(reach, reach.field.kind, []);
     return new Windowed(reach.field, held, over);
+  }
+
+  static async #beyond(this: void, reach: Reach, kind: Kind, path: Path): Promise<void> {
+    switch (kind.kind) {
+      case "map":
+        await reach.read((field) => field.map(path));
+        for (const [key, nested] of kind.fields)
+          await Windowed.#beyond(reach, nested, [...path, { key }]);
+        return;
+      case "set":
+        await reach.read((field) => field.set(path));
+        return;
+      case "text":
+      case "rich":
+        await reach.read((field) => field.text(path)?.render());
+        return;
+      default:
+        return;
+    }
   }
 
   on(field: Field): Windowed {

@@ -45,17 +45,19 @@ Sealed:
 
 Window:
   rule: >-
-    A device's record's write crosses from its run to its compile as windows on `B`: each list its
-    field's maps reach is cut to the items between the longest prefix and suffix the written value
-    shares with `B`'s render, the law's own identity deciding what is shared (a plain value's
-    index key, an item of maps equal whole, `_id` included). A plain list's suffix ends past every
-    value its two windows hold unequally many of, since the law matches a value's k-th occurrence
-    to `B`'s k-th; a list of maps whose written window names an `_id` `B`'s window does not hold
-    once is cut whole, so the law refuses it as it would. The compile reads each window's items,
-    runs the write law (fields/kinds.yaml, Diff) with the windows as the lists and no container on
-    a window's path rendering the written value, and moves each list's ranks past its prefix: the
-    edits the law authors on the whole value, byte for byte. Any other container crosses whole, and
-    a write with no window reads `B`'s views whole first.
+    A device's record's write crosses from its run to its compile as windows on `B`, and a hosted
+    run's write is cut the same way where it is placed: each list its field's maps reach is cut to
+    the items between the longest prefix and suffix the written value shares with `B`'s render,
+    the law's own identity deciding what is shared (a plain value's index key, an item of maps
+    equal whole, `_id` included). A plain list's suffix ends past every value its two windows hold
+    unequally many of, since the law matches a value's k-th occurrence to `B`'s k-th; a list of
+    maps whose written window names an `_id` `B`'s window does not hold once is cut whole, so the
+    law refuses it as it would. The compile reads each window's items, runs the write law
+    (fields/kinds.yaml, Diff) with the windows as the lists and no container on a window's path
+    rendering the written value, and moves each list's ranks past its prefix: the edits the law
+    authors on the whole value, byte for byte. Any other container crosses whole, and a write with
+    no window reads `B`'s views whole first; one with windows reads each container but its lists
+    first (a set, a text, a map's plain keys), so the law runs once and not once a page of them.
   from: [fields/kinds.Diff, Sealed, principles.Cost]
 
 Once:

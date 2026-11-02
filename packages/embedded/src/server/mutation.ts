@@ -11,6 +11,7 @@ import type {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
+import { Windows } from "../component/sequenced/windows";
 import { currentRuntime } from "../contract/wire";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
 import { type HostedIds, validateJson } from "../client/validate";
@@ -38,7 +39,6 @@ import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Transport } from "./transport";
-import { Windows } from "./windows";
 import { Writes, type Written } from "./writes";
 import type { Replace } from "../../../../docs/spec/search/versions.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
@@ -328,11 +328,8 @@ export class Mutation {
   static #cut(this: void, written: Written) {
     const { kind, base } = written;
     if (base === undefined) return { written: written.written };
-    const { value, ...sealed } = base;
-    if (kind === undefined || base.token === "" || base.state === undefined || value === undefined)
-      return { base: sealed, written: written.written };
-    const cut = Windows.of(kind, value, written.written);
-    return { base: sealed, written: cut.written, windows: [...cut.windows] };
+    const { value: _value, ...sealed } = base;
+    return { base: sealed, ...Windows.cut(kind, base, written.written) };
   }
 
   /**

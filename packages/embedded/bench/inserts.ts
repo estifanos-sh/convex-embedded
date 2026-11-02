@@ -78,7 +78,7 @@ export class InsertsCheck {
     );
     if (out === undefined)
       verdict.fail("the inserts check reads the function log beside its report");
-    const log = `${out}.backend.functions.jsonl`;
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
     const hosted = new ConvexHttpClient(url);
     const run = crypto.randomUUID().slice(0, 8);
     const failures: string[] = [];
@@ -159,9 +159,9 @@ export class InsertsCheck {
           await hosted.mutation(plainInsert, { paper: control, after: last, text: `${index}` }),
         );
       const plainMs = performance.now() - plainStarted;
-      const calls = await InsertsCheck.calls(log, since, hosted, probed);
-      const probe = await InsertsCheck.calls(log, probed, hosted, controlled);
-      const plain = { ms: plainMs, calls: await InsertsCheck.calls(log, controlled, hosted) };
+      const calls = await InsertsCheck.calls(marks, since, hosted, probed);
+      const probe = await InsertsCheck.calls(marks, probed, hosted, controlled);
+      const plain = { ms: plainMs, calls: await InsertsCheck.calls(marks, controlled, hosted) };
       const read = Object.values(calls).reduce((total, call) => total + call.read, 0);
       const written = Object.values(calls).reduce((total, call) => total + call.written, 0);
       const pushes = calls["/embedded:push"]?.count ?? 0;
@@ -296,35 +296,16 @@ export class InsertsCheck {
    * written. It reads the log once a mark it writes after them lands there.
    */
   static async calls(
-    log: string,
+    marks: Marks,
     since: number,
     hosted: ConvexHttpClient,
     until = Infinity,
   ): Promise<Measured["calls"]> {
-    const lines = (): Record<string, unknown>[] =>
-      (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).flatMap((line) => {
-        try {
-          const event = record(JSON.parse(line));
-          return event?.kind === "Completion" ? [event] : [];
-        } catch {
-          return [];
-        }
-      });
-    const marks = () => lines().filter((event) => event.identifier === "sequencer:mark").length;
-    const before = marks();
+    const before = marks.count();
     await hosted.mutation(mark, {});
-    await new Promise<void>((resolve) => {
-      const watcher = watch(log, () => {
-        if (marks() === before) return;
-        watcher.close();
-        resolve();
-      });
-      if (marks() === before) return;
-      watcher.close();
-      resolve();
-    });
+    await marks.after(before);
     const calls: Measured["calls"] = {};
-    for (const event of lines()) {
+    for (const event of marks.lines()) {
       const at = Number(event.timestamp);
       if (at < since || at >= until || event.identifier === "sequencer:mark") continue;
       const usage = record(event.usageStats) ?? {};
@@ -337,5 +318,45 @@ export class InsertsCheck {
       calls[name] = held;
     }
     return calls;
+  }
+}
+
+/** The function log's completions; one watcher open from the start sees a line that lands as a mark returns. */
+class Marks {
+  readonly #waiting = new Set<() => void>();
+
+  constructor(private readonly log: string) {
+    watch(log, () => {
+      for (const check of this.#waiting) check();
+    });
+  }
+
+  lines(): Record<string, unknown>[] {
+    return (existsSync(this.log) ? readFileSync(this.log, "utf8").split("\n") : []).flatMap(
+      (line) => {
+        try {
+          const event = record(JSON.parse(line));
+          return event?.kind === "Completion" ? [event] : [];
+        } catch {
+          return [];
+        }
+      },
+    );
+  }
+
+  count(): number {
+    return this.lines().filter((event) => event.identifier === "sequencer:mark").length;
+  }
+
+  async after(before: number): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (this.count() === before) return;
+        this.#waiting.delete(check);
+        resolve();
+      };
+      this.#waiting.add(check);
+      check();
+    });
   }
 }

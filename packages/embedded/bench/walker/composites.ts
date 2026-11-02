@@ -9,6 +9,8 @@
 import type { Value } from "convex/values";
 
 import { LIMITS } from "../../src/lib/limits";
+import { Diff } from "../../src/sequence/diff";
+import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { OrderPage } from "../../src/sequence/v2/order";
 import { ViewPage } from "../../src/sequence/v2/view";
@@ -168,6 +170,148 @@ export class CompositeCost {
       wrong += simulation.unequal;
     }
     return wrong;
+  }
+
+  /** Writes at a window's edges, compiled windowed and whole, that differ or are refused unexpectedly ({@link Window}). */
+  static async edges(size: number): Promise<number> {
+    const same = (base: Value): Value[] => [...items(base)];
+    const copy = (base: Value, at: number): Value => {
+      const held = Values.object(same(base).at(at));
+      return held === undefined ? null : { ...held };
+    };
+    const ids: [string, (base: Value) => Value][] = [
+      ["copied", (base) => [...same(base), ...same(base)]],
+      ["reversed then kept", (base) => [...same(base).reverse(), ...same(base)]],
+      [
+        "duplicate inside",
+        (base) => {
+          const out = same(base);
+          return [...out.slice(0, 2), out[1] ?? null, ...out.slice(2)];
+        },
+      ],
+      [
+        "duplicate at the end",
+        (base) => {
+          const out = same(base);
+          return [...out, out.at(-1) ?? null];
+        },
+      ],
+      ["first to last", (base) => [...same(base).slice(1), same(base)[0] ?? null]],
+      ["last to first", (base) => [same(base).at(-1) ?? null, ...same(base).slice(0, -1)]],
+      ["emptied", () => []],
+      ["zeroes negated", (base) => same(base).map((value) => (value === 0 ? -0 : value))],
+    ];
+    const lists: [string, (base: Value) => Value, boolean][] = [
+      ["first to last", (base) => [...same(base).slice(1), same(base)[0] ?? null], false],
+      ["last to first", (base) => [same(base).at(-1) ?? null, ...same(base).slice(0, -1)], false],
+      ["reversed", (base) => same(base).reverse(), false],
+      ["emptied", () => [], false],
+      [
+        "ends changed",
+        (base) =>
+          same(base).map((item, at, all) =>
+            at === 0 || at === all.length - 1 ? { ...Values.object(item), n: 9 } : item,
+          ),
+        false,
+      ],
+      [
+        "an id of the prefix again",
+        (base) => [same(base)[0] ?? null, copy(base, 0), ...same(base).slice(1)],
+        true,
+      ],
+      ["an id of the suffix again", (base) => [copy(base, -1), ...same(base)], true],
+      ["an id twice at the end", (base) => [...same(base), copy(base, 2)], true],
+      ["an id the field lacks", (base) => [...same(base), { _id: "k57zzzz", n: 1, v: 1 }], true],
+    ];
+    let wrong = 0;
+    for (const [name, make] of ids) {
+      const numbers = name === "zeroes negated";
+      wrong += await CompositeCost.#edge(
+        "ids",
+        Array.from({ length: size }, (_, at) => (numbers ? at % 3 : `k${at % 3}`)),
+        make,
+        false,
+      );
+    }
+    for (const [, make, refused] of lists)
+      wrong += await CompositeCost.#edge(
+        "list",
+        Array.from({ length: size }, (_, at) => ({ n: 0, v: at })),
+        make,
+        refused,
+      );
+    return wrong;
+  }
+
+  static async #edge(
+    name: string,
+    seed: readonly Value[],
+    make: (base: Value) => Value,
+    refused: boolean,
+  ): Promise<number> {
+    const kind = named(name);
+    if (kind === undefined) throw new Error(`no ${name} kind`);
+    const simulation = new Kinds3(name, kind, 1);
+    await simulation.start();
+    simulation.write(0, () => [...seed]);
+    await CompositeCost.#settle(simulation, false);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    simulation.write(0, (value) => [...items(value), seed[0] ?? null]);
+    if (device.inflight.length === from) throw new Error("the write authored nothing");
+    simulation.check = true;
+    simulation.tamper = make;
+    await simulation.push(0, from);
+    return simulation.unequal > 0 || simulation.outcomes.rejected !== (refused ? 1 : 0) ? 1 : 0;
+  }
+
+  /** The runs of the write law one compile of a list's append makes beside a set of `members`. */
+  static async laws(members: number): Promise<number> {
+    const kind: Kind = {
+      kind: "map",
+      fields: [
+        ["meta", { kind: "set" }],
+        ["ids", { kind: "list", item: { kind: "value" } }],
+      ],
+    };
+    const simulation = new Kinds3("laws", kind, 1);
+    await simulation.start();
+    const held = (value: Value): { meta: Value[]; ids: Value[] } => ({
+      meta: items(Values.object(value)?.["meta"] ?? []),
+      ids: items(Values.object(value)?.["ids"] ?? []),
+    });
+    for (let from = 0; from < members; from += 200) {
+      simulation.write(0, (value) => {
+        const { meta, ids } = held(value);
+        const added = Array.from({ length: Math.min(200, members - from) }, (_, at) => from + at);
+        return { meta: [...meta, ...added], ids };
+      });
+      await CompositeCost.#settle(simulation, false);
+    }
+    simulation.write(0, (value) => ({ ...held(value), ids: ["a", "b", "c"] }));
+    await CompositeCost.#settle(simulation, false);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    simulation.write(0, (value) => {
+      const { meta, ids } = held(value);
+      return { meta, ids: [...ids, "d"] };
+    });
+    if (device.inflight.length === from) throw new Error("the write authored nothing");
+    const edits = Diff.edits.bind(Diff);
+    const law = Diff.edits;
+    let runs = 0;
+    Diff.edits = (...args) => {
+      runs += 1;
+      return edits(...args);
+    };
+    try {
+      await simulation.push(0, from);
+    } finally {
+      Diff.edits = law;
+    }
+    return runs;
   }
 
   /** The records of each kind, read ahead as segments, that a link rebuilds into another `B`. */

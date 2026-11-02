@@ -21,6 +21,7 @@ import { Ids } from "./ids";
 import { Store } from "./store";
 import { Standing } from "./standing";
 import { Texts } from "./texts";
+import { Windows } from "./windows";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 import type { Carried } from "../../../../../docs/spec/storage/component/heads.md";
 import type { Cost } from "../../../../../docs/spec/sync/reset.md";
@@ -160,9 +161,10 @@ export class Hosted {
       await this.#admit(ctx.db, admission, counter, clock + minted);
       return true;
     }
-    const write = { field: this.field, kind: this.kind, base: read, written };
+    const cut = Windows.cut(this.kind, read, written);
+    const write = { field: this.field, kind: this.kind, base: read, ...cut };
     const mint = new Mint(this.writer, clock);
-    // The placement takes the pages the compile opened, every one the head's version holds.
+    // The placement takes the pages the compile read.
     const { edits, pages } = await Compile.field(ctx.db, write, this.writer, mint, read.value);
     const changes = resolvedBytes(edits);
     Compile.logged(false, edits, changes);
