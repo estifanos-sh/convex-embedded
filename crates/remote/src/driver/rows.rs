@@ -1200,15 +1200,15 @@ impl RowsLane {
         let path = protocol::pull_function()?.into_udf_path();
         let mut asked = Vec::with_capacity(groups.len());
         let mut shared = Vec::new();
-        for ((open, held), detection) in opens
-            .into_iter()
-            .zip(held)
-            .zip(detections)
-            .take(groups.len())
+        for (((open, held), detection), group) in
+            opens.into_iter().zip(held).zip(detections).zip(groups)
         {
             let Value::String(detection) = detection else {
                 continue;
             };
+            if group.get("refused").is_some() {
+                continue;
+            }
             let request = PageRequest::Detect {
                 open,
                 detection: detection.clone(),
