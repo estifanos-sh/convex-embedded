@@ -795,8 +795,6 @@ pub(crate) struct RowsLane {
 }
 
 impl RowsLane {
-    /// The store subscription a page's rows are held under.
-    #[must_use]
     /// The application function of the page the sync query `query` watches.
     pub(crate) fn watched_function(&self, query: QueryId) -> Option<String> {
         self.function_of(self.watching.get(&query)?)
@@ -809,6 +807,8 @@ impl RowsLane {
             .map(|page| page.function().to_owned())
     }
 
+    /// The store subscription a page's rows are held under.
+    #[must_use]
     pub(crate) fn key(page_id: &str) -> String {
         format!("{PAGE_KEY}{page_id}")
     }

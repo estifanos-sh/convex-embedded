@@ -341,7 +341,7 @@ impl Core {
         if let (Some((mutation_id, _)), Some(provider)) =
             (&push, crate::provider_of(&request.stand))
         {
-            self.authors.insert(mutation_id.clone(), provider);
+            self.authoring.insert(call, (mutation_id.clone(), provider));
         }
         let options = options_of(request, identity, partition, token, push, pins);
         let mut cx = Context {
@@ -401,6 +401,11 @@ impl Core {
             return;
         }
         let Ran { done, commit, .. } = ran;
+        if let Some((mutation, provider)) = self.authoring.remove(&call) {
+            if commit.is_some() {
+                self.authors.insert(mutation, provider);
+            }
+        }
         let answer = answer_of(done);
         match commit {
             Some(commit) => {

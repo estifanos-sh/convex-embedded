@@ -645,7 +645,7 @@ export const BINDING_DECLARATION = {
         // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
         fetch: { op: "u32", request: "FetchRequest" },
         // The console output of a deployment answer, for the client of \`provider\` that made the
-        // call it answers, or the lone client when the call named none.
+        // call it answers; a call that named none reaches no client.
         log: { provider: "u32?", logged: "Logged" },
         // What a replication turn did, for the host's trace.
         tick: { tick: "Tick" },

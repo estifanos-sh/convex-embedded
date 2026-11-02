@@ -136,6 +136,9 @@ pub struct Core {
     /// The provider that made each replicated mutation the deployment has not settled, by the
     /// mutation: its client prints the lines the deployment's run of its record wrote.
     authors: BTreeMap<String, u32>,
+    /// The mutation and provider of each replicated call the engine is running, by call, which
+    /// `authors` takes once the run recorded a write.
+    authoring: BTreeMap<u32, (String, u32)>,
     /// The store's setup for the schema of the pack being installed, then the deletion of the
     /// generations it replaced.
     setup: Option<Setup>,
@@ -312,6 +315,7 @@ impl Core {
             handlers: None,
             scope: Scope::default(),
             authors: BTreeMap::new(),
+            authoring: BTreeMap::new(),
             setup: None,
             #[cfg(unix)]
             served: None,
