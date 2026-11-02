@@ -17,6 +17,9 @@
 //!   deployment still holds.
 //! - `reopen work`: the store's lookups and scans from the reopen until that answer, which grow
 //!   with the deleted notes and never with their square.
+//! - `empty page not done`: a list whose first page the deployment answers holding no row and not
+//!   done, as a filter that skipped every row its read took does, answers not done and opens one
+//!   page, never a second pinned at the range's end (docs/spec/queries/pagination.yaml, Short).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -46,6 +49,9 @@ struct Deployment {
     socket: u32,
     pages: BTreeMap<String, Held>,
     holds: u32,
+    /// Whether every page holds no row, its read skipping each.
+    filtered: bool,
+    opens: usize,
 }
 
 /// A page the deployment holds: its function, the note it ends at, its base, and the rows its
@@ -60,6 +66,21 @@ struct Held {
 }
 
 impl Deployment {
+    fn new(size: usize, filtered: bool) -> Self {
+        Self {
+            size,
+            alive: vec![true; size + KEPT],
+            index: (0..size + KEPT).map(|at| (Self::id(at), at)).collect(),
+            version: (0, 0),
+            seen: 0,
+            socket: 0,
+            pages: BTreeMap::new(),
+            holds: 0,
+            filtered,
+            opens: 0,
+        }
+    }
+
     fn id(at: usize) -> String {
         super::store::convex_id(at)
     }
@@ -67,6 +88,9 @@ impl Deployment {
     /// The rows a page ending at the note `end` returns now: the standing notes up to it, which
     /// it counts to its end's position whether or not that note stands.
     fn rows(&self, end: usize) -> Vec<usize> {
+        if self.filtered {
+            return Vec::new();
+        }
         (0..=end).filter(|at| self.alive[*at]).collect()
     }
 
@@ -210,7 +234,10 @@ impl Deployment {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &add["args"][0]["request"];
                     let value = match request["kind"].as_str() {
-                        Some("open") => self.opened(request),
+                        Some("open") => {
+                            self.opens += request["opens"].as_array().map_or(0, Vec::len);
+                            self.opened(request)
+                        }
                         Some("rerun") => {
                             let page_id = request["pageId"].as_str().unwrap_or("");
                             let base = request["base"].as_i64().unwrap_or(0) + 2;
@@ -536,6 +563,19 @@ impl Device {
         )
     }
 
+    /// Whether the list's last publication answered done.
+    fn done(&self, watch: u32) -> Option<bool> {
+        match self.published.get(&watch) {
+            Some(Some(CoreAnswer::Returned { value })) => {
+                match Value::decode(value).ok()?.get("isDone") {
+                    Some(Value::Boolean(done)) => Some(*done),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// How many notes the list's last publication answered, or why it did not.
     fn listed(&self, watch: u32) -> Result<usize, String> {
         match self.published.get(&watch) {
@@ -562,16 +602,7 @@ fn reopen(pack: &str, dir: &Path, n: usize) -> Result<(Result<usize, String>, u6
     std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
     let placed = place(pack, &path.join("pack"))?;
     let db = path.join("device.db").to_string_lossy().into_owned();
-    let mut deployment = Deployment {
-        size: n,
-        alive: vec![true; n + KEPT],
-        index: (0..n + KEPT).map(|at| (Deployment::id(at), at)).collect(),
-        version: (0, 0),
-        seen: 0,
-        socket: 0,
-        pages: BTreeMap::new(),
-        holds: 0,
-    };
+    let mut deployment = Deployment::new(n, false);
     {
         let mut device = Device::open(&db, &placed.root, &mut deployment)?;
         device.watch(1, "notes:list", &mut deployment)?;
@@ -603,6 +634,19 @@ fn reopen(pack: &str, dir: &Path, n: usize) -> Result<(Result<usize, String>, u6
         )
     });
     Ok((listed, work))
+}
+
+/// Whether the list answered done over a filtered deployment, and the pages opened for it.
+fn short(pack: &str, dir: &Path, n: usize) -> Result<(Option<bool>, usize), String> {
+    let path = dir.join(format!("short-{n}"));
+    std::fs::remove_dir_all(&path).ok();
+    std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    let placed = place(pack, &path.join("pack"))?;
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let mut deployment = Deployment::new(n, true);
+    let mut device = Device::open(&db, &placed.root, &mut deployment)?;
+    device.watch(1, "notes:list", &mut deployment)?;
+    Ok((device.done(1), deployment.opens))
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -655,7 +699,30 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         small.1,
         large.1,
     );
-    if listed && linear {
+    let (small, large) = match (short(pack, &dir, 100), short(pack, &dir, 1000)) {
+        (Ok(small), Ok(large)) => (small, large),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let opened = small.1 == 1 && large.1 == 1 && small.0 == Some(false) && large.0 == Some(false);
+    println!(
+        "{}",
+        super::gate(
+            "L2",
+            "empty page not done",
+            &format!("pages opened (done {:?}; {:?})", small.0, large.0),
+            (n, 10 * n),
+            (
+                u64::try_from(small.1).unwrap_or(u64::MAX),
+                u64::try_from(large.1).unwrap_or(u64::MAX)
+            ),
+            "= 1, not done",
+            opened
+        )
+    );
+    if listed && linear && opened {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

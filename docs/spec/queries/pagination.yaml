@@ -94,6 +94,24 @@ Reloaded:
     A copy holding no row while not done pins nothing, so the page it answers opens again this way.
   from: [Journal, principles.Convex]
 
+Short:
+  rule: >-
+    A run that returns no row of a page, its unpinned read done at the end of what the store holds,
+    while the deployment's landed copy of the page is not done, answers that copy: a page the
+    deployment ended holding no row (a filter that skipped every row its read took) agrees with such
+    a run row for row, and the store holds no row past it, so the run's done is the store's edge,
+    never the range's, and the page neither answers done nor pins at the range's end. A run that
+    returns a row of this device's own write answers as before (queries/watches.yaml, OwnWrites).
+  from:
+    [
+      Reloaded,
+      Complete,
+      queries/watches.OwnWrites,
+      principles.Convex,
+      principles.Deterministic,
+      principles.Cost,
+    ]
+
 Cursors:
   rule: >-
     Every cursor an application sees is a device cursor; the deployment's never leave row sync.

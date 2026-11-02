@@ -1266,15 +1266,22 @@ impl Watches {
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
+        // docs/spec/queries/pagination.yaml, Short
+        let short = reads.pages.iter().any(|read| !read.pinned && read.is_done)
+            && kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false))
+            && value
+                .get("page")
+                .and_then(Value::as_array)
+                .is_some_and(<[Value]>::is_empty);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
-        entry.view.cover = if standing.covered {
+        entry.view.cover = if standing.covered && !short {
             Cover::Covered
         } else {
             Cover::Uncovered
         };
-        if !standing.retained {
+        if !standing.retained && !short {
             return Ok(Served::run(true));
         }
         Ok(match self.copy(watch, reads, kept, lens)? {
