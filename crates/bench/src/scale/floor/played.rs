@@ -300,7 +300,7 @@ impl Played {
                                         held.base
                                     });
                             format!(
-                                r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[],"plain":{{"$bytes":""}},"merge":[],"files":[]}}"#
+                                r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[],"plain":{{"$bytes":""}},"files":[]}}"#
                             )
                         }
                         Some("open") => {
@@ -313,7 +313,7 @@ impl Played {
                                 .collect();
                             let groups = vec![r#"{"pages":[{"at":0}]}"#; pages.len()];
                             format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
+                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
                                 pages.join(","),
                                 groups.join(",")
                             )
@@ -582,7 +582,6 @@ struct Page {
     members: Vec<String>,
     changes: Vec<String>,
     hashes: Vec<String>,
-    merge: Vec<String>,
     result: String,
 }
 
@@ -591,33 +590,33 @@ impl Page {
         let id = &doc.id;
         self.members
             .push(format!(r#"{{"table":"documents","rowId":"{id}"}}"#));
+        let merge = ["title", "body"]
+            .map(|field| {
+                format!(
+                    r#"{{"field":"{field}","ref":"{field}-{}","seq":0}}"#,
+                    doc.created
+                )
+            })
+            .join(",");
         self.changes.push(format!(
-            r#"{{"table":"documents","rowId":"{id}","fields":{{"_creationTime":{},"slug":"{}","updatedAt":{}}}}}"#,
+            r#"{{"table":"documents","rowId":"{id}","fields":{{"_creationTime":{},"slug":"{}","updatedAt":{}}},"merge":[{merge}]}}"#,
             doc.created, doc.slug, doc.updated
         ));
         self.hashes
             .push(format!("d{}-{}", doc.created, doc.updated));
-        for field in ["title", "body"] {
-            self.merge.push(format!(
-                r#"{{"table":"documents","rowId":"{id}","field":"{field}","ref":"{field}-{}","seq":0}}"#,
-                doc.created
-            ));
-        }
     }
 
     fn block(&mut self, doc: &Doc, id: &str, created: u64) {
         self.members
             .push(format!(r#"{{"table":"blocks","rowId":"{id}"}}"#));
+        let merge = ["content", "children"]
+            .map(|field| format!(r#"{{"field":"{field}","ref":"{field}-{created}","seq":0}}"#))
+            .join(",");
         self.changes.push(format!(
-            r#"{{"table":"blocks","rowId":"{id}","fields":{{"_creationTime":{created},"documentId":"{}","props":{PROPS},"type":"paragraph"}}}}"#,
+            r#"{{"table":"blocks","rowId":"{id}","fields":{{"_creationTime":{created},"documentId":"{}","props":{PROPS},"type":"paragraph"}},"merge":[{merge}]}}"#,
             doc.id
         ));
         self.hashes.push(format!("b{created}"));
-        for field in ["content", "children"] {
-            self.merge.push(format!(
-                r#"{{"table":"blocks","rowId":"{id}","field":"{field}","ref":"{field}-{created}","seq":0}}"#
-            ));
-        }
     }
 
     fn row(doc: &Doc, block: &Block) -> String {
@@ -631,17 +630,19 @@ impl Page {
         let id = &doc.meta;
         self.members
             .push(format!(r#"{{"table":"meta","rowId":"{id}"}}"#));
+        let merge = ["likes", "tags"]
+            .map(|field| {
+                format!(
+                    r#"{{"field":"{field}","ref":"{field}-{}","seq":0}}"#,
+                    doc.created
+                )
+            })
+            .join(",");
         self.changes.push(format!(
-            r#"{{"table":"meta","rowId":"{id}","fields":{{"_creationTime":{},"documentId":"{}"}}}}"#,
+            r#"{{"table":"meta","rowId":"{id}","fields":{{"_creationTime":{},"documentId":"{}"}},"merge":[{merge}]}}"#,
             doc.created, doc.id
         ));
         self.hashes.push(format!("m{}", doc.created));
-        for field in ["likes", "tags"] {
-            self.merge.push(format!(
-                r#"{{"table":"meta","rowId":"{id}","field":"{field}","ref":"{field}-{}","seq":0}}"#,
-                doc.created
-            ));
-        }
     }
 
     /// The deployment's cursor after `doc` in the list's index (`updatedAt`, `_creationTime`,
@@ -669,11 +670,10 @@ impl Page {
 
     fn opened(&self, function: &str) -> String {
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"merge":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"{function}"}}"#,
+            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"{function}"}}"#,
             self.members.join(","),
             self.changes.join(","),
             super::super::driver::hashes(&self.hashes),
-            self.merge.join(","),
             self.result,
         )
     }
@@ -681,10 +681,9 @@ impl Page {
     /// A watch's answer of page `id` at `base`: the rows it changed, and its result.
     fn watched(&self, id: &str, base: i64) -> String {
         format!(
-            r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[{}],"plain":{},"merge":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"edit-{base}"}}"#,
+            r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[{}],"plain":{},"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"edit-{base}"}}"#,
             self.changes.join(","),
             super::super::driver::hashes(&self.hashes),
-            self.merge.join(","),
             self.result,
         )
     }

@@ -6,7 +6,7 @@ import { DocumentSize } from "../lib/size";
 import { Writer as Codec } from "../lib/writer";
 import { Writer } from "../sequence/id";
 import { encodeHead, recordCommands } from "../sequence/op";
-import { decodeRoots, encodeRoots } from "../sequence/v2/roots";
+import { decodeRoots } from "../sequence/v2/roots";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Joins } from "./joins";
@@ -1161,7 +1161,6 @@ export const render = query({
                     : await carried(
                         ctx,
                         opener,
-                        field.entry.cap,
                         field.carry.head,
                         field.carry.store,
                         field.carry.read,
@@ -1208,11 +1207,10 @@ export const render = query({
   },
 });
 
-/** {@link Carried} */
+/** {@link Carried}: `opt(mark) root tops count(pages) page* count(named) (table id lineage)*`. */
 async function carried(
   ctx: QueryCtx,
   opener: { hex: string; ids: IdFields },
-  cap: string,
   doc: Doc<"heads">,
   store: Store | undefined,
   shown: { ref: string; seq: number; value?: Shown["value"] },
@@ -1220,18 +1218,30 @@ async function carried(
   const { hex, ids } = opener;
   const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array(), store);
   if (!page.done) return undefined;
-  const capability = { seq: doc.seq, cap };
   const { value } = shown;
-  const snapshot = await opening(
+  const { root, tops } = rooted(doc);
+  const named = await shownNamed(
     ctx.db,
     doc,
-    page,
-    [],
-    capability,
     ids,
     value === undefined ? undefined : { ...shown, value },
   );
-  return Bytes.buffer(Codec.encode((out) => out.value(snapshot), 256));
+  return Bytes.buffer(
+    Codec.encode((out) => {
+      out.bool(doc.mark !== undefined);
+      if (doc.mark !== undefined) out.bytes(Bytes.of(doc.mark));
+      out.bytes(root);
+      out.bytes(tops);
+      out.count(page.pages.length);
+      for (const bytes of page.pages) out.bytes(Bytes.of(bytes));
+      out.count(named.length);
+      for (const pair of named) {
+        out.str(pair.table);
+        out.str(pair.id);
+        out.str(pair.lineage);
+      }
+    }, 256),
+  );
 }
 
 const tailValidator = v.object({
@@ -1447,19 +1457,23 @@ async function opening(
   ids: IdFields,
   rendered?: Shown,
 ): Promise<Infer<typeof shownValidator>> {
-  const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
+  const { root, tops } = rooted(doc);
   return {
     seq: doc.seq,
     ...(doc.mark === undefined ? {} : { mark: doc.mark }),
-    root: Bytes.buffer(
-      roots === undefined ? Kinds.root(doc) : Texts.root(roots, Texts.of(doc.kind) === "rich"),
-    ),
-    tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
+    root: Bytes.buffer(root),
+    tops: Bytes.buffer(tops),
     held,
     capability,
     page,
     named: await shownNamed(db, doc, ids, rendered),
   };
+}
+
+function rooted(doc: Doc<"heads">): { root: Uint8Array; tops: Uint8Array } {
+  if (doc.roots === undefined) return { root: Kinds.root(doc), tops: Kinds.head(doc).tops };
+  const tops = Bytes.of(doc.roots);
+  return { root: Texts.root(decodeRoots(tops), Texts.of(doc.kind) === "rich"), tops };
 }
 
 const openedValidator = v.object({ hold: v.optional(v.string()), ...shownValidator.fields });

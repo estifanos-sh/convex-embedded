@@ -2,9 +2,7 @@ use storage::{RowChange, RowChangeOp};
 
 use crate::{fields::Fields, sync::Value, RemoteError, RemoteResult};
 
-/// One authoritative app-row change returned by the retained pull query. Merge bytes travel in
-/// the response's separate `merge` collection so they can carry a checkpoint plus an ordered
-/// payload tail.
+/// One authoritative app-row change returned by the retained pull query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullChange {
     pub row: RowChange,
@@ -21,7 +19,11 @@ pub struct PullChange {
 
 impl PullChange {
     /// docs/spec/sync/pages.yaml, Lean
-    fn decode(value: Value, plain_hash: String, hash: Option<String>) -> RemoteResult<Self> {
+    fn decode(
+        value: Value,
+        plain_hash: String,
+        hash: Option<String>,
+    ) -> RemoteResult<(Self, Vec<PullMerge>)> {
         let mut wire = Fields::open(value, "pull change")?;
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
@@ -30,7 +32,15 @@ impl PullChange {
         };
         fields.insert("_id".to_owned(), Value::String(row_id.clone()));
         let hash = hash.filter(|hash| *hash != plain_hash);
-        Ok(Self {
+        let lineage = wire.optional_string("lineage")?;
+        let merge = match wire.optional("merge") {
+            None => Vec::new(),
+            Some(Value::Array(merge)) => each(merge, |manifest| {
+                PullMerge::decode(manifest, &table, &row_id, lineage.as_deref())
+            })?,
+            Some(_) => return Err(wire.invalid("merge", "an array")),
+        };
+        let change = Self {
             row: RowChange {
                 op: RowChangeOp::Write,
                 table,
@@ -47,8 +57,32 @@ impl PullChange {
                 })?,
                 Some(_) => return Err(wire.invalid("files", "an array")),
             },
-            lineage: wire.optional_string("lineage")?,
-        })
+            lineage,
+        };
+        Ok((change, merge))
+    }
+
+    /// docs/spec/sync/pages.yaml, Lean
+    pub(crate) fn merges(changes: &[Value]) -> RemoteResult<Vec<PullMerge>> {
+        let mut merges = Vec::new();
+        for change in changes {
+            let Some(Value::Array(merge)) = change.get("merge") else {
+                continue;
+            };
+            let (Some(Value::String(table)), Some(Value::String(row))) =
+                (change.get("table"), change.get("rowId"))
+            else {
+                return Err(RemoteError::protocol("a change names no table and row"));
+            };
+            let lineage = match change.get("lineage") {
+                Some(Value::String(lineage)) => Some(lineage.as_str()),
+                _ => None,
+            };
+            for manifest in merge {
+                merges.push(PullMerge::decode(manifest.clone(), table, row, lineage)?);
+            }
+        }
+        Ok(merges)
     }
 }
 
@@ -154,16 +188,14 @@ impl Capability {
 }
 
 impl PullMerge {
-    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
-        let mut wire = Fields::exact(
-            value,
-            "pull merge",
-            &["table", "rowId", "field", "ref", "lazy", "seq", "cap"],
-        )?;
-        let table = wire.string("table")?;
-        let id = wire.string("rowId")?;
+    /// docs/spec/sync/pages.yaml, Lean
+    fn decode(value: Value, table: &str, id: &str, lineage: Option<&str>) -> RemoteResult<Self> {
+        let mut wire = Fields::exact(value, "pull merge", &["field", "ref", "lazy", "seq", "cap"])?;
         let field = wire.string("field")?;
-        let reference = wire.string("ref")?;
+        let reference = match wire.optional_string("ref")? {
+            Some(reference) => reference,
+            None => storage::reference(table, lineage.unwrap_or(id), &field),
+        };
         let lazy = wire.optional_boolean("lazy")?.unwrap_or(false);
         let seq = wire.optional_count("seq")?;
         let cap = wire.present_string("cap")?;
@@ -178,8 +210,8 @@ impl PullMerge {
             }
         };
         Ok(Self {
-            table,
-            id,
+            table: table.to_owned(),
+            id: id.to_owned(),
             field,
             reference,
             disclosed,
@@ -370,7 +402,6 @@ impl PullPage {
             "changes",
             "plain",
             "hash",
-            "merge",
             "files",
             "result",
             "resultRows",
@@ -386,10 +417,15 @@ impl PullPage {
             Some(_) => return Err(fields.invalid("hash", "bytes")),
         };
         let hashes = hashes(&plain, member.as_deref(), changes.len())?;
+        let mut merge = Vec::new();
         let changes = changes
             .into_iter()
             .zip(hashes)
-            .map(|(change, (plain, hash))| PullChange::decode(change, plain, hash))
+            .map(|(change, (plain, hash))| {
+                let (change, manifests) = PullChange::decode(change, plain, hash)?;
+                merge.extend(manifests);
+                Ok(change)
+            })
             .collect::<RemoteResult<Vec<_>>>()?;
         let members = members.unwrap_or_else(|| {
             PullMembers::Whole(
@@ -402,7 +438,6 @@ impl PullPage {
                     .collect(),
             )
         });
-        let merge = each(fields.array("merge")?, PullMerge::decode)?;
         let files = each(fields.array("files")?, PullFile::decode)?;
         let result = match fields.present("result") {
             Some(skeleton) => PullPart::Whole(PullResult {

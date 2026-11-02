@@ -6,6 +6,8 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
+import { unbase64 } from "../src/lib/base64";
+import { Reader } from "../src/lib/reader";
 import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
@@ -159,27 +161,32 @@ export class DisclosedCheck {
     for (const change of frame.modifications) {
       const value = record(record(change)?.value);
       if (value === undefined || !Array.isArray(value.pages)) continue;
-      const rows = new Map<string, string>();
+      const places: (string | undefined)[] = [];
       for (const page of value.pages) {
-        const merge = record(page)?.merge;
-        for (const entry of Array.isArray(merge) ? merge : [])
-          DisclosedCheck.entry(entry, seen, rows);
+        const changes = record(page)?.changes;
+        for (const row of Array.isArray(changes) ? changes : []) {
+          const named = record(row);
+          const merge = named?.merge;
+          for (const entry of Array.isArray(merge) ? merge : [])
+            places.push(DisclosedCheck.entry(named?.rowId, entry, seen));
+        }
       }
-      for (const opened of Array.isArray(value.opened) ? value.opened : []) {
-        const ref = record(opened)?.field;
-        const held = typeof ref === "string" ? seen.get(rows.get(ref) ?? "") : undefined;
+      const packed = record(value.opened)?.$bytes;
+      if (typeof packed !== "string") continue;
+      const reader = new Reader(unbase64(packed));
+      for (let count = reader.count(); count > 0; count--) {
+        const held = seen.get(places[reader.count()] ?? "");
         if (held !== undefined) held.carried += 1;
       }
     }
   }
 
-  private static entry(entry: unknown, seen: ReadonlyMap<string, Seen>, rows: Map<string, string>) {
+  private static entry(rowId: unknown, entry: unknown, seen: ReadonlyMap<string, Seen>) {
     const named = record(entry);
-    const rowId = named?.rowId;
-    if (typeof rowId !== "string" || named?.field !== "title") return;
+    if (typeof rowId !== "string" || named?.field !== "title") return undefined;
     const held = seen.get(rowId);
-    if (held === undefined) return;
-    if (typeof named.ref === "string") rows.set(named.ref, rowId);
+    if (held === undefined) return undefined;
     if (typeof named.seq === "number" && named.seq > 0) held.disclosed += 1;
+    return rowId;
   }
 }

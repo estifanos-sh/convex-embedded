@@ -22,7 +22,8 @@ fn pending(table: &str, row: &str, field: &str) -> StorageError {
 /// `fieldRef`: `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(lineage) ‖ lp(field)))`, in hex,
 /// as the deployment names the field (`component/sequenced/lineage.ts`). A row this replica
 /// inserts is its own lineage.
-fn reference(table: &str, lineage: &str, field: &str) -> String {
+#[must_use]
+pub fn reference(table: &str, lineage: &str, field: &str) -> String {
     let mut body = Vec::new();
     for part in [table, lineage, field] {
         let length = u32::try_from(part.len()).unwrap_or(u32::MAX);

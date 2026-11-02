@@ -1000,7 +1000,7 @@ impl Played {
             }
         }
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"merge":[],"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
+            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
             members.join(","),
             changes.join(","),
             super::driver::hashes((0..self.rows).map(|at| format!("h{at}"))),
@@ -1056,7 +1056,7 @@ impl Played {
                         let pages = (0..opens).map(|_| self.page()).collect::<Vec<_>>();
                         let groups = vec![r#"{"pages":[{"at":0}]}"#; opens];
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}},"logLines":[]}}"#,
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
                             pages.join(","),
                             groups.join(",")
                         ));

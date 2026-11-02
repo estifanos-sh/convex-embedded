@@ -58,7 +58,9 @@ pub use store::views::outbox::Replayed;
 pub use store::walk;
 #[cfg(feature = "bench")]
 pub use store::Samples;
-pub use store::{Builds, Built, Check, Documents, EmbeddedStore, FieldAt, MaintenanceStep, Target};
+pub use store::{
+    reference, Builds, Built, Check, Documents, EmbeddedStore, FieldAt, MaintenanceStep, Target,
+};
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,

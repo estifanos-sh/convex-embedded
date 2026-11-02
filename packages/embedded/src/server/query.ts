@@ -28,6 +28,7 @@ import {
 } from "convex/values";
 
 import { pullMergeValidator } from "../component/model";
+import { Lineage } from "../component/sequenced/lineage";
 import { canonicalJson, hashValue, omitFields } from "../lib/hash";
 import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -162,7 +163,7 @@ const trackedRowValidator = v.object({
   disclosedFields: v.array(v.string()).optional(),
   /** The row's sync state on the deployment, from which its page answers. */
   sync: syncWireValidator.optional(),
-  opened: v.optional(v.array(v.object({ ref: v.string(), seq: v.number(), opened: v.bytes() }))),
+  opened: v.optional(v.array(v.object({ field: v.string(), seq: v.number(), opened: v.bytes() }))),
 });
 
 const transportResultValidator = v.union(
@@ -214,7 +215,7 @@ const pageFileValidator = v.object({
 
 /**
  * A row a page's answer carries: its body, as a pull carries one, but for `_id`, which `rowId`
- * names, and for a row with files, their ids (`files`). Its hashes are the page's ({@link Lean}).
+ * names, its files' ids (`files`) and its manifests (`merge`), as {@link Lean} names them.
  */
 const pageChangeValidator = v.object({
   table: v.string(),
@@ -222,18 +223,28 @@ const pageChangeValidator = v.object({
   fields: v.any(),
   lineage: v.optional(v.string()),
   files: v.optional(v.array(v.string())),
+  merge: v.optional(
+    v.array(
+      v.object({
+        field: v.string(),
+        ref: v.optional(v.string()),
+        lazy: v.optional(v.literal(true)),
+        seq: v.optional(v.number()),
+        cap: v.optional(v.string()),
+      }),
+    ),
+  ),
 });
 
 /**
- * The rows a page's answer carries, each with its merge manifests (`merge`) and the files they
- * name (`files`): what changed of the page's members, never the members it leaves alone. `plain`
- * packs each change's plain hash, `hash` its member hash where any differs ({@link Lean}).
+ * The rows a page's answer carries, with the files they name (`files`): what changed of the
+ * page's members, never the members it leaves alone. `plain` packs each change's plain hash,
+ * `hash` its member hash where any differs ({@link Lean}).
  */
 export const pageRowsValidator = v.object({
   changes: v.array(pageChangeValidator),
   plain: v.bytes(),
   hash: v.optional(v.bytes()),
-  merge: v.array(pullMergeValidator),
   files: v.array(pageFileValidator),
 });
 
@@ -1188,7 +1199,7 @@ type Manifest = Infer<typeof pullMergeValidator>;
 function answerRows(sent: readonly SentRow[]) {
   const plain = new Uint8Array(sent.length * HASH_BYTES);
   let member: Uint8Array<ArrayBuffer> | undefined;
-  const changes = sent.map(({ row, plainHash, hash, files }, index) => {
+  const changes = sent.map(({ row, plainHash, hash, merge, files }, index) => {
     const at = index * HASH_BYTES;
     const own = digest(plainHash);
     plain.set(own, at);
@@ -1196,20 +1207,23 @@ function answerRows(sent: readonly SentRow[]) {
       member ??= plain.slice();
       member.set(digest(hash), at);
     } else member?.set(own, at);
-    const lineage = row.sync?.lineage;
+    const lineage = row.sync?.lineage ?? row.rowId;
+    const manifests = merge.map(({ table, rowId: _row, ref, ...manifest }) =>
+      ref === Lineage.ref(table, lineage, manifest.field) ? manifest : { ...manifest, ref },
+    );
     return {
       table: row.table,
       rowId: row.rowId,
       fields: omitFields(row.fields, [...row.mergeFields, "_id"]),
-      ...(lineage === undefined || lineage === row.rowId ? {} : { lineage }),
+      ...(lineage === row.rowId ? {} : { lineage }),
       ...(files.length === 0 ? {} : { files }),
+      ...(manifests.length === 0 ? {} : { merge: manifests }),
     };
   });
   return {
     changes,
     plain: plain.buffer,
     ...(member === undefined ? {} : { hash: member.buffer }),
-    merge: sent.flatMap(({ merge }) => merge),
   };
 }
 

@@ -156,9 +156,13 @@ Carried:
     (storage/component/heads.md, Carried), so a carried field's head and pages are read once a read, and nothing
     of the replica's pins or snapshots is read for it. The device takes such an answer as the
     open's, at the read's time, for a field it holds nothing of with no record pending in it, while
-    no record of the replica awaits its answer; the rest open as Snapshot states.
-  from: [Snapshot, Install, principles.Authorization, principles.Cost]
-  checked: [paged]
+    no record of the replica awaits its answer; the rest open as Snapshot states. A carried answer
+    names only what its manifest does not: its seq and capability are its manifest's, its page
+    whole, and it holds none of the replica's records; it goes by its manifest's place among the
+    answer's, all of them in one LZ4 block, so a writer, key or page structure every snapshot
+    spells again goes as a copy of its first spelling (docs/engineering/size.yaml, Blocks).
+  from: [Snapshot, Install, sync/pages.Lean, principles.Authorization, principles.Cost]
+  checked: [paged, listed]
 
 Install:
   rule: >-

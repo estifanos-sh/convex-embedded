@@ -27,6 +27,7 @@ use crate::types::{
 
 mod batch;
 mod collaborative;
+pub use collaborative::reference;
 mod content;
 mod core;
 mod dirty;

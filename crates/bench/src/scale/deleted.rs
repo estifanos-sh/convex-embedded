@@ -126,9 +126,7 @@ impl Deployment {
                 } else {
                     r#""lazy":true"#
                 };
-                format!(
-                    r#"{{"table":"notes","rowId":"{id}","field":"{field}","ref":"{id}-{field}",{disclosed}}}"#
-                )
+                format!(r#"{{"field":"{field}","ref":"{id}-{field}",{disclosed}}}"#)
             })
             .collect::<Vec<_>>()
             .join(",")
@@ -139,9 +137,9 @@ impl Deployment {
     fn note(at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}}}}],"plain":{},"merge":[{}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
-            super::driver::hashes([format!("h{at}")]),
-            Self::disclosed(at, "plain")
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}],"plain":{},"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
+            Self::disclosed(at, "plain"),
+            super::driver::hashes([format!("h{at}")])
         )
     }
 
@@ -156,20 +154,17 @@ impl Deployment {
             .iter()
             .map(|at| {
                 format!(
-                    r#"{{"table":"notes","rowId":"{}","fields":{{"_creationTime":{at},"run":"{RUN}"}}}}"#,
-                    Self::id(*at)
+                    r#"{{"table":"notes","rowId":"{}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}"#,
+                    Self::id(*at),
+                    Self::disclosed(*at, "body")
                 )
             })
             .collect::<Vec<_>>();
         format!(
-            r#"{{"base":{base},"members":[{}],"changes":[{}],"plain":{},"merge":[{}],"files":[],{}}}"#,
+            r#"{{"base":{base},"members":[{}],"changes":[{}],"plain":{},"files":[],{}}}"#,
             members.join(","),
             changes.join(","),
             super::driver::hashes(rows.iter().map(|at| format!("h{at}"))),
-            rows.iter()
-                .map(|at| Self::disclosed(*at, "body"))
-                .collect::<Vec<_>>()
-                .join(","),
             Self::result(function, &rows, end)
         )
     }
@@ -193,7 +188,7 @@ impl Deployment {
             format!(",{}", Self::result(&held.function, &rows, held.end))
         };
         format!(
-            r#"{{"pageId":"{page_id}","base":{},"changes":[],"plain":{},"removed":[{}],"merge":[],"files":[]{result}}}"#,
+            r#"{{"pageId":"{page_id}","base":{},"changes":[],"plain":{},"removed":[{}],"files":[]{result}}}"#,
             held.base,
             super::driver::hashes(std::iter::empty::<&str>()),
             removed.join(",")
@@ -224,7 +219,7 @@ impl Deployment {
                                     (held.function.clone(), held.end)
                                 });
                             format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":0,"query":"{function}","end":{end}}}]}}]}},"opened":[]}}"#,
+                                r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":0,"query":"{function}","end":{end}}}]}}]}}}}"#,
                                 self.page(&function, base, end)
                             )
                         }
@@ -306,7 +301,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
             pages.join(","),
             groups.join(",")
         )

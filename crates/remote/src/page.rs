@@ -11,8 +11,10 @@ const STAGED: &str = "~";
 use crate::{
     codec::{Number, Object},
     fields::Fields,
-    pull::{PullMember, PullMembers, PullMerge, PullPage, PullPart},
-    push::{Pinned, RuntimeWireIdentity},
+    pull::{
+        Capability, Disclosed, PullChange, PullMember, PullMembers, PullMerge, PullPage, PullPart,
+    },
+    push::{count, Pinned, RuntimeWireIdentity},
     sync::{SerializedArgs, SyncClient, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
@@ -273,17 +275,11 @@ impl PageRead {
         }
         let pages = fields.array("pages")?;
         let registration = fields.required("registration")?;
-        let opened = fields
-            .array("opened")?
-            .into_iter()
-            .map(|carried| {
-                let mut carried = Fields::exact(carried, "carried snapshot", &["field", "opened"])?;
-                let field = carried.string("field")?;
-                let opened = Value::decode(&carried.bytes("opened")?)
-                    .map_err(|_| RemoteError::protocol("a carried snapshot is no value"))?;
-                Ok((field, opened))
-            })
-            .collect::<RemoteResult<_>>()?;
+        let opened = match fields.optional("opened") {
+            None => BTreeMap::new(),
+            Some(Value::Bytes(packed)) => Self::carried(&pages, &packed)?,
+            Some(_) => return Err(fields.invalid("opened", "bytes")),
+        };
         fields.optional_string("detection")?;
         fields.only(&[])?;
         Ok(Answered::Pages(Self {
@@ -291,6 +287,90 @@ impl PageRead {
             registration,
             opened,
         }))
+    }
+
+    /// docs/spec/fields/feeds.yaml, Carried: `count(n) count(place)* u64(size) block`.
+    fn carried(pages: &[Value], packed: &[u8]) -> RemoteResult<BTreeMap<String, Value>> {
+        let refused = |_| RemoteError::protocol("carried snapshots that do not read");
+        let merges = Self::manifests(pages)?;
+        let mut reader = value::Reader::new(packed);
+        let places = reader.list(&mut value::Reader::count).map_err(refused)?;
+        let size = usize::try_from(reader.u64().map_err(refused)?)
+            .ok()
+            .filter(|size| *size <= value::Limits::FUNCTION_RESULT_BYTES)
+            .ok_or_else(|| RemoteError::protocol("carried snapshots past a function's result"))?;
+        let raw = lz4_flex::block::decompress(reader.rest(), size)
+            .map_err(|_| RemoteError::protocol("carried snapshots that do not unpack"))?;
+        let mut reader = value::Reader::new(&raw);
+        let mut opened = BTreeMap::new();
+        for place in places {
+            let Some(PullMerge {
+                reference,
+                disclosed: Disclosed::Sealed(capability),
+                ..
+            }) = merges.get(place)
+            else {
+                return Err(RemoteError::protocol(
+                    "a carried snapshot names no sealed manifest",
+                ));
+            };
+            let snapshot = Self::snapshot(&mut reader, capability).map_err(refused)?;
+            opened.insert(reference.clone(), snapshot);
+        }
+        reader.finish().map_err(refused)?;
+        Ok(opened)
+    }
+
+    fn snapshot(
+        reader: &mut value::Reader<'_>,
+        capability: &Capability,
+    ) -> Result<Value, value::Refusal> {
+        let seq = count(capability.seq);
+        let mut snapshot = Object::default().value("seq", seq.clone());
+        if let Some(mark) = reader.option(&mut value::Reader::bytes)? {
+            snapshot = snapshot.value("mark", Value::Bytes(mark));
+        }
+        let root = Value::Bytes(reader.bytes()?);
+        let tops = Value::Bytes(reader.bytes()?);
+        let pages = reader.list(&mut |reader| reader.bytes().map(Value::Bytes))?;
+        let named = reader.list(&mut |reader| {
+            Ok(Object::default()
+                .text("table", reader.text()?)
+                .text("id", reader.text()?)
+                .text("lineage", reader.text()?)
+                .finish())
+        })?;
+        Ok(snapshot
+            .value("root", root)
+            .value("tops", tops)
+            .value("held", Value::Array(Vec::new()))
+            .value(
+                "capability",
+                Object::default()
+                    .value("seq", seq)
+                    .text("cap", &capability.cap)
+                    .finish(),
+            )
+            .value(
+                "page",
+                Object::default()
+                    .value("pages", Value::Array(pages))
+                    .value("next", Value::Bytes(Vec::new()))
+                    .value("done", Value::Boolean(true))
+                    .finish(),
+            )
+            .value("named", Value::Array(named))
+            .finish())
+    }
+
+    fn manifests(pages: &[Value]) -> RemoteResult<Vec<PullMerge>> {
+        let mut merges = Vec::new();
+        for page in pages {
+            if let Some(Value::Array(changes)) = page.get("changes") {
+                merges.extend(PullChange::merges(changes)?);
+            }
+        }
+        Ok(merges)
     }
 
     /// How many answers each group of the registration names, in order: one for a closed or
@@ -324,15 +404,7 @@ impl PageRead {
 
     /// The merge manifests of every page this read answered.
     pub(crate) fn merges(&self) -> RemoteResult<Vec<PullMerge>> {
-        let mut merges = Vec::new();
-        for page in &self.pages {
-            if let Some(Value::Array(merge)) = page.get("merge") {
-                for merge in merge {
-                    merges.push(PullMerge::decode(merge.clone())?);
-                }
-            }
-        }
-        Ok(merges)
+        Self::manifests(&self.pages)
     }
 
     /// The `embedded:page` request that holds what this read answered.

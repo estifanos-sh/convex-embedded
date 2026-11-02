@@ -92,7 +92,7 @@ export class RereadCheck {
           if (!order.writing) return;
           if (text.includes('"type":"MutationResponse"') && text.includes('"inserts"'))
             order.settled = true;
-          else if (!order.settled && text.includes('"members":[],"merge":[],"pageId":""'))
+          else if (!order.settled && text.includes('"members":[],"pageId":""'))
             order.readBefore = true;
         },
       },

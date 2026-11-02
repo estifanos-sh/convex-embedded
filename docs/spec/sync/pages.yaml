@@ -56,7 +56,8 @@ Hash:
 Lean:
   rule: >-
     A page's answer carries only what the device reads and cannot name itself: a change is a row's
-    table, id, body without `_id` (which its id names), lineage and files; the page packs each
+    table, id, body without `_id` (which its id names), lineage, files and its fields' manifests,
+    each naming its `fieldRef` only where the row's table, lineage and field do not; the page packs each
     change's plain hash, 32 bytes, in one buffer and each member hash in another only where one
     differs from its plain hash; an open's or re-run's answer names its members only where its
     changes are not all of them in order, and its result's rows only where they are not its

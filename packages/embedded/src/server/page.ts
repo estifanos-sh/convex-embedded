@@ -33,6 +33,8 @@ import { Domain } from "../lib/domain";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
+import { Block } from "../lib/block";
+import { Writer as Codec } from "../lib/writer";
 import { Writer } from "../sequence/id";
 import type { Opened } from "./heads";
 import { record } from "../lib/record";
@@ -305,7 +307,7 @@ export const readValidator = v.object({
   pages: v.array(pageResultValidator),
   registration: registrationValidator,
   /** {@link Carried} */
-  opened: v.array(v.object({ field: v.string(), opened: v.bytes() })),
+  opened: v.optional(v.bytes()),
   /** {@link Detected} */
   detection: v.optional(v.string()),
 });
@@ -658,9 +660,10 @@ export class Page {
     if (request.kind === "open") {
       const { groups, pages } = await this.opens(ctx, request, carry);
       const answer = await this.answered(ctx, scope, groups, pages);
+      const opened = Page.whole(answer, Page.carry(groups));
       return {
         ...answer,
-        opened: this.whole(answer, Page.carry(groups)),
+        ...(opened === undefined ? {} : { opened }),
         detection: Page.detection(groups, pages),
       };
     }
@@ -670,20 +673,18 @@ export class Page {
     } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
     if (era !== request.era) return { kind: "era", era };
     if (page === null || page === undefined)
-      return {
-        ...(await this.answered(
-          ctx,
-          scope,
-          [{ closed: request.pageId }],
-          [{ pageId: request.pageId, closed: true }],
-        )),
-        opened: [],
-      };
+      return await this.answered(
+        ctx,
+        scope,
+        [{ closed: request.pageId }],
+        [{ pageId: request.pageId, closed: true }],
+      );
     const { pieces, prior, removed } = await this.reread(ctx, page, request.base);
     const answered = await this.answers(ctx, request.runtime, pieces, [], prior, removed);
     const groups = [{ replaces: page._id, pages: Page.registered(pieces, answered), pieces }];
     const answer = await this.answered(ctx, scope, groups, answered);
-    return { ...answer, opened: this.whole(answer, Page.carry(groups)) };
+    const opened = Page.whole(answer, Page.carry(groups));
+    return { ...answer, ...(opened === undefined ? {} : { opened }) };
   }
 
   /** {@link Detected} */
@@ -775,33 +776,58 @@ export class Page {
       if ("pieces" in group)
         for (const { run } of group.pieces)
           for (const row of run?.rows ?? [])
-            for (const { ref, seq, opened } of row.opened ?? []) carried.set(ref, { seq, opened });
+            for (const { field, seq, opened } of row.opened ?? [])
+              carried.set(Page.#field(row.table, row.rowId, field), { seq, opened });
     return carried;
   }
 
-  /** {@link Carried} */
-  private whole(
+  static #field(this: void, table: string, rowId: string, field: string): string {
+    return `${memberKey(table, rowId)}\u0000${field}`;
+  }
+
+  /** {@link Carried}: `count(n) count(place)* u64(size) block`. */
+  private static whole(
     answer: Omit<Infer<typeof readValidator>, "opened">,
     carried: ReadonlyMap<string, { seq: number; opened: Opened }>,
-  ): Infer<typeof readValidator>["opened"] {
-    const opened: Infer<typeof readValidator>["opened"] = [];
-    if (carried.size === 0) return opened;
+  ): ArrayBuffer | undefined {
+    if (carried.size === 0) return undefined;
+    const places: number[] = [];
+    const raw = new Codec(1024);
+    const left =
+      LIMITS.functionResultBytes - DocumentSize.value({ ...answer, opened: new ArrayBuffer(0) });
     const seen = new Set<string>();
-    let left = LIMITS.functionResultBytes - DocumentSize.value({ ...answer, opened: [] });
-    for (const page of answer.pages) {
-      if (!("merge" in page)) continue;
-      for (const { ref, seq, cap } of page.merge) {
-        const found = carried.get(ref);
-        if (seq === undefined || seq === 0 || cap === undefined || found === undefined) continue;
-        if (seen.has(ref) || found.seq !== seq) continue;
-        seen.add(ref);
-        const field = { field: ref, opened: found.opened };
-        left -= DocumentSize.value(field);
-        if (left < 0) return opened;
-        opened.push(field);
-      }
+    const manifests = answer.pages.flatMap((page) =>
+      "changes" in page
+        ? page.changes.flatMap(({ table, rowId, merge }) =>
+            (merge ?? []).map(({ field, seq, cap }) => ({
+              key: Page.#field(table, rowId, field),
+              seq: cap === undefined ? undefined : seq,
+            })),
+          )
+        : [],
+    );
+    let named = 0;
+    let size = 0;
+    for (const [at, { key, seq }] of manifests.entries()) {
+      const found = carried.get(key);
+      if (seq === undefined || seq === 0 || found?.seq !== seq || seen.has(key)) continue;
+      const header = named + Codec.width(at) + Codec.width(places.length + 1);
+      const grown = size + found.opened.byteLength;
+      if (header + Codec.width(grown) + Block.bound(grown) > left) break;
+      seen.add(key);
+      places.push(at);
+      named += Codec.width(at);
+      size = grown;
+      raw.raw(new Uint8Array(found.opened));
     }
-    return opened;
+    if (places.length === 0) return undefined;
+    const snapshots = raw.finish();
+    return Codec.encode((out) => {
+      out.count(places.length);
+      for (const at of places) out.count(at);
+      out.count(snapshots.length);
+      out.raw(Block.encode(snapshots));
+    }).slice().buffer;
   }
 
   /**

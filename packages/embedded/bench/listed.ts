@@ -9,6 +9,7 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
+import type { Carried } from "../../../docs/spec/fields/feeds.yaml";
 import type { Detected, Lean } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seedMany");
@@ -19,6 +20,8 @@ const edit = makeFunctionReference<"mutation">("titles:edit");
 const ROWS = 64;
 const TITLE = "Document with a title of some length here";
 const SEED = 100;
+/** An open's bytes a row shown, in plain Convex's: {@link Lean} and {@link Carried}. */
+const OPEN = 4;
 
 type Page = { page: { _id: string; title: string }[]; isDone: boolean };
 
@@ -168,8 +171,27 @@ export class ListedCheck {
       failures.push(
         `a change to the list cost its open's subscription ${large?.detection} bytes at ${10 * ROWS} rows shown against ${small?.detection} at ${ROWS}`,
       );
+    const open = {
+      gate: "listed: bytes an open sends per row shown, against plain Convex's",
+      unit: "bytes per row shown",
+      n: ROWS,
+      m: 10 * ROWS,
+      at: small?.openedPerRow,
+      atM: large?.openedPerRow,
+      plain: small?.plainPerRow,
+      plainM: large?.plainPerRow,
+      bound: `<= ${OPEN}x plain`,
+      pass:
+        lists.length === 2 && lists.every((list) => list.openedPerRow <= OPEN * list.plainPerRow),
+    };
+    for (const list of lists)
+      if (list.openedPerRow > OPEN * list.plainPerRow)
+        failures.push(
+          `an open of ${list.rows} rows sent ${list.openedPerRow} bytes a row shown against plain Convex's ${list.plainPerRow}`,
+        );
     for (const failure of failures) console.error(`listed: ${failure}`);
     console.log(`gate ${JSON.stringify(gate)}`);
+    console.log(`gate ${JSON.stringify(open)}`);
     const row: Row = {
       browser: "node",
       scale,
@@ -187,6 +209,7 @@ export class ListedCheck {
       scale,
       lists,
       gate,
+      open,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

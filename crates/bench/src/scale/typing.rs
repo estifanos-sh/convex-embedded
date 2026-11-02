@@ -133,7 +133,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"merge":[],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
+            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
             members.join(","),
             changes.join(","),
             super::driver::hashes((start..=end).map(|at| format!("h{at}"))),
@@ -164,13 +164,13 @@ impl Deployment {
                                 opens.iter().map(|open| self.page(open)).collect::<Vec<_>>();
                             let groups = vec![r#"{"pages":[{"at":0}]}"#; opens.len()];
                             format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
+                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
                                 pages.join(","),
                                 groups.join(",")
                             )
                         }
                         Some("watch") => format!(
-                            r#"{{"pageId":"{}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"merge":[],"files":[]}}"#,
+                            r#"{{"pageId":"{}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"files":[]}}"#,
                             request["pageId"].as_str().unwrap_or("")
                         ),
                         _ => continue,

@@ -1255,7 +1255,7 @@ impl Deployment {
             |id| format!(r#""pageId":"{id}","removed":[],"base":{BASE},"#),
         );
         format!(
-            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":"{body}"}}}}],"plain":{},"merge":[],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#,
+            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":"{body}"}}}}],"plain":{},"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#,
             hashes([hash])
         )
     }
@@ -1367,7 +1367,7 @@ impl Deployment {
             .map(|open| self.group(open, hash))
             .unzip();
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
             pages.join(","),
             groups.join(",")
         )
@@ -1388,7 +1388,7 @@ impl Deployment {
         let id = request["pageId"].as_str().unwrap_or("");
         let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
         Some(format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}},"opened":[]}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}}}}"#,
             Self::page(None, at, "h", "x")
         ))
     }
@@ -1549,14 +1549,13 @@ fn watch_answer(
     whole: bool,
 ) -> String {
     let puts = (0..changed)
-        .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}","fields":{{"title":"{hash}"}}}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
-    let merge = (0..merged)
         .map(|at| {
-            format!(
-                r#"{{"table":"notes","rowId":"r{at}","field":"body","ref":"notes-r{at}-body","seq":0}}"#
-            )
+            let merge = if at < merged {
+                format!(r#","merge":[{{"field":"body","ref":"notes-r{at}-body","seq":0}}]"#)
+            } else {
+                String::new()
+            };
+            format!(r#"{{"table":"notes","rowId":"r{at}","fields":{{"title":"{hash}"}}{merge}}}"#)
         })
         .collect::<Vec<_>>()
         .join(",");
@@ -1574,7 +1573,7 @@ fn watch_answer(
         String::new()
     };
     format!(
-        r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"plain":{},"hash":{},"merge":[{merge}],"files":[]{part}}}"#,
+        r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"plain":{},"hash":{},"files":[]{part}}}"#,
         hashes((0..changed).map(|at| format!("{hash}{at}"))),
         hashes((0..changed).map(|at| format!("m{hash}{at}"))),
     )
@@ -2261,7 +2260,6 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     page.insert("removed", Value::Array(removed));
     page.insert("changes", Value::Array(Vec::new()));
     page.insert("plain", Value::Bytes(Vec::new()));
-    page.insert("merge", Value::Array(Vec::new()));
     page.insert("files", Value::Array(Vec::new()));
     page.insert("base", Value::Float64(0.0));
     let end = StateVersion {

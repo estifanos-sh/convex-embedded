@@ -1,4 +1,5 @@
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { Block } from "../../src/lib/block";
 import { Reader } from "../../src/lib/reader";
 import { record } from "../../src/lib/record";
 import { Writer } from "../../src/lib/writer";
@@ -445,7 +446,7 @@ function repeated(hashes: unknown): unknown {
   return { $bytes: Buffer.concat([bytes, bytes.subarray(0, 32)]).toString("base64") };
 }
 
-/** A snapshot's pairs are inside its encoded bytes, a feed answer's in its JSON. */
+/** A carried snapshot's pairs are inside its answer's packed bytes, a feed answer's in its JSON. */
 function unpair(value: unknown): boolean {
   if (Array.isArray(value)) return value.map(unpair).some(Boolean);
   const fields = record(value);
@@ -460,11 +461,9 @@ function unpair(value: unknown): boolean {
     if (pairs) fields[key] = [];
     const encoded = key === "opened" ? record(item)?.$bytes : undefined;
     if (typeof encoded === "string") {
-      const opened = new Reader(Uint8Array.from(Buffer.from(encoded, "base64"))).value();
-      if (unpair(opened)) {
-        fields[key] = {
-          $bytes: Buffer.from(Writer.encode((out) => out.value(opened), 256)).toString("base64"),
-        };
+      const packed = unpacked(Uint8Array.from(Buffer.from(encoded, "base64")));
+      if (packed !== undefined) {
+        fields[key] = { $bytes: Buffer.from(packed).toString("base64") };
         found = true;
       }
       continue;
@@ -472,6 +471,70 @@ function unpair(value: unknown): boolean {
     found = pairs || unpair(item) || found;
   }
   return found;
+}
+
+/** An answer's carried snapshots (`Carried`) packed again without their pairs, if any named one. */
+function unpacked(packed: Uint8Array): Uint8Array | undefined {
+  const reader = new Reader(packed);
+  const places: number[] = [];
+  for (let count = reader.count(); count > 0; count--) places.push(reader.count());
+  const size = Number(reader.u64());
+  const raw = new Reader(inflated(reader.rest, size));
+  let found = false;
+  const snapshots = Writer.encode((out) => {
+    for (let left = places.length; left > 0; left--) {
+      const marked = raw.bool();
+      out.bool(marked);
+      if (marked) out.bytes(raw.bytes());
+      out.bytes(raw.bytes());
+      out.bytes(raw.bytes());
+      const pages = raw.count();
+      out.count(pages);
+      for (let page = 0; page < pages; page++) out.bytes(raw.bytes());
+      const named = raw.count();
+      for (let pair = 0; pair < named * 3; pair++) raw.str();
+      found ||= named > 0;
+      out.count(0);
+    }
+  }, size);
+  if (!found) return undefined;
+  return Writer.encode((out) => {
+    out.count(places.length);
+    for (const place of places) out.count(place);
+    out.count(snapshots.length);
+    out.raw(Block.encode(snapshots));
+  });
+}
+
+/** The `size` bytes LZ4 block `block` holds. */
+function inflated(block: Uint8Array, size: number): Uint8Array {
+  const out = new Uint8Array(size);
+  let at = 0;
+  let written = 0;
+  const more = (count: number) => {
+    if (count < 15) return count;
+    let byte = 255;
+    while (byte === 255) {
+      byte = block[at++] ?? 0;
+      count += byte;
+    }
+    return count;
+  };
+  while (at < block.length) {
+    const token = block[at++] ?? 0;
+    const literals = more(token >> 4);
+    out.set(block.subarray(at, at + literals), written);
+    at += literals;
+    written += literals;
+    if (at >= block.length) break;
+    const distance = (block[at] ?? 0) | ((block[at + 1] ?? 0) << 8);
+    at += 2;
+    for (let left = more(token & 15) + 4; left > 0; left--) {
+      out[written] = out[written - distance] ?? 0;
+      written += 1;
+    }
+  }
+  return out;
 }
 
 /** Whether `frame` is a transition carrying an identity answer that names no reset. */

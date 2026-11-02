@@ -17,6 +17,7 @@ bench = []
 
 [dependencies]
 base64 = { workspace = true }
+lz4_flex = { workspace = true }
 sequence = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }

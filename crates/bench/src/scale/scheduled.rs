@@ -131,13 +131,13 @@ impl Played {
                                 r#"{"refused":"Replicated functions cannot access non-replicated table deferredLog.","code":"EMBEDDED_UNSUPPORTED"}"#,
                             ),
                             _ => (
-                                r#"{"base":0,"members":[],"changes":[],"plain":{"$bytes":""},"merge":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}"#,
+                                r#"{"base":0,"members":[],"changes":[],"plain":{"$bytes":""},"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}"#,
                                 r#"{"pages":[{"at":0}]}"#,
                             ),
                         })
                         .unzip();
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
                         pages.join(","),
                         groups.join(","),
