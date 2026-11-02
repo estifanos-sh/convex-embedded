@@ -1502,6 +1502,7 @@ fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
                 path: format!("/page/{at}"),
                 table: NOTES.to_owned(),
                 row_id: row.server_document_id.clone(),
+                keys: Vec::new(),
             })
             .collect(),
         fields: Vec::new(),

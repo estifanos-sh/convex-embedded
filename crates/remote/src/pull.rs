@@ -233,17 +233,19 @@ pub enum PullPart {
 }
 
 /// One `resultRows` address: an RFC 6901 JSON Pointer into the skeleton and the hosted row it
-/// names. `row_id` stays the hosted id verbatim; reconstruction resolves hosted to local.
+/// names, whole or projected onto `keys` (docs/spec/sync/pages.yaml, Projected). `row_id` stays
+/// the hosted id verbatim; reconstruction resolves hosted to local.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullResultRow {
     pub path: String,
     pub table: String,
     pub row_id: String,
+    pub keys: Vec<String>,
 }
 
 impl PullResultRow {
     /// docs/spec/sync/pages.yaml, Lean
-    fn paged(members: &[PullMember]) -> Vec<Self> {
+    fn paged(members: &[PullMember], keys: &[String]) -> Vec<Self> {
         members
             .iter()
             .enumerate()
@@ -251,6 +253,7 @@ impl PullResultRow {
                 path: format!("/page/{at}"),
                 table: member.table.clone(),
                 row_id: member.id.clone(),
+                keys: keys.to_vec(),
             })
             .collect()
     }
@@ -266,9 +269,24 @@ impl PullResultRow {
                 path: fields.string("path")?,
                 table: fields.string("table")?,
                 row_id: fields.string("rowId")?,
+                keys: keys(fields.present("keys"))?,
             })
         })
     }
+}
+
+/// The keys a projected row holds, none for a row spliced whole.
+fn keys(value: Option<Value>) -> RemoteResult<Vec<String>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = value else {
+        return Err(RemoteError::protocol("result row keys must be an array"));
+    };
+    each(items, |value| match value {
+        Value::String(key) => Ok(key),
+        _ => Err(RemoteError::protocol("a result row key must be a string")),
+    })
 }
 
 /// Every collaborative value a wire array names by reference.
@@ -356,6 +374,7 @@ impl PullPage {
             "files",
             "result",
             "resultRows",
+            "resultKeys",
             "resultFields",
             "resultHash",
         ])?;
@@ -390,7 +409,9 @@ impl PullPage {
                 skeleton,
                 rows: match (fields.present("resultRows"), &members) {
                     (Some(rows), _) => PullResultRow::decode_all(rows)?,
-                    (None, PullMembers::Whole(members)) => PullResultRow::paged(members),
+                    (None, PullMembers::Whole(members)) => {
+                        PullResultRow::paged(members, &keys(fields.present("resultKeys"))?)
+                    }
                     (None, PullMembers::Changed { .. }) => {
                         return Err(RemoteError::protocol(
                             "a watch's result part names no result rows",

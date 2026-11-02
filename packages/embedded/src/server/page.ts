@@ -600,11 +600,20 @@ export class Page {
     const { rows } = piece.run;
     const answer = await this.answer(ctx, runtime, piece, prior);
     const { resultRows, ...part } = piece.part;
+    const items = record(piece.run.result)?.page;
+    const held = (at: number) => {
+      const item = Array.isArray(items) ? record(items[at]) : undefined;
+      return resultRows[at]?.keys ?? (item === undefined ? undefined : Object.keys(item));
+    };
+    const keys = resultRows.some((row) => row.keys !== undefined) ? held(0) : undefined;
     const derived =
       resultRows.length === rows.length &&
       resultRows.every(
-        ({ path, table, rowId }, at) =>
-          path === `/page/${at}` && rows[at]?.table === table && rows[at]?.rowId === rowId,
+        (row, at) =>
+          row.path === `/page/${at}` &&
+          rows[at]?.table === row.table &&
+          rows[at]?.rowId === row.rowId &&
+          (keys === undefined || held(at)?.join("\u0000") === keys.join("\u0000")),
       );
     return {
       pageId,
@@ -614,7 +623,7 @@ export class Page {
         : { members: rows.map(({ table, rowId }) => ({ table, rowId })) }),
       ...answer,
       ...part,
-      ...(derived ? {} : { resultRows }),
+      ...(derived ? (keys === undefined ? {} : { resultKeys: keys }) : { resultRows }),
     };
   }
 

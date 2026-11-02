@@ -108,12 +108,14 @@ pub struct ResultSince {
 }
 
 /// One row a retained result splices in: an RFC 6901 pointer into its skeleton and the hosted
-/// row that goes there.
+/// row that goes there, whole, or projected onto `keys` in their order
+/// (docs/spec/sync/pages.yaml, Projected).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultRow {
     pub path: String,
     pub table: String,
     pub row_id: String,
+    pub keys: Vec<String>,
 }
 
 /// One collaborative value a retained result names by reference
@@ -150,7 +152,11 @@ impl ResultEntry {
                 .text_after(path, &row.path)
                 .text_after(table, &row.table)
                 .packed(&row.row_id)
-                .flag(!held.get(at).copied().unwrap_or(false));
+                .flag(!held.get(at).copied().unwrap_or(false))
+                .count(row.keys.len());
+            for key in &row.keys {
+                record = record.text(key);
+            }
             (path, table) = (&row.path, &row.table);
         }
         record = record.count(self.fields.len());
@@ -301,16 +307,22 @@ impl ResultEntry {
             let (path, table) = rows
                 .last()
                 .map_or(("", ""), |row| (row.path.as_str(), row.table.as_str()));
-            let row = ResultRow {
+            let mut row = ResultRow {
                 path: values.text_after(path)?,
                 table: values.text_after(table)?,
                 row_id: values.packed()?,
+                keys: Vec::new(),
             };
             if values.flag()? {
                 unheld.insert(RemoteMember {
                     table: row.table.clone(),
                     server_document_id: row.row_id.clone(),
                 });
+            }
+            let keys = values.count()?;
+            row.keys.reserve_exact(keys);
+            for _ in 0..keys {
+                row.keys.push(values.text()?);
             }
             rows.push(row);
         }

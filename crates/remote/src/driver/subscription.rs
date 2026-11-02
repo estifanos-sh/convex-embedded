@@ -263,11 +263,20 @@ impl PullLane {
                 .rows
                 .iter()
                 .map(|row| {
-                    codec::Object::default()
+                    let address = codec::Object::default()
                         .text("path", &row.path)
                         .text("table", &row.table)
-                        .text("rowId", &row.row_id)
-                        .finish()
+                        .text("rowId", &row.row_id);
+                    if row.keys.is_empty() {
+                        address.finish()
+                    } else {
+                        address
+                            .value(
+                                "keys",
+                                Value::Array(row.keys.iter().cloned().map(Value::String).collect()),
+                            )
+                            .finish()
+                    }
                 })
                 .collect(),
         );
@@ -292,6 +301,7 @@ impl PullLane {
                 path: row.path,
                 table: row.table,
                 row_id: row.row_id,
+                keys: row.keys,
             })
             .collect();
         storage::ResultEntry {

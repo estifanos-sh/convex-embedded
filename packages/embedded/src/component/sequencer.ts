@@ -1311,8 +1311,7 @@ export const feed = query({
         if (doc === null) throw Capabilities.gone(field, seq);
         return null;
       }
-      const floor = await floors.of(field);
-      capabilities.check(identity, field, seq, cap, floor);
+      capabilities.check(identity, field, seq, cap, await floors.past(field, seq));
       return {
         entries: rows.map((row) => row.entry),
         heads: rows.flatMap((row) => {
@@ -1332,7 +1331,7 @@ export const feed = query({
         seq: reached,
         ...(reaches === undefined ? {} : { mark: reaches }),
         capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
-        kept: doc === null ? 0 : await Retention.kept(ctx.db, doc, floor),
+        kept: doc === null ? 0 : await Retention.kept(ctx.db, doc),
         named,
       };
     });

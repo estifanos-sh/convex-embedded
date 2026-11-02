@@ -384,7 +384,7 @@ impl<'a> Retained<'a> {
                         ))
                     })?,
             };
-            put(&mut root, &row.path, Some(document));
+            put(&mut root, &row.path, Some(projected(document, &row.keys)));
         }
         for field in &self.entry.fields {
             let Some(local) = self.local(&field.table, &field.row_id)? else {
@@ -607,4 +607,21 @@ fn put(root: &mut Value, pointer: &str, value: Option<Value>) {
 #[inline(never)]
 fn invariant(message: &str) -> StorageError {
     StorageError::Invariant(message.to_owned())
+}
+
+/// docs/spec/sync/pages.yaml, Projected
+fn projected(document: Value, keys: &[String]) -> Value {
+    let Value::Object(mut fields) = document else {
+        return document;
+    };
+    if keys.is_empty() {
+        return Value::Object(fields);
+    }
+    let mut projected = Object::default();
+    for key in keys {
+        if let Some(value) = fields.remove(key) {
+            projected.insert(key.as_str(), value);
+        }
+    }
+    Value::Object(projected)
 }

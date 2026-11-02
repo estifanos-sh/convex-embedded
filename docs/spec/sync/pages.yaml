@@ -30,7 +30,11 @@ Detected:
     is watched, which answers against the members its hold recorded, the fields it parked join
     their feeds (fields/feeds.yaml, Parked), and the open is unsubscribed once. A pending, refused or closed page is watched as any other; an open no page of which
     answered rows, a page released, re-run or refused by the store, a rebase and a close let go of
-    it; an open asked again with the same arguments first lets go of the one it would share.
+    it; an open asked again with the same arguments first lets go of the one it would share. The
+    open's re-run answers as its first run did, rows and all, which the device drops: a run tells
+    itself from the first only by a write it reads, which would run it again at once, and swapping
+    the open for a subscription that answers only a digest costs that subscription's first run,
+    the one the open stands in for.
   from: [Watch, Staged, Applied, principles.Convex, principles.Cost, principles.Events]
 
 Caller:
@@ -54,9 +58,19 @@ Lean:
     change's plain hash, 32 bytes, in one buffer and each member hash in another only where one
     differs from its plain hash; an open's or re-run's answer names its members only where its
     changes are not all of them in order, and its result's rows only where they are not its
-    `page`'s items, each its member in order. So each fact goes down once, and an open's answer
-    costs its rows' bodies and their digests.
+    `page`'s items, each its member in order, naming once (`resultKeys`) the keys of each where
+    every item is the same projection (Projected). So each fact goes down once, and an open's
+    answer costs its rows' bodies and their digests.
   from: [Hash, principles.Cost]
+
+Projected:
+  rule: >-
+    A result object holding a row's `_id` and `_creationTime` and otherwise only values equal to
+    the row's own is spliced in as that row: whole, or, holding fewer of its fields, as its
+    projection onto the keys it holds, in their order, which the device reads from the row it
+    holds. So the result part changes only with what its rows do not carry (its shape, its order,
+    its other values), and a row's change moves the row alone.
+  from: [Lean, Hash, principles.Cost]
 
 Unchanged:
   rule: >-
@@ -265,5 +279,12 @@ Collected:
 Cost:
   rule: >-
     A re-run costs what the page returns, within a log factor, and an `ack` what the answers changed:
-    a change costs its page two runs, and K changes send K bodies, never K².
-  from: [principles.Cost]
+    a change costs its page two runs, and K changes send K bodies, never K². The second run is the
+    `ack`'s: a watch leaves out a row it already sent only by reading a fact that orders the
+    device's `ack` against the row's change, which is either the `ack`'s own write, then in the
+    read set of the run that sent the row, or a stamp every write to the page's rows carries, read
+    as a bound on the acks a run reads. Convex gives a query no such stamp (no commit or snapshot
+    timestamp, `_creationTime` only for inserts, the wall clock barred by principles.Events), and
+    a watch's arguments are fixed, so the device's holding reaches a run only through a write; an
+    answer against the hold's members alone would resend every row changed since, K(K+1)/2 bodies.
+  from: [principles.Cost, principles.Events]

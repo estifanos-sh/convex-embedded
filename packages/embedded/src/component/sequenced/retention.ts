@@ -68,7 +68,7 @@ export class Retention {
    * needs and its open holds, never below its floor. A device whose pin stands below it raises the
    * pin to it, so the floor passes a base no record of it still needs.
    */
-  static async kept(this: void, db: QueryCtx["db"], doc: Head, floor: number): Promise<number> {
+  static async kept(this: void, db: QueryCtx["db"], doc: Head): Promise<number> {
     const field = doc.field;
     const [needed, held] = await Promise.all([
       db
@@ -80,7 +80,10 @@ export class Retention {
         .withIndex("by_field_and_seq", (q) => q.eq("field", field))
         .first(),
     ]);
-    return Math.max(floor, Math.min(doc.seq, needed?.needs ?? doc.seq, held?.seq ?? doc.seq));
+    return await new Floors(db).past(
+      field,
+      Math.min(doc.seq, needed?.needs ?? doc.seq, held?.seq ?? doc.seq),
+    );
   }
 
   /**

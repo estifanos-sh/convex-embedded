@@ -87,9 +87,11 @@ Quiet:
     read from its head's row, its floor's range above that capability and, only for a head past
     that seq, its log past it (a log page and its head's seq are written in one transaction), else
     its answer page (with `kept`) or its refusal, a field whose head is gone refused as collected
-    (mutations/delete.yaml, Gone); so only a move of one of its fields, or a floor passing
-    a seq the device holds where no pin of it held the floor (Collected), or its collection, runs a
-    feed again, and that run sends that field's answer alone.
+    (mutations/delete.yaml, Gone); an answer page reads the floor only as the ranges above its
+    capability and above `kept`, so a floor rising to the pin its device raised runs no feed again.
+    So only a move of one of its fields, or a floor passing a seq the device holds where no pin of
+    it held the floor (Collected), or its collection, runs a feed again, and that run sends that
+    field's answer alone.
   from: [Feed, Many, Collected, mutations/delete.Gone, principles.Cost]
 
 Split:

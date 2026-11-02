@@ -286,6 +286,7 @@ fn result() -> ResultEntry {
             path: "0".to_owned(),
             table: TABLE.to_owned(),
             row_id: ROW.to_owned(),
+            keys: Vec::new(),
         }],
         fields: vec![ResultField {
             path: "1".to_owned(),

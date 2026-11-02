@@ -35,10 +35,15 @@ export class Floors {
 
   /** Whether `field`'s floor stands above `seq`, read as that range alone ({@link Quiet}). */
   async above(field: string, seq: number): Promise<boolean> {
+    return (await this.past(field, seq)) > seq;
+  }
+
+  /** `field`'s floor where it stands above `seq`, else `seq`, read as that range alone ({@link Quiet}). */
+  async past(field: string, seq: number): Promise<number> {
     const row = await this.db
       .query("floors")
       .withIndex("by_field_and_floor", (q) => q.eq("field", field).gt("floor", seq))
       .first();
-    return row !== null;
+    return row?.floor ?? seq;
   }
 }

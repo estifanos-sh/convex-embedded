@@ -54,7 +54,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
 import type { Again, Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Lean, Predicted } from "../../../../docs/spec/sync/pages.yaml";
+import type { Lean, Predicted, Projected } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import { Tagged } from "./tagged";
 
@@ -242,8 +242,17 @@ export const resultPartValidator = v.object({
   result: v.any(),
   /** {@link Lean} */
   resultRows: v.optional(
-    v.array(v.object({ path: v.string(), table: v.string(), rowId: v.string() })),
+    v.array(
+      v.object({
+        path: v.string(),
+        table: v.string(),
+        rowId: v.string(),
+        keys: v.optional(v.array(v.string())),
+      }),
+    ),
   ),
+  /** {@link Lean} */
+  resultKeys: v.optional(v.array(v.string())),
   resultFields: v.array(
     v.object({
       path: v.string(),
@@ -1026,8 +1035,8 @@ export function resultPart(authored: unknown, rows: QueryRow[], unread: readonly
   return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
 }
 
-type ResultRow = { path: string; table: string; rowId: string };
-type ResultField = Omit<ResultRow, "path"> & { field: string; seq: number; at: string };
+type ResultRow = { path: string; table: string; rowId: string; keys?: string[] };
+type ResultField = { table: string; rowId: string; field: string; seq: number; at: string };
 
 /**
  * Each collaborative value a run read, and each member of one, by what it holds: a string by its
@@ -1079,7 +1088,7 @@ function readValues(rows: readonly QueryRow[]): (value: unknown) => ResultField 
   };
 }
 
-/** {@link Returned}, {@link Outlined} */
+/** {@link Returned}, {@link Outlined}, {@link Projected} */
 function matchResult(
   authored: unknown,
   rows: QueryRow[],
@@ -1131,14 +1140,22 @@ function matchResult(
     if (typeof fields._id === "string" && typeof fields._creationTime === "number") {
       const candidate = byId.get(fields._id);
       const held = record(candidate?.fields);
-      if (
-        candidate !== undefined &&
-        held !== undefined &&
-        Value.equal(without(fields, path), without(held, path)) &&
-        spliced(candidate, held, path)
-      ) {
-        resultRows.push({ path, table: candidate.table, rowId: fields._id });
-        return null;
+      if (candidate !== undefined && held !== undefined) {
+        const own = without(fields, path);
+        const row = without(held, path);
+        if (Value.equal(own, row) && spliced(candidate, held, path)) {
+          resultRows.push({ path, table: candidate.table, rowId: fields._id });
+          return null;
+        }
+        if (
+          Object.entries(own).every(
+            ([key, value]) => Object.hasOwn(row, key) && Value.equal(value, row[key]),
+          )
+        ) {
+          const keys = Object.keys(fields);
+          resultRows.push({ path, table: candidate.table, rowId: fields._id, keys });
+          return null;
+        }
       }
     }
     if (named(value, path)) return null;
