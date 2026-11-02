@@ -659,7 +659,7 @@ impl PushLane {
             if store.fields().behind(through)? {
                 return Ok(Reclaim::Behind);
             }
-            if store.fields().answered()? {
+            if store.fields().answered()? || store.fields().heading()? {
                 return Ok(Reclaim::Held);
             }
             let shown = store.fields().shown()?;

@@ -28,6 +28,10 @@
 //!   waits there. It takes up the pin the push answered for the Head entry, and keeps it.
 //! - `disclosed`: the answer names a field the device let go, and a page discloses it again before
 //!   the entry is placed: it reads nothing until the entry lands, then the Head's value.
+//! - `rotated`: a reclaimed replica keeps a Head wait for a field it does not hold: it rotates only
+//!   once the wait's receipt answers.
+//! - `typed`: the device types into the field it holds, each keystroke a mutation writing it,
+//!   pushed and answered merged: no read of it loads between keystrokes.
 //!
 //! Each count prints one `gate` line.
 
@@ -39,7 +43,8 @@ use remote::{Command, Effect, Input, Operations, RemoteDriver, RemoteScope, Remo
 use sequence::v2::{self, Hashes, Mint, Placing, FOLD};
 use sequence::{Diff, Entry, Writer};
 use storage::{
-    EmbeddedStore, Epoch, Field, FieldAt, RunEffects, RunFinish, RunPush, RunStart, Value,
+    EmbeddedStore, Epoch, Field, FieldAt, RunEffects, RunFinish, RunPush, RunRoom, RunStart,
+    RunWrite, Value,
 };
 use value::Object;
 
@@ -241,6 +246,50 @@ impl Played {
                     module_graph_hash: "0".repeat(64),
                 }),
             })?;
+            run.finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })
+        })()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    /// Queues a mutation under `mutation_id` that writes `text` to the field, unsent: one
+    /// keystroke.
+    fn write(&self, mutation_id: &str, text: &str) -> Result<(), String> {
+        let run = self.store.run();
+        (|| {
+            run.start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: mutation_id.to_owned(),
+                    function: "notes:type".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                }),
+            })?;
+            let mut row = Object::new();
+            row.insert("body", Value::String(text.to_owned()));
+            run.write(
+                &RunWrite::Patch {
+                    table: "notes".to_owned(),
+                    id: ROW.to_owned(),
+                    unset: Vec::new(),
+                    time: None,
+                    root: true,
+                },
+                RunRoom {
+                    read: usize::MAX,
+                    written: usize::MAX,
+                },
+                &Value::Object(row).encode(),
+            )?;
             run.finish(RunFinish::Returned {
                 result: None,
                 commit_ts: false,
@@ -1053,6 +1102,147 @@ fn disclosed(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// docs/spec/sync/reclaim.yaml, Rotate
+fn rotated(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-rotated", false)?;
+    for mutation in ["touch-0", "touch-1"] {
+        played.touch(mutation)?;
+    }
+    played.call(10, pull());
+    played.drain()?;
+    let store = Arc::clone(&played.store);
+    let replica = || store.replica().id().map_err(|error| error.to_string());
+    let before = replica()?;
+    let base = store
+        .fields()
+        .replica()
+        .map_err(|error| error.to_string())?
+        .base;
+    let counters = store
+        .fields()
+        .records()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(|authored| authored.record.counter.saturating_sub(base))
+        .collect::<Vec<_>>();
+    let [first, second] = counters.as_slice() else {
+        return Err(format!(
+            "the device holds {} records, not 2",
+            counters.len()
+        ));
+    };
+    played.answered(&[
+        Played::headed(*first, &[UNHELD]),
+        format!(r#"{{"outcome":"reclaimed","seq":0,"readyThrough":{second},"rows":[]}}"#),
+    ])?;
+    let mut held = report(
+        "P10",
+        "head wait: reclaimed while a Head wait is kept",
+        "rotations",
+        i64::from(replica()? != before),
+        0,
+    );
+    played.call(3, scope(&[], &["notes:get"]));
+    played.call(4, pull());
+    played.drain()?;
+    let receipt = played.placing.pop().ok_or("the driver asked no receipt")?;
+    let set = played.version.0;
+    played.transition(
+        set,
+        &[format!(
+            r#"{{"type":"QueryUpdated","queryId":{receipt},"value":{{"placed":{{"heads":[]}}}},"logLines":[]}}"#
+        )],
+    );
+    played.call(5, pull());
+    played.drain()?;
+    held &= report(
+        "P10",
+        "head wait: reclaimed, its receipt answered placed",
+        "rotations",
+        i64::from(replica()? != before),
+        1,
+    );
+    held &= report(
+        "P10",
+        "head wait: reclaimed, its receipt answered placed",
+        "Head waits kept",
+        played.headings()?,
+        0,
+    );
+    if let Some(ended) = &played.ended {
+        println!("head wait: the driver ended: {ended}");
+        held = false;
+    }
+    Ok(held)
+}
+
+/// docs/spec/fields/sequencer.yaml, Lag
+fn typed(dir: &Path) -> Result<bool, String> {
+    const TYPED: &str = "abcdefgh";
+    let mut played = Played::open(dir, "headwait-typed", false)?;
+    let store = Arc::clone(&played.store);
+    let (mut reads, mut loading, mut own, mut answered) = (0, 0, 0, 0);
+    let mut look = |text: &str| {
+        reads += 1;
+        match store.fields().read(&field()) {
+            Ok(Value::String(shown)) if shown == text => own += 1,
+            Ok(_) => {}
+            Err(_) => loading += 1,
+        }
+    };
+    for (at, call) in (0..TYPED.len()).zip(20..) {
+        let text = &TYPED[..=at];
+        played.write(&format!("type-{at}"), text)?;
+        look(text);
+        played.call(call, pull());
+        played.drain()?;
+        look(text);
+        if !played.pushes.is_empty() {
+            let fields = store.fields();
+            let base = fields.replica().map_err(|error| error.to_string())?.base;
+            let counter = fields
+                .records()
+                .map_err(|error| error.to_string())?
+                .first()
+                .map(|authored| authored.record.counter.saturating_sub(base))
+                .ok_or("the keystroke authored no record")?;
+            played.answered(&[format!(
+                r#"{{"outcome":"merge","seq":0,"readyThrough":{counter},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}},"follow":[{{"field":"{HELD}","seq":1,"cap":"{CAP}"}}]}}"#
+            )])?;
+            answered += 1;
+            look(text);
+        }
+    }
+    let records = store
+        .fields()
+        .records()
+        .map_err(|error| error.to_string())?
+        .len();
+    println!(
+        "head wait: held field, own write: {} keystrokes, {answered} answered merged, {records} records pending, {reads} reads, {own} of the own write",
+        TYPED.len()
+    );
+    let mut held = report(
+        "P11",
+        "head wait: held field, own write, reads loading",
+        "reads loading",
+        count(loading),
+        0,
+    );
+    held &= report(
+        "P11",
+        "head wait: held field, own write, reads of the own write",
+        "reads of the own write",
+        count(own),
+        count(reads),
+    );
+    if let Some(ended) = &played.ended {
+        println!("head wait: the driver ended: {ended}");
+        held = false;
+    }
+    Ok(held)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let followed = followed(dir)?;
     let unheld = unheld(dir)?;
@@ -1063,6 +1253,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let reclaimed = reclaimed(dir)?;
     let refused = refused(dir)?;
     let disclosed = disclosed(dir)?;
+    let rotated = rotated(dir)?;
+    let typed = typed(dir)?;
     Ok(followed
         && unheld
         && snapshot
@@ -1071,5 +1263,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         && reopened
         && reclaimed
         && refused
-        && disclosed)
+        && disclosed
+        && rotated
+        && typed)
 }

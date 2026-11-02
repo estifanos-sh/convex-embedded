@@ -163,7 +163,7 @@ impl Txn<'_> {
         for standing in self
             .fields_standing(&read)?
             .into_iter()
-            .filter(|held| held.ready)
+            .filter(|held| held.readable)
             .chain(self.fields_standing(&written)?)
         {
             bases.insert(

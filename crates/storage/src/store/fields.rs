@@ -190,7 +190,7 @@ pub(crate) type Owned = (String, String, String);
 /// A field the device holds, as a push names its base.
 pub(crate) struct Standing {
     pub(crate) name: Vec<u8>,
-    pub(crate) ready: bool,
+    pub(crate) readable: bool,
     pub(crate) seq: u64,
     pub(crate) pin: u64,
     pub(crate) cap: Option<Capability>,
@@ -872,7 +872,7 @@ impl Txn<'_> {
             return Ok(Some(Standing {
                 pin: Held::pin_stored(&meta),
                 cap: meta.capability(),
-                ready: meta.ready,
+                readable: meta.readable(),
                 seq: meta.seq,
                 name: meta.name,
             }));
@@ -881,7 +881,7 @@ impl Txn<'_> {
             .take(keys, touched, identity, place, &prefix)?
             .map(|held| Standing {
                 name: held.meta().name.clone(),
-                ready: held.meta().ready,
+                readable: held.meta().readable(),
                 seq: held.meta().seq,
                 pin: held.pin(),
                 cap: held.meta().capability(),
@@ -1073,6 +1073,12 @@ impl Txn<'_> {
     /// rolled back, so what it put back among the residents may be ahead of the store.
     pub(crate) fn fields_forget(&self) {
         self.store().fields.lock().clear();
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub(crate) fn fields_heading(&self) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| Ok(!keys.field_headings(&identity, 1)?.is_empty()))
     }
 
     /// Whether a record of the replica its push answered awaits its entries through the feed.
@@ -1355,7 +1361,12 @@ impl Txn<'_> {
                     continue;
                 };
                 let mut newest = None;
-                for counter in held.counters((keys, &prefix))? {
+                let counters = held.counters((keys, &prefix))?;
+                let heads = &held.meta().heads;
+                for counter in counters
+                    .into_iter()
+                    .filter(|counter| !heads.contains(counter))
+                {
                     if keys
                         .field_record_read(&identity, counter)?
                         .is_some_and(|record| record.answered)
@@ -1365,7 +1376,7 @@ impl Txn<'_> {
                 }
                 receipts.extend(newest.map(|counter| (name, counter, true)));
             }
-            for (name, counter) in keys.field_headings(&identity)? {
+            for (name, counter) in keys.field_headings(&identity, usize::MAX)? {
                 receipts.push((name, counter, false));
             }
             Ok(receipts)
@@ -1503,7 +1514,7 @@ impl Txn<'_> {
                     return Ok(false);
                 }
                 let mut headed = Vec::new();
-                for counter in &counters {
+                for counter in counters.iter().filter(|at| !held.meta().heads.contains(at)) {
                     let Some(unsent) = keys
                         .field_record_read(&identity, *counter)?
                         .filter(|record| record.answered)
@@ -1662,16 +1673,13 @@ impl Txn<'_> {
             let writer = keys.field_replica_read(&identity)?.writer;
             let mut staged = Writes::default();
             for counter in held.counters((keys, &prefix))? {
-                if !keys
-                    .field_record_read(&identity, counter)?
-                    .is_some_and(|unsent| unsent.answered)
-                {
-                    continue;
-                }
-                let heads = &mut held.meta_mut().heads;
-                if let Some(at) = heads.iter().position(|head| *head == counter) {
-                    heads.remove(at);
-                } else {
+                if !held.meta_mut().headed(counter) {
+                    if !keys
+                        .field_record_read(&identity, counter)?
+                        .is_some_and(|unsent| unsent.answered)
+                    {
+                        continue;
+                    }
                     held.refuse((keys, &prefix, &mut staged), writer, counter)?;
                 }
                 Self::resolve(keys, &identity, counter)?;

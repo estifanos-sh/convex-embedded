@@ -178,6 +178,11 @@ impl Fields<'_> {
         self.store.lock().fields_answered()
     }
 
+    /// Whether a Head entry the replica's receipt waits for has not landed (`Mark::Heading`).
+    pub fn heading(&self) -> Result<bool, StorageError> {
+        self.store.lock().fields_heading()
+    }
+
     /// The lowest floor each field of `names` is held at, in their order: of the device's
     /// unresolved records there and of the reads its queued mutations fold. None for a field
     /// neither holds.

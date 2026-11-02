@@ -180,6 +180,7 @@ impl Keys<'_> {
     pub(crate) fn field_headings(
         &self,
         identity: &str,
+        limit: usize,
     ) -> Result<Vec<(String, u64)>, StorageError> {
         let mut headings = Vec::new();
         self.range(
@@ -187,7 +188,7 @@ impl Keys<'_> {
                 .tag(Mark::Heading as u8),
             None,
             lsm::Order::Asc,
-            usize::MAX,
+            limit,
             &mut |mut fields, value| {
                 headings.push((fields.text()?, super::fields::be(value)?));
                 Ok(true)
