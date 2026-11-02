@@ -72,6 +72,25 @@ export class Scanned implements Members {
     throw Scanned.#open();
   }
 
+  keyed(container: number): boolean {
+    return this.json.charCodeAt(container) === OPEN_OBJECT;
+  }
+
+  async key(container: number, level: number, index: number): Promise<string | undefined> {
+    if (!this.keyed(container)) return undefined;
+    const { at } = await this.member(container, level, index);
+    for (let past = at + 1; past < this.json.length; past++) {
+      const char = this.json.charCodeAt(past);
+      if (char === BACKSLASH) past++;
+      else if (char === QUOTE) {
+        const key: unknown = JSON.parse(this.json.slice(at, past + 1));
+        if (typeof key === "string") return key;
+        break;
+      }
+    }
+    throw Scanned.#open();
+  }
+
   closing(at: number, _level: number): Promise<number> {
     let depth = 0;
     let quoted = false;

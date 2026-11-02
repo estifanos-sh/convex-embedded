@@ -122,6 +122,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 table?: string;
                 tops?: ArrayBuffer;
               };
+              json?: string;
               marks?: Array<{
                 from: number;
                 key: string;
@@ -282,6 +283,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table?: string;
                     tops?: ArrayBuffer;
                   };
+                  json?: string;
                   marks?: Array<{
                     from: number;
                     key: string;
@@ -896,6 +898,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 table?: string;
                 tops?: ArrayBuffer;
               };
+              json?: string;
               marks?: Array<{
                 from: number;
                 key: string;
@@ -1146,6 +1149,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 table?: string;
                 tops?: ArrayBuffer;
               };
+              json?: string;
               marks?: Array<{
                 from: number;
                 key: string;
@@ -1294,6 +1298,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 table?: string;
                 tops?: ArrayBuffer;
               };
+              json?: string;
               marks?: Array<{
                 from: number;
                 key: string;
@@ -1523,6 +1528,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table?: string;
                     tops?: ArrayBuffer;
                   };
+                  json?: string;
                   marks?: Array<{
                     from: number;
                     key: string;
@@ -1843,6 +1849,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 table?: string;
                 tops?: ArrayBuffer;
               };
+              json?: string;
               marks?: Array<{
                 from: number;
                 key: string;

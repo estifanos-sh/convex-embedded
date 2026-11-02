@@ -17,9 +17,12 @@ import type { Range } from "../../src/sequence/v2/resolve";
 import { Tag } from "../../src/sequence/v2/tag";
 import { Hashes } from "../../src/sequence/v2/view";
 import { Values } from "../../src/sequence/values";
+import { pointerPart } from "../../src/schema/id";
 import type { Id, MutationCtx } from "../../src/component/server";
 import type { Audited } from "../../../../docs/spec/sync/drift.yaml";
-import type { Chained, Window as WindowLaw } from "../../../../docs/spec/fields/base.yaml";
+import type { Chained, Sealed, Window as WindowLaw } from "../../../../docs/spec/fields/base.yaml";
+import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
+import { DocumentSize } from "../../src/lib/size";
 import { Audit } from "../../src/component/sequenced/audit";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
@@ -135,6 +138,37 @@ class Device {
  * with `Composite`; each device learns the log as a feed delivers it, its own entries placed as its
  * own and every other applied. Every device must end on the head's value and root.
  */
+/** {@link Shared}, {@link Sealed} */
+export interface Handed {
+  readonly hosted: number;
+  readonly bytes: number;
+  readonly frame: number;
+  readonly json: number;
+}
+
+const hosting = (field: string, value: Value): { path: string; id: string }[] => {
+  const out: { path: string; id: string }[] = [];
+  const visit = (held: Value | undefined, path: string): void => {
+    if (typeof held === "string" && held.startsWith("id:"))
+      out.push({ path, id: `hosted:${held.slice(3)}` });
+    else if (Array.isArray(held)) held.forEach((item, at) => visit(item, `${path}/${at}`));
+    else
+      for (const [key, item] of Object.entries(Values.object(held ?? null) ?? {}))
+        visit(item, `${path}/${pointerPart(key)}`);
+  };
+  visit(value, `/${pointerPart(field)}`);
+  return out;
+};
+
+const hosted = (value: Value | undefined): Value | undefined => {
+  if (typeof value === "string" && value.startsWith("id:")) return `hosted:${value.slice(3)}`;
+  if (Array.isArray(value)) return value.map((item) => hosted(item) ?? null);
+  const fields = Values.object(value ?? null);
+  return fields === undefined
+    ? value
+    : Object.fromEntries(Object.entries(fields).map(([key, item]) => [key, hosted(item) ?? null]));
+};
+
 export class Kinds3 {
   readonly deployment = new Deployment();
   readonly devices: Device[];
@@ -341,6 +375,52 @@ export class Kinds3 {
     return answered;
   }
 
+  async handed(w: number, from: number): Promise<Handed[]> {
+    const device = this.devices[w] as Device;
+    const out: Handed[] = [];
+    let hosted = 0;
+    const count = (value: Value | undefined): void => {
+      if (typeof value === "string") hosted += 1;
+      else if (Array.isArray(value)) for (const item of value) count(item);
+      else for (const item of Object.values(Values.object(value ?? null) ?? {})) count(item);
+    };
+    await this.deployment.run("handed", async (ctx: MutationCtx) => {
+      const base = new Base(ctx.db, SECRET, true);
+      const links = new Links(async (_table, field, value) => {
+        count(value);
+        return hosting(field, value);
+      });
+      const mates: Folded[] = [];
+      for (const rec of device.inflight.slice(from)) {
+        const span = { since: rec.since, counter: rec.counter };
+        const batch = new Map([[FIELD, mates]]);
+        const read = await base.read(FIELD, this.kind, device.writer.bytes, rec.base, batch, span);
+        hosted = 0;
+        const [row] = await links.whole([
+          {
+            table: "kinds",
+            rowId: "k1",
+            lineage: "k1",
+            fields: [
+              { field: "value", ref: FIELD, base: base.seal(device.writer.bytes, FIELD, read) },
+            ],
+          },
+        ]);
+        const json = row?.fields[0]?.base.json ?? "";
+        const frame = row?.fields[0]?.base.state ?? new ArrayBuffer(0);
+        out.push({
+          hosted,
+          bytes: DocumentSize.value(row) - DocumentSize.value(json) - DocumentSize.value(frame),
+          frame: frame.byteLength,
+          json: json.length,
+        });
+        const { counter, base: at, pin, edits, clock } = rec;
+        mates.push({ counter, base: at, pin, edits, clock, merged: true });
+      }
+    });
+    return out;
+  }
+
   /** The records of `w` from `from`, read ahead as one segment, a link rebuilds wrongly ({@link Chained}). */
   async mismatched(w: number, from: number): Promise<number> {
     const device = this.devices[w] as Device;
@@ -354,7 +434,7 @@ export class Kinds3 {
     await this.deployment.run("mismatched", async (ctx: MutationCtx) => {
       const chained = new Base(ctx.db, SECRET, true);
       const whole = new Base(ctx.db, SECRET);
-      const links = new Links();
+      const links = new Links(async (_table, field, value) => hosting(field, value));
       const mates: Folded[] = [];
       for (const rec of device.inflight.slice(from)) {
         const span = { since: rec.since, counter: rec.counter };
@@ -375,7 +455,9 @@ export class Kinds3 {
           const rebuilt = row?.fields[0]?.base;
           if (rebuilt === undefined) throw new Error("no field");
           chained.verify(device.writer.bytes, FIELD, rebuilt);
-          if (canonical(rebuilt.value) !== canonical(expected.value)) throw new Error("value");
+          const value =
+            rebuilt.json === undefined ? rebuilt.value : jsonToConvex(JSON.parse(rebuilt.json));
+          if (canonical(value) !== canonical(hosted(expected.value))) throw new Error("value");
         } catch {
           wrong += 1;
         }

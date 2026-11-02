@@ -282,7 +282,7 @@ export class Run {
     const values = written.map((value) => {
       const held = this.source.held(value.table, value.rowId, value.field);
       if (held === undefined) return value;
-      const edit = Deltas.of(Heads.value(held.base), value.value);
+      const edit = Deltas.of(this.source.rendered(held), value.value);
       return Deltas.bytes(edit) < Deltas.bytes(value.value)
         ? { ...value, value: edit, edit: true as const }
         : value;
@@ -402,7 +402,7 @@ export class Run {
     const base = await this.source.based(head.table, head.rowId, head.field);
     if (base === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A join's edit names a field with no B.");
-    return Deltas.apply(Heads.value(base.base), delta);
+    return Deltas.apply(this.source.rendered(base), delta);
   }
 
   /** The run's mutation context, whose `ctx.storage.delete` forgets the bound upload ({@link Provenance}, {@link Elsewhere}). */

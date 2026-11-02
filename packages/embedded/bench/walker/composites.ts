@@ -14,10 +14,11 @@ import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { OrderPage } from "../../src/sequence/v2/order";
 import { ViewPage } from "../../src/sequence/v2/view";
-import { type HeadReads, Kinds3 } from "./composite";
+import { type Handed, type HeadReads, Kinds3 } from "./composite";
 import type { Spent } from "./deployment";
 import { named } from "./kinds";
 import type { Window } from "../../../../docs/spec/fields/base.yaml";
+import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 
 /** What one write's batch, `B` and compile spent. */
 export interface Cost {
@@ -128,6 +129,62 @@ export class CompositeCost {
       simulation.write(0, (value) => [...items(value), { n: 1, v: at }]);
     const [, ...links] = await simulation.chain(0, from);
     return Math.round(links.reduce((sum, bytes) => sum + bytes, 0) / Math.max(links.length, 1));
+  }
+
+  /** Linked records over integer-keyed maps holding ids, rebuilt wrongly ({@link Shared}). */
+  static async keyed(rounds: number): Promise<number> {
+    const kind = named("list");
+    if (kind === undefined) throw new Error("no list kind");
+    const simulation = new Kinds3("list", kind, 1);
+    await simulation.start();
+    simulation.write(0, () =>
+      Array.from({ length: 8 }, (_, at) => ({ n: 0, b: `id:b${at}`, "9": `id:9${at}`, "10": "x" })),
+    );
+    await CompositeCost.#settle(simulation, false);
+    let wrong = 0;
+    for (let round = 0; round < rounds; round++) {
+      for (const key of ["10", "9", "b", "10", "n", "9"])
+        simulation.write(0, (value) =>
+          items(value).map((item, at) => {
+            const fields = Values.object(item) ?? {};
+            if (at !== round % 8) return item;
+            return key === "n"
+              ? { ...fields, n: Number(fields.n) + 1 }
+              : { ...fields, [key]: `id:${key}${round}` };
+          }),
+        );
+      wrong += await simulation.mismatched(0, 0);
+      await CompositeCost.#settle(simulation, false);
+    }
+    return wrong;
+  }
+
+  /** {@link Shared} */
+  static async handed(size: number): Promise<Handed> {
+    const kind = named("ids");
+    if (kind === undefined) throw new Error("no ids kind");
+    const simulation = new Kinds3("ids", kind, 1);
+    await simulation.start();
+    const id = (at: number): string => `paragraphs|${at.toString(16).padStart(36, "0")}`;
+    for (let from = 0; from < size; from += 64) {
+      const added = Array.from({ length: Math.min(64, size - from) }, (_, at) => id(from + at));
+      simulation.write(0, (value) => [...items(value), ...added]);
+      await CompositeCost.#settle(simulation, false);
+    }
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    for (let at = 0; at < LIMITS.sequencerBatch; at++)
+      simulation.write(0, (value) => [...items(value), id(size + at)]);
+    const [, ...links] = await simulation.handed(0, from);
+    const mean = (of: (handed: Handed) => number): number =>
+      Math.round(links.reduce((sum, handed) => sum + of(handed), 0) / Math.max(links.length, 1));
+    return {
+      hosted: mean(({ hosted }) => hosted),
+      bytes: mean(({ bytes }) => bytes),
+      frame: mean(({ frame }) => frame),
+      json: mean(({ json }) => json),
+    };
   }
 
   /** The bytes an append's push hands its compile ({@link Window}). */

@@ -11,6 +11,7 @@ import type {
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Expiry } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Chained } from "../../../../../docs/spec/fields/base.yaml";
+import type { Shared } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Twice } from "../../../../../docs/spec/storage/component/heads.md";
 
 /**
@@ -120,7 +121,7 @@ export const enqueuedValidator = v.object({ ...answerValidator.fields, queued: v
 /**
  * `B` as a push reads it at seq `base`, sealed for the push that compiles against it: a text's
  * value, or any other kind's whole state (`States`) and the repairs it made of the writer's
- * earlier records; a text's `pin` is its floor ({@link Expiry}).
+ * earlier records; a text's `pin` is its floor ({@link Expiry}); `json` ({@link Shared}).
  */
 export const baseValidator = v.object({
   base: v.number(),
@@ -147,6 +148,7 @@ export const baseValidator = v.object({
    */
   state: v.optional(v.bytes()),
   value: v.optional(v.any()),
+  json: v.optional(v.string()),
   fixes: v.optional(v.bytes()),
   /**
    * A hosted `B`'s head row as its read found it, which the write that places on it in the same

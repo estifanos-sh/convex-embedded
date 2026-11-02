@@ -58,6 +58,9 @@ Window:
     authors on the whole value, byte for byte. Any other container crosses whole, and a write with
     no window reads `B`'s views whole first; one with windows reads each container but its lists
     first (a set, a text, a map's plain keys), so the law runs once and not once a page of them.
+    The run cuts the values as its handler read and wrote them, ids hosted: a hosted id names one
+    row and a row one lineage id, so the cut is the lineage values' cut, and only the cut is mapped
+    back to lineage ids.
   from: [fields/kinds.Diff, Sealed, principles.Cost]
 
 Once:
@@ -93,7 +96,8 @@ Chained:
     of its segment to read the field on a branch gets it whole, its value as the rendered JSON
     (storage/component/rendered.md, Json) and its frame (Sealed), and each later record reading the
     same branch gets only the frame's pages no record before it got as they stand and its value's
-    edits since the record before (`Field.edits`). The push rebuilds each `B` whole before its record runs, so the run and
-    its compile read exactly the `B` read whole: a segment pays the field's whole once, and each
-    record after it what changed. A text's `B` is answered whole.
+    edits since the record before (`Field.edits`). The push rebuilds each `B` whole before its record runs, its value as
+    JSON whose ids are hosted (fields/lineage.yaml, Shared), so the run and its compile read exactly
+    the `B` read whole: a segment pays the field's whole once, and each record after it what
+    changed. A text's `B` is answered whole.
   from: [Batched, Flat, Sealed, principles.Cost]

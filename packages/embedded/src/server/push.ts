@@ -1,4 +1,4 @@
-import { ConvexError, v, type Infer } from "convex/values";
+import { ConvexError, v, type Infer, type Value } from "convex/values";
 import {
   mutationGeneric,
   type GenericDataModel,
@@ -277,7 +277,10 @@ export class Push {
       return { answers: request.records.map(() => Push.#unbound()), pinned: [] };
     const caller = identity === undefined ? {} : { identity };
     let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [], refused: [] };
-    let links = new Links();
+    const lineages = new Lineages(ctx, this.installation);
+    const hosting = (table: string, field: string, value: Value) =>
+      lineages.ids(table, field, value);
+    let links = new Links(hosting);
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
     let predicted = true;
@@ -295,7 +298,6 @@ export class Push {
      * record of the call reads it again.
      */
     const settled = new Set<string>();
-    const lineages = new Lineages(ctx, this.installation);
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
       if (push === undefined) break;
@@ -326,7 +328,7 @@ export class Push {
           predicted,
           reserve,
         );
-        links = new Links();
+        links = new Links(hosting);
       }
       if (prepared.crossed !== undefined) {
         if (at === 0)
@@ -362,10 +364,10 @@ export class Push {
         continue;
       }
       const { args, ...rest } = pushed;
-      const reads = predicted ? await links.whole(prepared.reads[at - prepared.from] ?? []) : [];
       lineages.clear();
-      await lineages.find([args, reads]);
+      await lineages.find(args);
       const authored = await lineages.bind(recordOf(args) ?? {});
+      const reads = predicted ? await links.whole(prepared.reads[at - prepared.from] ?? []) : [];
       const unsettled = (read: Read) => stood(read).filter((top) => !settled.has(Push.#top(top)));
       const run = (ahead: Read, named: readonly Named[]) => ({
         ...authored,
@@ -391,16 +393,14 @@ export class Push {
        * those reads back too. A segment's first record was checked before its read-ahead.
        */
       const ahead: Read = [];
-      const named = new Map(lineages.pairs(args).map((pair) => [pair.lineage, pair]));
-      let used = DocumentSize.value([run(ahead, [...named.values()])]);
+      const named = lineages.pairs(args);
+      let used = DocumentSize.value([run(ahead, named)]);
       for (const row of reads) {
-        const pairs = lineages.pairs(row).filter(({ lineage }) => !named.has(lineage));
-        used += DocumentSize.value([row, unsettled([row]), pairs]) - DocumentSize.value([[]]);
+        used += DocumentSize.value([row, unsettled([row])]) - DocumentSize.value([[]]);
         if (used > LIMITS.functionArgumentBytes) break;
         ahead.push(row);
-        for (const pair of pairs) named.set(pair.lineage, pair);
       }
-      const argument = run(ahead, [...named.values()]);
+      const argument = run(ahead, named);
       const standing = unsettled(ahead);
       const carried = new Set(ahead.flatMap(({ fields }) => fields.map(({ ref }) => ref)));
       const reserved = prepared.pages[at - prepared.from] ?? [];

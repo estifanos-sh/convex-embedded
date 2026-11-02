@@ -4,7 +4,8 @@ Fits:
   rule: >-
     A value a write leaves holds at most 1024 fields an object, 8192 items an array and 1 MiB of
     JSON as rendered (items and nodes with `_id` and `children`), measured in both languages as
-    `JSON.stringify(convexToJson(value))`; a write past one is `limitExceeded` and lands nothing, on
+    `JSON.stringify(convexToJson(value))`, on the deployment the value as the run's handler wrote
+    it, its ids hosted; a write past one is `limitExceeded` and lands nothing, on
     the device and in the deployment's compile. Only writes are measured, so a merge past a bound
     renders.
   from: [principles.OnePath, runtime/limits/documents.Document]

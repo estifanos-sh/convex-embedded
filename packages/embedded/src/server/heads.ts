@@ -22,6 +22,7 @@ import type { Answers, Hosted } from "../../../../docs/spec/storage/component/re
 import type { Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Caller } from "../../../../docs/spec/sync/pages.yaml";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Again, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import { memberKey } from "./capture";
 
@@ -46,6 +47,8 @@ export interface Held {
   readonly opened?: Opened;
   /** {@link Outlined} */
   readonly lazy?: readonly Lazy[];
+  /** {@link Shared} */
+  readonly hosted?: true;
 }
 
 /** A row's lineage id and its collaborative fields, as a read answers them. */

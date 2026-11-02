@@ -11,7 +11,7 @@ import type {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import { Windows } from "../component/sequenced/windows";
+import type { Based } from "../component/sequenced/answers";
 import { currentRuntime } from "../contract/wire";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
 import { type HostedIds, validateJson } from "../client/validate";
@@ -261,7 +261,10 @@ export class Mutation {
     const inserts = Inserts.match(pushed.inserts, capture.ledger.inserts());
     for (const { table, id, localId } of inserts.taken)
       if (localId !== undefined) capture.lineages.inserted(table, id, localId);
-    const writes = await new Writes(capture, run.source, this.installation).list(inserts.lineages);
+    const writes = await new Writes(capture, run.source, this.installation).list(
+      inserts.lineages,
+      true,
+    );
     await run.close();
     const answered = await ctx.runMutation(component.sequencer.enqueue, {
       writer,
@@ -308,16 +311,16 @@ export class Mutation {
   #queued(writes: readonly Written[], windowed = false) {
     const queued = [];
     for (const written of writes) {
-      const { table, rowId, field, ref, lineage, kind, base } = written;
+      const { table, rowId, field, ref, lineage, kind, base, windows } = written;
       const search = this.installation.search.of(written);
       queued.push({
         field: ref,
         ...(kind === undefined ? {} : { kind }),
         place: { table, rowId, field },
         lineage,
-        ...(windowed
-          ? Mutation.#cut(written)
-          : { ...(base === undefined ? {} : { base }), written: written.written }),
+        ...(base === undefined ? {} : { base: windowed ? Mutation.#sealed(base) : base }),
+        written: written.written,
+        ...(windows === undefined ? {} : { windows: [...windows] }),
         ...(search === undefined ? {} : { search }),
       });
     }
@@ -325,11 +328,9 @@ export class Mutation {
   }
 
   /** {@link Window} */
-  static #cut(this: void, written: Written) {
-    const { kind, base } = written;
-    if (base === undefined) return { written: written.written };
-    const { value: _value, ...sealed } = base;
-    return { base: sealed, ...Windows.cut(kind, base, written.written) };
+  static #sealed(this: void, base: Based): Based {
+    const { value: _value, json: _json, ...sealed } = base;
+    return sealed;
   }
 
   /**

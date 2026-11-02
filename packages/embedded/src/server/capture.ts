@@ -483,12 +483,13 @@ export class Capture implements HostedWriter, Reader {
   async #overlay(
     table: string,
     rowId: string,
-    { field, lazy }: Held,
+    { field, lazy, hosted: read }: Held,
     value: ConvexValue,
   ): Promise<ConvexValue> {
     // A copy: the run's handler may change what it read in place, and the `B` it came from
     // is what the run's writes compile against.
-    const hosted = await this.lineages.hosted(table, field, Value.clone(value));
+    const copy = Value.clone(value);
+    const hosted = read === true ? copy : await this.lineages.hosted(table, field, copy);
     if (lazy === undefined) return hosted;
     if (this.disclosure === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A run with no disclosure read an outline.");

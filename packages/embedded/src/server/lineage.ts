@@ -7,7 +7,7 @@ import type { IdReference } from "../schema/id";
 import type { Named } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
-import type { Lineage, Shared } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Lineage, Rendered, Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
@@ -150,8 +150,22 @@ export class Lineages {
    * lineage id no replay has inserted yet stays as it is: the row it names has not arrived.
    */
   async hosted<T>(table: string, field: string, value: T): Promise<T> {
+    const moved = await this.ids(table, field, value);
+    if (moved.length === 0) return value;
+    const copy = Value.clone(value);
+    const root: Record<string, T> = { [field]: copy };
+    for (const { path, id } of moved) Pointer.write(root, path, id);
+    return root[field] ?? copy;
+  }
+
+  /** Each id of `value` whose hosted id is another, by its path from the field ({@link Rendered}). */
+  async ids(
+    table: string,
+    field: string,
+    value: unknown,
+  ): Promise<{ readonly path: string; readonly id: string }[]> {
     const references = this.#references(table, field, value);
-    if (references.length === 0) return value;
+    if (references.length === 0) return [];
     const local = this.#minted;
     // A hosted id names its own row: only an id a replica minted is looked up, once.
     const found = await this.#look(
@@ -164,10 +178,10 @@ export class Lineages {
         )
         .map(({ table: owner, id }) => ({ table: owner, lineage: id })),
     );
-    return Lineages.#rewrite(field, value, references, ({ table: owner, id }) => {
+    return references.flatMap(({ path, table: owner, id }) => {
       const hosted = local.get(id) ?? found.get(`${owner}\u0000${id}`) ?? id;
       this.#read.set(`${owner}\u0000${hosted}`, id);
-      return hosted;
+      return hosted === id ? [] : [{ path, id: hosted }];
     });
   }
 

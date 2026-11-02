@@ -344,6 +344,55 @@ export class Scale {
     });
     gates.push({
       item: "C1",
+      name: "composite read-ahead hosted keyed mismatches",
+      unit: "records a link with hosted ids rebuilds into another B than the record read whole",
+      n: 4,
+      small: await CompositeCost.keyed(4),
+      large: await CompositeCost.keyed(16),
+      bound: 0,
+    });
+    const [handedFew, handedMany] = [
+      await CompositeCost.handed(200),
+      await CompositeCost.handed(2_000),
+    ];
+    gates.push(
+      {
+        item: "C1",
+        name: "composite read-ahead ids hosted",
+        unit: "ids a linked record's push hosts for its run",
+        n: 200,
+        small: handedFew.hosted,
+        large: handedMany.hosted,
+      },
+      {
+        item: "C1",
+        name: "composite run row bytes",
+        unit: "bytes a linked record's read-ahead row hands its run past B's JSON and frame",
+        n: 200,
+        small: handedFew.bytes,
+        large: handedMany.bytes,
+      },
+      {
+        item: "C1",
+        name: "composite run B frame",
+        unit: "bytes of B's frame a linked record's run takes: its folds' changed pages, whole",
+        n: 200,
+        small: handedFew.frame,
+        large: handedMany.frame,
+        bound: 3,
+      },
+      {
+        item: "C1",
+        name: "composite run B JSON",
+        unit: "UTF-16 units of B's JSON a record's run reads, as plain Convex reads the document",
+        n: 200,
+        small: handedFew.json,
+        large: handedMany.json,
+        bound: 11,
+      },
+    );
+    gates.push({
+      item: "C1",
       name: "composite write crossed bytes",
       unit: "bytes a record's push hands its compile",
       n: 200,

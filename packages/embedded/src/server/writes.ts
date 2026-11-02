@@ -2,14 +2,17 @@ import { ConvexError, type ValidatorJSON, type Value } from "convex/values";
 
 import type { Based } from "../component/sequenced/answers";
 import { Lineage } from "../component/sequenced/lineage";
+import { Windows } from "../component/sequenced/windows";
+import type { Window } from "../component/sequenced/windowed";
 import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
 import { validateJson } from "../client/validate";
 import { Fits } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
-import type { Bases } from "./bases";
+import type { Base, Bases } from "./bases";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import type { Once } from "../../../../docs/spec/fields/base.yaml";
+import type { Once, Window as WindowLaw } from "../../../../docs/spec/fields/base.yaml";
+import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /** One collaborative field a mutation wrote, as the component compiles it. */
 export interface Written {
@@ -23,6 +26,7 @@ export interface Written {
   readonly base?: Based | undefined;
   /** The value the mutation wrote last, each id inside it as its row's lineage id. */
   readonly written: Value;
+  readonly windows?: readonly Window[];
 }
 
 /**
@@ -42,7 +46,10 @@ export class Writes {
    * Every field written, in the order its rows were written; `lineages` names a row this
    * mutation inserted for a device's insert by the id the device minted.
    */
-  async list(lineages: ReadonlyMap<string, string> = new Map()): Promise<Written[]> {
+  async list(
+    lineages: ReadonlyMap<string, string> = new Map(),
+    windowed = false,
+  ): Promise<Written[]> {
     const out: Written[] = [];
     for (const { table, rowId, field, value } of this.capture.ledger.initializers()) {
       const kind = this.installation.kinds.get(table)?.get(field);
@@ -54,7 +61,11 @@ export class Writes {
         ref: Lineage.ref(table, lineage, field),
         lineage,
         kind,
-        written: Writes.#fits(kind, await this.#value(table, field, value)),
+        written: await this.capture.lineages.lineage(
+          table,
+          field,
+          this.#value(table, field, kind, value),
+        ),
       });
     }
     for (const { table, id, field, value } of this.capture.ledger.merged()) {
@@ -70,14 +81,46 @@ export class Writes {
         lineage: this.source.lineage(table, id) ?? id,
         kind,
         base: based.base,
-        written: Writes.#fits(kind, await this.#value(table, field, value)),
+        ...(await this.#cut(
+          table,
+          field,
+          kind,
+          based,
+          this.#value(table, field, kind, value),
+          windowed,
+        )),
       });
     }
     return out;
   }
 
-  /** `value` checked against its field's declaration, each hosted id as its row's lineage id. */
-  async #value(table: string, field: string, value: unknown): Promise<Value> {
+  /** {@link WindowLaw} */
+  async #cut(
+    table: string,
+    field: string,
+    kind: Kind | undefined,
+    based: Base,
+    written: Value,
+    windowed: boolean,
+  ): Promise<{ readonly written: Value; readonly windows?: readonly Window[] }> {
+    const { lineages } = this.capture;
+    const { base } = based;
+    const read =
+      !windowed || kind === undefined || base.token === "" || base.state === undefined
+        ? undefined
+        : base.json !== undefined
+          ? this.source.rendered(based)
+          : base.value === undefined
+            ? undefined
+            : await lineages.hosted(table, field, base.value);
+    if (kind === undefined || read === undefined)
+      return { written: await lineages.lineage(table, field, written) };
+    const cut = Windows.of(kind, read, written);
+    return { written: await lineages.lineage(table, field, cut.written), windows: cut.windows };
+  }
+
+  /** {@link FitsLaw} */
+  #value(table: string, field: string, kind: Kind | undefined, value: unknown): Value {
     const definition = this.installation.mergeFields.get(table)?.get(field);
     const path = `${table}.${field}`;
     if (definition?.kind === "text") {
@@ -91,7 +134,7 @@ export class Writes {
     } else if (definition?.kind === "doc") this.#check(value, definition.projection, path);
     else if (definition?.kind === "count" && typeof value !== "number")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
-    return await this.capture.lineages.lineage(table, field, value as Value);
+    return Writes.#fits(kind, value as Value);
   }
 
   /**

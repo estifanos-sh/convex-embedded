@@ -1,9 +1,12 @@
+import { jsonToConvex, type Value } from "convex/values";
+
 import type { Based, Read, Rows } from "../component/sequenced/answers";
 import { Heads, type Row, type Source } from "./heads";
 import type { Installation } from "./installation";
 import type { Absent } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Reads } from "../../../../docs/spec/fields/merge.yaml";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 
 /** One field's `B` as a mutation read it: its `fieldRef`, and the base it compiles against. */
 export interface Base {
@@ -34,6 +37,7 @@ export type Wanted = { table: string; rowId: string; fields: string[] }[];
  */
 export class Bases implements Source {
   readonly #held = new Map<string, Held>();
+  readonly #parsed = new Map<string, Value>();
 
   constructor(
     private readonly installation: Installation,
@@ -91,7 +95,7 @@ export class Bases implements Source {
   }
 
   static #shown(this: void, based: Based): Based {
-    const { base, needs, token, text, marks, value } = based;
+    const { base, needs, token, text, marks, value, json } = based;
     return {
       base,
       needs,
@@ -99,6 +103,7 @@ export class Bases implements Source {
       ...(text === undefined ? {} : { text }),
       ...(marks === undefined ? {} : { marks }),
       ...(value === undefined ? {} : { value }),
+      ...(json === undefined ? {} : { json }),
     };
   }
 
@@ -153,11 +158,29 @@ export class Bases implements Source {
           return held === undefined ||
             (held.base.token === "" && definitions?.get(field)?.optional === true)
             ? []
-            : [{ field, ref: held.ref, value: Heads.value(held.base) }];
+            : [
+                {
+                  field,
+                  ref: held.ref,
+                  value: this.rendered(held),
+                  ...(held.base.json === undefined ? {} : { hosted: true as const }),
+                },
+              ];
         }),
       });
     }
     return out;
+  }
+
+  /** {@link Shared} */
+  rendered({ ref, base }: Base): Value {
+    if (base.json === undefined) return Heads.value(base);
+    let parsed = this.#parsed.get(ref);
+    if (parsed === undefined) {
+      parsed = jsonToConvex(JSON.parse(base.json));
+      this.#parsed.set(ref, parsed);
+    }
+    return parsed;
   }
 
   /** The `B` of one field of a row, read now when no read of it came first. */
