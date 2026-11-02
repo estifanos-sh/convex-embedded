@@ -30,7 +30,7 @@ export class QueueCost {
     const { result, spent } = await deployment.call<{ term: number; listing: Listing }>(
       "list",
       queued,
-      { limit: LIMITS.sequencerBatch, after: [], resting: [] },
+      { limit: LIMITS.sequencerBatch, fields: LIMITS.sequencerRunning, running: [], resting: [] },
     );
     return { listing: result.listing, read: spent.documentsRead };
   }

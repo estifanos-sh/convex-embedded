@@ -280,4 +280,6 @@ export default defineEmbeddedSchema({
   /** The `inserts` check's plain Convex control (`linear/convex/plain.ts`). */
   plainPapers: defineTable({ run: v.string(), blocks: v.array(v.id("plainBlocks")) }),
   plainBlocks: defineTable({ paper: v.id("plainPapers"), text: v.string() }),
+  /** The `reap` check's hold of the scheduler (`linear/convex/scheduler.ts`): its waits begun, its release. */
+  gates: defineTable({ kind: v.string() }).index("by_kind", ["kind"]),
 });

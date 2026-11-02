@@ -181,11 +181,20 @@ export const embeddedManifest = {
     texts: { kind: "query", placement: "replicated", visibility: "public" },
     touch: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
+  scheduler: {
+    begun: { kind: "mutation", placement: "remote", visibility: "public" },
+    hold: { kind: "mutation", placement: "remote", visibility: "public" },
+    holding: { kind: "query", placement: "remote", visibility: "public" },
+    release: { kind: "mutation", placement: "remote", visibility: "public" },
+    released: { kind: "query", placement: "remote", visibility: "public" },
+    wait: { kind: "action", placement: "remote", visibility: "public" },
+  },
   sequencer: {
     begin: { kind: "mutation", placement: "remote", visibility: "public" },
     disclose: { kind: "query", placement: "remote", visibility: "public" },
     handles: { kind: "query", placement: "remote", visibility: "public" },
     kept: { kind: "query", placement: "remote", visibility: "public" },
+    lineages: { kind: "query", placement: "remote", visibility: "public" },
     mark: { kind: "mutation", placement: "remote", visibility: "public" },
     reset: { kind: "mutation", placement: "remote", visibility: "public" },
     standing: { kind: "query", placement: "remote", visibility: "public" },
@@ -291,7 +300,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "d59e3e75387b2ca1f07c51f744b97ed7d7f9ac05cdeff2f894f1bc07f45b9c0a";
+export const moduleGraphHash = "3d550ae5de6758df004fb56589195c69351003b07f3c107093cde978f7c28107";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

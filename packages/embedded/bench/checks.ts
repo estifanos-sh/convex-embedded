@@ -14,6 +14,7 @@ import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { CollectCheck } from "./collect";
 import { SweepCheck } from "./sweep";
+import { ReapCheck } from "./reap";
 import { GoneCheck } from "./gone";
 import { RawCheck } from "./raw";
 import { FilesCheck } from "./files";
@@ -486,6 +487,7 @@ const SPECS: Record<string, Spec> = {
   written: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   sweep: { devices: 1, notes: 0, into: one },
+  reap: { devices: 1, notes: 0, into: one },
   gone: { devices: 1, notes: 0, into: one },
   raw: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
@@ -863,6 +865,8 @@ if (workload === "search") {
   await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "sweep") {
   await new SweepCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "reap") {
+  await new ReapCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "gone") {
   await new GoneCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "raw") {

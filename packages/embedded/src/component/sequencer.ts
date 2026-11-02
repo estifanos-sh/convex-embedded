@@ -1448,10 +1448,7 @@ export const open = mutation({
       const more = !answer.page.done;
       if (more) await Tops.stood(ctx.db, [{ field: version.field, needs: version.seq }]);
       const { hold, released } = await Snapshots.open(ctx.db, version, more);
-      if (released) {
-        await detached.wake(version.field);
-        woken.push(version.field);
-      }
+      if (released && !(await detached.wake(version.field))) woken.push(version.field);
       opened.push(hold === undefined ? answer : { ...answer, hold });
     }
     await Retention.wake(ctx, woken);
@@ -1510,8 +1507,7 @@ export const close = mutation({
       const hold = await snapshots.held({ ...args, identity });
       if (hold === null) return null;
       await ctx.db.delete(hold._id);
-      await detached.wake(hold.field);
-      released.push(hold.field);
+      if (!(await detached.wake(hold.field))) released.push(hold.field);
       return null;
     });
     await Retention.wake(ctx, released);

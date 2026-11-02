@@ -10,8 +10,29 @@ Order:
 Waits:
   rule: >-
     The pass waits, unscheduled, while a pin or snapshot hold stands or a record is queued, until the
-    event ending the last (a pin released, a hold closed, a batch placed), never for time.
+    event ending the last (a pin released, a hold closed, a batch placed), never for time: a detach
+    that finds a pin, or an event that finds a pin or queued record, schedules no step, and a step
+    that finds any of them deletes nothing. A hold's snapshot is read only by a step, a document as
+    large as the head's tops, which no detach or release declares.
   from: [fields/floor.Stands, principles.Events]
+  checked: [reap]
+
+Slices:
+  rule: >-
+    A step reads the field's ranges together, as many as its room holds were each document as large
+    as one may be, read and then deleted, each an equal share, head first, and reads again only a
+    range that filled its share, while its counted work, each range read and document deleted, stays
+    below the line on the 1 s execution limit over six (sync/reset.md, Work); a step its room or work
+    ends schedules the next, so a pass costs the documents it deletes and a step per room's worth.
+  from: [Order, principles.Cost]
+  checked: [reap]
+
+Instead:
+  rule: >-
+    A pin or hold released of a detached field wakes its pass and no floor pass: the pass deletes all
+    the floor pass would collect, and both would read and contend on the same log.
+  from: [Order, principles.Cost]
+  checked: [reap]
 
 Lineage:
   rule: The row's lineage is kept, so no later row claims it.

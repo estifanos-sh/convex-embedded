@@ -34,6 +34,12 @@ export const kept = queryGeneric({
   handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.kept, args),
 });
 
+/** Each row's lineage id, which names its fields: a device's insert keeps the id it minted. */
+export const lineages = queryGeneric({
+  args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.lineages, args),
+});
+
 /** What a page that read the field discloses of it: the bench's devices are signed out. */
 export const disclose = queryGeneric({
   args: { field: v.string() },

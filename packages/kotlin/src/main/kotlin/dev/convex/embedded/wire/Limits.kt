@@ -66,6 +66,7 @@ object Limits {
   const val recordCommands: Long = 256L
   const val sequencerBatch: Long = 32L
   const val sequencerRelay: Long = 2000L
+  const val sequencerRunning: Long = 8L
   const val snapshotPages: Long = 256L
   const val snapshotBytes: Long = 131072L
   const val copyRebase: Long = 4096L

@@ -159,6 +159,7 @@ const CHECKS = [
   "written",
   "collect",
   "sweep",
+  "reap",
   "gone",
   "raw",
   "reread",

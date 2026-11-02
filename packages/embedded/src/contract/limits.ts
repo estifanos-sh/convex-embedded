@@ -105,8 +105,8 @@ export const LIMITS_DECLARATION = {
    * files (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the
    * component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
    * key at most; `detach*`, each collaborative field of a row a record deletes
-   * (`component/sequenced/detached.ts`): its marker, head and first rendered document read, and its
-   * marker written. `uploadBytesRead`: the upload row read for each file a record's run stores,
+   * (`component/sequenced/detached.ts`): its marker and head read, then its first pin, or without a
+   * head its first rendered and kept documents, and its marker written. `uploadBytesRead`: the upload row read for each file a record's run stores,
    * which the replay answers that file by (`component/uploads.ts`).
    */
   replayDocumentsRead: 16,
@@ -146,7 +146,9 @@ export const LIMITS_DECLARATION = {
    * `sequencerBatch`: records one batch mutation places at most; on a cloud deployment a batch of
    * 16 ran about 160 ms, half of it fixed, and at 32 ten typists hold with batches at most
    * 290–551 ms. `sequencerRelay`: batches one driver action starts before it hands over to a fresh
-   * one, well inside an action's life at ~150 ms a batch. `snapshotPages` and `snapshotBytes`: what
+   * one, well inside an action's life at ~150 ms a batch. `sequencerRunning`: batches one driver runs
+   * at once, Convex's own `SCHEDULED_JOB_EXECUTION_PARALLELISM` (convex-backend
+   * `crates/common/src/knobs.rs`), half its function concurrency. `snapshotPages` and `snapshotBytes`: what
    * one snapshot answer page carries, so a device stages a bounded page whatever the field's size
    * (measured: 6.0 MB peak heap installing a million characters, against 146 MB unbounded).
    * `copyRebase`: span bytes the text copy holds before it writes a new base, however short the
@@ -155,6 +157,7 @@ export const LIMITS_DECLARATION = {
    */
   sequencerBatch: 32,
   sequencerRelay: 2000,
+  sequencerRunning: 8,
   snapshotPages: 256,
   snapshotBytes: 131_072,
   copyRebase: 4096,

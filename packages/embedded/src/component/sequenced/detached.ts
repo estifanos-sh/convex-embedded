@@ -2,6 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import { internal } from "../_generated/api";
 import { Meter } from "../meter";
+import { Slice } from "../slice";
 import { LIMITS } from "../../lib/limits";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Author } from "./author";
@@ -10,7 +11,7 @@ import { Owed } from "./owed";
 import { type Handles, type Searched, searchValidator } from "./handles";
 import { Search } from "./search";
 import type { Collected } from "../../../../../docs/spec/mutations/delete.yaml";
-import type { Order } from "../../../../../docs/spec/fields/detached.yaml";
+import type { Instead, Order, Slices, Waits } from "../../../../../docs/spec/fields/detached.yaml";
 import type { Elsewhere } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** The rows a mutation deleted, each with the collaborative fields its table declares. */
@@ -94,22 +95,32 @@ export class Detached {
     }
   }
 
-  /** Schedule a step of `field`'s pass, if it is detached and none is scheduled. */
-  async wake(field: string): Promise<void> {
+  /**
+   * Schedule a step of `field`'s pass once nothing needs the field ({@link Waits}); whether it is
+   * detached, so no floor pass collects it too ({@link Instead}).
+   */
+  async wake(field: string): Promise<boolean> {
     const marker = await this.#marker(field);
-    if (marker === null) return;
+    if (marker === null) return false;
     if (marker.running) {
       const job = marker.job === undefined ? null : await this.ctx.db.system.get(marker.job);
-      if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress") return;
+      if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress")
+        return true;
+    }
+    if (await this.#needed(field)) {
+      if (marker.running) await this.ctx.db.patch(marker._id, { running: false });
+      return true;
     }
     await this.ctx.db.patch(marker._id, { running: true, job: await this.#schedule(field) });
+    return true;
   }
 
-  /** One slice of `field`'s pass, or none while something still needs the field. */
+  /** One slice of `field`'s pass ({@link Slices}), or none while something still needs the field. */
   async step(field: string): Promise<void> {
     const marker = await this.#marker(field);
     if (marker === null) return;
-    if (await this.#needed(field)) {
+    const [needed, holding] = await Promise.all([this.#needed(field), this.#holding(field)]);
+    if (needed || holding) {
       await this.ctx.db.patch(marker._id, { running: false });
       return;
     }
@@ -135,21 +146,32 @@ export class Detached {
       await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
       return;
     }
-    const ranges = Detached.#held(this.ctx.db, field);
-    for (const [at, [, range]] of ranges.entries())
-      for (;;) {
-        const room = await meter.count(
-          DELETE,
-          Meter.plus(Meter.STEP, { databaseQueries: ranges.length - at }),
-        );
-        if (room === 0) {
-          await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
-          return;
-        }
-        const held = await range(room);
-        await Promise.all(held.map((doc) => this.ctx.db.delete(doc._id)));
-        if (held.length < room) break;
+    let open = Detached.#held(this.ctx.db, field).map(([, range]) => range);
+    let work = 0;
+    while (open.length > 0) {
+      const room = await meter.count(
+        DELETE,
+        Meter.plus(Meter.STEP, { databaseQueries: open.length }),
+      );
+      if (room === 0 || work >= Slice.WORK) {
+        await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
+        return;
       }
+      const reading = open.slice(0, room);
+      const take = Math.floor(room / reading.length);
+      const taken = await Promise.all(
+        reading.map(async (range) => ({ range, held: await range(take) })),
+      );
+      await Promise.all(
+        taken.flatMap(({ held }) => held.map((doc) => this.ctx.db.delete(doc._id))),
+      );
+      const deleted = taken.reduce((sum, { held }) => sum + held.length, 0);
+      work += Slice.ROW * (reading.length + deleted);
+      open = [
+        ...taken.filter(({ held }) => held.length === take).map(({ range }) => range),
+        ...open.slice(reading.length),
+      ];
+    }
     await this.ctx.db.delete(marker._id);
   }
 
@@ -215,25 +237,31 @@ export class Detached {
    * owes ended (`waiting`): that `retire` wakes it, so the two never run at once.
    */
   async #start(field: string, waiting: boolean): Promise<void> {
-    if ((await this.#marker(field)) !== null) return;
-    const [head, rendered, kept] = await Promise.all([
-      this.ctx.db
+    const db = this.ctx.db;
+    const [marker, head] = await Promise.all([
+      this.#marker(field),
+      db
         .query("heads")
         .withIndex("by_field", (q) => q.eq("field", field))
         .unique(),
-      this.ctx.db
-        .query("rendered")
-        .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
-        .first(),
-      this.ctx.db
-        .query("kept")
-        .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
-        .first(),
     ]);
-    if (head === null && rendered === null && kept === null) return;
-    await this.ctx.db.insert(
+    if (marker !== null) return;
+    if (head === null) {
+      const [rendered, kept] = await Promise.all([
+        db
+          .query("rendered")
+          .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
+          .first(),
+        db
+          .query("kept")
+          .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
+          .first(),
+      ]);
+      if (rendered === null && kept === null) return;
+    }
+    await db.insert(
       "detached",
-      waiting
+      waiting || (head !== null && (await this.#pinned(field)))
         ? { field, running: false }
         : { field, running: true, job: await this.#schedule(field) },
     );
@@ -253,24 +281,31 @@ export class Detached {
       .unique();
   }
 
-  /** Whether a pin or a snapshot hold of `field` stands, or a record of it waits in the queue. */
   async #needed(field: string): Promise<boolean> {
-    const db = this.ctx.db;
-    const [pin, hold, queued] = await Promise.all([
-      db
-        .query("pins")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", field))
-        .first(),
-      db
-        .query("snapshots")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", field))
-        .first(),
-      db
+    const [pinned, queued] = await Promise.all([
+      this.#pinned(field),
+      this.ctx.db
         .query("queue")
         .withIndex("by_field", (q) => q.eq("field", field))
         .first(),
     ]);
-    return pin !== null || hold !== null || queued !== null;
+    return pinned || queued !== null;
+  }
+
+  async #pinned(field: string): Promise<boolean> {
+    const pin = await this.ctx.db
+      .query("pins")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+      .first();
+    return pin !== null;
+  }
+
+  async #holding(field: string): Promise<boolean> {
+    const hold = await this.ctx.db
+      .query("snapshots")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+      .first();
+    return hold !== null;
   }
 
   /**

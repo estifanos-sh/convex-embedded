@@ -62,6 +62,7 @@ export const LIMITS = {
   recordCommands: 256,
   sequencerBatch: 32,
   sequencerRelay: 2000,
+  sequencerRunning: 8,
   snapshotPages: 256,
   snapshotBytes: 131072,
   copyRebase: 4096,

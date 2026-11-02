@@ -10,7 +10,14 @@ import { Detached } from "./detached";
 import type { Handles } from "./handles";
 import { Search } from "./search";
 import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Reject, Row, Seeded, Wake } from "../../../../../docs/spec/fields/sequencer.yaml";
+import type {
+  Overload,
+  Reject,
+  Row,
+  Seeded,
+  Wake,
+  Window,
+} from "../../../../../docs/spec/fields/sequencer.yaml";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
 
@@ -27,17 +34,16 @@ export interface Listed {
 /**
  * The sequencer driver: one action for every field's chain, so its cost follows how long anything
  * is being typed, not how many fields are. Each field's chain is one batch after
- * another, each its own transaction; different fields' batches touch disjoint rows and run at once.
- * A list of every queue, read in a query (a snapshot, conflicting with nothing), names each batch's
- * records, which the batch reads by id: a record a push commits after the list joins a later batch,
- * so no wait decides which. Whenever a batch ends the queues are listed again, past the records
- * still being placed, and every field with records and no batch running starts one; that list is
- * also the next one for the fields still running, which take it as it is when it is full (a
- * backlog) and read again otherwise, so records pushed during a batch join the next one. Once no
- * batch runs and the list is empty, the driver stops and lists once more: a record a push queued
- * before the stop is in that list, and the driver resumes unless a wake already started another;
- * one queued after it wakes a fresh driver. No chain mutation reads a queue's range, so none meets
- * a push. Each list carries the driver's current term, and a term a wake has superseded starts
+ * another, each its own transaction; different fields' batches touch disjoint rows and run at once,
+ * at most `sequencerRunning` of them ({@link Window}). A list of the queues, read in a query (a
+ * snapshot, conflicting with nothing), names each batch's records, which the batch reads by id: a
+ * record a push commits after the list joins a later batch, so no wait decides which. As each
+ * batch ends the next listed field starts, and once every listed field has started the queues are
+ * listed again past the fields still running, so records pushed during a batch join a later one.
+ * Once no batch runs and the list is
+ * empty, the driver stops and lists once more: a record a push queued before the stop is in that
+ * list, and the driver resumes unless a wake already started another; one queued after it wakes a
+ * fresh driver. Each list carries the driver's current term, and a term a wake has superseded starts
  * nothing more: it ends once its running batches do, so at most one term starts batches. Its
  * batches call the search handles the wake that started it was handed; a batch refused
  * `EMBEDDED_DEFINITION` met one the app no longer has (a deploy moved it), so the driver stops at
@@ -57,16 +63,14 @@ export class Driver {
   /** Each field's batch limit: halved by a failed batch, doubled back by one that succeeds. */
   readonly #limits = new Map<string, number>();
   readonly #running = new Map<string, Promise<void>>();
-  readonly #placing = new Map<string, Id<"queue">[]>();
-  /** Fields whose batch failed: the list read while it ran lacks its records, so it lists again. */
-  readonly #failed = new Set<string>();
   /**
    * Records left queued for the next term, each holding its field (`queued`): one whose batch of
    * one lost to contention, or whose refusal failed.
    */
   readonly #resting = new Set<Id<"queue">>();
   #started = 0;
-  #known: Listing = [];
+  #from: string | undefined;
+  #next: Listing = [];
   #refused = false;
   #seeded: Listing | undefined;
 
@@ -153,45 +157,54 @@ export class Driver {
   }
 
   /**
-   * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
-   * (placed, or being placed as this reads). A `resting` record (one whose batch of one lost to
-   * contention, or whose refusal failed) holds its field: nothing at or after it is listed, so no
-   * later record of the field is placed ahead of it. The `by_field` index is skipped from field to
-   * field, each queue document read once, so a listing reads the ids it hands out and those of
-   * `after` it passes, never a hot field's backlog.
+   * The oldest `limit` queued records of each of the first `fields` fields with any, past those
+   * `running`, in field order from the one after `from` and on from the first once the last is
+   * passed, so every field takes its turn ({@link Window}): empty only when no field but those has a
+   * record to list. A `resting` record (one whose batch of one lost to contention, or whose refusal
+   * failed) holds its field: nothing at or after it is listed, so no later record of the field is
+   * placed ahead of it. The `by_field` index is skipped from field to field, so a listing reads the
+   * records it hands out and the first of each field it passes.
    */
   static async list(
     this: void,
     db: QueryCtx["db"],
     limit: number,
-    after: readonly Id<"queue">[],
+    fields: number,
+    running: readonly string[],
     resting: readonly Id<"queue">[],
+    from: string | undefined,
   ): Promise<Listing> {
-    const placing = new Set<string>(after);
+    const busy = new Set(running);
     const held = new Set<string>(resting);
     const listing: Listing = [];
-    let head = await db.query("queue").withIndex("by_field").first();
-    while (head !== null) {
+    const past = async (field: string | undefined) =>
+      await db
+        .query("queue")
+        .withIndex("by_field", (q) => (field === undefined ? q : q.gt("field", field)))
+        .first();
+    let wrapped = from === undefined;
+    let head = await past(from);
+    while (listing.length < fields) {
+      if (head === null) {
+        if (wrapped) break;
+        wrapped = true;
+        head = await past(undefined);
+        continue;
+      }
       const { field, _id: first, _creationTime: since } = head;
-      const ids: Id<"queue">[] = [];
-      const holds = held.has(first);
-      if (!holds && !placing.has(first)) ids.push(first);
-      if (!holds && ids.length < limit) {
+      if (wrapped && from !== undefined && field > from) break;
+      if (!busy.has(field) && !held.has(first)) {
+        const ids = [first];
         const rest = db
           .query("queue")
           .withIndex("by_field", (q) => q.eq("field", field).gt("_creationTime", since));
         for await (const entry of rest) {
-          if (held.has(entry._id)) break;
-          if (placing.has(entry._id)) continue;
+          if (ids.length >= limit || held.has(entry._id)) break;
           ids.push(entry._id);
-          if (ids.length >= limit) break;
         }
+        listing.push({ field, ids });
       }
-      if (ids.length > 0) listing.push({ field, ids });
-      head = await db
-        .query("queue")
-        .withIndex("by_field", (q) => q.gt("field", field))
-        .first();
+      head = await past(field);
     }
     return listing;
   }
@@ -234,28 +247,33 @@ export class Driver {
   }
 
   #start(field: string, ids: Id<"queue">[]): void {
+    this.#from = field;
+    this.#running.set(field, this.#place(field, ids.slice(0, this.#limit(field))));
+  }
+
+  /** Place `batch`, again while Convex refuses it for its concurrency ({@link Overload}). */
+  async #place(field: string, batch: Id<"queue">[]): Promise<void> {
     const limit = this.#limit(field);
-    const batch = ids.slice(0, limit);
-    this.#started++;
-    this.#failed.delete(field);
-    this.#placing.set(field, batch);
-    this.#running.set(
-      field,
-      this.ctx
-        .runMutation(internal.sequencer.sequence, {
+    for (;;) {
+      this.#started++;
+      try {
+        await this.ctx.runMutation(internal.sequencer.sequence, {
           field,
           ids: batch,
           ...(this.handles === undefined ? {} : { handles: this.handles }),
-        })
-        .then(
-          () => {
-            this.#limits.set(field, Math.min(LIMITS.sequencerBatch, limit * 2));
-            this.#running.delete(field);
-            this.#placing.delete(field);
-          },
-          (error: unknown) => this.#fail(field, batch, limit, error),
-        ),
-    );
+        });
+        this.#limits.set(field, Math.min(LIMITS.sequencerBatch, limit * 2));
+        break;
+      } catch (error) {
+        if (Driver.#overloaded(error)) {
+          if (this.#started < LIMITS.sequencerRelay) continue;
+          break;
+        }
+        await this.#fail(field, batch, limit, error);
+        break;
+      }
+    }
+    this.#running.delete(field);
   }
 
   /**
@@ -274,9 +292,11 @@ export class Driver {
       this.#resting.add(only);
     else if (batch.length === 1 && only !== undefined) await this.#refuse(field, only, error);
     else this.#limits.set(field, Math.max(1, Math.floor(limit / 2)));
-    this.#failed.add(field);
-    this.#running.delete(field);
-    this.#placing.delete(field);
+  }
+
+  /** convex-backend `application_function_runner/mod.rs` `TooManyConcurrentRequests`'s wording. */
+  static #overloaded(this: void, error: unknown): boolean {
+    return error instanceof Error && error.message.includes("Too many concurrent requests");
   }
 
   /**
@@ -321,8 +341,10 @@ export class Driver {
     try {
       return await this.ctx.runQuery(internal.jobs.queued, {
         limit: LIMITS.sequencerBatch,
-        after: [...this.#placing.values()].flat(),
+        fields: LIMITS.sequencerRunning,
+        running: [...this.#running.keys()],
         resting: [...this.#resting],
+        ...(this.#from === undefined ? {} : { from: this.#from }),
       });
     } catch (error) {
       console.error("sequencer: listing the queues failed", error);
@@ -341,36 +363,36 @@ export class Driver {
           await ctx.runMutation(internal.jobs.stop, { term });
           return;
         }
-        // A field whose list was full when its batch began takes it as it is.
-        for (const { field, ids } of this.#known)
-          if (
-            !this.#running.has(field) &&
-            !this.#failed.has(field) &&
-            ids.length >= this.#limit(field)
-          )
-            this.#start(field, ids);
       }
-      const seeded = this.#seeded;
-      this.#seeded = undefined;
-      const listed = seeded === undefined ? await this.#list() : { term, listing: seeded };
-      if (listed.term !== term) {
-        await Promise.all(this.#running.values());
-        return;
+      if (this.#next.length === 0) {
+        const seeded = this.#seeded;
+        this.#seeded = undefined;
+        const listed = seeded === undefined ? await this.#list() : { term, listing: seeded };
+        if (listed.term !== term) {
+          await Promise.all(this.#running.values());
+          return;
+        }
+        this.#next = listed.listing;
       }
-      this.#known = listed.listing;
-      for (const { field, ids } of this.#known)
-        if (!this.#running.has(field) && ids.length > 0) this.#start(field, ids);
+      for (let next = this.#next.shift(); next !== undefined; next = this.#next.shift()) {
+        this.#start(next.field, next.ids);
+        if (this.#running.size >= LIMITS.sequencerRunning) break;
+      }
       if (this.#running.size > 0) continue;
       try {
         await ctx.runMutation(internal.jobs.stop, { term });
         // A record queued before the stop is in this list; one queued after it wakes a driver. A
         // list that failed may have missed one, so the driver resumes.
         const left = await ctx
-          .runQuery(internal.jobs.queued, { limit: 1, after: [], resting: [...this.#resting] })
+          .runQuery(internal.jobs.queued, {
+            limit: 1,
+            fields: 1,
+            running: [],
+            resting: [...this.#resting],
+          })
           .catch(() => undefined);
         if (left?.listing.length === 0 || (left !== undefined && left.term !== term)) return;
         if (!(await ctx.runMutation(internal.jobs.resume, { term }))) return;
-        this.#known = [];
       } catch (error) {
         console.error("sequencer: stopping the driver failed", error);
       }

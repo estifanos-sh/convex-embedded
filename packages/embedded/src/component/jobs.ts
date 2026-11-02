@@ -2,7 +2,6 @@ import { v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { LIMITS } from "../lib/limits";
-import { Meter } from "./meter";
 import { Detached } from "./sequenced/detached";
 import { Driver, listingValidator } from "./sequenced/driver";
 import { handlesValidator } from "./sequenced/handles";
@@ -58,12 +57,12 @@ export const driving = internalQuery({
     const live = await Driver.live(ctx.db, handles);
     const snap = ctx.meta.getSnapshotTs();
     if (live) return { live, snap };
-    try {
-      return { live, snap, listing: await Driver.list(ctx.db, LIMITS.sequencerBatch, [], []) };
-    } catch (error) {
-      if ((await new Meter(ctx).refuse(error)) === undefined) throw error;
-      return { live, snap };
-    }
+    const { sequencerBatch, sequencerRunning } = LIMITS;
+    return {
+      live,
+      snap,
+      listing: await Driver.list(ctx.db, sequencerBatch, sequencerRunning, [], [], undefined),
+    };
   },
 });
 
@@ -107,12 +106,18 @@ export const relay = internalMutation({
   },
 });
 
-/** Every field's next batch (`Driver.list`) and the driver's current term, for a driver of that term. */
+/** The next fields' batches (`Driver.list`) and the driver's current term, for a driver of that term. */
 export const queued = internalQuery({
-  args: { limit: v.number(), after: v.array(v.id("queue")), resting: v.array(v.id("queue")) },
+  args: {
+    limit: v.number(),
+    fields: v.number(),
+    running: v.array(v.string()),
+    resting: v.array(v.id("queue")),
+    from: v.optional(v.string()),
+  },
   returns: v.object({ term: v.number(), listing: listingValidator }),
-  handler: async (ctx, { limit, after, resting }) => {
-    const listing = await Driver.list(ctx.db, limit, after, resting);
+  handler: async (ctx, { limit, fields, running, resting, from }) => {
+    const listing = await Driver.list(ctx.db, limit, fields, running, resting, from);
     const driver = await ctx.db.query("sequencers").first();
     return { term: driver?.term ?? 0, listing };
   },

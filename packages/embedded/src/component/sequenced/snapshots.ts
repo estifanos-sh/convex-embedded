@@ -89,16 +89,13 @@ export class Snapshots {
       .withIndex("by_writer_and_field", (q) => q.eq("writer", writer))
       .take(room);
     const detached = new Detached(ctx, handles);
-    await Promise.all(
+    const attached = await Promise.all(
       held.map(async (hold) => {
         await ctx.db.delete(hold._id);
-        await detached.wake(hold.field);
+        return (await detached.wake(hold.field)) ? [] : [hold.field];
       }),
     );
-    await Retention.wake(
-      ctx,
-      held.map((hold) => hold.field),
-    );
+    await Retention.wake(ctx, attached.flat());
     return room > 0 && held.length === room;
   }
 }

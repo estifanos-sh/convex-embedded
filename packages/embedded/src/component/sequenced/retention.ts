@@ -14,8 +14,8 @@ import type { Stands } from "../../../../../docs/spec/fields/floor.yaml";
 import type { Retired as RetiredLaw } from "../../../../../docs/spec/fields/pins.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
-/** The most one pin spends: a release waking its field's pass, which Convex reads again by id. */
-const PIN = { databaseQueries: 5, documentsRead: 5, documentsWritten: 3, functionsScheduled: 1 };
+/** The most one pin spends: a release waking its field's pass, which reads its pins and queue. */
+const PIN = { databaseQueries: 7, documentsRead: 7, documentsWritten: 3, functionsScheduled: 1 };
 
 /**
  * What a text keeps ({@link Stands}): the newest version at or below its floor, the
@@ -190,8 +190,7 @@ export class Retention {
         if (seq === undefined) {
           if (held !== null) {
             await db.delete(held._id);
-            await detached.wake(field);
-            released.push(field);
+            if (!(await detached.wake(field))) released.push(field);
           }
           return null;
         }
@@ -227,16 +226,13 @@ export class Retention {
       .withIndex("by_writer_and_field", (q) => q.eq("writer", writer))
       .take(room);
     const detached = new Detached(ctx, handles);
-    await Promise.all(
+    const attached = await Promise.all(
       held.map(async (pin) => {
         await ctx.db.delete(pin._id);
-        await detached.wake(pin.field);
+        return (await detached.wake(pin.field)) ? [] : [pin.field];
       }),
     );
-    await Retention.wake(
-      ctx,
-      held.map((pin) => pin.field),
-    );
+    await Retention.wake(ctx, attached.flat());
     return room > 0 && held.length === room;
   }
 }

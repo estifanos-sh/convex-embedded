@@ -366,7 +366,12 @@ block's text a collaborative field its floor pass moves and owes a sweep: once e
 no sweep stands, the `sequencer:collect` slices since, counted from the function log, remove at least
 100 documents each on average, and their slices per 1,000 documents removed at 10N stay within 1.5x
 of N's, each size's most documents written, read and milliseconds of one slice reported,
-docs/spec/fields/floor.yaml, Swept, `bench/sweep.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the
+docs/spec/fields/floor.yaml, Swept, `bench/sweep.ts`), `reap` (a device deletes 20 blocks of a
+page it holds and then 200: no `jobs:reap` run deletes nothing, and runs per field and documents per
+run at 10N stay within 1.5x of N's; 128 hosted keystrokes past an offline device's pin, then a hosted
+delete, are collected in a run past what one range read takes; 2,160 fields queued while the
+scheduler is held are all placed and none refused, docs/spec/fields/detached.yaml, Waits and Slices,
+docs/spec/fields/sequencer.yaml, Window and Overload, `bench/reap.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the
 deployment collects, never pushed, pushed before, and Head'ed by its original while a restored copy
 of the store held it unanswered: each device reaches `online` and `idle`, the write ends archived
 `rejected` as it showed it, the note leaves the device and every field of it is collected,

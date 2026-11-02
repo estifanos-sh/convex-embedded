@@ -66,6 +66,7 @@ impl Limits {
     pub const RECORD_COMMANDS: usize = 256;
     pub const SEQUENCER_BATCH: usize = 32;
     pub const SEQUENCER_RELAY: usize = 2_000;
+    pub const SEQUENCER_RUNNING: usize = 8;
     pub const SNAPSHOT_PAGES: usize = 256;
     pub const SNAPSHOT_BYTES: usize = 131_072;
     pub const COPY_REBASE: usize = 4_096;
