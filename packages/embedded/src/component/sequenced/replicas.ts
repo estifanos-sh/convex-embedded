@@ -127,6 +127,14 @@ export class Replicas {
       .unique();
   }
 
+  static async named(
+    this: void,
+    db: QueryCtx["db"],
+    replicaId: string,
+  ): Promise<Doc<"admissions"> | null> {
+    return await Replicas.row(db, Writer.replica(replicaId).hex);
+  }
+
   /** Whether `identity` may push as the replica of `row` under `root` ({@link Bound}). */
   static async binds(
     this: void,

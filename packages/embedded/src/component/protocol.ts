@@ -22,7 +22,6 @@ import {
 } from "./uploads";
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
-import { Writer } from "../sequence/id";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
@@ -208,7 +207,7 @@ export const shown = query({
   returns: v.array(v.object({ field: v.string(), seq: v.number() })),
   handler: async (ctx, { identity, replicaId, replicaRoot, fields }) => {
     if (ReplicaId.decode(replicaId) === undefined) return [];
-    const row = await Replicas.row(ctx.db, Writer.replica(replicaId).hex);
+    const row = await Replicas.named(ctx.db, replicaId);
     if (row === null || !(await Replicas.binds(ctx.db, row, replicaRoot, identity))) return [];
     const heads = new Fields(ctx.db);
     const placed = [];
