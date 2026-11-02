@@ -2214,22 +2214,30 @@ export class Field implements Base {
     else if (body.kind === "list" && was?.kind === "list") {
       fits(depth, 1);
       this.#listEdits(handle, undefined, path, depth + 1, out);
-    } else if (body.kind === "set" && was?.kind === "set")
+    } else if (body.kind === "set" && was?.kind === "set") {
+      const gone = was.set.gone();
+      const member = (leaf: Leaf): string[] => {
+        const value = Members.member(leaf);
+        return value === undefined ? [] : [encoded(depth + 1, value)];
+      };
+      const shown = (leaf: number): number => leaf - gone.filter((held) => held < leaf).length;
       for (const change of body.set.view.changes(was.set.view)) {
-        const member = (leaf: Leaf): string[] => {
-          const value = Members.member(leaf);
-          return value === undefined ? [] : [encoded(depth + 1, value)];
-        };
         if (change.kind === "region")
           out.push({
             path,
-            from: change.from,
-            to: change.to,
+            from: shown(change.from),
+            to: shown(change.to),
             members: change.leaves.flatMap(member),
           });
-        else out.push({ path, from: change.at, to: change.at + 1, members: member(change.leaf) });
+        else
+          out.push({
+            path,
+            from: shown(change.at),
+            to: shown(change.at) + (gone.includes(change.at) ? 0 : 1),
+            members: member(change.leaf),
+          });
       }
-    else out.push({ path, value: this.#json(handle, depth) });
+    } else out.push({ path, value: this.#json(handle, depth) });
   }
 
   #mapEdits(handle: number, path: readonly number[], depth: number, out: Spliced[]): void {
@@ -2237,6 +2245,7 @@ export class Field implements Base {
     const was = this.#was(handle)?.body;
     if (body.kind !== "map" || was?.kind !== "map") return invariant("a map that is not one");
     const unset = this.#unset(handle, true);
+    const gone = new Set(was.map.gone());
     const member = (at: number): number => at - unset.filter((held) => held < at).length;
     for (const change of body.map.view.changes(was.map.view)) {
       if (change.kind === "region") {
@@ -2252,8 +2261,17 @@ export class Field implements Base {
       const [key, value] = Mapping.entry(change.leaf);
       const nested = this.#key(handle, key);
       if (nested === undefined) {
-        if (value !== undefined)
+        const lived = !gone.has(change.at);
+        if (lived && value !== undefined)
           out.push({ path: [...path, at], value: encoded(depth + 1, value) });
+        else if (lived) out.push({ path, from: at, to: at + 1, members: [] });
+        else if (value !== undefined)
+          out.push({
+            path,
+            from: at,
+            to: at,
+            members: [this.#member(handle, change.leaf, depth) ?? ""],
+          });
         continue;
       }
       const now = this.#held(nested).body;
@@ -2271,8 +2289,8 @@ export class Field implements Base {
   }
 
   /**
-   * The leaves of map `handle`'s nested cells no write assigned, which it does not render: as the
-   * version held them when `then`.
+   * The leaves of map `handle`'s nested cells no write assigned and of its plain keys a fold unset,
+   * which it does not render: as the version held them when `then`.
    */
   #unset(handle: number, then: boolean): number[] {
     const node = then ? this.#was(handle) : this.#held(handle);
@@ -2283,6 +2301,7 @@ export class Field implements Base {
       const nested = (then ? this.#was(at) : this.#held(at))?.body;
       if (nested?.kind === "cell" && nested.cell === undefined) out.push(body.map.rank(key));
     }
+    out.push(...body.map.gone());
     return out.sort((a, b) => a - b);
   }
 

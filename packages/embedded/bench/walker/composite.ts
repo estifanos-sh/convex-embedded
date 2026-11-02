@@ -1,4 +1,4 @@
-import { ConvexError, jsonToConvex, type Value } from "convex/values";
+import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import type { Kind } from "../../src/sequence/schema";
 import { Diff } from "../../src/sequence/diff";
@@ -29,6 +29,7 @@ import { Compile } from "../../src/component/sequenced/compile";
 import { Composite } from "../../src/component/sequenced/composite";
 import { Floors } from "../../src/component/sequenced/floors";
 import { Kinds } from "../../src/component/sequenced/kinds";
+import { Links } from "../../src/component/sequenced/links";
 import { Rope } from "../../src/component/sequenced/rope";
 import { Sweeps } from "../../src/component/sequenced/sweeps";
 import { Writes } from "../../src/component/sequenced/writes";
@@ -339,6 +340,51 @@ export class Kinds3 {
       }
     });
     return answered;
+  }
+
+  /** The records of `w` from `from`, read ahead as one segment, a link rebuilds wrongly ({@link Chained}). */
+  async mismatched(w: number, from: number): Promise<number> {
+    const device = this.devices[w] as Device;
+    const canonical = (value: Value | undefined): string =>
+      JSON.stringify(convexToJson(value ?? null), (_key, held: unknown) =>
+        typeof held === "object" && held !== null && !Array.isArray(held)
+          ? Object.fromEntries(Object.entries(held).sort(([a], [b]) => (a < b ? -1 : 1)))
+          : held,
+      );
+    let wrong = 0;
+    await this.deployment.run("mismatched", async (ctx: MutationCtx) => {
+      const chained = new Base(ctx.db, SECRET, true);
+      const whole = new Base(ctx.db, SECRET);
+      const links = new Links();
+      const mates: Folded[] = [];
+      for (const rec of device.inflight.slice(from)) {
+        const span = { since: rec.since, counter: rec.counter };
+        const batch = new Map([[FIELD, mates]]);
+        const read = (base: Base) =>
+          base.read(FIELD, this.kind, device.writer.bytes, rec.base, batch, span, true);
+        const link = chained.seal(device.writer.bytes, FIELD, await read(chained));
+        const expected = whole.seal(device.writer.bytes, FIELD, await read(whole));
+        try {
+          const [row] = await links.whole([
+            {
+              table: "kinds",
+              rowId: "k1",
+              lineage: "k1",
+              fields: [{ field: "value", ref: FIELD, base: link }],
+            },
+          ]);
+          const rebuilt = row?.fields[0]?.base;
+          if (rebuilt === undefined) throw new Error("no field");
+          chained.verify(device.writer.bytes, FIELD, rebuilt);
+          if (canonical(rebuilt.value) !== canonical(expected.value)) throw new Error("value");
+        } catch {
+          wrong += 1;
+        }
+        const { counter, base: at, pin, edits, clock } = rec;
+        mates.push({ counter, base: at, pin, edits, clock, merged: true });
+      }
+    });
+    return wrong;
   }
 
   async #read(base: Base, device: Device, rec: Rec): ReturnType<Base["read"]> {

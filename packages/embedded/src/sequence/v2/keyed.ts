@@ -208,6 +208,15 @@ export class Mapping {
     return plain;
   }
 
+  /** The index of each plain key's leaf a fold unset, which renders no member. */
+  gone(): number[] {
+    const out: number[] = [];
+    this.view.all().forEach((held, at) => {
+      if (held.data !== undefined && claimed(held.data)[1] === undefined) out.push(at);
+    });
+    return out;
+  }
+
   /** The nested keys whose leaves a root must rebuild. */
   stale(): string[] {
     return [...(this.#stale ?? [])];
@@ -235,6 +244,15 @@ export class Members {
   /** The same set, its view shared until either changes it. */
   clone(): Members {
     return new Members(this.view.clone());
+  }
+
+  /** The index of each leaf a fold removed, which renders no member. */
+  gone(): number[] {
+    const out: number[] = [];
+    this.view.all().forEach((leaf, at) => {
+      if (Members.member(leaf) === undefined) out.push(at);
+    });
+    return out;
   }
 
   /** The members in order. */

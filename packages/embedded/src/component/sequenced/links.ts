@@ -61,9 +61,14 @@ export class Links {
     const splices: (Splice & { readonly index: number })[] = [];
     for (const [index, edit] of edits.entries())
       splices.push({ ...(await Rope.splice(edit, members)), index });
-    splices.sort((a, b) => b.at - a.at || b.index - a.index);
-    let out = json;
-    for (const { at, del, text } of splices) out = out.slice(0, at) + text + out.slice(at + del);
-    return out;
+    splices.sort((a, b) => a.at - b.at || a.index - b.index);
+    const parts: string[] = [];
+    let from = 0;
+    for (const { at, del, text } of splices) {
+      parts.push(json.slice(from, at), text);
+      from = at + del;
+    }
+    parts.push(json.slice(from));
+    return parts.join("");
   }
 }

@@ -333,6 +333,15 @@ export class Scale {
       small: await CompositeCost.chain(200),
       large: await CompositeCost.chain(2_000),
     });
+    gates.push({
+      item: "C1",
+      name: "composite read-ahead rebuilt B mismatches",
+      unit: "records a link rebuilds into another B than the record read whole",
+      n: 4,
+      small: await CompositeCost.linked(4),
+      large: await CompositeCost.linked(16),
+      bound: 0,
+    });
     const [hostedFew, hostedMany] = [await HostedCost.append(800), await HostedCost.append(8_000)];
     for (const [name, unit, count] of [
       [

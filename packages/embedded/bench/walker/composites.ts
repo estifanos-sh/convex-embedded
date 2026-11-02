@@ -127,6 +127,48 @@ export class CompositeCost {
     return Math.round(links.reduce((sum, bytes) => sum + bytes, 0) / Math.max(links.length, 1));
   }
 
+  /** The records of each kind, read ahead as segments, that a link rebuilds into another `B`. */
+  static async linked(rounds: number): Promise<number> {
+    let wrong = 0;
+    for (const name of ["list", "tree", "map", "set", "optional", "doc"]) {
+      const kind = named(name);
+      if (kind === undefined) throw new Error(`no ${name} kind`);
+      const simulation = new Kinds3(name, kind, 2);
+      await simulation.start();
+      let state = 1;
+      const next = (): number => (state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0);
+      const params = (): [number, number, number, number] => [
+        next() % 1_000,
+        next() % 1_000,
+        next() % 100_000,
+        next() % 1_000,
+      ];
+      const settle = async (w: number): Promise<void> => {
+        await simulation.push(w, 0);
+        await simulation.sequence();
+        simulation.learn(0);
+        simulation.learn(1);
+        await simulation.pins();
+      };
+      for (let at = 0; at < 4; at++) {
+        simulation.author(0, params());
+        await settle(0);
+      }
+      for (let round = 0; round < rounds; round++) {
+        for (let at = 0; at < 6; at++) {
+          simulation.author(0, params());
+          if (next() % 5 < 2) {
+            simulation.author(1, params());
+            await settle(1);
+          }
+        }
+        wrong += await simulation.mismatched(0, 0);
+        await settle(0);
+      }
+    }
+    return wrong;
+  }
+
   /** One item of the middle of the list written a new plain value. */
   static #edit(simulation: Kinds3): void {
     simulation.write(0, (value) => {

@@ -55,8 +55,8 @@ For a collection larger than that, or one whose handlers should not read it whol
 by a key of their own (a number or a fractional string in an indexed field) and read them with an
 index; the choice is the application's, and what it gives up is the merged reorder: a row's key is
 a plain column, so concurrent moves of one row behave as plain Convex does: each move runs again
-on the deployment in arrival order, the last one stands, and a device whose move ran on a different
-order than it showed keeps what it showed as a `rejected` revision.
+on the deployment in arrival order and the last one stands, and a device whose move ran on a
+different order than it showed shows the deployment's row once the move settles.
 
 `e.list`, `e.tree` and `e.cell` are declared inside an `e.doc` projection only;
 `e.text`, `e.count` and `e.set` are fields of their own too. Offline, a mutation runs on the device

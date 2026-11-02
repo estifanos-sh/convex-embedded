@@ -12,6 +12,9 @@ const CLOSE_OBJECT = 0x7d;
 
 /** A rendered JSON string's members, found by scanning it, in UTF-16 units. */
 export class Scanned implements Members {
+  /** The last comma found in each container, which a later, higher index resumes from. */
+  readonly #marks = new Map<number, { readonly index: number; readonly at: number }>();
+
   constructor(private readonly json: string) {}
 
   count(): Promise<number> {
@@ -30,10 +33,13 @@ export class Scanned implements Members {
         end: next === CLOSE_ARRAY || next === CLOSE_OBJECT,
       });
     }
+    const mark = this.#marks.get(container);
+    const resume = mark !== undefined && mark.index <= index ? mark : undefined;
+    if (resume?.index === index) return Promise.resolve({ at: resume.at, end: false });
     let depth = 0;
     let quoted = false;
-    let commas = 0;
-    for (let at = container + 1; at < this.json.length; at++) {
+    let commas = resume?.index ?? 0;
+    for (let at = resume?.at ?? container + 1; at < this.json.length; at++) {
       const char = this.json.charCodeAt(at);
       if (quoted) {
         if (char === BACKSLASH) at++;
@@ -43,8 +49,10 @@ export class Scanned implements Members {
       else if (char === CLOSE_ARRAY || char === CLOSE_OBJECT) {
         if (depth === 0) return Promise.resolve({ at, end: true });
         depth--;
-      } else if (char === COMMA && depth === 0 && ++commas === index)
+      } else if (char === COMMA && depth === 0 && ++commas === index) {
+        this.#marks.set(container, { index, at: at + 1 });
         return Promise.resolve({ at: at + 1, end: false });
+      }
     }
     throw Scanned.#open();
   }

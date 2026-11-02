@@ -35,9 +35,9 @@ Sealed:
   rule: >-
     `B` reaches the compile sealed by the deployment's secret, exactly as the handler read it, so no
     caller hands the compile a base of its own. A field's of any kind but text seals its frame by a
-    digest of its version, tops and lists and of each page's key and digest in key order, so a
-    frame rebuilt from a chain (Chained) seals as the same frame read whole; one naming a page twice
-    is refused.
+    digest of its version, tops and lists and of each page's key and digest in key order, so the
+    frame the push rebuilds from a chain (Chained) verifies against the seal of the link's frame;
+    one naming a page twice, lacking one or holding another is refused.
   from: [principles.Authorization]
 
 Once:
