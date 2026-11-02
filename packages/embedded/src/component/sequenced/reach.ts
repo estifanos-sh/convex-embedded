@@ -267,8 +267,9 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
           this.field.load(page, key);
         }
         const next = new Map<string, Key>();
-        for (const descent of need.descents)
-          for (const key of descent.view.unloadedAt(descent.leaves)) next.set(key.key, key);
+        for (const { view, leaves } of need.descents)
+          for (const key of leaves === undefined ? view.unread() : view.unloadedAt(leaves))
+            next.set(key.key, key);
         keys = [...next.values()];
         if (keys.some((key) => read.has(key.key)))
           throw new EmbeddedInvariantError("sequencer: a view page read again");

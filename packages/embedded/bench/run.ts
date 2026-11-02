@@ -1244,6 +1244,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
   });
   const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
   const stores = mkdtempSync(join(workspace.scratch, "scale-"));
+  await workspace.must("node", ["--no-warnings", walker, "block", stores]);
   const bench = join(workspace.target, "release/bench");
   const runs = [
     ["device scale", bench, ["scale", "store", stores]],
@@ -1282,8 +1283,6 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
     ["walker opens", "node", ["--no-warnings", walker, "opens"]],
     ["walker renders", "node", ["--no-warnings", walker, "renders"]],
-    ["walker block", "node", ["--no-warnings", walker, "block", stores]],
-    // After walker block, whose inputs it unpacks.
     ["block round trip", bench, ["scale", "block", stores]],
   ] as const;
   const ran = runs.map(([harness, program, args]) => {

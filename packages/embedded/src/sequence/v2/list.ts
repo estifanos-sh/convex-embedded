@@ -64,7 +64,7 @@ import type {
 } from "../../../../../docs/spec/fields/drops.yaml";
 import type { Resolved } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Fix, Placements, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Paged } from "../../../../../docs/spec/storage/component/trees.md";
+import type { Lazy as LazyLaw, Paged } from "../../../../../docs/spec/storage/component/trees.md";
 
 /** Where a moved item stood at the head before its move: its list and the item before it there. */
 export type Left = readonly [Id | undefined, Id | undefined] | undefined;
@@ -1738,23 +1738,24 @@ export class List {
     return slot === undefined ? undefined : this.#lists.get(slot);
   }
 
-  /** A walk that visits every node of a paged tree reads every sibling list first. */
-  #whole(): void {
+  /** The view of list `parent` for a walk of every node, every page it lacks read ({@link LazyLaw}). */
+  #whole(parent: Id | undefined): View | undefined {
     if (this.#paged) this.#miss(Miss.every(this.container));
+    const view = this.list(parent)?.view;
+    view?.whole();
+    return view;
   }
 
   /** Visit the values plain list `parent` renders, in order, as its leaves hold them. */
   values(parent: Id | undefined, visit: (value: Value) => void): void {
-    this.#whole();
-    this.list(parent)?.view.each((leaf) =>
+    this.#whole(parent)?.each((leaf) =>
       visit(leaf.data === undefined ? null : Values.decode(leaf.data)),
     );
   }
 
   /** Visit the items list `parent` renders, in order, building nothing. */
   each(parent: Id | undefined, visit: (item: Id) => void): void {
-    this.#whole();
-    this.list(parent)?.view.each((leaf) => {
+    this.#whole(parent)?.each((leaf) => {
       const id = Id.decode(leaf.key);
       if (id !== undefined) visit(id);
     });
@@ -1775,17 +1776,15 @@ export class List {
 
   /** The leaves of list `parent`, in order: a whole-value read. */
   leaves(parent: Id | undefined): Leaf[] {
-    this.#whole();
-    return this.list(parent)?.view.all() ?? [];
+    return this.#whole(parent)?.all() ?? [];
   }
 
   /** The items list `parent` renders, in order. */
   items(parent: Id | undefined): Id[] {
-    this.#whole();
-    const held = this.list(parent);
-    if (held === undefined) return [];
+    const view = this.#whole(parent);
+    if (view === undefined) return [];
     const out: Id[] = [];
-    for (const leaf of held.view.all()) {
+    for (const leaf of view.all()) {
       const id = Id.decode(leaf.key);
       if (id !== undefined) out.push(id);
     }

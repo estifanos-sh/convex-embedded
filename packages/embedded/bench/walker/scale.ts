@@ -435,6 +435,15 @@ export class Scale {
       small: await CompositeCost.laws(2_000),
       large: await CompositeCost.laws(8_000),
     });
+    gates.push({
+      item: "C1",
+      name: "composite nested list law runs",
+      unit: "runs of the write law a windowed compile of an append to an item's plain list makes",
+      n: 2_000,
+      m: 8_000,
+      small: await CompositeCost.nested(2_000),
+      large: await CompositeCost.nested(8_000),
+    });
     const [compiledFew, compiledMany, compiledCap] = [
       await CompositeCost.compiled(200),
       await CompositeCost.compiled(2_000),

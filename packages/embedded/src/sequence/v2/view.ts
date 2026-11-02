@@ -722,6 +722,28 @@ export class View {
     return [...out.values()];
   }
 
+  /** The stored pages a whole read steps into unloaded, each once, below loaded pages only. */
+  unread(): Key[] {
+    const out = new Map<string, Key>();
+    const stack: Slot[] = this.#top === undefined ? [] : [this.#top];
+    for (;;) {
+      const slot = stack.pop();
+      if (slot === undefined) return [...out.values()];
+      const held = slot.held;
+      if (!(held instanceof Block)) continue;
+      const key = held.need?.key;
+      if (key !== undefined) out.set(key.key, key);
+      else if (held.level > 0) stack.push(...held.slots);
+    }
+  }
+
+  /** Signal every page a whole read steps into unloaded together, and those below a level a round. */
+  whole(): void {
+    const [first, ...also] = this.unread();
+    if (first !== undefined)
+      throw new EmbeddedUnloadedError(Need.page(first, also, [{ view: this }]));
+  }
+
   /**
    * The stored pages a descent to each leaf of `leaves` steps into unloaded, each once: what
    * `replace` at those leaves reads first, so a reader loads them together, a level a round.

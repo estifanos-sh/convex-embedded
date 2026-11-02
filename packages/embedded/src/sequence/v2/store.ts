@@ -95,13 +95,13 @@ export const BUDGET = 24 * 1024;
 
 /**
  * A descent a reader goes on with past the pages a need names, a level a round, without running
- * the work that raised it again: the view it steps through and the leaves it steps to. The view's
- * unloaded blocks are the ones its version holds, so a page the reader loads into the version
- * fills them here too.
+ * the work that raised it again: the view it steps through and the leaves it steps to (none: all).
+ * The view's unloaded blocks are the ones its version holds, so a page the reader loads into the
+ * version fills them here too.
  */
 export interface Descent {
-  readonly view: { unloadedAt(leaves: readonly number[]): Key[] };
-  readonly leaves: readonly number[];
+  readonly view: { unloadedAt(leaves: readonly number[]): Key[]; unread(): Key[] };
+  readonly leaves?: readonly number[];
 }
 
 /**

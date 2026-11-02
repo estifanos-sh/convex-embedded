@@ -423,6 +423,45 @@ export class CompositeCost {
     return runs;
   }
 
+  /** The write law's runs in a windowed compile of an append to an item's plain list of `size` ({@link Window}). */
+  static async nested(size: number): Promise<number> {
+    const kind: Kind = {
+      kind: "list",
+      item: { kind: "map", fields: [["tags", { kind: "list", item: { kind: "value" } }]] },
+    };
+    const simulation = new Kinds3("nested", kind, 1);
+    await simulation.start();
+    const tagged = (value: Value, added: readonly Value[]): Value[] => {
+      const item = Values.object(items(value)[0]) ?? {};
+      return [{ ...item, tags: [...items(item["tags"] ?? []), ...added] }];
+    };
+    simulation.write(0, (value) =>
+      tagged(
+        value,
+        Array.from({ length: size }, (_, at) => `t${at}`),
+      ),
+    );
+    await CompositeCost.#settle(simulation, false);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    simulation.write(0, (value) => tagged(value, ["last"]));
+    if (device.inflight.length === from) throw new Error("the write authored nothing");
+    const edits = Diff.edits.bind(Diff);
+    const law = Diff.edits;
+    let runs = 0;
+    Diff.edits = (...args) => {
+      runs += 1;
+      return edits(...args);
+    };
+    try {
+      await simulation.push(0, from);
+    } finally {
+      Diff.edits = law;
+    }
+    return runs;
+  }
+
   /** The records of each kind, read ahead as segments, that a link rebuilds into another `B`. */
   static async linked(rounds: number): Promise<number> {
     let wrong = 0;
