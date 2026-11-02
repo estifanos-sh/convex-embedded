@@ -30,7 +30,10 @@ Detected:
     a Convex query stays subscribed, its read carrying a token so no other open shares it: Convex
     sends its result again only when it differs, and the device takes that whole answer as a re-run
     of the page reads it, held by the re-run's hold (Redeemed), when it reads the page's own range
-    (one page, ending where the page ends), so a change costs one run and one hold. An answer whose
+    (one page, ending where the page ends), so a change costs one run and one hold. That hold
+    carries the first pins of the fields the answer newly discloses, as an open's does
+    (fields/pins.yaml, Held), and those fields park behind the open (fields/feeds.yaml, Parked). An
+    answer whose
     digest is the one taken changes nothing; one whose range moved (a row in or out of the page)
     fires, as does a failure, and a take whose hold does not land its page fires. The opens of a
     read of several, or an open tiled in several pages, are let go of once it answers, and each open's detection subscribed in its

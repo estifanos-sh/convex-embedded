@@ -58,8 +58,9 @@ Disclosed:
 
 Held:
   rule: >-
-    A page's hold carries the first pin of each field its read discloses past seq 0 that the device
-    holds nothing of, no record of which is pending and no queued mutation's read folds, at the seq
+    An open's hold, and the hold of a re-run that takes a lone open's answer (sync/pages.yaml,
+    Detected), whose read carries its fields' snapshots holding nothing (fields/feeds.yaml, Carried),
+    carries the first pin of each field its read discloses past seq 0 that the device holds nothing of, no record of which is pending and no queued mutation's read folds, at the seq
     disclosed, under the capability disclosed. The deployment takes each where the replica holds
     none and its capability shows the field disclosed at a seq the field's floor has not passed,
     refuses the rest as a push's first pin is refused (`capabilityStale` for a passed floor), and

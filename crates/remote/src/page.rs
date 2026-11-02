@@ -419,10 +419,11 @@ impl PageRead {
         runtime: &RuntimeWireIdentity,
         replica_id: &str,
         era: i64,
+        pins: Vec<Value>,
     ) -> RemoteResult<ConvexArgs> {
         PageRequest::Hold {
             registration: self.registered()?,
-            pins: Vec::new(),
+            pins,
         }
         .args(runtime, replica_id, era)
     }
@@ -598,15 +599,23 @@ impl PageRead {
             .collect()
     }
 
-    /// Each page this read answered, named by the registration `held` answered.
-    pub fn answers(self, held: Value) -> RemoteResult<Answered<Vec<PageAnswer>>> {
+    /// Each page this read answered, named by the registration `held` answered, and the first
+    /// pins the hold took (docs/spec/fields/pins.yaml, Held).
+    pub(crate) fn answers(
+        self,
+        held: Value,
+    ) -> RemoteResult<Answered<(Vec<PageAnswer>, Vec<Pinned>)>> {
         let mut fields = Fields::open(held, "embedded:page registration")?;
         if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
             return Ok(Answered::Rebase(era));
         }
         let slots = fields.array("held")?;
-        let pinned = fields.array("pinned")?;
-        if !fields.is_empty() || !pinned.is_empty() || slots.len() != self.pages.len() {
+        let pinned = fields
+            .array("pinned")?
+            .into_iter()
+            .map(Pinned::decode)
+            .collect::<RemoteResult<Vec<_>>>()?;
+        if !fields.is_empty() || slots.len() != self.pages.len() {
             return Err(RemoteError::protocol(
                 "embedded:page registration does not name the pages read",
             ));
@@ -635,7 +644,7 @@ impl PageRead {
                 (_, slot) => PageAnswer::decode_one(slot, false),
             })
             .collect::<RemoteResult<_>>()
-            .map(Answered::Pages)
+            .map(|answers| Answered::Pages((answers, pinned)))
     }
 }
 

@@ -558,10 +558,16 @@ impl Played {
         let query_set = self.version.0;
         self.transition(
             query_set,
-            &[update.replace(
-                r#""resultHash":"notes:get""#,
-                r#""resultHash":"notes:moved""#,
-            )],
+            &[update
+                .replace(
+                    r#""resultHash":"notes:get""#,
+                    r#""resultHash":"notes:moved""#,
+                )
+                .replace(
+                    r#""result":[null]"#,
+                    r#""result":{"isDone":false,"continueCursor":"moved"}"#,
+                )
+                .replace(r#""detections":["d"]"#, r#""detections":["moved"]"#)],
         );
         self.drain()
     }

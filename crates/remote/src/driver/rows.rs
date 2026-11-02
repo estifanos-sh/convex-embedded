@@ -506,10 +506,12 @@ enum Then {
         groups: Vec<usize>,
     },
     /// A re-run of `page_id`, read by `embedded:pull` or, when `take`, the answer its lone open
-    /// pushed (docs/spec/sync/pages.yaml, Detected).
+    /// pushed, whose hold carries the first pins `riding` names (docs/spec/sync/pages.yaml,
+    /// Detected).
     Rerun {
         page_id: Arc<str>,
         take: bool,
+        riding: Option<String>,
     },
     /// The hold of a read whose pages were staged under `token` as it answered: each takes the id
     /// the hold names it by (docs/spec/sync/pages.yaml, Staged).
@@ -1493,7 +1495,7 @@ impl RowsLane {
     fn takes(&self, page_id: &str) -> bool {
         matches!(
             &self.asking,
-            Some(Asking { then: Then::Rerun { page_id: asked, take: true }, .. }) if **asked == *page_id
+            Some(Asking { then: Then::Rerun { page_id: asked, take: true, .. }, .. }) if **asked == *page_id
         )
     }
 
@@ -2084,7 +2086,12 @@ impl RowsLane {
     fn withheld(&mut self, session: &Session, pulls: &mut PullLane, then: Then, why: &Refused) {
         match then {
             Then::Hold { token } => self.unstaged(session, pulls, &token, Some(why)),
-            Then::Rerun { page_id, .. } => self.discard(pulls, &page_id),
+            Then::Rerun {
+                page_id, riding, ..
+            } => {
+                self.discard(pulls, &page_id);
+                self.rode(pulls, riding.as_deref());
+            }
             Then::Open { .. } | Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
         }
     }
@@ -2219,6 +2226,9 @@ impl RowsLane {
         }
         if self.pushes.remove(staged) {
             self.pushes.insert(Arc::clone(&id));
+        }
+        if let Some(printing) = self.printing.remove(staged) {
+            self.printing.insert(Arc::clone(&id), printing);
         }
         let detected = self.detected.remove(staged);
         if let Some(query) = detected {
@@ -3196,6 +3206,7 @@ impl RowsLane {
             Then::Rerun {
                 page_id,
                 take: false,
+                riding: None,
             },
         )?;
         Ok(Some(work))
@@ -3303,6 +3314,7 @@ impl RowsLane {
             then: Then::Rerun {
                 page_id,
                 take: true,
+                riding: None,
             },
             step: Asked::Read,
         };
@@ -3537,7 +3549,7 @@ impl RowsLane {
                     return Ok(tick);
                 }
                 let answered = match (read, &mut then) {
-                    (Some(read), _) => read.answers(value)?,
+                    (Some(read), then) => Self::rerun_held(pulls, then, &replica, read, value)?,
                     (None, Then::Ack { acknowledged, .. }) => {
                         match PageAnswer::acknowledged(value)? {
                             Answered::Pages(count) => {
@@ -3551,7 +3563,7 @@ impl RowsLane {
                 };
                 match answered {
                     Answered::Pages(answers) => {
-                        let Some(answers) = self.held(&then, answers, snapshot, seen) else {
+                        let Some(answers) = self.held(pulls, &then, answers, snapshot, seen) else {
                             return Ok(tick);
                         };
                         answers
@@ -3565,6 +3577,29 @@ impl RowsLane {
         };
         tick.merge(self.then(session, pulls, then, answers, ahead)?);
         Ok(tick)
+    }
+
+    /// docs/spec/fields/pins.yaml, Held
+    fn rerun_held(
+        pulls: &mut PullLane,
+        then: &Then,
+        replica: &ReplicaId,
+        read: PageRead,
+        value: Value,
+    ) -> RemoteResult<Answered<Vec<PageAnswer>>> {
+        Ok(match read.answers(value)? {
+            Answered::Pages((answers, pinned)) => {
+                if let Then::Rerun {
+                    riding: Some(token),
+                    ..
+                } = then
+                {
+                    pulls.feeds.hold_answered(token, replica, pinned);
+                }
+                Answered::Pages(answers)
+            }
+            Answered::Rebase(era) => Answered::Rebase(era),
+        })
     }
 
     /// Holds what the read answered (`read`) as of `snapshot`, in the slot `asking` went in, or
@@ -3617,13 +3652,40 @@ impl RowsLane {
             }
             return self.land(session, pulls, asking, read, snapshot, front);
         }
-        let hold = read.hold(&session.config.runtime, asking.replica.as_str(), self.era)?;
-        session.mutation(Self::waiter(front), protocol::page_function()?, hold)?;
         self.reads += 1;
+        let merges = read.merges()?;
         let carried = read.opened();
-        pulls
+        let pins = pulls
             .feeds
-            .ahead(session, &read.merges()?, carried, snapshot, self.reads)?;
+            .ahead(session, &merges, carried, snapshot, self.reads)?;
+        let pins = match &mut asking.then {
+            Then::Rerun {
+                page_id,
+                take: true,
+                riding,
+            } if !pins.is_empty() => {
+                let token = value::Hex::encode(&session.entropy.read()[..16]);
+                let values = pins.iter().map(Pin::value).collect();
+                pulls.feeds.ride(session, &token, pins)?;
+                if let Some(&query) = self.detected.get(page_id) {
+                    let parking = merges
+                        .iter()
+                        .map(|merge| (merge.reference.clone(), query))
+                        .collect();
+                    pulls.feeds.park(&token, &parking);
+                }
+                *riding = Some(token);
+                values
+            }
+            _ => Vec::new(),
+        };
+        let hold = read.hold(
+            &session.config.runtime,
+            asking.replica.as_str(),
+            self.era,
+            pins,
+        )?;
+        session.mutation(Self::waiter(front), protocol::page_function()?, hold)?;
         self.slot(
             front,
             Asking {
@@ -3721,8 +3783,10 @@ impl RowsLane {
     /// ahead of the hold's traffic when it went there, and anything else it named left with the
     /// era.
     fn left(&mut self, pulls: &mut PullLane, then: Then, ahead: bool) {
-        if let Then::Hold { token } = &then {
-            self.unhold(pulls, token, Vec::new());
+        match &then {
+            Then::Hold { token } => self.unhold(pulls, token, Vec::new()),
+            Then::Rerun { riding, .. } => self.rode(pulls, riding.as_deref()),
+            _ => {}
         }
         let Then::Open { opens, .. } = then else {
             return;
@@ -3742,6 +3806,7 @@ impl RowsLane {
     /// `seen`, or `None` when nothing is (docs/spec/queries/watches.yaml, Settled).
     fn held(
         &mut self,
+        pulls: &mut PullLane,
         then: &Then,
         answers: Vec<PageAnswer>,
         snapshot: Option<f64>,
@@ -3757,7 +3822,11 @@ impl RowsLane {
         }
         match then {
             // docs/spec/queries/watches.yaml, Behind
-            Then::Rerun { page_id, take } => {
+            Then::Rerun {
+                page_id,
+                take,
+                riding,
+            } => {
                 if *take {
                     self.undetect(page_id);
                 }
@@ -3786,6 +3855,7 @@ impl RowsLane {
                 if !pieces.is_empty() {
                     return Some(pieces);
                 }
+                self.rode(pulls, riding.as_deref());
             }
             Then::Open { .. }
             | Then::Remove { .. }
@@ -3868,6 +3938,13 @@ impl RowsLane {
         Ok(owned)
     }
 
+    /// docs/spec/fields/pins.yaml, Held
+    fn rode(&mut self, pulls: &mut PullLane, riding: Option<&str>) {
+        if let Some(token) = riding {
+            self.unhold(pulls, token, Vec::new());
+        }
+    }
+
     /// What a page request's `answers` continue.
     fn then(
         &mut self,
@@ -3916,15 +3993,22 @@ impl RowsLane {
                 self.apply(session, pulls, owned, None)
             }
             Then::Hold { .. } => Ok(RemoteTick::default()),
-            Then::Rerun { page_id, take } => {
-                if answers
+            Then::Rerun {
+                page_id,
+                take,
+                riding,
+            } => {
+                let tick = if answers
                     .iter()
                     .any(|answer| matches!(answer, PageAnswer::Withheld { .. }))
                 {
                     self.discard(pulls, &page_id);
-                    return Ok(RemoteTick::default());
-                }
-                self.rerun(session, pulls, &page_id, answers, take)
+                    RemoteTick::default()
+                } else {
+                    self.rerun(session, pulls, &page_id, answers, take)?
+                };
+                self.rode(pulls, riding.as_deref());
+                Ok(tick)
             }
             Then::Ack {
                 pages,

@@ -17,9 +17,9 @@
 //!   the bytes allocated stay those of a frame of one byte, the frame being lent and never copied.
 //! - `drain-fields`: the turn that settles one push while `n` other fields are held for records no
 //!   push carries: it releases the fields the push resolved, whatever else is held.
-//! - `pins`: the turn that connects and pins one field while `n` records of another, which no
-//!   page follows, are pending: its floor is read from the field's own floors, whatever else the
-//!   replica holds unresolved.
+//! - `pins`: the turn that connects while `n` records of another field, which no page follows,
+//!   are pending, and one record of a field the device created, held at seq 0: it sends no pin
+//!   call, whatever else the replica holds unresolved.
 //! - `answers`: a retained query's result of `n` rows arriving and its reader taking it up, as the
 //!   rows lane takes a page's watch answer: the allocations of the transition that holds it, and
 //!   of the take-up that reads the page out of it, stay those of one row whatever `n` is.
@@ -526,8 +526,8 @@ fn framed(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.allocated)
 }
 
-/// The allocations of the turn that connects and carries one field's pin while `n` records of
-/// another field are pending.
+/// The allocations of the turn that connects while `n` records of another field are pending,
+/// which sends no pin for the field the device created at seq 0.
 fn pins(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("pins-{n}"))?;
     (|| {
@@ -578,10 +578,10 @@ fn pins(dir: &Path, n: usize) -> Result<u64, String> {
             },
         );
     });
-    let pinned = requested(&driver.effects()).map_or(0, |(_, pins)| pins);
-    if pinned != 1 {
+    // docs/spec/fields/pins.yaml, Disclosed
+    if let Some((_, pins)) = requested(&driver.effects()) {
         return Err(format!(
-            "the connecting turn carried {pinned} pins, not one"
+            "the connecting turn sent a call of {pins} pins for a field held at seq 0"
         ));
     }
     Ok(usage.blocks)
@@ -2323,7 +2323,7 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
     );
     let (small, large) = (pins(dir, 10 * n)?, pins(dir, 100 * n)?);
     held &= report(
-        "pins: a rise",
+        "pins: a connect beside pending records",
         "allocations",
         10 * n,
         as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
