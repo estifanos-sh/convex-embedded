@@ -8,9 +8,10 @@
 //!
 //! - `followed`: the note's page holds the field, its feed followed. Right after the answer the
 //!   device still holds `c`, waiting (one settlement); once the feed brings the entry Head'ed for
-//!   `c`, it holds none, and the field reads the Head's value.
+//!   `c`, it holds none, and the field reads the Head's value, and nothing before.
 //! - `unheld`: the answer names a field no page disclosed. The device holds nothing of `c` at once,
 //!   and the one frame it sends after naming that field releases the pin the push took of it.
+//!   The wait outlives a reopen, and leaves once the receipt answers placed past every page.
 //! - `snapshot`: the field's feed answers past what the device holds, so it owes a snapshot,
 //!   while the push of `c` is on the wire. No snapshot opens until the push is answered;
 //!   the open then names `c`, and the snapshot that holds `c` resolves it.
@@ -25,6 +26,8 @@
 //!   unanswered, and resolves `c`.
 //! - `refused`: the field's own first pin was refused, so the device holds no pin of it when `c`
 //!   waits there. It takes up the pin the push answered for the Head entry, and keeps it.
+//! - `disclosed`: the answer names a field the device let go, and a page discloses it again before
+//!   the entry is placed: it reads nothing until the entry lands, then the Head's value.
 //!
 //! Each count prints one `gate` line.
 
@@ -98,6 +101,10 @@ struct Played {
     feeds: BTreeMap<String, (u64, usize)>,
     /// The subscriptions the driver removed.
     removed: Vec<u64>,
+    /// Each page open the driver subscribed, with its answer.
+    detecting: Vec<(u64, String)>,
+    /// Each receipt the driver subscribed.
+    placing: Vec<u64>,
     /// Every frame the driver sent.
     sent: Vec<String>,
     ended: Option<String>,
@@ -193,6 +200,8 @@ impl Played {
             opens: Vec::new(),
             feeds: BTreeMap::new(),
             removed: Vec::new(),
+            detecting: Vec::new(),
+            placing: Vec::new(),
             sent: Vec::new(),
             ended: None,
             refusing,
@@ -319,12 +328,15 @@ impl Played {
                         }
                         Some("open") => {
                             let opens = request["opens"].as_array().map_or(0, Vec::len);
-                            updates.push(format!(
+                            let update = format!(
                                 r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"opened":[]}},"logLines":[]}}"#,
                                 vec![Self::page(); opens].join(","),
                                 vec![r#"{"pages":[{"at":0}]}"#; opens].join(",")
-                            ));
+                            );
+                            self.detecting.push((query, update.clone()));
+                            updates.push(update);
                         }
+                        Some("placed") => self.placing.push(query),
                         Some("feed") => {
                             for (at, field) in request["fields"]
                                 .as_array()
@@ -469,6 +481,33 @@ impl Played {
         ));
         self.drain()?;
         Ok(true)
+    }
+
+    fn headings(&self) -> Result<i64, String> {
+        let receipts = self
+            .store
+            .fields()
+            .receipts()
+            .map_err(|error| error.to_string())?;
+        Ok(count(receipts.iter().filter(|(.., held)| !held).count()))
+    }
+
+    /// docs/spec/sync/pages.yaml, Detected
+    fn moved(&mut self) -> Result<(), String> {
+        let (_, update) = self
+            .detecting
+            .last()
+            .cloned()
+            .ok_or("the driver opened no page")?;
+        let query_set = self.version.0;
+        self.transition(
+            query_set,
+            &[update.replace(
+                r#""resultHash":"notes:get""#,
+                r#""resultHash":"notes:moved""#,
+            )],
+        );
+        self.drain()
     }
 
     /// The held field's feed answered with `entry`.
@@ -644,6 +683,13 @@ fn followed(dir: &Path) -> Result<bool, String> {
         count(played.settlements()?),
         1,
     );
+    held &= report(
+        "P1",
+        "head wait: answered, the field read without its Head",
+        "reads answering a value",
+        i64::from(played.store.fields().read(&field()).is_ok()),
+        0,
+    );
     played.entry(&headed(writer, counter)?)?;
     held &= report(
         "P1",
@@ -695,6 +741,40 @@ fn unheld(dir: &Path) -> Result<bool, String> {
         "head wait: a field not held, its pin released",
         "pins held",
         i64::from(played.pin(UNHELD)?.is_some()),
+        0,
+    );
+    let mut played = played.reopen()?;
+    held &= report(
+        "P2",
+        "head wait: a field not held, reopened, its receipt asked again",
+        "receipts asked",
+        count(played.placing.len()),
+        1,
+    );
+    held &= report(
+        "P2",
+        "head wait: a field not held, reopened, waiting for its receipt",
+        "Head waits kept",
+        played.headings()?,
+        1,
+    );
+    played.call(3, scope(&[], &["notes:get"]));
+    played.call(4, pull());
+    played.drain()?;
+    let receipt = played.placing.pop().ok_or("the driver asked no receipt")?;
+    let set = played.version.0;
+    played.transition(
+        set,
+        &[format!(
+            r#"{{"type":"QueryUpdated","queryId":{receipt},"value":{{"placed":{{"heads":[]}}}},"logLines":[]}}"#
+        )],
+    );
+    played.drain()?;
+    held &= report(
+        "P2",
+        "head wait: a field not held, its receipt answered placed",
+        "Head waits kept",
+        played.headings()?,
         0,
     );
     Ok(held && played.ended.is_none())
@@ -927,6 +1007,52 @@ fn refused(dir: &Path) -> Result<bool, String> {
     Ok(held && played.ended.is_none() && played.pin(HELD)? == Some(1))
 }
 
+/// docs/spec/fields/sequencer.yaml, Lag
+fn disclosed(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-disclosed", false)?;
+    played.call(3, scope(&[], &["notes:get"]));
+    played.call(4, pull());
+    played.drain()?;
+    let store = Arc::clone(&played.store);
+    let mut held = report(
+        "P9",
+        "head wait: disclosed later, the page released first",
+        "fields held",
+        i64::from(store.fields().held(&field()).unwrap_or(true)),
+        0,
+    );
+    let (writer, counter) = played.queue()?;
+    played.head(counter, &[HELD])?;
+    played.call(5, scope(&["notes:get"], &[]));
+    played.call(6, pull());
+    played.drain()?;
+    if !played.opens.is_empty() {
+        played.install(&[], 1)?;
+    }
+    held &= report(
+        "P9",
+        "head wait: disclosed before its entry is placed, the field read without its Head",
+        "reads answering a value",
+        i64::from(store.fields().read(&field()).is_ok()),
+        0,
+    );
+    played.moved()?;
+    played.entry(&headed(writer, counter)?)?;
+    let read = store.fields().read(&field());
+    held &= report(
+        "P9",
+        "head wait: disclosed, its entry placed, the field reads the Head",
+        "reads of the Head's value",
+        i64::from(matches!(&read, Ok(Value::String(text)) if text == WRITTEN)),
+        1,
+    );
+    if let Some(ended) = &played.ended {
+        println!("head wait: the driver ended: {ended}");
+        held = false;
+    }
+    Ok(held)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let followed = followed(dir)?;
     let unheld = unheld(dir)?;
@@ -936,5 +1062,14 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let reopened = reopened(dir)?;
     let reclaimed = reclaimed(dir)?;
     let refused = refused(dir)?;
-    Ok(followed && unheld && snapshot && released && early && reopened && reclaimed && refused)
+    let disclosed = disclosed(dir)?;
+    Ok(followed
+        && unheld
+        && snapshot
+        && released
+        && early
+        && reopened
+        && reclaimed
+        && refused
+        && disclosed)
 }

@@ -242,7 +242,7 @@ impl Fields<'_> {
     }
 
     /// docs/spec/fields/disclosure.yaml, Receipt
-    pub fn receipts(&self) -> Result<Vec<(String, u64)>, StorageError> {
+    pub fn receipts(&self) -> Result<Vec<(String, u64, bool)>, StorageError> {
         self.store.lock().fields_receipts()
     }
 
@@ -352,6 +352,15 @@ impl Fields<'_> {
         self.store.lock().fields_unshow(names)
     }
 
+    /// docs/spec/fields/sequencer.yaml, Lag
+    pub fn headed(
+        &self,
+        name: &str,
+        counter: u64,
+    ) -> Result<Option<(String, String, String)>, StorageError> {
+        self.store.lock().fields_headed(name, counter)
+    }
+
     /// docs/spec/mutations/delete.yaml, Gone
     pub fn gone(&self, field: &Field<'_>) -> Result<(), StorageError> {
         self.store.lock().fields_gone(field)
@@ -364,7 +373,10 @@ impl Fields<'_> {
     /// and every record after it mint again past `clock`, and sends them again at the next
     /// batch.
     pub fn settle(&self, answer: &Answer) -> Result<(), StorageError> {
-        self.store.lock().fields_settle(answer, None, &[])
+        self.store
+            .lock()
+            .fields_settle(answer, None, &[], &[])
+            .map(|_| ())
     }
 
     pub fn seq(&self, field: &Field<'_>) -> Result<u64, StorageError> {

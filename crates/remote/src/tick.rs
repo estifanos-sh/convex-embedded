@@ -233,6 +233,18 @@ impl RemoteTick {
         self.events.push(TickEvent::Row(row));
     }
 
+    /// Each collaborative field filed at `places` (table, row, field), changed alone.
+    pub(crate) fn fields(&mut self, places: impl IntoIterator<Item = (String, String, String)>) {
+        self.events
+            .extend(places.into_iter().map(|(table, id, field)| {
+                TickEvent::Row(ChangedRow {
+                    table,
+                    id,
+                    fields: vec![field],
+                })
+            }));
+    }
+
     /// What a page or settlement wrote: its commits' rows, and the lineage pairs it filed.
     pub(crate) fn projected(&mut self, projection: &storage::AuthoritativeApplyResult) {
         self.rows_applied += projection.committed.len();

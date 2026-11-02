@@ -146,9 +146,10 @@ Follow:
     receipt so a resend answers them alike. The push pins each there where none is held, so no
     field the device waits in is collected under it whatever became of its own pin, and hands no
     capability for it. The device waits for that entry in a field it follows under a page's
-    capability; in any other it asks the entry's Receipt, keeping no state of it in the store, until
-    it is placed and every page the device holds has answered past it, so a page disclosing the field
-    before the placement is not the device's last word on its own write. It takes each pin up, keeps
+    capability; in any other it asks the entry's Receipt, keeping the wait in the store so a reopened
+    store asks again, until it is placed and every page the device holds has answered past it, so a
+    page disclosing the field before the placement is not the device's last word on its own write:
+    until the entry lands the field answers no read and authors no record, as one not yet ready. It takes each pin up, keeps
     it as the field's own pin while a page discloses the field, and releases it otherwise. A push takes its pins after its records, so a field whose pin
     the same push released holds none, and the device takes up no pin of it from the answer.
   from: [Capability, fields/feeds.HeldFields, fields/pins.Carried, fields/base.Empty]
@@ -186,7 +187,8 @@ Shown:
     the value its forward answers (sync/push.yaml, Forward), in the store job that settles the call,
     so a query showing it goes from the old value to the new one, never loading between; no feed or
     pin follows it, so another's later write reaches it only through such a write of the device or
-    a disclosure, and until then it is stale. A search reads only the field store's terms
+    a disclosure, and until then it is stale. A Head entry the device waits for in the field (Follow) takes it, so no read answers the
+    write the entry replaces. A search reads only the field store's terms
     (search/text.yaml, Rendered), so it is not indexed.
   from: [Follow, Forwarded, principles.Deterministic, queries/watches.Online]
   checked: [basezero]

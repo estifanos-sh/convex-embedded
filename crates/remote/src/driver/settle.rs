@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use storage::{AuthoritativeRow, EmbeddedStore};
 
-use super::{dispatch::hosted_id_of, session::Session};
+use super::{dispatch::hosted_id_of, feeds::Feeds, session::Session};
 use crate::{
     push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
@@ -19,8 +19,7 @@ pub(super) struct Settlement<'a> {
     pub answer: &'a RecordAnswer,
     pub hosted_ms: u64,
     pub committed_at: Option<f64>,
-    /// Where each field the answer's `heads` names that the device follows is filed.
-    pub heads: Vec<(String, String, String)>,
+    pub feeds: &'a Feeds,
 }
 
 impl Settlement<'_> {
@@ -90,7 +89,8 @@ impl Settlement<'_> {
                     now_ms: now,
                     outcome,
                     record: Some(record),
-                    heads: self.heads.clone(),
+                    heads: self.feeds.followed(&answer.heads),
+                    awaited: self.feeds.awaited(answer),
                     observed,
                 })?)
         })?;
@@ -116,6 +116,7 @@ impl Settlement<'_> {
             }
         };
         tick.projected(&settled.projection);
+        tick.fields(settled.awaited);
         let retained_revisions = settled.projection.reroots;
         tick.revisions(retained_revisions.iter().cloned());
         tick.settlement(RemoteMutationSettlement {

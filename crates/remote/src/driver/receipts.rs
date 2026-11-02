@@ -1,6 +1,6 @@
 //! docs/spec/fields/disclosure.yaml, Receipt
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::{Entry, Failure};
 use storage::{StorageError, WIRE_ENDPOINT_PULL};
@@ -108,9 +108,9 @@ impl Receipts {
             .store
             .read(|store| Ok(store.fields().receipts()?))?
             .into_iter()
-            .map(|(reference, counter)| {
+            .map(|(reference, counter, held)| {
                 (
-                    (reference, true),
+                    (reference, held),
                     Wait {
                         counter,
                         asked: None,
@@ -255,13 +255,26 @@ impl Receipts {
         for (key, ..) in &due {
             self.placed.remove(key);
         }
+        let (due, headed): (Vec<_>, Vec<_>) = due.into_iter().partition(|((_, held), ..)| *held);
+        let mut tick = RemoteTick::default();
+        let mut drained = BTreeSet::new();
+        for ((reference, _), counter, _) in headed {
+            let name = reference.clone();
+            let placed = session
+                .store
+                .write(move |store| Ok(store.fields().headed(&name, counter)?))?;
+            if let Some(place) = placed {
+                tick.fields([place]);
+                drained.insert(reference);
+            }
+        }
+        tick.merge(feeds.drain(session, &drained)?);
         let due = due
             .into_iter()
-            .filter(|((_, held), ..)| *held)
             .map(|((reference, _), counter, heads)| (reference, counter, heads))
             .collect::<Vec<_>>();
         if due.is_empty() {
-            return Ok(Some(RemoteTick::default()));
+            return Ok(Some(tick));
         }
         let marks = due
             .iter()
@@ -270,6 +283,7 @@ impl Receipts {
         session
             .store
             .write(move |store| Ok(store.fields().placing(&marks)?))?;
-        feeds.let_go(session, due).map(Some)
+        tick.merge(feeds.let_go(session, due)?);
+        Ok(Some(tick))
     }
 }

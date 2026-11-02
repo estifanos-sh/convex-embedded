@@ -523,7 +523,13 @@ impl Txn<'_> {
             replica.writer = Some(to);
             replica.reclaimed = None;
             keys.field_replica_write(&identity, &replica)?;
-            for mark in [Mark::Unpinned, Mark::Pinning, Mark::Parked, Mark::Placing] {
+            for mark in [
+                Mark::Unpinned,
+                Mark::Pinning,
+                Mark::Parked,
+                Mark::Placing,
+                Mark::Heading,
+            ] {
                 keys.field_marks_clear(&identity, mark)?;
             }
             keys.field_pins_clear(&identity)
@@ -631,8 +637,16 @@ impl Txn<'_> {
                 .take(keys, touched, &identity, place, &prefix)?
                 .is_none()
             {
-                let meta = Meta::new(field.kind.clone(), field.name.to_vec());
-                keys.field_name_write(&identity, &String::from_utf8_lossy(field.name), place)?;
+                let mut meta = Meta::new(field.kind.clone(), field.name.to_vec());
+                let name = String::from_utf8_lossy(field.name);
+                keys.field_name_write(&identity, &name, place)?;
+                if let Some(counter) = keys.field_heading_read(&identity, &name)? {
+                    meta.heads.push(counter);
+                    if let Some(mut unsent) = keys.field_record_read(&identity, counter)? {
+                        unsent.left = unsent.left.saturating_add(1);
+                        keys.field_record_write(&identity, &unsent)?;
+                    }
+                }
                 let writer = keys.field_replica_read(&identity)?.writer;
                 touched
                     .0
@@ -754,7 +768,7 @@ impl Txn<'_> {
             let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
-            if !held.meta().ready {
+            if !held.meta().readable() {
                 return Err(txn.loading(pending(field)));
             }
             #[cfg(feature = "bench")]
@@ -950,7 +964,7 @@ impl Txn<'_> {
                 let prefix = Self::prefix(keys, &identity, place)?;
                 let held = txn
                     .take(keys, touched, &identity, place, &prefix)?
-                    .filter(|held| held.meta().ready)
+                    .filter(|held| held.meta().readable())
                     .ok_or_else(|| pending(field))?;
                 let searched = txn.searched((keys, &prefix), held, place.0, place.2)?;
                 let text = matches!(held, Held::Text(_));
@@ -1326,7 +1340,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/disclosure.yaml, Receipt
-    pub(crate) fn fields_receipts(&self) -> Result<Vec<(String, u64)>, StorageError> {
+    pub(crate) fn fields_receipts(&self) -> Result<Vec<(String, u64, bool)>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let mut receipts = Vec::new();
@@ -1349,9 +1363,55 @@ impl Txn<'_> {
                         newest = Some(counter);
                     }
                 }
-                receipts.extend(newest.map(|counter| (name, counter)));
+                receipts.extend(newest.map(|counter| (name, counter, true)));
+            }
+            for (name, counter) in keys.field_headings(&identity)? {
+                receipts.push((name, counter, false));
             }
             Ok(receipts)
+        })
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Receipt
+    pub(crate) fn fields_headed(
+        &self,
+        name: &str,
+        counter: u64,
+    ) -> Result<Option<Owned>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |txn, keys, touched| {
+            if keys
+                .field_heading_read(&identity, name)?
+                .is_some_and(|held| held <= counter)
+            {
+                keys.field_unmark(&identity, Mark::Heading, name)?;
+            }
+            let Some(place) = keys.field_name_read(&identity, name)? else {
+                return Ok(None);
+            };
+            let prefix = Self::prefix(keys, &identity, Self::borrowed(&place))?;
+            let Some(held) = txn.take(keys, touched, &identity, Self::borrowed(&place), &prefix)?
+            else {
+                return Ok(None);
+            };
+            let placed: Vec<u64> = held
+                .meta()
+                .heads
+                .iter()
+                .copied()
+                .filter(|head| *head <= counter)
+                .collect();
+            if placed.is_empty() {
+                return Ok(None);
+            }
+            let mut staged = Writes::default();
+            for head in placed {
+                held.meta_mut().headed(head);
+                Self::resolve(keys, &identity, head)?;
+            }
+            held.finish((keys, &prefix), &mut staged)?;
+            staged.apply(keys);
+            Ok(Some(place))
         })
     }
 
@@ -1462,6 +1522,7 @@ impl Txn<'_> {
                     .map(|(unsent, _)| unsent.record.counter)
                     .collect();
                 shown = counters_headed.is_empty()
+                    && held.meta().heads.is_empty()
                     && Self::show((keys, &prefix), &identity, &name, place, held)?;
                 let images = held.images((keys, &prefix), writer, &counters_headed)?;
                 late.extend(
@@ -1655,6 +1716,7 @@ impl Txn<'_> {
                 let mut late = Self::late((keys, &prefix), &identity, author, held, &entries)?;
                 let searched = txn.searched((keys, &prefix), held, place.0, place.2)?;
                 let before = held.meta().seq;
+                let waited = !held.meta().heads.is_empty();
                 let mut fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
                 let Fed::Applied { own, moved, .. } = &mut fed else {
                     touched.0.clear();
@@ -1675,7 +1737,7 @@ impl Txn<'_> {
                 let meta = held.meta_mut();
                 let readied = !meta.ready && meta.seq >= meta.due;
                 // A field becoming ready to read is a change every read of it waits for.
-                *moved |= readied;
+                *moved |= readied || (waited && meta.heads.is_empty());
                 meta.ready |= meta.seq >= meta.due;
                 if readied {
                     keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
@@ -1906,9 +1968,12 @@ impl Txn<'_> {
         answer: &Answer,
         kept: Option<&crate::fields::Kept>,
         heads: &[Owned],
-    ) -> Result<(), StorageError> {
+        awaited: &[String],
+    ) -> Result<Vec<Owned>, StorageError> {
         let identity = self.identity();
+        let mut moved = Vec::new();
         self.fields_run(&mut |txn, keys, touched| {
+            moved.clear();
             let counter = answer.counter();
             let Some(unsent) = keys.field_record_read(&identity, counter)? else {
                 return Ok(());
@@ -1926,7 +1991,23 @@ impl Txn<'_> {
                     }
                     if matches!(answer, Answer::Head { .. }) {
                         let mut staged = Writes::default();
-                        for place in heads {
+                        let mut waits = heads.to_vec();
+                        for name in awaited {
+                            if keys
+                                .field_heading_read(&identity, name)?
+                                .is_none_or(|held| held < counter)
+                            {
+                                keys.field_heading_write(&identity, name, counter)?;
+                            }
+                            if let Some(shown) = keys.field_shown_take(&identity, name)? {
+                                moved.push((shown.table, shown.row, shown.field));
+                            }
+                            if let Some(place) = keys.field_name_read(&identity, name)? {
+                                moved.push(place.clone());
+                                waits.push(place);
+                            }
+                        }
+                        for place in &waits {
                             let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
                             let Some(held) =
                                 txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
@@ -1982,7 +2063,8 @@ impl Txn<'_> {
                     Ok(())
                 }
             }
-        })
+        })?;
+        Ok(moved)
     }
 
     /// A `Clock` answer for record `counter`: the deployment holds the replica's clock at

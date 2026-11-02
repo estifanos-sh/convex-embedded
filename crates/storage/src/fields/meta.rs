@@ -230,6 +230,11 @@ impl Meta {
         }
     }
 
+    /// docs/spec/fields/sequencer.yaml, Lag
+    pub(crate) fn readable(&self) -> bool {
+        self.ready && self.heads.is_empty()
+    }
+
     /// Whether record `counter` waits in the field for its Head's entry, which it no longer does.
     pub(crate) fn headed(&mut self, counter: u64) -> bool {
         let Some(at) = self.heads.iter().position(|held| *held == counter) else {

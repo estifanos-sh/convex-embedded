@@ -683,6 +683,8 @@ pub struct RemoteSettlementWrite {
     /// filed (table, row, field), of those the device follows: the record waits in each for that
     /// entry.
     pub heads: Vec<(String, String, String)>,
+    /// The `fieldRef` of each other such field, whose Head entry the device's receipt waits for.
+    pub awaited: Vec<String>,
     /// The newest deployment timestamp the session had seen when it settled the mutation, at or
     /// past every `db.vars.commitTs` the rows it lands carry.
     pub observed: Option<i64>,
@@ -790,6 +792,7 @@ impl Rejection {
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub fields: Vec<(String, String)>,
+    pub awaited: Vec<(String, String, String)>,
 }
 
 pub(crate) enum RecordOrder {

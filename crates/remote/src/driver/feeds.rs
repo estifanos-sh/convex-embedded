@@ -320,6 +320,12 @@ impl Feeds {
             .map(move |(reference, _)| (reference.clone(), counter))
     }
 
+    pub(crate) fn awaited(&self, answer: &RecordAnswer) -> Vec<String> {
+        self.unfollowed(answer, 0)
+            .map(|(reference, _)| reference)
+            .collect()
+    }
+
     fn follows(&self, reference: &str) -> Option<&Feed> {
         let feed = self.held.get(reference)?;
         let live = feed.follows || self.due.contains(reference);

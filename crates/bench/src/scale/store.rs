@@ -840,6 +840,7 @@ fn settle(
 ) -> Result<(), StorageError> {
     store.remote().settlement().write(&RemoteSettlementWrite {
         heads: Vec::new(),
+        awaited: Vec::new(),
         mutation_id: mutation.to_owned(),
         expected_commit_seq: commit_seq,
         now_ms: 1,
@@ -1126,6 +1127,7 @@ fn late(dir: &Path, n: usize, merged: bool) -> Result<u64, StorageError> {
             .settlement()
             .write(&RemoteSettlementWrite {
                 heads: Vec::new(),
+                awaited: Vec::new(),
                 mutation_id: mutation.clone(),
                 expected_commit_seq: *commit_seq,
                 now_ms: 1,

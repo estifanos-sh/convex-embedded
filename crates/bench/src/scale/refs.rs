@@ -349,6 +349,7 @@ fn rekeyed(dir: &Path, k: usize, held: usize) -> Result<(u64, u64), StorageError
     let (usage, settled) = HEAP.measure(|| {
         store.remote().settlement().write(&RemoteSettlementWrite {
             heads: Vec::new(),
+            awaited: Vec::new(),
             mutation_id: "insert".to_owned(),
             expected_commit_seq: seq,
             now_ms: 2,
@@ -517,6 +518,7 @@ fn settled(
     let (usage, written) = HEAP.measure(|| {
         store.remote().settlement().write(&RemoteSettlementWrite {
             heads: Vec::new(),
+            awaited: Vec::new(),
             mutation_id: "insert".to_owned(),
             expected_commit_seq: seq,
             now_ms: 2,

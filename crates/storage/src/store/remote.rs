@@ -478,8 +478,14 @@ impl Txn<'_> {
             &settlement.outcome,
             settlement.now_ms,
         )?);
+        let mut awaited = Vec::new();
         if let Some(answer) = &settlement.record {
-            self.fields_settle(answer, kept.as_ref(), &settlement.heads)?;
+            awaited = self.fields_settle(
+                answer,
+                kept.as_ref(),
+                &settlement.heads,
+                &settlement.awaited,
+            )?;
         }
         let (settled, gone): (Vec<_>, &[crate::types::RemoteRowTarget]) = match &settlement.outcome
         {
@@ -505,7 +511,11 @@ impl Txn<'_> {
         }
         let (committed, fields) = self.rekey(&settled)?;
         projection.committed.extend(committed);
-        Ok(RemoteSettlementWriteResult { projection, fields })
+        Ok(RemoteSettlementWriteResult {
+            projection,
+            fields,
+            awaited,
+        })
     }
 
     #[inline(never)]

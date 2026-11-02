@@ -402,7 +402,7 @@ impl PushLane {
                     answer: &answer,
                     hosted_ms,
                     committed_at,
-                    heads: feeds.followed(&answer.heads),
+                    feeds,
                 }
                 .write(session),
             };

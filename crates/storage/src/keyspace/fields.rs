@@ -55,7 +55,7 @@ fn corrupt(what: &'static str, refusal: &value::Refusal) -> StorageError {
     }
 }
 
-fn be(bytes: &[u8]) -> Result<u64, StorageError> {
+pub(super) fn be(bytes: &[u8]) -> Result<u64, StorageError> {
     <[u8; 8]>::try_from(bytes)
         .map(u64::from_be_bytes)
         .map_err(|_| short())

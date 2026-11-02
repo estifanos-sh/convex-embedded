@@ -320,7 +320,7 @@ impl Txn<'_> {
                     got: refusal.to_string(),
                 })
                 .map(Some)?
-                .filter(|meta| meta.ready)
+                .filter(Meta::readable)
                 .ok_or_else(|| self.loading(pending(table, row, field)))?;
             let writer = keys.field_replica_read(&identity)?.writer;
             let prefix = keys.field_prefix(at)?;

@@ -19,6 +19,8 @@ pub(crate) enum Mark {
     Parked = 5,
     /// docs/spec/fields/disclosure.yaml, Receipt
     Placing = 6,
+    /// docs/spec/fields/sequencer.yaml, Lag
+    Heading = 7,
 }
 
 impl Keys<'_> {
@@ -151,6 +153,47 @@ impl Keys<'_> {
         let end = prefix.end();
         self.delete_range(prefix.into_bytes(), end);
         Ok(())
+    }
+
+    pub(crate) fn field_heading_read(
+        &self,
+        identity: &str,
+        name: &str,
+    ) -> Result<Option<u64>, StorageError> {
+        let key = self.field_mark_key(identity, Mark::Heading, name)?;
+        self.read(&key)?
+            .map(|bytes| super::fields::be(&bytes))
+            .transpose()
+    }
+
+    pub(crate) fn field_heading_write(
+        &mut self,
+        identity: &str,
+        name: &str,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.field_mark_key(identity, Mark::Heading, name)?;
+        self.write(key, counter.to_be_bytes().to_vec());
+        Ok(())
+    }
+
+    pub(crate) fn field_headings(
+        &self,
+        identity: &str,
+    ) -> Result<Vec<(String, u64)>, StorageError> {
+        let mut headings = Vec::new();
+        self.range(
+            self.scoped(Table::FieldMarks, identity)?
+                .tag(Mark::Heading as u8),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                headings.push((fields.text()?, super::fields::be(value)?));
+                Ok(true)
+            },
+        )?;
+        Ok(headings)
     }
 
     fn field_discloser_key(
@@ -296,6 +339,26 @@ impl Keys<'_> {
             .value(value);
         self.write(key, record.into_bytes());
         Ok(())
+    }
+
+    pub(crate) fn field_shown_take(
+        &mut self,
+        identity: &str,
+        name: &str,
+    ) -> Result<Option<Shown>, StorageError> {
+        let key = self.field_shown_key(identity, name)?;
+        let Some(bytes) = self.read(&key)? else {
+            return Ok(None);
+        };
+        let mut values = Values::new(&bytes);
+        let shown = Shown {
+            name: name.to_owned(),
+            table: values.text()?,
+            row: values.text()?,
+            field: values.text()?,
+        };
+        self.delete(key);
+        Ok(Some(shown))
     }
 
     pub(crate) fn field_shown_read(
