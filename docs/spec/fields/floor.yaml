@@ -22,6 +22,17 @@ Settle:
   from: [Stands, principles.Cost]
   checked: [drain-text]
 
+Swept:
+  rule: >-
+    Every field one transaction owes a sweep goes to one chain of slices, which takes them in order,
+    each below its floor and then below one moved since; a slice takes rows while it holds them below
+    the line at which Convex warns of a transaction near any of its limits (runtime/limits/transactions.yaml,
+    Line) and its counted work below that line on the 1 s execution limit over six (sync/reset.md,
+    Work), and hands the field it stopped in and those after it to the next, which resumes each from
+    the rows that stand, so a sweep costs the rows it removes and a slice per that line's worth.
+  from: [Settle, runtime/limits/transactions.Line, principles.Cost]
+  checked: [sweep]
+
 Pass:
   rule: >-
     The floor pass takes the fields of one transaction's events in order, each field a step: past

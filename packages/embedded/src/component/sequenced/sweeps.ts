@@ -1,23 +1,28 @@
 import { internal } from "../_generated/api";
 import { Meter } from "../meter";
+import { Slice } from "../slice";
 import type { Id, MutationCtx } from "../server";
 import { Floors } from "./floors";
 import { Tops } from "./tops";
-import type { Settle } from "../../../../../docs/spec/fields/floor.yaml";
+import type { Settle, Swept } from "../../../../../docs/spec/fields/floor.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
-type Swept = "versions" | "logPages" | "placements";
+type Ranged = "versions" | "logPages" | "placements";
 
 /**
  * Each field's one sweep ({@link Settle}): the metered slices that collect what falls below
- * its floor, one at a time, never in a batch. A floor move starts one unless one owns the field
- * (its `sweeps` row, standing from its scheduling through its last slice), which, once it has
+ * its floor, never in a batch. A floor move hands it to a chain unless one owns the field (its
+ * `sweeps` row, standing from its scheduling through its last slice), which, once it has
  * collected below the floor it was handed, reads the floor again and carries on below one moved
  * since. So no two slices of a field run at once, and a floor move writes nothing a slice reads
  * but the floor its last slice reads. A batch or a push hands the floor it moved over in a job of
- * its own (`wake`), so neither reads the `sweeps` row a slice deletes.
+ * its own (`wake`), so neither reads the `sweeps` row a slice deletes. Every field one
+ * transaction owes goes to one chain ({@link Swept}).
  */
 export class Sweeps {
+  readonly #owed: string[] = [];
+  #work = 0;
+
   constructor(private readonly ctx: MutationCtx) {}
 
   /** Have `field` collected below `floor` by a job of its own (`sequencer.owe`). */
@@ -25,29 +30,43 @@ export class Sweeps {
     await ctx.scheduler.runAfter(0, internal.sequencer.owe, { field, floor });
   }
 
-  /** Have `field` collected below `floor`, which its caller just moved it to. */
+  /** Have `field` collected below `floor`, which its caller just moved it to, once {@link hand} runs. */
   async owe(field: string, floor: number): Promise<void> {
     if ((await this.#row(field)) !== null) return;
     await this.ctx.db.insert("sweeps", { field, floor });
-    await this.ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
+    this.#owed.push(field);
   }
 
-  /** One slice of `field`'s sweep; the last leaves the field, but for a floor moved since. */
-  async step(field: string): Promise<void> {
-    const row = await this.#row(field);
-    if (row === null) return;
+  /** Start the chain sweeping every field {@link owe} took. */
+  async hand(): Promise<void> {
+    if (this.#owed.length === 0) return;
+    await this.ctx.scheduler.runAfter(0, internal.sequencer.collect, { fields: [...this.#owed] });
+    this.#owed.length = 0;
+  }
+
+  /** One slice of the chain sweeping `fields` in order ({@link Swept}). */
+  async step(fields: readonly string[]): Promise<void> {
     const ctx = this.ctx;
-    if (await this.collect(field, row.floor, new Meter(ctx))) {
-      await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
-      return;
-    }
-    const floor = await new Floors(ctx.db).of(field);
-    if (floor <= row.floor) {
+    const meter = new Meter(ctx, Meter.LINE);
+    for (const [at, field] of fields.entries()) {
+      const row = await this.#row(field);
+      if (row === null) continue;
+      let floor = row.floor;
+      for (;;) {
+        if (await this.collect(field, floor, meter)) {
+          if (floor > row.floor) await ctx.db.patch(row._id, { floor });
+          await ctx.scheduler.runAfter(0, internal.sequencer.collect, {
+            fields: fields.slice(at),
+          });
+          return;
+        }
+        const moved = await new Floors(ctx.db).of(field);
+        if (moved <= floor) break;
+        floor = moved;
+      }
       await ctx.db.delete(row._id);
-      return;
+      this.#spent(1);
     }
-    await ctx.db.patch(row._id, { floor });
-    await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
   }
 
   async #row(field: string) {
@@ -57,8 +76,17 @@ export class Sweeps {
       .unique();
   }
 
+  async #room(meter: Meter): Promise<number> {
+    const work = Math.floor((Slice.WORK - this.#work) / Slice.ROW);
+    return Math.max(0, Math.min(await meter.room(Number.POSITIVE_INFINITY), work));
+  }
+
+  #spent(rows: number): void {
+    this.#work += rows * Slice.ROW;
+  }
+
   /**
-   * Collect what falls below the version `floor` stands on, as much as `meter` leaves room for:
+   * Collect what falls below the version `floor` stands on, as much as `meter` and work allow:
    * the page rows retired at or below it, named by their retirement entries, then the versions
    * and log pages below it, then the fold cursors standing below the floor. It reads no head, pin
    * or queue, so no placement or push meets it. Answers whether any remains, for the next slice.
@@ -67,27 +95,34 @@ export class Sweeps {
     const db = this.ctx.db;
     const kept = await new Tops(db, field).seq(floor);
     for (;;) {
-      const room = await meter.room(Number.POSITIVE_INFINITY);
-      if (room < 2) return true;
       const entry = await db
         .query("pageRetirements")
         .withIndex("by_field_and_retiredAt", (q) => q.eq("field", field).lte("retiredAt", kept))
         .first();
       if (entry === null) break;
-      const taken = entry.pages.slice(0, room - 1);
-      for (const id of taken) await db.delete(id);
-      if (taken.length < entry.pages.length) {
-        await db.patch(entry._id, { pages: entry.pages.slice(taken.length) });
+      let taken = 0;
+      while (taken < entry.pages.length) {
+        const room = (await this.#room(meter)) - 1;
+        if (room < 1) break;
+        const pages = entry.pages.slice(taken, taken + room);
+        for (const id of pages) await db.delete(id);
+        this.#spent(pages.length);
+        taken += pages.length;
+      }
+      if (taken < entry.pages.length) {
+        if (taken > 0) await db.patch(entry._id, { pages: entry.pages.slice(taken) });
         return true;
       }
       await db.delete(entry._id);
+      this.#spent(1);
     }
     for (const range of this.#swept(field, kept))
       for (;;) {
-        const room = await meter.room(Number.POSITIVE_INFINITY);
+        const room = await this.#room(meter);
         if (room === 0) return true;
         const rows = await range(room);
         for (const row of rows) await db.delete(row._id);
+        this.#spent(rows.length);
         if (rows.length < room) break;
       }
     return await this.#spaces(field, floor, meter);
@@ -100,7 +135,7 @@ export class Sweeps {
   #swept(
     field: string,
     kept: number,
-  ): ((take: number) => Promise<readonly { _id: Id<Swept> }[]>)[] {
+  ): ((take: number) => Promise<readonly { _id: Id<Ranged> }[]>)[] {
     const db = this.ctx.db;
     return [
       (take) =>
@@ -142,14 +177,15 @@ export class Sweeps {
           )
           .first();
         if (cursor === null) return false;
-        if ((await meter.room(2)) < 2) return true;
+        if ((await this.#room(meter)) < 2) return true;
         await db.insert("foldSpaces", { field, space: cursor.space });
         await db.delete(cursor._id);
+        this.#spent(2);
         continue;
       }
       for (const table of ["orderPages", "viewPages"] as const)
         for (;;) {
-          const room = await meter.room(Number.POSITIVE_INFINITY);
+          const room = await this.#room(meter);
           if (room === 0) return true;
           const pages = await db
             .query(table)
@@ -158,10 +194,12 @@ export class Sweeps {
             )
             .take(room);
           for (const page of pages) await db.delete(page._id);
+          this.#spent(pages.length);
           if (pages.length < room) break;
         }
-      if ((await meter.room(1)) === 0) return true;
+      if ((await this.#room(meter)) === 0) return true;
       await db.delete(row._id);
+      this.#spent(1);
     }
   }
 }

@@ -26,7 +26,10 @@ const PIN = { databaseQueries: 3, documentsRead: 3, documentsWritten: 1 };
  * metered slices of its own (`Sweeps`), never in a batch, below a floor it is handed.
  */
 export class Retention {
-  constructor(private readonly ctx: MutationCtx) {}
+  constructor(
+    private readonly ctx: MutationCtx,
+    private readonly sweeps: Sweeps,
+  ) {}
 
   /**
    * Have `fields`' floors moved past the events of one transaction that may let them pass (pins
@@ -61,7 +64,7 @@ export class Retention {
     );
     if (floor <= kept) return;
     await Floors.move(db, doc.field, floor, row);
-    await new Sweeps(this.ctx).owe(doc.field, floor);
+    await this.sweeps.owe(doc.field, floor);
   }
 
   /**

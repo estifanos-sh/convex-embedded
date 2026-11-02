@@ -154,6 +154,7 @@ const CHECKS = [
   "listed",
   "written",
   "collect",
+  "sweep",
   "gone",
   "raw",
   "reread",

@@ -339,7 +339,12 @@ docs/spec/queries/watches.yaml, OwnWrites and docs/spec/fields/sequencer.yaml, L
 `bench/basezero.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
-`bench/collect.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the
+`bench/collect.ts`), `sweep` (hosted mutations insert 512 blocks of a paper and then 5,120, each
+block's text a collaborative field its floor pass moves and owes a sweep: once every floor moved and
+no sweep stands, the `sequencer:collect` slices since, counted from the function log, remove at least
+100 documents each on average, and their slices per 1,000 documents removed at 10N stay within 1.5x
+of N's, each size's most documents written, read and milliseconds of one slice reported,
+docs/spec/fields/floor.yaml, Swept, `bench/sweep.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the
 deployment collects, never pushed, pushed before, and Head'ed by its original while a restored copy
 of the store held it unanswered: each device reaches `online` and `idle`, the write ends archived
 `rejected` as it showed it, the note leaves the device and every field of it is collected,

@@ -95,7 +95,7 @@ import type {
 } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
-import type { Pass as PassLaw, Settle } from "../../../../docs/spec/fields/floor.yaml";
+import type { Pass as PassLaw, Settle, Swept } from "../../../../docs/spec/fields/floor.yaml";
 import type { Lookup } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
@@ -604,7 +604,8 @@ export const floor = internalMutation({
   handler: async (ctx, { fields }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
     const lined = new Meter(ctx, Meter.LINE);
-    const retention = new Retention(ctx);
+    const sweeps = new Sweeps(ctx);
+    const retention = new Retention(ctx, sweeps);
     for (const [at, field] of fields.entries()) {
       if (at > 0 && !(await lined.reserve(LATER))) {
         await Retention.wake(ctx, fields.slice(at));
@@ -613,6 +614,7 @@ export const floor = internalMutation({
       const doc = await new Fields(ctx.db).row(field);
       if (doc !== null) await retention.pass(doc, at === 0 ? new Meter(ctx) : lined);
     }
+    await sweeps.hand();
     return null;
   },
 });
@@ -623,23 +625,25 @@ export const owe = internalMutation({
   returns: v.null(),
   handler: async (ctx, { field, floor }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Sweeps(ctx).owe(field, floor);
+    const sweeps = new Sweeps(ctx);
+    await sweeps.owe(field, floor);
+    await sweeps.hand();
     return null;
   },
 });
 
 /**
- * One metered slice of the field's sweep (`Sweeps`, {@link Settle}): the page rows retired
- * at or below the version its floor stands on, the versions and log pages below it, and the fold
- * cursors past it. It reads no head, pin or queue, so no placement or push meets it, and a slice
- * that leaves any schedules the next.
+ * One metered slice of the sweep of `fields` (`Sweeps`, {@link Settle}, {@link Swept}): the page
+ * rows retired at or below the version each floor stands on, the versions and log pages below it,
+ * and the fold cursors past it. It reads no head, pin or queue, so no placement or push meets it,
+ * and a slice that leaves any schedules the next.
  */
 export const collect = internalMutation({
-  args: { field: v.string() },
+  args: { fields: v.array(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { field }) => {
+  handler: async (ctx, { fields }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Sweeps(ctx).step(field);
+    await new Sweeps(ctx).step(fields);
     return null;
   },
 });
