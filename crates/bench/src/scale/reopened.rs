@@ -85,7 +85,7 @@ impl Played {
         };
         let reference = String::from_utf8_lossy(REFERENCE);
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{reference}",{disclosed}}}]}}],"plain":{{"$bytes":"aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"{function}"}}"#
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{reference}",{disclosed}}}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"{function}"}}"#
         )
     }
 
@@ -149,7 +149,7 @@ impl Played {
                     if add["type"] == "Add" && request["kind"] == "watch" {
                         let id = request["pageId"].as_str().unwrap_or("");
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"files":[]}},"logLines":[]}}"#
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#
                         ));
                     }
                     if add["type"] == "Add" && request["kind"] == "detect" {

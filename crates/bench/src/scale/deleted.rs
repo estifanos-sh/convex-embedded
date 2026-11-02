@@ -17,6 +17,12 @@
 //!   deployment still holds.
 //! - `reopen work`: the store's lookups and scans from the reopen until that answer, which grow
 //!   with the deleted notes and never with their square.
+//! - `woken page online`: the list's publications from the reopen, connected, are loading until
+//!   the deployment's page lands and then its answers, never the store's page of the deleted notes
+//!   (docs/spec/sync/pages.yaml, `CatchUp`; docs/spec/queries/watches.yaml, Online).
+//! - `woken page reconnected`: reopened offline, the list answers the store's page, the device's
+//!   whole truth, and once the network is up keeps it until the deployment's page lands, never
+//!   loading between (docs/spec/queries/watches.yaml, Online).
 //! - `empty page not done`: a list whose first page the deployment answers holding no row and not
 //!   done, as a filter that skipped every row its read took does, answers not done and opens one
 //!   page, never a second pinned at the range's end (docs/spec/queries/pagination.yaml, Short).
@@ -161,9 +167,8 @@ impl Deployment {
     fn note(at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}],"plain":{},"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
             Self::disclosed(at, "plain"),
-            super::driver::hashes([format!("h{at}")])
         )
     }
 
@@ -185,10 +190,9 @@ impl Deployment {
             })
             .collect::<Vec<_>>();
         format!(
-            r#"{{"base":{base},"members":[{}],"changes":[{}],"plain":{},"files":[],{}}}"#,
+            r#"{{"base":{base},"members":[{}],"changes":[{}],"files":[],{}}}"#,
             members.join(","),
             changes.join(","),
-            super::driver::hashes(rows.iter().map(|at| format!("h{at}"))),
             Self::result(function, &rows, end)
         )
     }
@@ -212,9 +216,8 @@ impl Deployment {
             format!(",{}", Self::result(&held.function, &rows, held.end))
         };
         format!(
-            r#"{{"pageId":"{page_id}","base":{},"changes":[],"plain":{},"removed":[{}],"files":[]{result}}}"#,
+            r#"{{"pageId":"{page_id}","base":{},"changes":[],"removed":[{}],"files":[]{result}}}"#,
             held.base,
-            super::driver::hashes(std::iter::empty::<&str>()),
             removed.join(",")
         )
     }
@@ -397,11 +400,17 @@ struct Device {
     call: u32,
     /// The last answer the core published for each watch.
     published: BTreeMap<u32, Option<CoreAnswer>>,
+    shown: BTreeMap<u32, Vec<Result<usize, String>>>,
     faults: Vec<String>,
 }
 
 impl Device {
-    fn open(db: &str, root: &str, deployment: &mut Deployment) -> Result<Self, String> {
+    fn open(
+        db: &str,
+        root: &str,
+        deployment: &mut Deployment,
+        online: bool,
+    ) -> Result<Self, String> {
         deployment.version.0 = 0;
         deployment.seen = 0;
         let core = Core::open(db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
@@ -410,6 +419,7 @@ impl Device {
             step: 1,
             call: 0,
             published: BTreeMap::new(),
+            shown: BTreeMap::new(),
             faults: Vec::new(),
         };
         let install = device.next();
@@ -425,22 +435,24 @@ impl Device {
             }],
             deployment,
         )?;
-        device.drive(
-            vec![
-                CoreInput::Jobs { local: true },
-                CoreInput::Start {
-                    call: start,
-                    options: RemoteOptions {
-                        url: "http://127.0.0.1:9".to_owned(),
-                        convex_client_header: None,
-                        schema_hash: String::new(),
-                        module_graph_hash: String::new(),
-                        contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-                    },
+        let mut inputs = Vec::new();
+        if !online {
+            inputs.push(CoreInput::Network { online });
+        }
+        inputs.extend([
+            CoreInput::Jobs { local: true },
+            CoreInput::Start {
+                call: start,
+                options: RemoteOptions {
+                    url: "http://127.0.0.1:9".to_owned(),
+                    convex_client_header: None,
+                    schema_hash: String::new(),
+                    module_graph_hash: String::new(),
+                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
                 },
-            ],
-            deployment,
-        )?;
+            },
+        ]);
+        device.drive(inputs, deployment)?;
         Ok(device)
     }
 
@@ -509,6 +521,10 @@ impl Device {
                             }),
                             (answer, ..) => answer,
                         };
+                        self.shown
+                            .entry(watch)
+                            .or_default()
+                            .push(Self::count(answer.as_ref()));
                         self.published.insert(watch, answer);
                     }
                     CoreEffect::Trace { span, error } => {
@@ -578,10 +594,16 @@ impl Device {
 
     /// How many notes the list's last publication answered, or why it did not.
     fn listed(&self, watch: u32) -> Result<usize, String> {
-        match self.published.get(&watch) {
-            None => Err("published nothing".to_owned()),
-            Some(None) => Err("loading".to_owned()),
-            Some(Some(CoreAnswer::Returned { value })) => Value::decode(value)
+        self.published.get(&watch).map_or_else(
+            || Err("published nothing".to_owned()),
+            |answer| Self::count(answer.as_ref()),
+        )
+    }
+
+    fn count(answer: Option<&CoreAnswer>) -> Result<usize, String> {
+        match answer {
+            None => Err("loading".to_owned()),
+            Some(CoreAnswer::Returned { value }) => Value::decode(value)
                 .ok()
                 .and_then(|value| {
                     value
@@ -590,21 +612,21 @@ impl Device {
                         .map(<[Value]>::len)
                 })
                 .ok_or_else(|| "answered no page".to_owned()),
-            Some(Some(other)) => Err(format!("{other:?}")),
+            Some(other) => Err(format!("{other:?}")),
         }
     }
 }
 
-/// The list's answer once the store reopens after the deployment deleted the page's `n` notes, and the store's operations from the reopen to it.
-fn reopen(pack: &str, dir: &Path, n: usize) -> Result<(Result<usize, String>, u64), String> {
-    let path = dir.join(format!("deleted-{n}"));
+/// The list's answers once the store reopens after the deployment deleted the page's `n` notes.
+fn reopen(pack: &str, dir: &Path, n: usize, online: bool) -> Result<Reopened, String> {
+    let path = dir.join(format!("deleted-{n}-{online}"));
     std::fs::remove_dir_all(&path).ok();
     std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
     let placed = place(pack, &path.join("pack"))?;
     let db = path.join("device.db").to_string_lossy().into_owned();
     let mut deployment = Deployment::new(n, false);
     {
-        let mut device = Device::open(&db, &placed.root, &mut deployment)?;
+        let mut device = Device::open(&db, &placed.root, &mut deployment, true)?;
         device.watch(1, "notes:list", &mut deployment)?;
         device
             .listed(1)
@@ -619,8 +641,11 @@ fn reopen(pack: &str, dir: &Path, n: usize) -> Result<(Result<usize, String>, u6
         *alive = false;
     }
     deployment.pages.retain(|_, held| held.note.is_none());
-    let mut device = Device::open(&db, &placed.root, &mut deployment)?;
+    let mut device = Device::open(&db, &placed.root, &mut deployment, online)?;
     device.watch(1, "notes:list", &mut deployment)?;
+    if !online {
+        device.drive(vec![CoreInput::Network { online: true }], &mut deployment)?;
+    }
     let work = device.core.store_operations();
     let listed = device.listed(1).map_err(|why| {
         let faults = device.faults.join("; ");
@@ -633,8 +658,13 @@ fn reopen(pack: &str, dir: &Path, n: usize) -> Result<(Result<usize, String>, u6
             }
         )
     });
-    Ok((listed, work))
+    let shown = device.shown.remove(&1).unwrap_or_default();
+    Ok((listed, work, shown))
 }
+
+type Reopened = (Result<usize, String>, u64, Vec<Result<usize, String>>);
+
+type Shown = [Result<usize, String>];
 
 /// Whether the list answered done over a filtered deployment, and the pages opened for it.
 fn short(pack: &str, dir: &Path, n: usize) -> Result<(Option<bool>, usize), String> {
@@ -644,9 +674,72 @@ fn short(pack: &str, dir: &Path, n: usize) -> Result<(Option<bool>, usize), Stri
     let placed = place(pack, &path.join("pack"))?;
     let db = path.join("device.db").to_string_lossy().into_owned();
     let mut deployment = Deployment::new(n, true);
-    let mut device = Device::open(&db, &placed.root, &mut deployment)?;
+    let mut device = Device::open(&db, &placed.root, &mut deployment, true)?;
     device.watch(1, "notes:list", &mut deployment)?;
     Ok((device.done(1), deployment.opens))
+}
+
+fn unstale(
+    id: &str,
+    name: &str,
+    (n, (small, large)): (u64, (&Shown, &Shown)),
+    stale: impl Fn(&Shown) -> usize,
+) -> bool {
+    let counted = |shown: &Shown| u64::try_from(stale(shown)).unwrap_or(u64::MAX);
+    let named = |shown: &Shown| {
+        shown
+            .iter()
+            .map(|listed| {
+                listed
+                    .as_ref()
+                    .map_or_else(Clone::clone, ToString::to_string)
+            })
+            .collect::<Vec<_>>()
+            .join(" > ")
+    };
+    let (small_stale, large_stale) = (counted(small), counted(large));
+    let pass = small_stale == 0 && large_stale == 0;
+    println!(
+        "{}",
+        super::gate(
+            id,
+            name,
+            &format!("stale answers ({}; {})", named(small), named(large)),
+            (n, 10 * n),
+            (small_stale, large_stale),
+            "= 0",
+            pass
+        )
+    );
+    pass
+}
+
+fn woken(n: u64, [small, large, small_offline, large_offline]: [&Shown; 4]) -> bool {
+    let woken = unstale(
+        "L3",
+        "woken page online",
+        (n, (small, large)),
+        |shown: &Shown| {
+            shown
+                .iter()
+                .filter(|listed| listed.as_ref().is_ok_and(|count| *count > KEPT))
+                .count()
+        },
+    );
+    let reconnected = unstale(
+        "L4",
+        "woken page reconnected",
+        (n, (small_offline, large_offline)),
+        |shown: &Shown| {
+            shown
+                .iter()
+                .skip_while(|listed| listed.is_err())
+                .filter(|listed| listed.is_err())
+                .count()
+                + usize::from(!matches!(shown.last(), Some(Ok(KEPT))))
+        },
+    );
+    woken && reconnected
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -659,13 +752,22 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let n: u64 = 100;
-    let (small, large) = match (reopen(pack, &dir, 100), reopen(pack, &dir, 1000)) {
-        (Ok(small), Ok(large)) => (small, large),
-        (Err(error), _) | (_, Err(error)) => {
+    let reopened = [
+        reopen(pack, &dir, 100, true),
+        reopen(pack, &dir, 1000, true),
+        reopen(pack, &dir, 100, false),
+        reopen(pack, &dir, 1000, false),
+    ];
+    let [small, large, small_offline, large_offline] = match reopened {
+        [Ok(small), Ok(large), Ok(small_offline), Ok(large_offline)] => {
+            [small, large, small_offline, large_offline]
+        }
+        [Err(error), ..] | [_, Err(error), ..] | [_, _, Err(error), _] | [.., Err(error)] => {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
     };
+    let woken = woken(n, [&small.2, &large.2, &small_offline.2, &large_offline.2]);
     let answered = |listed: &Result<usize, String>| -> (u64, String) {
         match listed {
             Ok(count) => (
@@ -722,7 +824,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             opened
         )
     );
-    if listed && linear && opened {
+    if listed && linear && opened && woken {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

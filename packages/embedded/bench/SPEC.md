@@ -292,11 +292,13 @@ docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Sna
 640, and the deployment edits each list's first title: the open's answer counted in bytes per row
 shown beside plain Convex's answer of the same query, and the bytes the device receives until it
 shows the edit counted by the answer that carried them; the gate holds the bytes the open's own
-subscription sends for the change at 640 rows within 1.5x of those at 64, and the open's bytes per
-row shown within 4x of plain Convex's at both, and the documents the open's `embedded:page` calls (its holds and
+subscription sends for the change at 640 rows within 1.5x of those at 64 and at 64 within 1.5x of
+plain Convex's answer of the query, and the open's bytes per row shown within 4x of plain Convex's
+at both, and the documents the open's `embedded:page` calls (its holds and
 acks) write a row shown, counted from the function log, at 640 rows within 1.5x of those at 64
 (one first pin a field the open discloses, docs/spec/fields/pins.yaml, Held); docs/spec/sync/pages.yaml,
-Detected, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/pins.yaml, Held,
++++++++ mtsxzuvs e259be1b "review114: plain pushes fold only what a record wrote" (rebase destination)
+Detected, Cost, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/pins.yaml, Held,
 `bench/listed.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
 row's plain field 8 times, each once the other shows the last: each edit takes one push, which
 makes one component call, counted off the function log through a bench-only log of the bench

@@ -4,6 +4,7 @@ import { Value } from "../client/value";
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
 import { Writer } from "./writer";
+import type { Hash } from "../../../../docs/spec/sync/pages.yaml";
 
 /** The digest of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
 export function hashValue(domain: Domain, value: unknown): string {
@@ -40,6 +41,16 @@ export function hashDocument(value: unknown, omittedFields: Iterable<string> = [
   const omitted = [...omittedFields];
   if (omitted.length === 0) return hashValue(Domain.PLAIN, rest);
   return hashValue(Domain.PLAIN, omitFields(rest, omitted));
+}
+
+/** {@link Hash} */
+export function hashMember(
+  plainHash: string,
+  merge: readonly unknown[],
+  files: readonly (readonly [string, string | null])[],
+): string {
+  if (merge.length === 0 && files.length === 0) return plainHash;
+  return hashValue(Domain.VALUE, { plainHash, merge, files });
 }
 
 /** `document` without `omitted`'s dotted paths: only the objects along a path are copied. */

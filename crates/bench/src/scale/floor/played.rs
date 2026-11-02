@@ -300,7 +300,7 @@ impl Played {
                                         held.base
                                     });
                             format!(
-                                r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[],"plain":{{"$bytes":""}},"files":[]}}"#
+                                r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[],"files":[]}}"#
                             )
                         }
                         Some("open") => {
@@ -582,7 +582,6 @@ impl Played {
 struct Page {
     members: Vec<String>,
     changes: Vec<String>,
-    hashes: Vec<String>,
     result: String,
 }
 
@@ -603,8 +602,6 @@ impl Page {
             r#"{{"table":"documents","rowId":"{id}","fields":{{"_creationTime":{},"slug":"{}","updatedAt":{}}},"merge":[{merge}]}}"#,
             doc.created, doc.slug, doc.updated
         ));
-        self.hashes
-            .push(format!("d{}-{}", doc.created, doc.updated));
     }
 
     fn block(&mut self, doc: &Doc, id: &str, created: u64) {
@@ -617,7 +614,6 @@ impl Page {
             r#"{{"table":"blocks","rowId":"{id}","fields":{{"_creationTime":{created},"documentId":"{}","props":{PROPS},"type":"paragraph"}},"merge":[{merge}]}}"#,
             doc.id
         ));
-        self.hashes.push(format!("b{created}"));
     }
 
     fn row(doc: &Doc, block: &Block) -> String {
@@ -643,7 +639,6 @@ impl Page {
             r#"{{"table":"meta","rowId":"{id}","fields":{{"_creationTime":{},"documentId":"{}"}},"merge":[{merge}]}}"#,
             doc.created, doc.id
         ));
-        self.hashes.push(format!("m{}", doc.created));
     }
 
     /// The deployment's cursor after `doc` in the list's index (`updatedAt`, `_creationTime`,
@@ -671,10 +666,9 @@ impl Page {
 
     fn opened(&self, function: &str) -> String {
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"{function}"}}"#,
+            r#"{{"base":0,"members":[{}],"changes":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"{function}"}}"#,
             self.members.join(","),
             self.changes.join(","),
-            super::super::driver::hashes(&self.hashes),
             self.result,
         )
     }
@@ -682,9 +676,8 @@ impl Page {
     /// A watch's answer of page `id` at `base`: the rows it changed, and its result.
     fn watched(&self, id: &str, base: i64) -> String {
         format!(
-            r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[{}],"plain":{},"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"edit-{base}"}}"#,
+            r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"edit-{base}"}}"#,
             self.changes.join(","),
-            super::super::driver::hashes(&self.hashes),
             self.result,
         )
     }

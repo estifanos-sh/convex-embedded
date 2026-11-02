@@ -28,7 +28,7 @@ import {
 } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_ROWS } from "../contract/generated";
-import { hashDocument, hashValue } from "../lib/hash";
+import { hashDocument, hashMember, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
@@ -56,6 +56,7 @@ import {
   type SentRow,
   type Start,
   unplaced,
+  wireManifests,
 } from "./query";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
@@ -88,12 +89,14 @@ const openingValidator = v.object({
       order: pageInputValidator.fields.order,
       built: pageInputValidator.fields.built,
       returned: pageInputValidator.fields.returned,
+      outlined: pageInputValidator.fields.outlined,
     }),
   ),
   predicted: v.optional(
     v.object({
       built: pageInputValidator.fields.built,
       returned: pageInputValidator.fields.returned,
+      outlined: pageInputValidator.fields.outlined,
     }),
   ),
   /** Where a page past the first starts when its cursor was minted on a device, not here. */
@@ -123,6 +126,8 @@ export const detectValidator = v.object({
   ...scope,
   open: openingValidator,
   detection: v.string(),
+  /** {@link Detected} */
+  push: v.optional(v.literal(true)),
 });
 
 export const rerunValidator = v.object({
@@ -561,12 +566,13 @@ export class Page {
     const near = before?.edge ?? undefined;
     const order = before?.order;
     const known = before ?? request.predicted;
-    const learned: Pick<Span, "built" | "returned" | "predicted"> =
+    const learned: Pick<Span, "built" | "returned" | "outlined" | "predicted"> =
       known === undefined
         ? {}
         : {
             ...(known.built === undefined ? {} : { built: known.built }),
             ...(known.returned === undefined ? {} : { returned: known.returned }),
+            ...(known.outlined === undefined ? {} : { outlined: known.outlined }),
             predicted: true,
           };
     const boundary = cursor === null ? request.boundary : undefined;
@@ -691,10 +697,20 @@ export class Page {
   }
 
   /** {@link Detected} */
-  async detect(ctx: Reader, request: DetectRequest): Promise<Infer<typeof detectedValidator>> {
-    await Page.scope(ctx, request);
-    const { detections } = await this.opens(ctx, request.runtime, [request.open], undefined);
-    return { detected: detections[0] !== request.detection };
+  async detect(
+    ctx: Reader,
+    request: DetectRequest,
+  ): Promise<Infer<typeof detectedValidator> | Omit<Infer<typeof readValidator>, "opened">> {
+    const scope = await Page.scope(ctx, request);
+    const { groups, pages, detections } = await this.opens(
+      ctx,
+      request.runtime,
+      [request.open],
+      undefined,
+    );
+    if (detections[0] === request.detection) return { detected: false };
+    if (request.push !== true) return { detected: true };
+    return { ...(await this.answered(ctx, scope, groups, pages)), detections };
   }
 
   /**
@@ -1369,7 +1385,7 @@ export class Page {
       ...this.bounds(span, order),
       ...(span.built === undefined || span.predicted ? {} : { built: [...span.built] }),
       ...(span.returned === undefined || span.predicted ? {} : { returned: [...span.returned] }),
-      ...(span.outlined === undefined ? {} : { outlined: [...span.outlined] }),
+      ...(span.outlined === undefined || span.predicted ? {} : { outlined: [...span.outlined] }),
       ...(rows === undefined ? {} : { rows }),
       ...(pin === undefined ? {} : { pin }),
       members: [],
@@ -1440,14 +1456,14 @@ export class Page {
         }
         files.push(id);
       }
-      const hash =
-        merge.length === 0 && files.length === 0
-          ? plainHash
-          : hashValue(Domain.VALUE, {
-              plainHash,
-              merge,
-              files: files.map((id) => [id, stored.get(id)?.document.sha256 ?? null]),
-            });
+      const hash = hashMember(
+        plainHash,
+        wireManifests(row, merge),
+        files.map((id): [string, string | null] => {
+          const file = stored.get(id) ?? null;
+          return [id, file === null ? null : Page.sha256(file)];
+        }),
+      );
       named.push({ plainHash, hash, merge, files });
     }
     return { rows: named, stored };
@@ -1473,8 +1489,7 @@ export class Page {
           held === null || url === null
             ? null
             : {
-                // A `_storage` document carries its digest base64; the device keeps it hex.
-                sha256: Hex.encode(unbase64(held.document.sha256)),
+                sha256: Page.sha256(held),
                 size: held.document.size,
                 // Convex answers `null` for a file stored with no content type.
                 ...(typeof held.document.contentType === "string"
@@ -1486,6 +1501,11 @@ export class Page {
       });
     }
     return files;
+  }
+
+  /** A `_storage` document carries its digest base64; the device keeps it hex. */
+  private static sha256(held: StoredFile): string {
+    return Hex.encode(unbase64(held.document.sha256));
   }
 
   /** The collaborative fields a run read (`memberKey` of table and field), sorted. */

@@ -13,7 +13,7 @@ import { Marks } from "./marks";
 import type { Setting } from "./search";
 import type { Carried } from "../../../docs/spec/fields/feeds.yaml";
 import type { Held } from "../../../docs/spec/fields/pins.yaml";
-import type { Detected, Hold, Lean } from "../../../docs/spec/sync/pages.yaml";
+import type { Cost, Detected, Hold, Lean } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seedMany");
 const paged = makeFunctionReference<"query">("titles:paged");
@@ -25,6 +25,8 @@ const TITLE = "Document with a title of some length here";
 const SEED = 100;
 /** An open's bytes a row shown, in plain Convex's: {@link Lean} and {@link Carried}. */
 const OPEN = 4;
+/** A change's bytes, in plain Convex's answer of the same query ({@link Detected}, {@link Cost}). */
+const CHANGE = 1.5;
 
 type Page = { page: { _id: string; title: string }[]; isDone: boolean };
 
@@ -171,6 +173,7 @@ export class ListedCheck {
       small === undefined || large === undefined
         ? Infinity
         : large.detection / Math.max(1, small.detection);
+    const lean = small !== undefined && small.detection <= CHANGE * small.plain;
     const gate = {
       gate: "listed: bytes a detected open's subscription sends for one change",
       unit: "bytes per change",
@@ -178,12 +181,17 @@ export class ListedCheck {
       m: 10 * ROWS,
       at: small?.detection,
       atM: large?.detection,
-      bound: "<= 1.5x",
-      pass: ratio <= 1.5,
+      plain: small?.plain,
+      bound: `<= 1.5x, and <= ${CHANGE}x plain at ${ROWS}`,
+      pass: ratio <= 1.5 && lean,
     };
-    if (!gate.pass)
+    if (ratio > 1.5)
       failures.push(
         `a change to the list cost its open's subscription ${large?.detection} bytes at ${10 * ROWS} rows shown against ${small?.detection} at ${ROWS}`,
+      );
+    if (!lean)
+      failures.push(
+        `a change to the list of ${ROWS} cost its open's subscription ${small?.detection} bytes against plain Convex's ${small?.plain}`,
       );
     const open = {
       gate: "listed: bytes an open sends per row shown, against plain Convex's",

@@ -1084,51 +1084,22 @@ pub(super) fn timestamp(ts: u64) -> String {
     base64(&ts.to_le_bytes())
 }
 
-/// A page's packed hashes (docs/spec/sync/pages.yaml, Lean), each label zero-padded to 32 bytes.
-pub(super) fn hashes<S: AsRef<str>>(labels: impl IntoIterator<Item = S>) -> String {
-    let mut packed = Vec::new();
-    for label in labels {
-        let mut hash = [0_u8; 32];
-        for (to, from) in hash.iter_mut().zip(label.as_ref().bytes()) {
-            *to = from;
-        }
-        packed.extend_from_slice(&hash);
-    }
-    format!(r#"{{"$bytes":"{}"}}"#, base64(&packed))
-}
-
 const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Whether the page answer `answer` packs `hex` among its changes' plain or member hashes; an
+/// Whether the page answer `answer` names `hex` among its changes' plain or member hashes; an
 /// ack that took up no body names none.
 fn carries(answer: &str, hex: &str) -> bool {
     if hex.is_empty() {
         return true;
     }
-    let Ok(answer) = serde_json::from_str::<serde_json::Value>(&answer.replace(BASE, "0")) else {
+    let Ok(answer) = storage::json::value(&answer.replace(BASE, "0")) else {
         return false;
     };
-    ["plain", "hash"].iter().any(|name| {
-        let text = answer[name]["$bytes"].as_str().unwrap_or("");
-        let mut bytes = Vec::new();
-        let mut word = 0_u32;
-        let mut bits = 0;
-        for digit in text.bytes().filter(|&digit| digit != b'=') {
-            let Some(at) = DIGITS.iter().position(|&known| known == digit) else {
-                return false;
-            };
-            word = word << 6 | u32::try_from(at).unwrap_or(0);
-            bits += 6;
-            if bits >= 8 {
-                bits -= 8;
-                bytes.push(u8::try_from(word >> bits & 0xff).unwrap_or(0));
-            }
-        }
-        bytes
-            .as_chunks::<32>()
-            .0
+    let changes = answer.get("changes").and_then(value::Value::as_array);
+    remote::pull::hashes(changes.unwrap_or_default(), answer.get("files")).is_ok_and(|hashes| {
+        hashes
             .iter()
-            .any(|hash| value::Hex::encode(hash) == hex)
+            .any(|(plain, member)| plain == hex || member.as_deref() == Some(hex))
     })
 }
 
@@ -1291,8 +1262,7 @@ impl Deployment {
             |id| format!(r#""pageId":"{id}","removed":[],"base":{BASE},"#),
         );
         format!(
-            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":"{body}"}}}}],"plain":{},"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#,
-            hashes([hash])
+            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":"{body}"}}}}],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#
         )
     }
 
@@ -1628,11 +1598,7 @@ fn watch_answer(
     } else {
         String::new()
     };
-    format!(
-        r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"plain":{},"hash":{},"files":[]{part}}}"#,
-        hashes((0..changed).map(|at| format!("{hash}{at}"))),
-        hashes((0..changed).map(|at| format!("m{hash}{at}"))),
-    )
+    format!(r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"files":[]{part}}}"#)
 }
 
 /// Where a watch's answer names the base it was made against, which the deployment fills in as
@@ -2395,7 +2361,6 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     page.insert("pageId", Value::String("page".to_owned()));
     page.insert("removed", Value::Array(removed));
     page.insert("changes", Value::Array(Vec::new()));
-    page.insert("plain", Value::Bytes(Vec::new()));
     page.insert("files", Value::Array(Vec::new()));
     page.insert("base", Value::Float64(0.0));
     let end = StateVersion {

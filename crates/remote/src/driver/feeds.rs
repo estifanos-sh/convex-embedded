@@ -430,6 +430,29 @@ impl Feeds {
         Ok(())
     }
 
+    /// docs/spec/fields/feeds.yaml, Joined
+    pub(crate) fn forget(
+        &mut self,
+        session: &Session,
+        subscriptions: &[String],
+    ) -> RemoteResult<()> {
+        if self.asleep.is_empty() {
+            return Ok(());
+        }
+        let pages = session.store.read(|store| {
+            let held = store.remote().held();
+            let mut pages = Vec::with_capacity(subscriptions.len());
+            for subscription in subscriptions {
+                pages.extend(held.ordinal(subscription)?);
+            }
+            Ok(pages)
+        })?;
+        for page in pages {
+            self.asleep.remove(&page);
+        }
+        Ok(())
+    }
+
     fn adopted(&mut self, field: storage::Disclosed) -> String {
         let reference = String::from_utf8_lossy(&field.name).into_owned();
         if !self.held.contains_key(reference.as_str()) {
@@ -1605,6 +1628,17 @@ impl Feeds {
                     .insert(pin.field.clone());
             }
         }
+    }
+
+    /// docs/spec/fields/feeds.yaml, Parked
+    pub(crate) fn repark(&mut self, from: QueryId, to: QueryId) {
+        let Some(fields) = self.parked.remove(&from) else {
+            return;
+        };
+        for reference in &fields {
+            self.parking.insert(reference.clone(), to);
+        }
+        self.parked.entry(to).or_default().extend(fields);
     }
 
     pub(crate) fn unpark(&mut self, query: QueryId) {

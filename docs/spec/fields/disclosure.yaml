@@ -89,7 +89,9 @@ Outlined:
     field, `null` in its place, as Returned names a field, the field disclosed as a read one: so
     the run reads neither the container's nodes nor the rows its ids name, and a page's rerun
     costs what its handler reads of the value, not the value's size. A page keeps the fields its
-    run outlined for its next run; one built whole stays built.
+    run outlined for its next run, and a page opened after it or on its prediction outlines them
+    alike (sync/pages.yaml, Order, Predicted), so no open builds whole a field its query's runs
+    outline; one built whole stays built.
   from: [Again, Returned, principles.Cost, principles.Convex]
   checked: [inserts]
 

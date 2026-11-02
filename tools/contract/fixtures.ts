@@ -1,6 +1,9 @@
 // Prints every registered domain's digest over the fixed parts `digests.ts` derives the fixtures
 // from, a line each: its name and its hex, as the package's own `Hasher` derives it from source.
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+
+import { jsonToConvex, type JSONValue } from "convex/values";
 
 import { runnerImport } from "vite-plus";
 
@@ -17,6 +20,21 @@ interface Hasher {
 interface Digest {
   Hasher: { new (domain: Domain): Hasher; keyed(domain: Domain, secret: Uint8Array): Hasher };
   Hex: { encode(bytes: Uint8Array): string };
+}
+
+interface Hashes {
+  hashDocument: (value: unknown, omitted: readonly string[]) => string;
+  hashMember: (
+    plain: string,
+    merge: readonly unknown[],
+    files: readonly (readonly [string, string | null])[],
+  ) => string;
+}
+
+interface Fixture {
+  change: { rowId: string; fields: Record<string, JSONValue>; merge: JSONValue[]; files: string[] };
+  files: { storageId: string; file: { sha256: string } | null }[];
+  merged: string[];
 }
 
 interface Registry {
@@ -36,6 +54,26 @@ const load = async <T>(path: string): Promise<T> =>
 
 const { Hasher, Hex } = await load<Digest>("src/lib/digest.ts");
 const { Domain, Keyed } = await load<Registry>("src/lib/domain.ts");
+
+if (process.argv[3] !== undefined) {
+  const { hashDocument, hashMember } = await load<Hashes>("src/lib/hash.ts");
+  const fixture: Fixture = JSON.parse(readFileSync(process.argv[3], "utf8"));
+  const { change, files, merged } = fixture;
+  const fields: Record<string, unknown> = Object.fromEntries(
+    Object.entries(change.fields).map(([name, value]) => [name, jsonToConvex(value)]),
+  );
+  fields._id = change.rowId;
+  for (const field of merged) fields[field] = "merged";
+  const plain = hashDocument(fields, merged);
+  const digests = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
+  const member = hashMember(
+    plain,
+    change.merge.map((manifest) => jsonToConvex(manifest)),
+    change.files.map((id) => [id, digests.get(id) ?? null]),
+  );
+  process.stdout.write(`ROW ${plain} ${member}\n`);
+  process.exit(0);
+}
 
 const text = new TextEncoder().encode("convex-embedded");
 const fixed = Uint8Array.from({ length: 32 }, (_, at) => at);

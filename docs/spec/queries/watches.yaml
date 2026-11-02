@@ -24,6 +24,13 @@ Connected:
     transfer or its first dial failed.
   from: [principles.Events, sync/status.States]
 
+Reconnected:
+  rule: >-
+    A hosted watch that answered from the store while not connected keeps that answer once
+    connected until the deployment's copy of what it reads answers, never `undefined` between, as
+    Convex's client keeps a query's result across a reconnect until the first transition after it.
+  from: [Online, Connected, principles.Convex, principles.Deterministic]
+
 Mismatch:
   rule: >-
     On `EMBEDDED_PROTOCOL_MISMATCH` (sync/replication.yaml, Mismatch), every hosted watch and query

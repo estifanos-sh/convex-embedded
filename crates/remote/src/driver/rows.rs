@@ -138,9 +138,11 @@ struct Detector {
 /// docs/spec/sync/pages.yaml, Detected
 #[derive(Clone)]
 struct Lone {
-    /// The stamp of the result the page holds.
-    stamp: u64,
+    /// The stamp of the result the page holds; none while its detection has not answered.
+    stamp: Option<u64>,
     detection: String,
+    /// The digest its subscription's arguments name, once they are its detection's.
+    asked: Option<String>,
     open: Value,
 }
 
@@ -155,14 +157,19 @@ enum Pushed {
 impl Pushed {
     /// docs/spec/sync/pages.yaml, Detected
     fn of(results: &QueryResults, detector: &SubscriberId, lone: &Lone) -> Self {
-        let Some(stamp) = results.stamp(detector).filter(|stamp| *stamp != lone.stamp) else {
+        let Some(stamp) = results
+            .stamp(detector)
+            .filter(|stamp| Some(*stamp) != lone.stamp)
+        else {
             return Self::Held;
         };
         let Some(FunctionResult::Value(answer)) = results.get(detector) else {
             return Self::Fire;
         };
         match (answer.get("detected"), answer.get("detections")) {
-            (Some(Value::Boolean(false)), _) => Self::Stands(stamp),
+            (Some(Value::Boolean(false)), _) if lone.asked.as_ref() == Some(&lone.detection) => {
+                Self::Stands(stamp)
+            }
             (Some(_), _) | (None, None) => Self::Fire,
             (None, Some(detections)) => {
                 if RowsLane::digest(detections) == Some(lone.detection.as_str()) {
@@ -409,7 +416,7 @@ impl HeldPage {
         let Some(Value::Object(seam)) = &self.seam else {
             return None;
         };
-        let predicted: ::value::Object = ["built", "returned"]
+        let predicted: ::value::Object = ["built", "returned", "outlined"]
             .into_iter()
             .filter_map(|name| match seam.get(name)? {
                 Value::Array(fields) if fields.is_empty() => None,
@@ -1339,6 +1346,7 @@ impl RowsLane {
             return Ok(Some(result));
         };
         let path = protocol::pull_function()?.into_udf_path();
+        let carried = answer.get("opened").is_some();
         let mut asked = Vec::with_capacity(groups.len());
         let mut shared = Vec::new();
         let mut standing = None;
@@ -1354,6 +1362,7 @@ impl RowsLane {
             let request = PageRequest::Detect {
                 open,
                 detection: detection.clone(),
+                push: lone,
             };
             let args = SyncClient::serialize(request.args(
                 &session.config.runtime,
@@ -1361,15 +1370,23 @@ impl RowsLane {
                 asking.era,
             )?);
             if let (true, Some(stamp), PageRequest::Detect { open, .. }) = (lone, stamp, request) {
-                session.base.restate(query, args);
                 let detection = detection.clone();
+                let (stamp, asked, args) = if carried {
+                    shared.extend(session.base.query_of(&path, &args));
+                    (None, Some(detection.clone()), Some(args))
+                } else {
+                    session.base.restate(query, args);
+                    (Some(stamp), None, None)
+                };
                 standing = Some((
                     Arc::clone(&held.scope),
                     Lone {
                         stamp,
                         detection,
+                        asked,
                         open,
                     },
+                    args,
                 ));
                 continue;
             }
@@ -1377,12 +1394,36 @@ impl RowsLane {
             asked.push((Arc::clone(&held.scope), args));
         }
         self.share(session, shared)?;
-        let standing = standing.map(|(scope, lone)| (scope, subscriber_id, lone));
-        if standing.is_none() && lone {
-            session.base.unsubscribe(subscriber_id);
-        }
+        let standing = Self::stance(session, subscriber_id, lone, &path, standing);
         self.keeping(session, front, &path, asked, standing)?;
         Ok(Some(result))
+    }
+
+    /// docs/spec/sync/pages.yaml, Detected
+    fn stance(
+        session: &mut Session,
+        subscriber_id: SubscriberId,
+        lone: bool,
+        path: &UdfPath,
+        standing: Option<(Arc<str>, Lone, Option<SerializedArgs>)>,
+    ) -> Option<(Arc<str>, SubscriberId, Lone)> {
+        match standing {
+            Some((scope, lone, Some(args))) => {
+                session.base.unsubscribe(subscriber_id);
+                Some((
+                    scope,
+                    session.base.subscribe_serialized(path.clone(), args),
+                    lone,
+                ))
+            }
+            Some((scope, lone, None)) => Some((scope, subscriber_id, lone)),
+            None => {
+                if lone {
+                    session.base.unsubscribe(subscriber_id);
+                }
+                None
+            }
+        }
     }
 
     /// Whether a read answered one group of one page, which its lone open's later answers can
@@ -1471,7 +1512,7 @@ impl RowsLane {
         let Some(lone) = &mut detector.lone else {
             return;
         };
-        lone.stamp = stamp;
+        lone.stamp = Some(stamp);
         session.base.settle(detector.subscriber_id);
         let pages = detector.pages.iter().cloned().collect::<Vec<_>>();
         for page_id in pages {
@@ -1499,7 +1540,7 @@ impl RowsLane {
         };
         !self.pushes.contains(page_id)
             && !self.takes(page_id)
-            && results.stamp(&detector.subscriber_id) == Some(lone.stamp)
+            && results.stamp(&detector.subscriber_id) == lone.stamp
     }
 
     /// Whether the request on the wire holds the answer `page_id`'s lone open pushed.
@@ -1551,7 +1592,7 @@ impl RowsLane {
                 Some(lone) => match Pushed::of(results, &subscriber_id, lone) {
                     Pushed::Held => false,
                     Pushed::Stands(stamp) => {
-                        lone.stamp = stamp;
+                        lone.stamp = Some(stamp);
                         session.base.settle(subscriber_id);
                         false
                     }
@@ -1754,6 +1795,7 @@ impl RowsLane {
             .collect::<Vec<_>>();
         for page_id in dormant {
             if let Some(page) = self.pages.get(&page_id).cloned() {
+                self.landed.remove(&page_id);
                 self.hold(page_id, page);
             }
         }
@@ -2025,7 +2067,7 @@ impl RowsLane {
             }
         }
         self.superseded.extend(orphaned);
-        self.supersede(pulls);
+        self.supersede(session, pulls)?;
         self.restored = true;
         Ok(())
     }
@@ -2526,9 +2568,7 @@ impl RowsLane {
                         .get(&query)
                         .is_some_and(|detector| match &detector.lone {
                             None => Self::fired(results, &detector.subscriber_id),
-                            Some(lone) => {
-                                results.stamp(&detector.subscriber_id) != Some(lone.stamp)
-                            }
+                            Some(lone) => results.stamp(&detector.subscriber_id) != lone.stamp,
                         })
             })
             || !self.parked.is_empty()
@@ -2591,6 +2631,13 @@ impl RowsLane {
     /// The session connected again, which runs every query again as Convex's client does: each
     /// page the store refused is read whole once more.
     pub(crate) fn reconnected(&mut self, scope: &Scope) {
+        for lone in self
+            .detectors
+            .values_mut()
+            .filter_map(|detector| detector.lone.as_mut())
+        {
+            lone.asked = Some(lone.detection.clone());
+        }
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
             if PageRead::staged(&page_id) {
                 self.unlanded.insert(page_id);
@@ -2737,10 +2784,10 @@ impl RowsLane {
     /// writes of the pages that replace them are staged ahead of the release, so a row or field
     /// an answered page holds never leaves between the two. An entry whose first page is read
     /// ahead of the pass is not among those opening.
-    fn settle(&mut self, pulls: &mut PullLane) {
-        self.supersede(pulls);
+    fn settle(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
+        self.supersede(session, pulls)?;
         if self.superseded.is_empty() || !self.opening.is_empty() || !self.ahead.is_empty() {
-            return;
+            return Ok(());
         }
         for key in std::mem::take(&mut self.superseded) {
             // A page the deployment answered again under the id it held before is held anew: its
@@ -2750,6 +2797,7 @@ impl RowsLane {
             }
             Self::release(pulls, key);
         }
+        Ok(())
     }
 
     /// Whether the lane holds nothing on the wire and no pass under way.
@@ -2803,7 +2851,7 @@ impl RowsLane {
                     }
                     self.restore(session, pulls)?;
                     self.repin(pulls);
-                    self.supersede(pulls);
+                    self.supersede(session, pulls)?;
                     self.reopening = false;
                     let replica = session.replica()?;
                     if self.retiring.as_deref() != Some(replica.as_str()) && self.retiring.is_some()
@@ -2898,7 +2946,7 @@ impl RowsLane {
                     return Ok(());
                 }
                 if first && self.pages.is_empty() && pulls.scope.is_empty() {
-                    self.settle(pulls);
+                    self.settle(session, pulls)?;
                     return Ok(());
                 }
                 self.watched(session)?;
@@ -2935,7 +2983,7 @@ impl RowsLane {
             // Nothing on the deployment reaches a page but its watch, so every page this pass
             // opened or re-ran is watched before the pass settles.
             self.watched(session)?;
-            self.settle(pulls);
+            self.settle(session, pulls)?;
             return Ok(());
         }
         let closing = self.plan().into();
@@ -3307,6 +3355,7 @@ impl RowsLane {
                     .get("detections")
                     .and_then(Self::digest)
                     .map(str::to_owned);
+                let carried = value.get("opened").is_some();
                 match (PageRead::decode(value)?, detection) {
                     (Answered::Pages(mut read), Some(detection))
                         if read
@@ -3314,7 +3363,7 @@ impl RowsLane {
                             .is_some_and(|page| End::skeleton(page.get("result")) == end) =>
                     {
                         read.rerun(&page_id, base + 2);
-                        Some((read, detection))
+                        Some((read, detection, carried))
                     }
                     _ => None,
                 }
@@ -3322,23 +3371,30 @@ impl RowsLane {
             _ => None,
         };
         session.base.settle(subscriber);
-        let (Some((read, detection)), Some(stamp)) = (read, stamp) else {
+        let (Some((read, detection, carried)), Some(stamp)) = (read, stamp) else {
             self.fire(query);
             return Ok(());
         };
         let replica = session.replica()?;
-        let args = PageRequest::Detect {
-            open: lone.open,
-            detection: detection.clone(),
-        }
-        .args(&session.config.runtime, replica.as_str(), self.era)?;
-        session.base.restate(query, SyncClient::serialize(args));
-        if let Some(Detector {
-            lone: Some(lone), ..
-        }) = self.detectors.get_mut(&query)
-        {
-            lone.stamp = stamp;
-            lone.detection = detection;
+        let args = SyncClient::serialize(
+            PageRequest::Detect {
+                open: lone.open,
+                detection: detection.clone(),
+                push: true,
+            }
+            .args(&session.config.runtime, replica.as_str(), self.era)?,
+        );
+        if carried && lone.asked.is_none() {
+            self.detecting_anew(session, pulls, query, args, detection)?;
+        } else {
+            session.base.restate(query, args);
+            if let Some(Detector {
+                lone: Some(lone), ..
+            }) = self.detectors.get_mut(&query)
+            {
+                lone.stamp = Some(stamp);
+                lone.detection = detection;
+            }
         }
         let asking = Asking {
             replica,
@@ -3353,6 +3409,50 @@ impl RowsLane {
         let snapshot = session.results_ts;
         session.effects.extend(printing);
         self.hold_read(session, pulls, asking, read, snapshot, None)?;
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Detected
+    fn detecting_anew(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        query: QueryId,
+        args: SerializedArgs,
+        detection: String,
+    ) -> RemoteResult<()> {
+        let Some(Detector {
+            subscriber_id,
+            pages,
+            lone: Some(lone),
+        }) = self.detectors.remove(&query)
+        else {
+            return Ok(());
+        };
+        let path = protocol::pull_function()?.into_udf_path();
+        let shared = session.base.query_of(&path, &args).into_iter().collect();
+        self.share(session, shared)?;
+        let detector = session.base.subscribe_serialized(path, args);
+        let anew = detector.query();
+        for page_id in &pages {
+            self.detected.insert(Arc::clone(page_id), anew);
+        }
+        pulls.feeds.repark(query, anew);
+        self.dropped.push(subscriber_id);
+        self.unsubscribe(session);
+        self.detectors.insert(
+            anew,
+            Detector {
+                subscriber_id: detector,
+                pages,
+                lone: Some(Lone {
+                    stamp: None,
+                    asked: Some(detection.clone()),
+                    detection,
+                    open: lone.open,
+                }),
+            },
+        );
         Ok(())
     }
 
@@ -4757,7 +4857,7 @@ impl RowsLane {
             });
         }
         self.sweep(session, pulls)?;
-        self.supersede(pulls);
+        self.supersede(session, pulls)?;
         while let Some((page_id, scope, page, kept)) = pages.pop() {
             let carried = if firsts.get(&scope) == Some(&pages.len()) {
                 parts.remove(&scope).unwrap_or_default()
@@ -4922,7 +5022,11 @@ impl RowsLane {
 
     /// Stages the forgetting of each superseded page's record, behind the writes already staged
     /// and so ahead of every write of the pages that replace it.
-    fn supersede(&mut self, pulls: &mut PullLane) {
+    fn supersede(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
+        if self.superseding.is_empty() {
+            return Ok(());
+        }
+        pulls.feeds.forget(session, &self.superseding)?;
         for key in std::mem::take(&mut self.superseding) {
             pulls.writes.stage_last(PendingRemoteWrite {
                 pull_changes: 0,
@@ -4932,6 +5036,7 @@ impl RowsLane {
                 fields: Some(Disclosure::cleared()),
             });
         }
+        Ok(())
     }
 
     fn release(pulls: &mut PullLane, key: String) {

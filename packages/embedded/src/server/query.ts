@@ -30,7 +30,6 @@ import {
 import { pullMergeValidator } from "../component/model";
 import { Lineage } from "../component/sequenced/lineage";
 import { canonicalJson, hashValue, omitFields } from "../lib/hash";
-import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
 import { currentRuntime } from "../contract/wire";
@@ -238,13 +237,11 @@ const pageChangeValidator = v.object({
 
 /**
  * The rows a page's answer carries, with the files they name (`files`): what changed of the
- * page's members, never the members it leaves alone. `plain` packs each change's plain hash,
- * `hash` its member hash where any differs ({@link Lean}).
+ * page's members, never the members it leaves alone, each hash of them the device's to name
+ * ({@link Lean}).
  */
 export const pageRowsValidator = v.object({
   changes: v.array(pageChangeValidator),
-  plain: v.bytes(),
-  hash: v.optional(v.bytes()),
   files: v.array(pageFileValidator),
 });
 
@@ -1033,7 +1030,7 @@ export function completeQueryRows(
   sent: readonly SentRow[],
 ) {
   currentRuntime(runtime);
-  return answerRows(sent);
+  return { changes: answerRows(sent) };
 }
 
 /**
@@ -1197,20 +1194,9 @@ export interface SentRow {
 type Manifest = Infer<typeof pullMergeValidator>;
 
 function answerRows(sent: readonly SentRow[]) {
-  const plain = new Uint8Array(sent.length * HASH_BYTES);
-  let member: Uint8Array<ArrayBuffer> | undefined;
-  const changes = sent.map(({ row, plainHash, hash, merge, files }, index) => {
-    const at = index * HASH_BYTES;
-    const own = digest(plainHash);
-    plain.set(own, at);
-    if (hash !== plainHash) {
-      member ??= plain.slice();
-      member.set(digest(hash), at);
-    } else member?.set(own, at);
+  return sent.map(({ row, merge, files }) => {
     const lineage = row.sync?.lineage ?? row.rowId;
-    const manifests = merge.map(({ table, rowId: _row, ref, ...manifest }) =>
-      ref === Lineage.ref(table, lineage, manifest.field) ? manifest : { ...manifest, ref },
-    );
+    const manifests = wireManifests(row, merge);
     return {
       table: row.table,
       rowId: row.rowId,
@@ -1220,20 +1206,14 @@ function answerRows(sent: readonly SentRow[]) {
       ...(manifests.length === 0 ? {} : { merge: manifests }),
     };
   });
-  return {
-    changes,
-    plain: plain.buffer,
-    ...(member === undefined ? {} : { hash: member.buffer }),
-  };
 }
 
-const HASH_BYTES = 32;
-
-function digest(hex: string): Uint8Array {
-  const bytes = Hex.decode(hex);
-  if (bytes?.length !== HASH_BYTES)
-    throw hostedError("EMBEDDED_INVARIANT", "A page's row hash is no 32-byte digest.");
-  return bytes;
+/** {@link Lean} */
+export function wireManifests(row: QueryRow, merge: readonly Manifest[]) {
+  const lineage = row.sync?.lineage ?? row.rowId;
+  return merge.map(({ table, rowId: _row, ref, ...manifest }) =>
+    ref === Lineage.ref(table, lineage, manifest.field) ? manifest : { ...manifest, ref },
+  );
 }
 
 /** Each collaborative field of `row` as a page names it: its merge manifest. */

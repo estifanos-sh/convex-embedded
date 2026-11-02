@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use storage::{RowChange, RowChangeOp};
+use value::{Domain, Hasher, Hex};
 
 use crate::{fields::Fields, sync::Value, RemoteError, RemoteResult};
 
@@ -87,31 +90,69 @@ impl PullChange {
 }
 
 /// docs/spec/sync/pages.yaml, Lean
-pub(crate) fn hashes(
-    plain: &[u8],
-    member: Option<&[u8]>,
-    count: usize,
+///
+/// # Errors
+///
+/// A change holding no fields, or a file named by other than its id.
+pub fn hashes(
+    changes: &[Value],
+    files: Option<&Value>,
 ) -> RemoteResult<Vec<(String, Option<String>)>> {
-    const WIDTH: usize = 32;
-    if plain.len() != count * WIDTH || member.is_some_and(|member| member.len() != plain.len()) {
-        return Err(RemoteError::protocol(
-            "a page's hashes are 32 bytes for each change",
-        ));
+    let mut held = BTreeMap::new();
+    if let Some(Value::Array(files)) = files {
+        for file in files {
+            let Some(Value::String(id)) = file.get("storageId") else {
+                return Err(RemoteError::protocol("a page file names no storage id"));
+            };
+            held.insert(
+                id.as_str(),
+                file.get("file")
+                    .and_then(|file| file.get("sha256"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+        }
     }
-    Ok(plain
-        .as_chunks::<WIDTH>()
-        .0
+    changes
         .iter()
-        .enumerate()
-        .map(|(at, plain)| {
-            (
-                value::Hex::encode(plain),
-                member
-                    .and_then(|member| member.get(at * WIDTH..(at + 1) * WIDTH))
-                    .map(value::Hex::encode),
-            )
+        .map(|change| {
+            let Some(Value::Object(fields)) = change.get("fields") else {
+                return Err(RemoteError::protocol("a page change holds no fields"));
+            };
+            let body: ::value::Object = fields
+                .iter()
+                .filter(|(name, _)| *name != "_creationTime")
+                .map(|(name, value)| (name, value.clone()))
+                .collect();
+            let mut plain = Hasher::new(Domain::PLAIN);
+            plain.value(&Value::Object(body));
+            let plain = Hex::encode(&plain.finish());
+            let merge = change.get("merge").cloned();
+            let named = match change.get("files") {
+                Some(Value::Array(named)) => named
+                    .iter()
+                    .map(|id| match id {
+                        Value::String(text) => Ok(Value::Array(vec![
+                            id.clone(),
+                            held.get(text.as_str()).cloned().unwrap_or(Value::Null),
+                        ])),
+                        _ => Err(RemoteError::protocol("a row's files must be strings")),
+                    })
+                    .collect::<RemoteResult<Vec<_>>>()?,
+                _ => Vec::new(),
+            };
+            if merge.is_none() && named.is_empty() {
+                return Ok((plain, None));
+            }
+            let mut member = Hasher::new(Domain::VALUE);
+            member.value(&Value::Object(::value::Object::from([
+                ("plainHash", Value::String(plain.clone())),
+                ("merge", merge.unwrap_or_else(|| Value::Array(Vec::new()))),
+                ("files", Value::Array(named)),
+            ])));
+            Ok((plain, Some(Hex::encode(&member.finish()))))
         })
-        .collect())
+        .collect()
 }
 
 /// One collaborative field as a page carries it (docs/spec/fields/feeds.yaml, Disclose): where it is,
@@ -400,8 +441,6 @@ impl PullPage {
         let seam = fields.optional("seam");
         fields.only(&[
             "changes",
-            "plain",
-            "hash",
             "files",
             "result",
             "resultRows",
@@ -410,13 +449,7 @@ impl PullPage {
             "resultHash",
         ])?;
         let changes = fields.array("changes")?;
-        let plain = fields.bytes("plain")?;
-        let member = match fields.optional("hash") {
-            None => None,
-            Some(Value::Bytes(member)) => Some(member),
-            Some(_) => return Err(fields.invalid("hash", "bytes")),
-        };
-        let hashes = hashes(&plain, member.as_deref(), changes.len())?;
+        let hashes = hashes(&changes, fields.peek("files"))?;
         let mut merge = Vec::new();
         let changes = changes
             .into_iter()

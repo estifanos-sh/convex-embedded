@@ -1000,10 +1000,9 @@ impl Played {
             }
         }
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
+            r#"{{"base":0,"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
             members.join(","),
             changes.join(","),
-            super::driver::hashes((0..self.rows).map(|at| format!("h{at}"))),
             skeleton.join(","),
             spliced.join(",")
         )

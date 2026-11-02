@@ -92,7 +92,11 @@ pub enum PageRequest {
         token: Option<String>,
     },
     /// docs/spec/sync/pages.yaml, Detected
-    Detect { open: Value, detection: String },
+    Detect {
+        open: Value,
+        detection: String,
+        push: bool,
+    },
     Rerun {
         page_id: String,
         /// The base the store holds the page at: a page held at another base than the
@@ -213,10 +217,17 @@ impl PageRequest {
                 }
                 "open"
             }
-            Self::Detect { open, detection } => {
+            Self::Detect {
+                open,
+                detection,
+                push,
+            } => {
                 request = request
                     .value("open", open.clone())
                     .text("detection", detection);
+                if *push {
+                    request = request.value("push", Value::Boolean(true));
+                }
                 "detect"
             }
             Self::Rerun { page_id, base } => {
@@ -723,7 +734,7 @@ fn seam(answer: &mut ::value::Object, registered: &Value) {
     if !answer.contains_key("base") {
         return;
     }
-    let seam: ::value::Object = ["edge", "order", "built", "returned"]
+    let seam: ::value::Object = ["edge", "order", "built", "returned", "outlined"]
         .into_iter()
         .filter_map(|name| Some((name.to_owned(), page.get(name)?.clone())))
         .collect();
@@ -740,21 +751,13 @@ fn registration_groups(registration: &mut Value) -> Option<&mut Value> {
 }
 
 /// A registered page's members as its answer names them: each row of its `members`, or of its
-/// changes in order where it names none, with the member hash of a row a change carried (its
-/// `hash`, else its `plain`, docs/spec/sync/pages.yaml, Lean); none for an answer holding no rows.
+/// changes in order where it names none, with the member hash of a row a change carried
+/// (docs/spec/sync/pages.yaml, Lean); none for an answer holding no rows.
 fn members(answer: &Value) -> RemoteResult<Value> {
     let Some(Value::Array(changes)) = answer.get("changes") else {
         return Ok(Value::Array(Vec::new()));
     };
-    let bytes = |name| match answer.get(name) {
-        Some(Value::Bytes(bytes)) => Some(bytes.as_slice()),
-        _ => None,
-    };
-    let hashes = crate::pull::hashes(
-        bytes("plain").unwrap_or_default(),
-        bytes("hash"),
-        changes.len(),
-    )?;
+    let hashes = crate::pull::hashes(changes, answer.get("files"))?;
     let mut carried = BTreeMap::new();
     for (change, (plain, hash)) in changes.iter().zip(hashes) {
         let (table, row_id) = named_row(change)?;

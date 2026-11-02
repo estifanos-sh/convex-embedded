@@ -1069,7 +1069,7 @@ class Wire {
             return Array.isArray(named) ? named.length : 0;
           };
           this.note("opens predicted", 1);
-          this.note("predicted fields", fields("built") + fields("returned"));
+          this.note("predicted fields", fields("built") + fields("returned") + fields("outlined"));
         }
         this.pages.set(page, held);
       }

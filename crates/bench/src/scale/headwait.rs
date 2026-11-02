@@ -339,7 +339,7 @@ impl Played {
 
     fn page() -> String {
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{HELD}","seq":1,"cap":"{CAP}"}}]}}],"plain":{{"$bytes":"aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
+            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{HELD}","seq":1,"cap":"{CAP}"}}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
         )
     }
 
@@ -376,7 +376,7 @@ impl Played {
                         Some("watch") => {
                             let id = request["pageId"].as_str().unwrap_or("");
                             updates.push(format!(
-                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"files":[]}},"logLines":[]}}"#
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#
                             ));
                         }
                         Some("detect") => updates.push(format!(

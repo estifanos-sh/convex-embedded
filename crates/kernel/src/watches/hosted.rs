@@ -91,6 +91,8 @@ pub(super) struct View {
     /// runs again on what can heal it, a client starting.
     healing: bool,
     last: Last,
+    /// docs/spec/queries/watches.yaml, Reconnected
+    offline: bool,
     /// The end each paginated read's first answer that was not done fixed, by read: Convex's
     /// query journal. Every later run reads to it, so a row written into a page grows the page
     /// rather than pushing its last row past the cursor the next page starts at.
@@ -124,6 +126,7 @@ impl View {
             faulted: None,
             healing: false,
             last: Last::None,
+            offline: false,
             ends: BTreeMap::new(),
             anchors: Vec::new(),
             filed: BTreeSet::new(),
@@ -418,10 +421,9 @@ impl Watches {
     pub(super) fn loading(&self, watch: Watch) -> bool {
         self.online()
             && self.hosts.scoped.contains(&watch)
-            && self
-                .watched
-                .get(&watch)
-                .is_some_and(|entry| matches!(entry.view.last, Last::None | Last::Loading))
+            && self.watched.get(&watch).is_some_and(|entry| {
+                entry.view.offline || matches!(entry.view.last, Last::None | Last::Loading)
+            })
     }
 
     /// Hands the client what moved in the scope: everything, to a client that holds none of it.
@@ -1592,7 +1594,12 @@ impl Watches {
         at: i64,
         shown: Shown,
     ) -> Option<(i64, Option<binding::CoreAnswer>)> {
+        let online = self.online();
         let entry = self.watched.get_mut(&watch)?;
+        if online && entry.view.offline && matches!(shown, Shown::Loading) {
+            return None;
+        }
+        entry.view.offline = !online && matches!(shown, Shown::Value(_));
         let (last, answer) = match shown {
             Shown::Loading => (Last::Loading, None),
             Shown::Value(bytes) => (

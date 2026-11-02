@@ -133,10 +133,9 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"plain":{},"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
+            r#"{{"base":0,"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
             members.join(","),
             changes.join(","),
-            super::driver::hashes((start..=end).map(|at| format!("h{at}"))),
             skeleton.join(","),
             start + items > u64::from(self.count),
             Self::cursor(at32(end)),
@@ -170,7 +169,7 @@ impl Deployment {
                             )
                         }
                         Some("watch") => format!(
-                            r#"{{"pageId":"{}","removed":[],"base":0,"changes":[],"plain":{{"$bytes":""}},"files":[]}}"#,
+                            r#"{{"pageId":"{}","removed":[],"base":0,"changes":[],"files":[]}}"#,
                             request["pageId"].as_str().unwrap_or("")
                         ),
                         _ => continue,

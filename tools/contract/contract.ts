@@ -357,6 +357,21 @@ export class Contract {
         );
       }
     }
+    const row = join(import.meta.dirname, "row.json");
+    const device = execFileSync(
+      "cargo",
+      ["run", "-q", "--locked", "-p", "bench", "--", "derive", "rows", row],
+      { cwd: root, env, encoding: "utf8" },
+    );
+    const deployment = execFileSync(
+      "node",
+      [join(import.meta.dirname, "fixtures.ts"), join(root, "packages/embedded"), row],
+      { cwd: root, encoding: "utf8" },
+    );
+    if (device !== deployment)
+      throw new Error(
+        `a row's hashes differ: the device names ${device}, the deployment ${deployment}`,
+      );
   }
 }
 

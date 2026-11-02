@@ -5,6 +5,9 @@
 //!   (`storage::Samples`), which the layout identity digests;
 //! - `digests`: every registered domain's digest over fixed parts, `name hex` a line
 //!   (`tools/contract/digests.ts`);
+//! - `rows`: a page change's plain and member hashes as the device names them, over the
+//!   fixture `tools/contract/row.json` (`tools/contract/fixtures.ts` names them as the deployment
+//!   does);
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
 //!   signed manifest's bytes (`derive/bytecode.rs`, the `runtime` feature).
 
@@ -36,6 +39,36 @@ fn digests() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn rows(path: Option<&String>) -> ExitCode {
+    let Some(text) = path.and_then(|path| std::fs::read_to_string(path).ok()) else {
+        eprintln!("usage: bench derive rows <fixture.json>");
+        return ExitCode::FAILURE;
+    };
+    let fixture = match storage::json::value(&text) {
+        Ok(fixture) => fixture,
+        Err(error) => {
+            eprintln!("the row fixture is no Convex JSON: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(change) = fixture.get("change") else {
+        eprintln!("the row fixture names no change");
+        return ExitCode::FAILURE;
+    };
+    match remote::pull::hashes(std::slice::from_ref(change), fixture.get("files")).as_deref() {
+        Ok([(plain, member)]) => {
+            println!("ROW {plain} {}", member.as_ref().unwrap_or(plain));
+            ExitCode::SUCCESS
+        }
+        Ok(_) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("the row fixture's hashes could not be named: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn records() -> ExitCode {
     match storage::Samples::encode() {
         Ok(text) if std::io::stdout().lock().write_all(text.as_bytes()).is_ok() => {
@@ -61,10 +94,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             digests();
             ExitCode::SUCCESS
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("rows") => rows(args.get(1)),
         #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
         Some("bytecode") => bytecode::run(),
         _ => {
-            eprintln!("usage: bench derive frames | records | digests | bytecode");
+            eprintln!("usage: bench derive frames | records | digests | rows | bytecode");
             ExitCode::FAILURE
         }
     }
