@@ -149,6 +149,7 @@ pub struct Disclosed {
     pub name: Vec<u8>,
     pub kind: Kind,
     pub seq: u64,
+    pub mark: Option<[u8; 16]>,
     pub due: u64,
     pub cap: Option<[u8; 16]>,
     /// Whether it reads at `seq`: one the device created holds its log from its start.

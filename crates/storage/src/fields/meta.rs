@@ -117,6 +117,8 @@ pub(crate) struct Meta {
     /// The newest capability disclosed at or below `seq` once `cap` moved past it.
     pub(crate) based: Option<Capability>,
     pub(crate) seq: u64,
+    /// The mark of `seq` its feed answer or snapshot named (docs/spec/sync/drift.yaml, Marked).
+    pub(crate) mark: Option<[u8; 16]>,
     /// The seq a page disclosed: the field reads once it holds that much.
     pub(crate) due: u64,
     pub(crate) ready: bool,
@@ -210,6 +212,7 @@ impl Meta {
             cap: None,
             based: None,
             seq: 0,
+            mark: None,
             due: 0,
             ready: false,
             generation: 0,
@@ -246,6 +249,7 @@ impl Meta {
             out.raw(&based.seal);
         });
         out.u64(self.seq);
+        out.option(self.mark.as_ref(), &mut |out, mark| out.raw(mark));
         out.u64(self.due);
         out.bool(self.ready);
         out.u32(self.generation);
@@ -284,6 +288,7 @@ impl Meta {
             })
         })?;
         let seq = reader.u64()?;
+        let mark = reader.option(&mut |reader| reader.array::<16>())?;
         let due = reader.u64()?;
         let ready = reader.bool()?;
         let generation = reader.u32()?;
@@ -315,6 +320,7 @@ impl Meta {
             cap,
             based,
             seq,
+            mark,
             due,
             ready,
             generation,

@@ -123,6 +123,7 @@ const CHECKS = [
   "blocks",
   "minted",
   "epochs",
+  "diverged",
   "foreign",
   "terminal",
   "settled",

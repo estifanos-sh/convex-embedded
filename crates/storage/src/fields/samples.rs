@@ -135,6 +135,7 @@ impl Samples {
             if at == 0 {
                 meta.cap = Some([3; 16]);
                 meta.seq = 7;
+                meta.mark = Some([4; 16]);
                 meta.due = 7;
                 meta.ready = true;
                 meta.generation = 2;

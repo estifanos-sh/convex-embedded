@@ -418,7 +418,7 @@ impl Feeds {
                         kind: field.kind,
                     },
                     seq: field.seq,
-                    mark: None,
+                    mark: field.mark,
                     ready: field.ready,
                     capability: field.cap.map(|cap| Capability {
                         seq: field.due,
@@ -568,7 +568,7 @@ impl Feeds {
                     .as_ref()
                     .map_or((0, None), |capability| (capability.seq, capability.bytes()));
                 let sealed = store.fields().sealed(&place.field())?;
-                let (seq, ready) = store.fields().hold(&place.field(), at, cap)?;
+                let (seq, ready, mark) = store.fields().hold(&place.field(), at, cap)?;
                 held.push((
                     index,
                     Held {
@@ -576,7 +576,7 @@ impl Feeds {
                         feed: Feed {
                             place,
                             seq,
-                            mark: None,
+                            mark,
                             ready,
                             capability,
                             follows: false,
@@ -848,7 +848,7 @@ impl Feeds {
                 let held = store.fields().hold(&place.field(), cap.seq, cap.bytes())?;
                 Ok(Some((place, disclosed, held)))
             })?;
-            let Some((place, disclosed, (seq, ready))) = held else {
+            let Some((place, disclosed, (seq, ready, mark))) = held else {
                 continue;
             };
             if let Some(feed) = self.held.get_mut(reference.as_str()) {
@@ -872,7 +872,7 @@ impl Feeds {
                     Feed {
                         place,
                         seq,
-                        mark: None,
+                        mark,
                         ready,
                         capability: Some(capability),
                         follows: false,
@@ -1238,10 +1238,11 @@ impl Feeds {
             mark,
             ..
         } = page;
+        let marked = mark.map(|mark| (answered, mark));
         let applied = session.store.write(move |store| {
             Ok(store
                 .fields()
-                .answer(&place.field(), &entries, &heads, capability)?)
+                .answer(&place.field(), &entries, &heads, capability, marked)?)
         })?;
         match applied {
             Fed::Applied {
@@ -2216,7 +2217,7 @@ impl Feeds {
         done: bool,
     ) -> RemoteResult<Result<Option<Vec<u64>>, String>> {
         let place = place.clone();
-        let (seq, root, tops) = (opened.seq, opened.root, opened.tops.clone());
+        let (seq, root, tops, mark) = (opened.seq, opened.root, opened.tops.clone(), opened.mark);
         let capability = opened
             .capability
             .bytes()
@@ -2236,6 +2237,7 @@ impl Feeds {
                 done.then_some((root, &tops[..])),
                 &held,
                 capability,
+                mark,
             )?)
         })
     }

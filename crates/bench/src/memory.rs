@@ -250,6 +250,7 @@ fn snapshot(dir: &Path, chars: usize) -> Result<(), StorageError> {
         None,
         &[],
         None,
+        None,
     )?;
     let staged = fields.stage(
         &device.field,
@@ -258,6 +259,7 @@ fn snapshot(dir: &Path, chars: usize) -> Result<(), StorageError> {
         &pages[half..],
         Some((root, &tops)),
         &held_records,
+        None,
         None,
     )?;
     let took = start.elapsed();

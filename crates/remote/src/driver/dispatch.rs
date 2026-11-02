@@ -696,9 +696,9 @@ impl PushLane {
             self.orphaned.clear();
             self.refused.clear();
             self.loaded = false;
-            self.reclaimed = session
+            (self.reclaimed, self.acked) = session
                 .store
-                .read(|store| Ok(store.fields().replica()?.reclaimed))?;
+                .read(|store| Ok((store.fields().replica()?.reclaimed, store.fields().acked()?)))?;
             self.replica = Some(replica);
         }
         feeds.refused(session, std::mem::take(&mut self.refused))?;

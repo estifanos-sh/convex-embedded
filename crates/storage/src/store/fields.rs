@@ -595,13 +595,13 @@ impl Txn<'_> {
     }
 
     /// A page disclosed the field at `seq` with `cap`: answers the seq the device holds it at,
-    /// the one its feed follows from, and whether it reads there.
+    /// the one its feed follows from, whether it reads there, and its mark.
     pub(crate) fn fields_hold(
         &self,
         field: &Field<'_>,
         seq: u64,
         cap: Option<[u8; 16]>,
-    ) -> Result<(u64, bool), StorageError> {
+    ) -> Result<(u64, bool, Option<[u8; 16]>), StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
@@ -624,7 +624,7 @@ impl Txn<'_> {
                         staged.apply(keys);
                     }
                     Self::marked(keys, &identity, field.name, &meta, true)?;
-                    return Ok((meta.seq, meta.ready));
+                    return Ok((meta.seq, meta.ready, meta.mark));
                 }
             }
             if txn
@@ -644,7 +644,7 @@ impl Txn<'_> {
             let meta = held.meta_mut();
             let ready = meta.ready;
             meta.disclose(seq, cap);
-            let at = (meta.seq, meta.ready);
+            let at = (meta.seq, meta.ready, meta.mark);
             if !ready && at.1 {
                 keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
             }
@@ -1100,6 +1100,20 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/mutations/admission.yaml, Partitioned
+    pub(crate) fn fields_acked(&self) -> Result<Option<u64>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            let replica = keys.field_replica_read(&identity)?;
+            let first = keys
+                .field_unanswered_first(&identity)?
+                .unwrap_or(replica.next);
+            Ok(first
+                .checked_sub(replica.base)
+                .and_then(|wire| wire.checked_sub(1)))
+        })
+    }
+
     /// Whether a record through counter `through` is held and its push has not answered it.
     pub(crate) fn fields_behind(&self, through: u64) -> Result<bool, StorageError> {
         let identity = self.identity();
@@ -1299,6 +1313,7 @@ impl Txn<'_> {
             cap: meta.cap,
             due: meta.due,
             seq: meta.seq,
+            mark: meta.mark,
             ready: meta.ready,
             kind: meta.kind,
             name: meta.name,
@@ -1617,6 +1632,7 @@ impl Txn<'_> {
         entries: &[Entry],
         heads: &BTreeMap<u64, Own>,
         capability: Option<(u64, [u8; 16])>,
+        mark: Option<(u64, [u8; 16])>,
     ) -> Result<Fed, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -1638,6 +1654,7 @@ impl Txn<'_> {
                 }
                 let mut late = Self::late((keys, &prefix), &identity, author, held, &entries)?;
                 let searched = txn.searched((keys, &prefix), held, place.0, place.2)?;
+                let before = held.meta().seq;
                 let mut fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
                 let Fed::Applied { own, moved, .. } = &mut fed else {
                     touched.0.clear();
@@ -1649,6 +1666,11 @@ impl Txn<'_> {
                 if let Some((seq, cap)) = capability {
                     meta.disclose(seq, Some(cap));
                 }
+                meta.mark = match mark {
+                    Some((at, mark)) if at == meta.seq => Some(mark),
+                    _ if meta.seq == before => meta.mark,
+                    _ => None,
+                };
                 Self::marked(keys, &identity, field.name, held.meta(), false)?;
                 let meta = held.meta_mut();
                 let readied = !meta.ready && meta.seq >= meta.due;
@@ -2035,6 +2057,7 @@ impl Txn<'_> {
         root: Option<([u8; 32], &[u8])>,
         held: &[u64],
         capability: Option<(u64, [u8; 16])>,
+        mark: Option<[u8; 16]>,
     ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -2093,6 +2116,9 @@ impl Txn<'_> {
             let meta = held_field.meta_mut();
             if let (Some((seq, cap)), Some(_)) = (capability, root) {
                 meta.disclose(seq, Some(cap));
+            }
+            if root.is_some() {
+                meta.mark = mark.filter(|_| meta.seq == seq);
             }
             Self::marked(keys, &identity, field.name, held_field.meta(), false)?;
             let meta = held_field.meta_mut();

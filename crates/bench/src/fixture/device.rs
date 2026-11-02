@@ -304,7 +304,7 @@ impl Device {
         let fed = self
             .store
             .fields()
-            .answer(&self.field, entries, &heads, None)?;
+            .answer(&self.field, entries, &heads, None, None)?;
         if let Fed::Applied { own, .. } = &fed {
             self.inflight = self.inflight.saturating_sub(own.len());
             let pin = self.pin()?;
@@ -321,10 +321,16 @@ impl Device {
     ) -> Result<bool, StorageError> {
         let (seq, pages, tops, root, held) = deployment.snapshot(self.writer);
         let half = pages.len() / 2;
-        let first =
-            self.store
-                .fields()
-                .stage(&self.field, answer, seq, &pages[..half], None, &[], None)?;
+        let first = self.store.fields().stage(
+            &self.field,
+            answer,
+            seq,
+            &pages[..half],
+            None,
+            &[],
+            None,
+            None,
+        )?;
         if first.is_err() {
             return Ok(false);
         }
@@ -335,6 +341,7 @@ impl Device {
             &pages[half..],
             Some((root, &tops)),
             &held,
+            None,
             None,
         )?;
         match staged {

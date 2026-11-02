@@ -167,7 +167,7 @@ fn page(dir: &Path, n: usize) -> Result<u64, StorageError> {
         device
             .store
             .fields()
-            .answer(&device.field, entries, &heads, None)
+            .answer(&device.field, entries, &heads, None, None)
     });
     fed?;
     Ok(usage.blocks)
@@ -234,7 +234,8 @@ fn remote(dir: &Path, chars: usize, n: usize, own: bool) -> Result<Remote, Stora
     let fields = device.store.fields();
     let maintenance = device.store.maintenance();
     let before = maintenance.pages();
-    let (answer, answered) = HEAP.measure(|| fields.answer(&device.field, entries, &heads, None));
+    let (answer, answered) =
+        HEAP.measure(|| fields.answer(&device.field, entries, &heads, None, None));
     answered?;
     let between = maintenance.pages();
     let (read, value) = HEAP.measure(|| fields.read(&device.field));
@@ -1159,7 +1160,7 @@ fn late(dir: &Path, n: usize, merged: bool) -> Result<u64, StorageError> {
         device
             .store
             .fields()
-            .answer(&device.field, entries, &heads, None)
+            .answer(&device.field, entries, &heads, None, None)
     });
     let fed = fed?;
     if let storage::Fed::Applied { archived, .. } = &fed {
