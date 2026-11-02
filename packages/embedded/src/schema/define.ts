@@ -43,6 +43,7 @@ import {
 } from "./table";
 import type { StoreSchema, TableDef } from "../storage/types";
 import type { Table as TableRule } from "../../../../docs/spec/search/versions.yaml";
+import type { Raw } from "../../../../docs/spec/sync/drift.yaml";
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
@@ -555,12 +556,15 @@ function hostedValidator(validator: GenericValidator): GenericValidator {
   return validator.kind === "object" ? v.object(serverFields(validator.fields)) : validator;
 }
 
-/** A replicated table's fields as its hosted row holds them; the component holds a collaborative one. */
+/**
+ * A replicated table's fields as its hosted row holds them; the component holds a collaborative
+ * one, whose column no value satisfies ({@link Raw}).
+ */
 function serverFields(fields: Record<string, GenericValidator>): Record<string, GenericValidator> {
   return Object.fromEntries(
     Object.entries(fields).map(([fieldName, field]) => [
       fieldName,
-      fieldMeta.decode(field) === undefined ? field : v.optional(v.any()),
+      fieldMeta.decode(field) === undefined ? field : v.optional(v.union()),
     ]),
   );
 }

@@ -333,7 +333,14 @@ of their fields is collected, the kept note's stay, and a retained revision stil
 deployment collects, never pushed, pushed before, and Head'ed by its original while a restored copy
 of the store held it unanswered: each device reaches `online` and `idle`, the write ends archived
 `rejected` as it showed it, the note leaves the device and every field of it is collected,
-docs/spec/mutations/delete.yaml, Gone, `bench/gone.ts`), `nested` (a mutation whose nested calls each write a row, at 4 and 40 calls:
+docs/spec/mutations/delete.yaml, Gone, `bench/gone.ts`), `raw` (writes that bypass the replicated functions, run with the
+Convex CLI as an operator runs them: an internal mutation patching a note's rich text column is
+refused by Convex's schema check, the row and the text unchanged, while its patch of a plain column
+applies; `convex import --append` of a note holding a rich text is refused, one of plain fields
+imported; and a device's offline write to a note an internal mutation deletes, never pushed or
+pushed and pinned before: the device reaches `idle`, its write ends archived `rejected` as it showed
+it, the note leaves the device, and every field of it is collected once the refused push detaches
+it, docs/spec/sync/drift.yaml, Raw and Elsewhere, `bench/raw.ts`), `nested` (a mutation whose nested calls each write a row, at 4 and 40 calls:
 what the deployment's run spends, as Convex counts it, grows at most 20x; and a run that reads and
 writes texts past 16 MiB together before a nested call lands, `bench/nested.ts`), `ceiling` (the
 largest replicated write a device runs, by dry runs, of growing rows and of more rows: the write a

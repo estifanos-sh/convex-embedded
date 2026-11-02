@@ -1642,6 +1642,13 @@ export const detach = mutation({
   },
 });
 
+/** The row of each of `fields` whose head stands undetached, which a refused push looks for. */
+export const attached = query({
+  args: { fields: v.array(v.string()) },
+  returns: v.array(v.object({ table: v.string(), rowId: v.string() })),
+  handler: async (ctx, { fields }) => await Detached.attached(ctx.db, fields),
+});
+
 /**
  * A version of the searched texts `fields` of each of `rows`, whose search filters the calling
  * mutation changed ({@link Filter}): each text as its head renders it, read in the

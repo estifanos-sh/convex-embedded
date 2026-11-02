@@ -1,0 +1,267 @@
+import { execFile } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { GenericId } from "convex/values";
+
+import { Lineage } from "../src/component/sequenced/lineage";
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+import type { Elsewhere, Raw } from "../../../docs/spec/sync/drift.yaml";
+
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const edit = makeFunctionReference<"mutation">("notes:edit");
+const get = makeFunctionReference<"query">("history:get");
+const archive = makeFunctionReference<"query">("notes:archive");
+const kept = makeFunctionReference<"query">("sequencer:kept");
+
+const FIELDS = ["body", "plain", "doc"];
+
+interface Shape {
+  text: string;
+}
+
+interface Ran {
+  ok: boolean;
+  out: string;
+}
+
+interface Counted {
+  idle: boolean;
+  collected: boolean;
+  archived: string[];
+  shown: unknown;
+  stale: number;
+  sent: number;
+  ms: number;
+}
+
+/**
+ * The `raw` product check ({@link Raw}, {@link Elsewhere}), as `SPEC.md` states it: writes run with
+ * the Convex CLI, as an operator runs them.
+ */
+export class RawCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    let stage = "start";
+    const verdict = new Verdict(out, scale, "raw");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
+    const hosted = new ConvexHttpClient(url);
+    const failures: string[] = [];
+    const started = performance.now();
+    const within = async (done: () => Promise<boolean>): Promise<boolean> => {
+      const deadline = performance.now() + settleMs;
+      while (performance.now() < deadline) {
+        if (await done()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return false;
+    };
+    const settles = (device: Replica) =>
+      Promise.race([
+        device.idle().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
+      ]);
+    const left = async (fields: readonly string[]) =>
+      (
+        await Promise.all(
+          fields.map(async (field) => (await hosted.query(kept, { field })) as string[]),
+        )
+      ).flat().length;
+
+    stage = "patch";
+    const run = crypto.randomUUID().slice(0, 8);
+    const [id] = (await hosted.mutation(seed, { run, count: 1 })) as [GenericId<"notes">];
+    await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "kept" });
+    const refused = await RawCheck.convex([
+      "run",
+      "raw:patch",
+      JSON.stringify({ id, run: "raw", body: "raw" }),
+    ]);
+    if (refused.ok) failures.push("patch: the rich text column was written");
+    else if (!refused.out.includes("does not match the schema"))
+      failures.push(`patch: refused, but not by the schema: ${refused.out}`);
+    const stored: unknown = JSON.parse(
+      (await RawCheck.convex(["run", "raw:row", JSON.stringify({ id })])).out,
+    );
+    if (
+      typeof stored !== "object" ||
+      stored === null ||
+      Reflect.get(stored, "run") !== run ||
+      "body" in stored
+    )
+      failures.push(`patch: the row changed: ${JSON.stringify(stored)}`);
+    const text = ((await hosted.query(get, { id })) as Shape | null)?.text;
+    if (text !== "kept") failures.push(`patch: the note reads ${JSON.stringify(text)}`);
+    const plain = await RawCheck.convex([
+      "run",
+      "raw:patch",
+      JSON.stringify({ id, run: `${run}-plain` }),
+    ]);
+    if (!plain.ok) failures.push(`patch: the plain column was refused: ${plain.out}`);
+
+    stage = "import";
+    const imports = join(stores, `raw-${run}`);
+    await mkdir(imports, { recursive: true });
+    const imported = async (name: string, row: Record<string, unknown>): Promise<Ran> => {
+      const file = join(imports, `${name}.jsonl`);
+      await writeFile(file, `${JSON.stringify(row)}\n`);
+      return await RawCheck.convex(["import", "--table", "notes", "--append", "-y", file]);
+    };
+    const count = async (named: string) =>
+      Number((await RawCheck.convex(["run", "raw:count", JSON.stringify({ run: named })])).out);
+    const valued = await imported("valued", {
+      run: `${run}-valued`,
+      body: { text: "imported", marks: [] },
+    });
+    if (valued.ok) failures.push("import: a note holding a rich text was imported");
+    if ((await count(`${run}-valued`)) !== 0) failures.push("import: the refused note was stored");
+    const bare = await imported("bare", { run: `${run}-bare` });
+    if (!bare.ok) failures.push(`import: a note of plain fields was refused: ${bare.out}`);
+    if ((await count(`${run}-bare`)) !== 1) failures.push("import: the plain note was not stored");
+
+    const cases: Record<string, Counted> = {};
+    for (const name of ["unpinned", "pinned"] as const) {
+      stage = name;
+      const at = crypto.randomUUID().slice(0, 8);
+      let back = false;
+      let stale = 0;
+      let sent = 0;
+      const taps = {
+        sent: () => {
+          if (back) sent += 1;
+        },
+        received: (message: string) => {
+          if (back) stale += message.split("capabilityStale").length - 1;
+        },
+      };
+      const device = new Replica(join(stores, `raw-${at}`, "store.db"), url, { taps });
+      const [note] = (await hosted.mutation(seed, { run: at, count: 1 })) as [GenericId<"notes">];
+      const fields = FIELDS.map((field) => Lineage.ref("notes", note, field));
+      await device.open(true);
+      let stop = () => {};
+      await new Promise<void>((resolve) => {
+        stop = device.watch<Shape | null>(get, { id: note }, (answer) => {
+          if (answer !== null) resolve();
+        });
+      });
+      if (name === "pinned") {
+        await device.mutation(edit, { id: note, pos: 0, remove: 0, text: "online " });
+        await device.idle();
+      }
+      await device.online(false);
+      const { after: shown } = (await device.mutation(edit, {
+        id: note,
+        pos: 0,
+        remove: 0,
+        text: "raw ",
+      })) as { after: string };
+      const removed = await RawCheck.convex(["run", "raw:remove", JSON.stringify({ id: note })]);
+      if (!removed.ok) failures.push(`${name}: the delete failed: ${removed.out}`);
+      const before = await left(fields);
+      if (before === 0)
+        failures.push(`${name}: the fields were collected before the device came back`);
+      const from = performance.now();
+      back = true;
+      await device.online(true);
+      const idle = await settles(device);
+      const ms = performance.now() - from;
+      if (!idle)
+        failures.push(
+          `${name}: the device never went idle${device.fault === undefined ? "" : `: ${device.fault}`}`,
+        );
+      const collected = await within(async () => (await left(fields)) === 0);
+      if (!collected) failures.push(`${name}: the note's fields were never collected`);
+      stop();
+      await device.close();
+      await device.open(false);
+      const archived = (await device.query(archive, { id: note })) as string[];
+      if (!archived.includes(shown))
+        failures.push(
+          `${name}: the offline write ${JSON.stringify(shown)} is not archived rejected (${JSON.stringify(archived)})`,
+        );
+      const local = await device.query(get, { id: note });
+      if (local !== null) failures.push(`${name}: the device still shows the deleted note`);
+      cases[name] = { idle, collected, archived, shown: local, stale, sent, ms };
+      await device.destroy();
+    }
+    const ended = performance.now();
+
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "raw",
+      phase: "once",
+      ops: Object.keys(cases).length,
+      ms: ended - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: 0,
+        intended: { heads: 0, rejected: Object.keys(cases).length },
+        happened: {
+          heads: 0,
+          rejected: Object.values(cases).filter(({ archived }) => archived.length > 0).length,
+        },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: Object.values(cases).map(({ idle, shown }, device) => ({
+          device,
+          idle,
+          valuesMatch: shown === null,
+        })),
+      },
+      refused: { patch: refused.out, import: valued.out },
+      raw: cases,
+    };
+    for (const failure of failures) console.error(`raw: ${failure}`);
+    if (out !== undefined) {
+      const path = `${out}.backend.${scale}.raw.json`;
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(report, null, 2));
+    }
+    console.info(`check raw: ${JSON.stringify(report.check)} ${JSON.stringify(cases)}`);
+    clearTimeout(guard);
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** One `convex` command against the bench's deployment, as an operator runs it. */
+  static async convex(this: void, args: readonly string[]): Promise<Ran> {
+    const { EMBEDDED_BENCH_PROJECT: project, EMBEDDED_BENCH_CONVEX: convex } = process.env;
+    if (project === undefined || convex === undefined)
+      throw new Error("the raw check needs EMBEDDED_BENCH_PROJECT and EMBEDDED_BENCH_CONVEX");
+    try {
+      const { stdout } = await promisify(execFile)(convex, [...args], {
+        cwd: project,
+        env: process.env,
+      });
+      return { ok: true, out: stdout.trim() };
+    } catch (error) {
+      const printed = ["stderr", "stdout"].map((stream) => {
+        const held: unknown =
+          typeof error === "object" && error !== null ? Reflect.get(error, stream) : undefined;
+        return typeof held === "string" ? held : "";
+      });
+      return { ok: false, out: printed.join("").trim() };
+    }
+  }
+}

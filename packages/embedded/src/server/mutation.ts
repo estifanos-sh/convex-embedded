@@ -17,6 +17,7 @@ import { type HostedIds, validateJson } from "../client/validate";
 import { validatorJson } from "../schema/meta";
 import { Writer } from "../sequence/id";
 import { decodeRecord } from "../sequence/op";
+import { Detach } from "./detach";
 import { Identities } from "./identities";
 import {
   Envelopes,
@@ -181,7 +182,7 @@ export class Mutation {
           ...(await this.installation.search.handed()),
         });
       await this.#version(ctx, run.capture);
-      await this.#detach(ctx, run.capture);
+      await new Detach(ctx, this.installation).rows(await run.capture.deleted());
       return { result, capture: run.capture, writes };
     } catch (error) {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
@@ -291,7 +292,7 @@ export class Mutation {
       ...(await this.installation.search.handed()),
     });
     await this.#version(ctx, capture);
-    await this.#detach(ctx, capture);
+    await new Detach(ctx, this.installation).rows(await capture.deleted());
     // The answer discloses only the rows this run of the handler wrote: a row the device's run
     // wrote and this one left as it was is answered by nothing, and its device settles it onto the
     // row its pages hold.
@@ -334,28 +335,6 @@ export class Mutation {
     }
     if (rows.length > 0)
       await ctx.runMutation(component.sequencer.version, {
-        rows,
-        ...(await this.installation.search.handed()),
-      });
-  }
-
-  /**
-   * The collaborative fields of each row the run deleted, detached for collection, with where the
-   * versions of its searched texts go, which its delete settles.
-   */
-  async #detach(ctx: Ctx, capture: Capture): Promise<void> {
-    const { component, searched } = this.installation;
-    const rows = [];
-    for (const row of await capture.deleted()) {
-      const search = [...(searched.get(row.table) ?? [])].map((field) => ({
-        table: row.table,
-        id: row.rowId,
-        field,
-      }));
-      rows.push({ ...row, ...(search.length === 0 ? {} : { search }) });
-    }
-    if (rows.length > 0)
-      await ctx.runMutation(component.sequencer.detach, {
         rows,
         ...(await this.installation.search.handed()),
       });

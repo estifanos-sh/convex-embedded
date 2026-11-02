@@ -10,6 +10,7 @@ import { type Handles, type Searched, searchValidator } from "./handles";
 import { Search } from "./search";
 import type { Collected } from "../../../../../docs/spec/mutations/delete.yaml";
 import type { Order } from "../../../../../docs/spec/fields/detached.yaml";
+import type { Elsewhere } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** The rows a mutation deleted, each with the collaborative fields its table declares. */
 export const deletedValidator = v.array(
@@ -154,6 +155,29 @@ export class Detached {
       if (count === 0) return "spent";
       if (await versions.clear(field, search, count)) return true;
     }
+  }
+
+  /** The row of each of `fields` whose head stands undetached ({@link Elsewhere}), once each. */
+  static async attached(
+    this: void,
+    db: QueryCtx["db"],
+    fields: readonly string[],
+  ): Promise<{ table: string; rowId: string }[]> {
+    const rows = new Map<string, { table: string; rowId: string }>();
+    for (const field of fields) {
+      const head = await db
+        .query("heads")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .unique();
+      if (head?.table === undefined || head.rowId === undefined) continue;
+      const marker = await db
+        .query("detached")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .unique();
+      if (marker === null)
+        rows.set(`${head.table}\u0000${head.rowId}`, { table: head.table, rowId: head.rowId });
+    }
+    return [...rows.values()];
   }
 
   /** The tables still holding a document of `field`, its marker among them while it is detached. */

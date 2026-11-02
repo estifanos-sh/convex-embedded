@@ -152,6 +152,7 @@ const CHECKS = [
   "written",
   "collect",
   "gone",
+  "raw",
   "reread",
   "refile",
   "swapped",

@@ -617,13 +617,13 @@ export class Capture implements HostedWriter, Reader {
     );
   }
 
-  async deleted(): Promise<{ table: string; rowId: string; fields: string[] }[]> {
+  async deleted(): Promise<{ table: string; rowId: string }[]> {
     const rows = [];
     for (const touched of this.ledger.rows()) {
       const fields = this.installation.mergeFields.get(touched.table);
       if (!touched.plain || touched.inserted || fields === undefined) continue;
       if ((await this.known(touched.table, touched.id)) === null)
-        rows.push({ table: touched.table, rowId: touched.id, fields: [...fields.keys()] });
+        rows.push({ table: touched.table, rowId: touched.id });
     }
     return rows;
   }

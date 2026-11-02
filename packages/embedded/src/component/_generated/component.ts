@@ -920,6 +920,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
+      attached: FunctionReference<
+        "query",
+        "internal",
+        { fields: Array<string> },
+        Array<{ rowId: string; table: string }>,
+        Name
+      >;
       begin: FunctionReference<
         "mutation",
         "internal",

@@ -107,6 +107,17 @@ restore of a rejection it never held; an id the table types in the value names t
 replica's row on the device and is mapped to the hosted row when the push is dispatched. The
 refused bytes are never offered again.
 
+## Writes outside the replicated functions
+
+A plain or internal mutation, a scheduled function, the dashboard and `convex import` write a
+replicated table's plain fields as plain Convex, and every device receives the row. A collaborative
+field lives in the component, so its column in the hosted schema admits no value: any of them
+setting it is refused by Convex's schema check and writes nothing, and a deploy is refused while a
+row still holds a value there. Write a collaborative field with a replicated function, run with
+`npx convex run` when an operator writes it. A row deleted without one keeps its fields until the
+deployment refuses a device's write to it; that refusal detaches them, and they are collected as a
+replicated delete's are, while the device keeps its write as a `rejected` revision.
+
 ## Collaborative writes: model A
 
 A collaborative field is sequenced: the deployment orders every write of it into one log, and a

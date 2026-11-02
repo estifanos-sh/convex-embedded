@@ -63,6 +63,6 @@ Parts:
 Dashboard:
   rule: >-
     A write running no function writes no version until the next function's; a dashboard delete
-    detaches nothing and places no later device record, so its versions stay in statistics, never
-    results.
-  from: [principles.Convex, mutations/delete.Detach]
+    detaches nothing until a refused device record finds its row gone (sync/drift.yaml, Elsewhere),
+    so until then its versions stay in statistics, never results.
+  from: [principles.Convex, mutations/delete.Detach, sync/drift.Elsewhere]

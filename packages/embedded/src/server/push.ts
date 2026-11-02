@@ -46,6 +46,7 @@ import {
   type Replayed,
   runtimeRequestValidator,
 } from "./batch";
+import { Detach } from "./detach";
 import { Heads } from "./heads";
 import { Identities } from "./identities";
 import { Lineages } from "./lineage";
@@ -451,6 +452,8 @@ export class Push {
         const refusal = await Push.#refusal(ctx, error, limit);
         answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal, standing));
         for (const top of standing) settled.add(Push.#top(top));
+        if (limit === undefined)
+          await new Detach(ctx, this.installation).gone(pushed.bases.map(({ ref }) => ref));
       }
     }
     if (answers.length < request.records.length && answers.length > folded)

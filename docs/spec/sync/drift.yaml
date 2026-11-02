@@ -1,4 +1,33 @@
-# Drift: a component's derived copy of a field that no longer matches the version it derives from.
+# Drift: the deployment's state changed outside the replicated functions (a plain or internal
+# mutation, the dashboard, `convex import`, a restore, an edit of the component's tables), and what
+# each change does.
+
+Raw:
+  rule: >-
+    A replicated table's hosted schema declares each collaborative field's column
+    `v.optional(v.union())`, which no value satisfies: a write that sets the column without the
+    replicated functions (a plain or internal mutation, a scheduled one, the dashboard, `convex
+    import`) is refused by Convex's own schema check, in Convex's text, writing nothing, while a
+    replicated write never sets it, for the field lives in the component (fields/hosted.yaml,
+    Write). A deploy whose rows still hold a value there, written before this rule, is refused by
+    the same check, naming the row, until a plain write clears it; no read ever showed that value.
+    A schema declared with `schemaValidation: false` turns the check off for every column alike, as
+    in Convex.
+  from: [principles.Convex, principles.OnePath, principles.NoLoss, errors/codes.Argument]
+  checked: [raw]
+
+Elsewhere:
+  rule: >-
+    A row deleted without the replicated functions (a plain or internal mutation, the dashboard)
+    detaches nothing at its delete. A device record whose run is refused, not past a limit, detaches
+    every field it names that the component holds undetached while that field's row is gone, in the
+    push's transaction, by the pass a replicated delete starts (mutations/delete.yaml, Collected).
+    The device then meets the field as any deleted row's (mutations/delete.yaml, Gone): its write
+    is archived `rejected`, its feed or open is refused `capabilityStale` once the field is
+    collected, and the row leaves it with the page that no longer holds it; nothing it wrote is
+    lost and nothing is sent again.
+  from: [mutations/delete.Collected, mutations/delete.Gone, principles.NoLoss, principles.Events]
+  checked: [raw]
 
 Audited:
   rule: >-
