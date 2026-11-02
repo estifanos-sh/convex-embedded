@@ -823,7 +823,13 @@ const backendRace = async (
   browsers: readonly string[] | undefined,
 ): Promise<void> => {
   const known = browsers === undefined ? REPLICATION : BROWSER_CHECKS;
-  const names = list(values.workloads) ?? known;
+  const order = (name: string): number => {
+    const at = known.indexOf(name);
+    return at === -1 ? known.length : at;
+  };
+  // In the order of a whole run, whatever order they are named in: every check that resets the
+  // deployment runs before `restore`, whose thousands of fields a reset would restore again.
+  const names = (list(values.workloads) ?? known).toSorted((a, b) => order(a) - order(b));
   const unknown = names.filter(
     (name) => !known.includes(name) && (browsers !== undefined || !TYPISTS.test(name)),
   );

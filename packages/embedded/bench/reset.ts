@@ -10,6 +10,7 @@ import { ConvexError } from "convex/values";
 import { Meter } from "../src/component/meter";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Slice as Sliced } from "../src/component/slice";
+import { WIRE_PAGE_ROWS } from "../src/contract/generated";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { Limit } from "../src/lib/limit";
 import { record, text } from "../src/lib/record";
@@ -29,6 +30,7 @@ import type {
   Declared,
   Ended,
   Ids,
+  Loading,
   Planned,
   Restored,
   Slices,
@@ -36,13 +38,15 @@ import type {
   Unplaced,
   Work,
 } from "../../../docs/spec/sync/reset.md";
-import type { Owed } from "../../../docs/spec/sync/pages.yaml";
+import type { Owed, Staged } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
 const markRich = makeFunctionReference<"mutation">("resets:mark");
 const rows = makeFunctionReference<"query">("resets:rows");
 const texts = makeFunctionReference<"query">("resets:texts");
+const tie = makeFunctionReference<"mutation">("ties:insert");
+const ties = makeFunctionReference<"query">("ties:page");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const standing = makeFunctionReference<"query">("sequencer:standing");
 const titleSeed = makeFunctionReference<"mutation">("titles:seed");
@@ -65,6 +69,8 @@ const ROWS = 3;
 /** The list a device opened mid-reset pages through: three pages of `LISTED_PAGE` rows. */
 const LISTED = 24;
 const LISTED_PAGE = 8;
+/** The searched page a device opens mid-reset: a call runs one search of `PAGE_ROWS`. */
+const TAILED = 12 * WIRE_PAGE_ROWS;
 /** What the deployment's bulk texts weigh together: past what one slice reads (16 MiB). */
 const BULK_BYTES = 24 << 20;
 const WORD = "zebra";
@@ -206,8 +212,11 @@ class Holds {
  *    round trips reaches it only after the identity answer that the reset ended (`Tamper.late`),
  *    an order Convex may send them in: the device reads its identity once more for them, and
  *    none is left held. A device opened while the reset runs pages through a list three pages
- *    long: its page, refused meanwhile, answers on its one identity read's answer that the reset
- *    ended, the re-run holding that one page ({@link Owed}).
+ *    long: its page, refused meanwhile, loads with no error ({@link Loading}) and answers on its
+ *    one identity read's answer that the reset ended, the re-run holding that one page
+ *    ({@link Owed}). Another opens a searched page of 12 runs, one a call: its re-runs after the
+ *    reset each leave a pending tail it watches ({@link Staged}), and it loads with no error and
+ *    answers every row.
  * 2. `held`: the stamp says a reset runs and no slice is scheduled: a hosted query and a hosted
  *    mutation are refused `EMBEDDED_PROTOCOL_MISMATCH`, and the next device's reset schedules the
  *    slice again, which runs it to the end; a write that device makes before it ends lands after.
@@ -291,6 +300,18 @@ export class ResetCheck {
     const listed = `${run}:listed`;
     for (let n = 0; n < LISTED; n += 1)
       await hosted.mutation(seed, { run: listed, n, text: `${WORD} ${n}` });
+    const tailed = `${run}:tailed`;
+    for (let from = 0; from < TAILED; from += WIRE_PAGE_ROWS)
+      await Promise.all(
+        Array.from({ length: WIRE_PAGE_ROWS }, (_, at) =>
+          hosted.mutation(tie, {
+            run: tailed,
+            n: from + at,
+            text: `${WORD} ${from + at}`,
+            tag: "",
+          }),
+        ),
+      );
 
     phase = "detect";
     const since = Date.now() / 1000;
@@ -341,9 +362,23 @@ export class ResetCheck {
       () => undefined,
       (error) => midwayErrors.push(ResetCheck.code(error)),
     );
+    const tailHolds = new Holds();
+    const tailer = device("tailer", {
+      taps: { sent: tailHolds.sent, received: tailHolds.received },
+    });
+    const tail = { run: tailed, query: WORD, paginationOpts: { numItems: TAILED, cursor: null } };
+    await tailer.open(true);
+    const tailErrors: string[] = [];
+    const stopTail = tailer.watch<{ page: number[] }>(
+      ties,
+      tail,
+      () => undefined,
+      (error) => tailErrors.push(ResetCheck.code(error)),
+    );
     const midwayOpen = (await hosted.query(standing, {})) !== "current";
     await current;
     const midwayCurrent = performance.now();
+    const tailHeldCurrent = tailHolds.pages.length;
     const midwayHeldBefore = midwayHolds.pages.length;
     phase = "midway answer";
     diagnose = () =>
@@ -356,6 +391,17 @@ export class ResetCheck {
     const midwayMs = Math.round(performance.now() - midwayCurrent);
     stopMidway();
     await opener.idle();
+    phase = "tail answer";
+    diagnose = () =>
+      `: the device holding a tailed page held ${tailHeldCurrent} pages as the reset ended and ${tailHolds.pages.length} since, and is ${JSON.stringify(tailer.state())}`;
+    const tailAnswer = await tailer.until<{ page: number[] }>(
+      ties,
+      tail,
+      (answer) => answer.page.length === TAILED,
+    );
+    const tailMs = Math.round(performance.now() - midwayCurrent);
+    stopTail();
+    await tailer.destroy();
     const midwayed = {
       opened: midwayOpen,
       ms: midwayMs,
@@ -364,6 +410,12 @@ export class ResetCheck {
       held: midwayHolds.pages.slice(midwayHeldBefore),
       errors: midwayErrors.length,
       answered: midwayAnswer.page.length,
+      tail: {
+        ms: tailMs,
+        errors: tailErrors.length,
+        answered: tailAnswer.page.length,
+        holds: [tailHeldCurrent, tailHolds.pages.length],
+      },
     };
     await opener.destroy();
     phase = "reset";
@@ -775,6 +827,10 @@ export class ResetCheck {
         midwayed.held.length > 0 &&
         midwayed.held.every((pages) => pages === 1),
       `the device opened mid-reset (${midwayed.opened ? "while it ran" : "after it ended"}) answered ${midwayed.ms} ms after the reset ended, having read its identity ${midwayed.identities} times and held pages ${JSON.stringify(midwayed.held)} after it: not one identity read and its one page`,
+    );
+    check(
+      midwayed.errors === 0 && midwayed.tail.errors === 0,
+      `the devices opened mid-reset answered ${midwayed.errors} and ${midwayed.tail.errors} errors before they loaded, not none`,
     );
     check(
       deployedSent.identities === 1 && deployedSent.resets === 1,

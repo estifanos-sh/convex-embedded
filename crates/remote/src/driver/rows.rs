@@ -2331,13 +2331,13 @@ impl RowsLane {
                     } else if let Some(work) = self.take(session, pulls, &mut tick)? {
                         work
                     } else {
-                        self.advanced();
+                        self.advanced(session)?;
                         continue;
                     };
                     if let Some(work) = self.work(session, work)? {
                         self.pass = Pass::Advance(Some(work));
                     } else {
-                        self.advanced();
+                        self.advanced(session)?;
                     }
                 }
             }
@@ -2346,11 +2346,15 @@ impl RowsLane {
         Ok(tick)
     }
 
-    /// A take outside a reconcile ended: a rebase it met opens the scope's pages again.
-    fn advanced(&mut self) {
+    /// A take outside a reconcile ended: a rebase it met opens the scope's pages again, and every
+    /// page its re-runs held is watched, as a reconcile's are (docs/spec/sync/pages.yaml, Staged).
+    fn advanced(&mut self, session: &mut Session) -> RemoteResult<()> {
         if self.rebased || self.reopening {
             self.owed = true;
+        } else {
+            self.watched(session)?;
         }
+        Ok(())
     }
 
     /// One step of a reconcile: pages whose entry left are closed, entries without a page open
@@ -3978,6 +3982,11 @@ impl RowsLane {
                     refusal,
                     data,
                 } => {
+                    // docs/spec/sync/reset.md, Loading
+                    if code.as_deref() == Some("EMBEDDED_PROTOCOL_MISMATCH") {
+                        self.hold(self.page_key(&page_id), held);
+                        continue;
+                    }
                     if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
                         let why = Refused::answered(&refused, code, refusal, data);
                         self.refusals.insert(Arc::clone(&held.scope), Some(why));

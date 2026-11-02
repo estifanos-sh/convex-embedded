@@ -5,9 +5,10 @@ import { Writer } from "../../src/lib/writer";
 
 /**
  * What the tamper breaks in each page answer the device receives:
- * - `rows`: its first changed row carried twice, which the store refuses as a protocol-integrity
- *   failure ("remote pull contains a duplicate authoritative projection", `validate_remote_pull`
- *   in `crates/storage/src/store/remote.rs`). Members are left whole: the device sends them back
+ * - `rows`: its first changed row carried twice, its hashes with it, as a deployment carrying a
+ *   row twice sends it, which the store refuses as a protocol-integrity failure ("remote pull
+ *   membership contains a duplicate row", `validate_remote_pull` in
+ *   `crates/storage/src/store/remote.rs`). Members are left whole: the device sends them back
  *   when it holds the page.
  * - `grant`: each registration group's grant has its first character changed, which the device
  *   sends back in the `embedded:page` hold of what it read, so the registration matches no grant
@@ -419,6 +420,7 @@ export class Tamper {
       const listed = fields.changes;
       if ("pageId" in fields && Array.isArray(listed) && listed.length > 0) {
         listed.push(listed[0]);
+        for (const name of ["plain", "hash"]) fields[name] = repeated(fields[name]);
         return true;
       }
     } else {
@@ -433,6 +435,14 @@ export class Tamper {
     for (const field of Object.values(fields)) found = this.alter(field, breaks) || found;
     return found;
   }
+}
+
+/** Hashes in Convex JSON with the first change's carried again at their end, as its row is. */
+function repeated(hashes: unknown): unknown {
+  const encoded = record(hashes)?.$bytes;
+  if (typeof encoded !== "string") return hashes;
+  const bytes = Buffer.from(encoded, "base64");
+  return { $bytes: Buffer.concat([bytes, bytes.subarray(0, 32)]).toString("base64") };
 }
 
 /** A snapshot's pairs are inside its encoded bytes, a feed answer's in its JSON. */
