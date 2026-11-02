@@ -54,8 +54,9 @@ interface Measured {
  * The `inserts` product check and scale gate: a device holding a paper's outline inserts `scale`
  * blocks one after another, each after the last, then `10 × scale`: every insert lands, the device
  * reads `idle` with none left unsent, and pushes, records, store jobs and the deployment's documents
- * per insert, and the push's documents read per record, at 10N stay within {@link LINEAR} of N's
- * (its execution per record reported beside them), beside plain Convex inserting as many blocks
+ * per insert, the push's documents read per record, and the documents per pull
+ * (docs/spec/fields/disclosure.yaml, Outlined) at 10N stay within {@link LINEAR} of N's (the
+ * push's execution per record reported beside them), beside plain Convex inserting as many blocks
  * (`linear/convex/plain.ts`). Then a device holding the outline, reopened against a deployment it
  * cannot reach, inserts offline: each insert resolves on the device.
  */
@@ -244,7 +245,10 @@ export class InsertsCheck {
     const [small, large] = measured;
     if (small === undefined || large === undefined)
       verdict.fail("the inserts check measured no run");
+    const pulled = ({ calls }: Measured) =>
+      (calls["/embedded:pull"]?.read ?? 0) / (calls["/embedded:pull"]?.count ?? 1);
     const ratios = {
+      pullReadPerCall: pulled(large) / pulled(small),
       pushesPerInsert: large.perInsert.pushes / small.perInsert.pushes,
       recordsPerInsert: large.perInsert.records / small.perInsert.records,
       storeJobsPerInsert: large.perInsert.storeJobs / small.perInsert.storeJobs,

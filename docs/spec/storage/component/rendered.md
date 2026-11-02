@@ -55,6 +55,16 @@ A built non-text field is its head and, past a root leaf, one range of `rendered
 exact keys from its tops a level at a time, past those its head carries (storage/component/heads.md, Carried), a rich text's marks also reading each order page their
 ends stand in once.
 
+## Outline
+
+A page's run that outlines a field of a list, tree, set or map kind reads its value as Built does,
+but for each node whose scalars lie inside the value's one container (a list, tree or set) or inside
+one member of a map that holds a list, tree, set or map, as the shapes of the node above it show:
+that node is passed over unread, and its container answers `null`, named by its pointer and whether
+it is a list. The read goes a level at a time from the head, each node it takes by its part, so it
+reads the nodes holding the ends of the value's members, a logarithmic path each, never the value's
+size (fields/disclosure.yaml, Outlined).
+
 ## Answers
 
 A hosted read answers each field's `fieldRef`, and for a built one its seq, value and the page's

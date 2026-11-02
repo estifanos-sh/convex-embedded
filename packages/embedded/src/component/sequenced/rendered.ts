@@ -3,10 +3,15 @@ import { type JSONValue, jsonToConvex, type Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
-import { type Node, Rope, type Root } from "./rope";
+import type { Kind } from "../../sequence/schema";
+import { type Body, type Lazy, type Node, Rope, type Root } from "./rope";
 import type { Place } from "./shown";
 import type { Count } from "./store";
-import type { Copy, Rope as RopeLaw } from "../../../../../docs/spec/storage/component/rendered.md";
+import type {
+  Copy,
+  Outline,
+  Rope as RopeLaw,
+} from "../../../../../docs/spec/storage/component/rendered.md";
 
 /** One field as its rendered documents hold it: its `fieldRef`, its head's seq and its value. */
 export interface Shown {
@@ -52,6 +57,40 @@ export class Rendered<D extends Db = Db> {
       seq: head.seq,
       value: Rendered.#value(held, head.rendered?.json === true),
     };
+  }
+
+  /** {@link Outline} */
+  async outline(
+    head: Head,
+    kind: Kind,
+  ): Promise<(Shown & { readonly lazy?: readonly Lazy[] }) | undefined> {
+    const root = head.rendered;
+    if (
+      root === undefined ||
+      (kind.kind !== "list" && kind.kind !== "tree" && kind.kind !== "set" && kind.kind !== "map")
+    )
+      return await this.shown(head);
+    const { json, lazy } = await Rope.outline(root, kind, async (parts) => {
+      const read = new Map<number, Body>();
+      for (const node of await Promise.all(parts.map((part) => this.#node(head.field, part))))
+        read.set(node.part, Rope.body(node));
+      return read;
+    });
+    return {
+      ref: head.field,
+      seq: head.seq,
+      value: Rendered.#value(json, root.json === true),
+      ...(lazy.length === 0 ? {} : { lazy }),
+    };
+  }
+
+  async #node(ref: string, part: number): Promise<Doc<"rendered">> {
+    const node = await this.db
+      .query("rendered")
+      .withIndex("by_ref_and_part", (q) => q.eq("ref", ref).eq("part", part))
+      .unique();
+    if (node === null) throw new EmbeddedInvariantError("sequencer: a field's rendered node");
+    return node;
   }
 
   async #nodes(ref: string): Promise<Doc<"rendered">[]> {

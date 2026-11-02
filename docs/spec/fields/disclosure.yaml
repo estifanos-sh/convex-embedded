@@ -77,6 +77,22 @@ Returned:
   from: [Accessors, Capability, principles.Cost, principles.Convex]
   checked: [unread]
 
+Outlined:
+  rule: >-
+    A page's run on the deployment outlines a field of a list, tree, set or map kind that it first
+    reads unbuilt, or that its page's last run outlined: it hands the value with each container its
+    rendered copy holds past a node of it (storage/component/rendered.md, Outline) as a stand-in
+    that is itself under identity, `typeof` and `Array.isArray`, a list's answering `then` absent
+    as a list holds none (so a handler may return one), and whose every other read (a property, a
+    length, a key, an iteration, its prototype) ends the pass, the next building the
+    field whole, as Again states. A stand-in the result holds is named at its pointer in the
+    field, `null` in its place, as Returned names a field, the field disclosed as a read one: so
+    the run reads neither the container's nodes nor the rows its ids name, and a page's rerun
+    costs what its handler reads of the value, not the value's size. A page keeps the fields its
+    run outlined for its next run; one built whole stays built.
+  from: [Again, Returned, principles.Cost, principles.Convex]
+  checked: [inserts]
+
 Absent:
   rule: >-
     An optional field no write has started is absent, as Convex holds an optional field no write

@@ -4,6 +4,7 @@ import { ConvexError, type Value } from "convex/values";
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
 import { Meter } from "../component/meter";
 import type { Based } from "../component/sequenced/answers";
+import type { Lazy } from "../component/sequenced/rope";
 import { hostedError } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -11,7 +12,12 @@ import { emptyMergeValue } from "../schema/field";
 import type { Kind } from "../sequence/schema";
 import { Identities } from "./identities";
 import type { Installation } from "./installation";
-import type { Capability, Started, Zero } from "../../../../docs/spec/fields/disclosure.yaml";
+import type {
+  Capability,
+  Outlined,
+  Started,
+  Zero,
+} from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Answers, Hosted } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Caller } from "../../../../docs/spec/sync/pages.yaml";
@@ -38,6 +44,8 @@ export interface Held {
   readonly cap?: string;
   /** {@link Carried} */
   readonly opened?: Opened;
+  /** {@link Outlined} */
+  readonly lazy?: readonly Lazy[];
 }
 
 /** A row's lineage id and its collaborative fields, as a read answers them. */
@@ -58,11 +66,13 @@ export interface Source {
     built: readonly string[],
     partial?: boolean,
     returned?: readonly string[],
+    outlined?: readonly string[],
   ): Promise<ReadonlyMap<string, Row>>;
 }
 
 /** One field of a row as a read building, returning ({@link Returned}) or neither answered it. */
 interface Answered {
+  outlined?: Held | null;
   built?: Held | null;
   returned?: Held | null;
   bare?: Held | null;
@@ -88,6 +98,7 @@ interface Ask {
   readonly rowIds: readonly string[];
   readonly built: readonly string[];
   readonly returned: readonly string[];
+  readonly outlined: readonly string[];
   /** Whether a prefix of the rows answers it, where the transaction could take no more. */
   readonly partial: boolean;
   readonly answer: PromiseWithResolvers<ReadonlyMap<string, Row>>;
@@ -141,9 +152,10 @@ export class Heads implements Source {
     built: readonly string[],
     partial = false,
     returned: readonly string[] = [],
+    outlined: readonly string[] = [],
   ): Promise<ReadonlyMap<string, Row>> {
     const answer = Promise.withResolvers<ReadonlyMap<string, Row>>();
-    this.#asks.push({ table, rowIds, built, returned, partial, answer });
+    this.#asks.push({ table, rowIds, built, returned, outlined, partial, answer });
     if (!this.#flying) void this.#fly();
     return answer.promise;
   }
@@ -153,7 +165,7 @@ export class Heads implements Source {
     while (this.#asks.length > 0) {
       const groups = new Map<string, Ask[]>();
       for (const ask of this.#asks.splice(0)) {
-        const key = JSON.stringify([ask.table, ask.built, ask.returned, ask.partial]);
+        const key = JSON.stringify([ask.table, ask.built, ask.returned, ask.outlined, ask.partial]);
         const group = groups.get(key);
         if (group === undefined) groups.set(key, [ask]);
         else group.push(ask);
@@ -168,6 +180,7 @@ export class Heads implements Source {
             rowIds,
             first.built,
             first.returned,
+            first.outlined,
             first.partial,
           );
           for (const { answer } of asks) answer.resolve(out);
@@ -184,11 +197,15 @@ export class Heads implements Source {
     rowIds: readonly string[],
     built: readonly string[],
     returned: readonly string[],
+    outlined: readonly string[],
     partial: boolean,
   ): Promise<ReadonlyMap<string, Row>> {
     const fields = [...(this.installation.kinds.get(table)?.keys() ?? [])];
-    const shown = Heads.#shown(built, returned);
-    const asks = new Map<string, { built: string[]; returned: string[]; rows: Asked[] }>();
+    const shown = Heads.#shown(built, returned, outlined);
+    const asks = new Map<
+      string,
+      { built: string[]; returned: string[]; outlined: string[]; rows: Asked[] }
+    >();
     for (const rowId of rowIds) {
       const held = this.#rendered.get(memberKey(table, rowId));
       const lacking =
@@ -197,8 +214,9 @@ export class Heads implements Source {
           : fields.filter((field) => held.fields.get(field)?.[shown(field)] === undefined);
       if (held !== undefined && lacking.length === 0) continue;
       const ask = {
-        built: lacking.filter((field) => shown(field) === "built"),
+        built: lacking.filter((field) => shown(field) === "built" || shown(field) === "outlined"),
         returned: lacking.filter((field) => shown(field) === "returned"),
+        outlined: lacking.filter((field) => shown(field) === "outlined"),
       };
       const key = JSON.stringify(ask);
       const group = asks.get(key) ?? { ...ask, rows: [] };
@@ -206,8 +224,15 @@ export class Heads implements Source {
       asks.set(key, group);
     }
     for (const ask of asks.values()) {
-      const out = await this.#render(table, ask.rows, ask.built, ask.returned, partial);
-      const took = Heads.#shown(ask.built, ask.returned);
+      const out = await this.#render(
+        table,
+        ask.rows,
+        ask.built,
+        ask.returned,
+        ask.outlined,
+        partial,
+      );
+      const took = Heads.#shown(ask.built, ask.returned, ask.outlined);
       for (const { rowId, fields: asked } of ask.rows) {
         const row = out.get(rowId);
         if (row === undefined) continue;
@@ -240,10 +265,19 @@ export class Heads implements Source {
     this: void,
     built: readonly string[],
     returned: readonly string[],
+    outlined: readonly string[],
   ): (field: string) => Shown {
     const builds = new Set(built);
     const returns = new Set(returned);
-    return (field) => (builds.has(field) ? "built" : returns.has(field) ? "returned" : "bare");
+    const outlines = new Set(outlined);
+    return (field) =>
+      outlines.has(field)
+        ? "outlined"
+        : builds.has(field)
+          ? "built"
+          : returns.has(field)
+            ? "returned"
+            : "bare";
   }
 
   async #render(
@@ -251,6 +285,7 @@ export class Heads implements Source {
     wanted: readonly Asked[],
     built: readonly string[],
     returned: readonly string[],
+    outlined: readonly string[],
     partial: boolean,
   ): Promise<ReadonlyMap<string, Row>> {
     const out = new Map<string, Row>();
@@ -274,6 +309,7 @@ export class Heads implements Source {
       const answered = await this.ctx.runQuery(this.installation.component.sequencer.render, {
         rows: asked,
         built: [...built],
+        ...(outlined.length === 0 ? {} : { outlined: [...outlined] }),
         ...(returned.length === 0 ? {} : { returned: [...returned] }),
         ...(identity === undefined ? {} : { identity }),
         ...(this.carry === undefined
@@ -290,12 +326,13 @@ export class Heads implements Source {
         if (rowId === undefined) return;
         out.set(rowId, {
           lineage: answer.lineage,
-          fields: answer.fields.map(({ field, ref, seq, cap, value, opened }) => ({
+          fields: answer.fields.map(({ field, ref, seq, cap, value, opened, lazy }) => ({
             field,
             ref,
             ...(seq === undefined ? {} : { seq }),
             ...(cap === undefined ? {} : { cap }),
             ...(opened === undefined ? {} : { opened }),
+            ...(lazy === undefined ? {} : { lazy }),
             ...(builds.has(field)
               ? { value: value ?? Heads.empty(this.installation, table, field) }
               : {}),

@@ -53,6 +53,7 @@ import { Rows } from "./sequenced/rows";
 import { Owns } from "./sequenced/owns";
 import { Pins } from "./sequenced/pins";
 import { Rendered, type Shown } from "./sequenced/rendered";
+import type { Lazy } from "./sequenced/rope";
 import { Reads } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
@@ -1003,6 +1004,7 @@ export const render = query({
   args: {
     rows: renderedRowsValidator,
     built: v.array(v.string()),
+    outlined: v.optional(v.array(v.string())),
     returned: v.optional(v.array(v.string())),
     identity: v.optional(v.string()),
     carry: v.optional(v.object({ writer: v.bytes(), ids: idFieldsValidator })),
@@ -1020,6 +1022,7 @@ export const render = query({
             value: v.optional(v.any()),
             /** {@link Carried} */
             opened: v.optional(v.bytes()),
+            lazy: v.optional(v.array(v.object({ at: v.string(), list: v.boolean() }))),
           }),
         ),
       }),
@@ -1027,7 +1030,7 @@ export const render = query({
     short: v.optional(v.string()),
     used: v.record(v.string(), v.number()),
   }),
-  handler: async (ctx, { rows, built, returned, identity, carry }) => {
+  handler: async (ctx, { rows, built, outlined, returned, identity, carry }) => {
     const meter = new Meter(ctx);
     const [, secret, first] = await Promise.all([
       new Stamp(ctx.db).ensure(),
@@ -1039,6 +1042,7 @@ export const render = query({
     const lineages = new Lineage(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const builds = new Set(built);
+    const outlines = new Set(outlined);
     const shows = new Set([...built, ...(returned ?? [])]);
     const opener =
       carry === undefined || capabilities === undefined
@@ -1069,7 +1073,9 @@ export const render = query({
                 ? undefined
                 : new Store(ctx.db, head.field, "", head.seq, undefined, Store.carried(head));
             const text = Texts.of(kind) !== undefined;
-            const read: { ref: string; seq: number; value?: Shown["value"] } | undefined =
+            const read:
+              | { ref: string; seq: number; value?: Shown["value"]; lazy?: readonly Lazy[] }
+              | undefined =
               head === undefined ||
               store === undefined ||
               (text ? head.roots === undefined : head.rendered === undefined)
@@ -1078,7 +1084,9 @@ export const render = query({
                   ? { ref: head.field, seq: head.seq }
                   : text
                     ? await Texts.shown(ctx.db, head, store)
-                    : await rendered.shown(head);
+                    : outlines.has(field)
+                      ? await rendered.outline(head, kind)
+                      : await rendered.shown(head);
             if (
               optional === true &&
               !started &&
@@ -1096,11 +1104,12 @@ export const render = query({
                   ? {}
                   : { cap: capabilities.cap(identity, ref, seq) }),
                 ...(read?.value === undefined || !builds.has(field) ? {} : { value: read.value }),
+                ...(read?.lazy === undefined ? {} : { lazy: [...read.lazy] }),
               },
               carry:
                 read === undefined || seq === 0 || head === undefined
                   ? undefined
-                  : { read, head, store },
+                  : { read: read.lazy === undefined ? read : { ref, seq }, head, store },
             };
           }),
         )

@@ -21,7 +21,7 @@ import { type Reader, type SearchFilterOf, Versioned } from "./versioned";
 import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
 import { Numbers } from "./numbers";
-import type { Row, Source } from "./heads";
+import type { Held, Row, Source } from "./heads";
 import { Lineages } from "./lineage";
 import { Asked } from "./asked";
 import { Shared } from "./shared";
@@ -386,6 +386,7 @@ export class Capture implements HostedWriter, Reader {
             this.disclosure?.fields(table) ?? declared,
             partial,
             this.disclosure?.returning(table),
+            this.disclosure?.outlined(table),
           );
     const cut = missing.find((rowId) => !read.has(rowId));
     const taken =
@@ -403,11 +404,9 @@ export class Capture implements HostedWriter, Reader {
       const synced = read.get(rowId);
       if (synced !== undefined) this.#syncs.set(key, synced);
       const held: Record<string, ConvexValue> = {};
-      for (const { field, value } of synced?.fields ?? [])
-        // A copy: the run's handler may change what it read in place, and the `B` it came from
-        // is what the run's writes compile against.
-        if (value !== undefined)
-          held[field] = await this.lineages.hosted(table, field, Value.clone(value));
+      for (const answered of synced?.fields ?? [])
+        if (answered.value !== undefined)
+          held[answered.field] = await this.#overlay(table, rowId, answered, answered.value);
       this.overlays.set(key, held);
     }
     return rows.map((row) => {
@@ -455,6 +454,7 @@ export class Capture implements HostedWriter, Reader {
       disclosure.fields(table),
       true,
       disclosure.returning(table),
+      disclosure.outlined(table),
     );
     for (const rowId of rowIds) {
       const key = memberKey(table, rowId);
@@ -464,9 +464,9 @@ export class Capture implements HostedWriter, Reader {
       const { opened: _previous, ...row } = captured;
       this.#syncs.set(key, synced);
       const held: Record<string, ConvexValue> = { ...this.overlays.get(key) };
-      for (const { field, value } of synced.fields)
-        if (value !== undefined && !Object.hasOwn(held, field))
-          held[field] = await this.lineages.hosted(table, field, Value.clone(value));
+      for (const answered of synced.fields)
+        if (answered.value !== undefined && !Object.hasOwn(held, answered.field))
+          held[answered.field] = await this.#overlay(table, rowId, answered, answered.value);
       this.overlays.set(key, held);
       const fields = { ...record(row.fields), ...held };
       this.captured.set(key, {
@@ -478,6 +478,21 @@ export class Capture implements HostedWriter, Reader {
       out.set(rowId, fields);
     }
     return out;
+  }
+
+  async #overlay(
+    table: string,
+    rowId: string,
+    { field, lazy }: Held,
+    value: ConvexValue,
+  ): Promise<ConvexValue> {
+    // A copy: the run's handler may change what it read in place, and the `B` it came from
+    // is what the run's writes compile against.
+    const hosted = await this.lineages.hosted(table, field, Value.clone(value));
+    if (lazy === undefined) return hosted;
+    if (this.disclosure === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A run with no disclosure read an outline.");
+    return this.disclosure.outline({ table, rowId, field }, hosted, lazy);
   }
 
   /**
@@ -528,9 +543,13 @@ export class Capture implements HostedWriter, Reader {
         ...(other === undefined ? [] : (other.disclosedFields ?? other.mergeFields)),
       ]);
       const narrower = row.mergeFields.some((field) => !disclosed.has(field));
-      const fields = narrower ? { ...record(row.fields) } : record(row.fields);
+      const outlined = (this.#syncs.get(key)?.fields ?? []).flatMap(({ field, lazy }) =>
+        lazy === undefined ? [] : [field],
+      );
+      const fields =
+        narrower || outlined.length > 0 ? { ...record(row.fields) } : record(row.fields);
       for (const field of row.mergeFields) {
-        if (fields !== undefined && !disclosed.has(field))
+        if (fields !== undefined && (!disclosed.has(field) || outlined.includes(field)))
           assignFieldPath(fields, field, DELETE_FIELD);
       }
       const opened = [...(row.opened ?? []), ...(other?.opened ?? [])];

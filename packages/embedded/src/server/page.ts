@@ -58,7 +58,7 @@ import {
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unread } from "../schema/disclosure";
 import type {
@@ -317,6 +317,7 @@ type SpanCovered = Pick<
   | "boundary"
   | "built"
   | "returned"
+  | "outlined"
 >;
 type Scope = { identity?: string; replicaId: string; era: number };
 type Order = "asc" | "desc";
@@ -337,6 +338,7 @@ interface Span {
   /** The collaborative fields its last run read, which a run builds before its handler reads. */
   built?: readonly string[];
   returned?: readonly string[];
+  outlined?: readonly string[];
   /** {@link Returned} */
   predicted?: true;
 }
@@ -354,6 +356,7 @@ interface Run {
   /** {@link Returned} */
   unread?: Unread[];
   returned?: string[];
+  outlined?: string[];
   /** The handler's error, when it threw. */
   refused?: Refused;
   /** Where the span's boundary resolved to, when the run resolved one. */
@@ -994,7 +997,15 @@ export class Page {
   private static learned(rest: Rest, run: Run): Rest {
     if (run.refused !== undefined || run.rows.length === 0) return rest;
     const { predicted: _predicted, ...span } = rest.span;
-    return { ...rest, span: { ...span, built: Page.built(run), returned: Page.returned(run) } };
+    return {
+      ...rest,
+      span: {
+        ...span,
+        built: Page.built(run),
+        returned: Page.returned(run),
+        outlined: Page.outlined(run),
+      },
+    };
   }
 
   /** `span` in the order a run of it read, or the one it already holds. */
@@ -1064,6 +1075,7 @@ export class Page {
       ...(page.boundary === undefined ? {} : { boundary: page.boundary }),
       ...(page.built === undefined ? {} : { built: page.built }),
       ...(page.returned === undefined ? {} : { returned: page.returned }),
+      ...(page.outlined === undefined ? {} : { outlined: page.outlined }),
       order: page.order,
       near: order === "asc" ? page.lo : page.hi,
       end:
@@ -1140,7 +1152,7 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const { rows, reads, refused, start, measured, journaled, unread, returned, ...ran } =
+    const { rows, reads, refused, start, measured, journaled, unread, returned, outlined, ...ran } =
       await invokeQueryCapture(
         ctx,
         this.installation.component,
@@ -1153,6 +1165,7 @@ export class Page {
         span.built,
         carry,
         span.returned,
+        span.outlined,
       );
     const answered = record(ran.result);
     const continueCursor =
@@ -1184,6 +1197,7 @@ export class Page {
       isDone,
       ...(unread === undefined ? {} : { unread }),
       ...(returned === undefined ? {} : { returned }),
+      ...(outlined === undefined ? {} : { outlined }),
       ...(refused === undefined ? {} : { refused }),
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
@@ -1223,6 +1237,7 @@ export class Page {
       ...(owed && pin !== undefined ? { pin } : {}),
       built: Page.built(run),
       returned: Page.returned(run),
+      outlined: Page.outlined(run),
       dirty: false,
     };
   }
@@ -1239,6 +1254,7 @@ export class Page {
       ...this.bounds(span, order),
       ...(span.built === undefined || span.predicted ? {} : { built: [...span.built] }),
       ...(span.returned === undefined || span.predicted ? {} : { returned: [...span.returned] }),
+      ...(span.outlined === undefined ? {} : { outlined: [...span.outlined] }),
       ...(rows === undefined ? {} : { rows }),
       ...(pin === undefined ? {} : { pin }),
       members: [],
@@ -1366,6 +1382,12 @@ export class Page {
     for (const key of returned ?? []) read.delete(key);
     if (span.predicted === undefined) for (const key of span.built ?? []) read.add(key);
     return [...read].sort();
+  }
+
+  /** {@link Outlined} */
+  private static outlined(run: Run): string[] {
+    const built = new Set(Page.built(run));
+    return (run.outlined ?? []).filter((key) => built.has(key));
   }
 
   private static returned(run: Run): string[] {

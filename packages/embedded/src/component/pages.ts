@@ -78,6 +78,7 @@ const pageFields = {
    */
   built: v.optional(v.array(v.string())),
   returned: v.optional(v.array(v.string())),
+  outlined: v.optional(v.array(v.string())),
   /** A pending page: the rest of a tiling, which its watch answers split until a re-run tiles it. */
   dirty: v.boolean(),
 };

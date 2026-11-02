@@ -1,7 +1,14 @@
+import type { Value } from "convex/values";
+
 import { EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 import { pointerPart } from "./id";
-import type { Again, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type {
+  Again,
+  Capability,
+  Outlined,
+  Returned,
+} from "../../../../docs/spec/fields/disclosure.yaml";
 
 /** One collaborative field a table declares, as a row handed to a handler carries it. */
 export interface Declared {
@@ -53,6 +60,14 @@ interface Handed {
 
 export interface Unread {
   readonly path: string;
+  readonly table: string;
+  readonly rowId: string;
+  readonly field: string;
+  /** {@link Outlined} */
+  readonly at?: string;
+}
+
+interface Place {
   readonly table: string;
   readonly rowId: string;
   readonly field: string;
@@ -117,17 +132,22 @@ export class Disclosure {
   readonly #returning: Map<string, Set<string>> | undefined;
   readonly #returned: Unread[] = [];
   readonly #keys: Waiting[] = [];
+  readonly #outlined: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly #whole = new Map<string, Set<string>>();
+  readonly #lazies = new WeakMap<object, Unread>();
 
   constructor(
     built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
     rows?: Rows,
     returning?: ReadonlyMap<string, ReadonlySet<string>>,
     fill?: Fill,
+    outlined: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
   ) {
     this.#built = Disclosure.#union(new Map(), built);
     this.#rows = rows;
     this.#returning = returning === undefined ? undefined : Disclosure.#union(new Map(), returning);
     this.#fill = fill;
+    this.#outlined = outlined;
   }
 
   /**
@@ -144,11 +164,13 @@ export class Disclosure {
     rows?: Rows,
     returning?: ReadonlyMap<string, ReadonlySet<string>>,
     fill?: Fill,
+    outlined: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
   ): Promise<{ value: unknown; disclosure: Disclosure }> {
     let building = built;
     let disclosing = returning;
+    let outlining = returning === undefined ? new Map<string, Set<string>>() : outlined;
     for (;;) {
-      const disclosure = new Disclosure(building, rows, disclosing, fill);
+      const disclosure = new Disclosure(building, rows, disclosing, fill, outlining);
       let value: unknown;
       try {
         const result = await pass(disclosure);
@@ -157,7 +179,14 @@ export class Disclosure {
         if (!disclosure.#stale) throw error;
       }
       if (!disclosure.#stale) return { value, disclosure };
-      if (rows === undefined) building = Disclosure.#union(disclosure.#built, disclosure.#read);
+      if (rows === undefined) {
+        const first = Disclosure.#minus(disclosure.#read, building);
+        building = Disclosure.#union(disclosure.#built, disclosure.#read);
+        outlining = Disclosure.#minus(
+          disclosing === undefined ? outlining : Disclosure.#union(outlining, first),
+          disclosure.#whole,
+        );
+      }
       disclosing = disclosure.#returning;
     }
   }
@@ -188,7 +217,7 @@ export class Disclosure {
 
   /** Builds, or returns ({@link Returned}), each unbuilt field settling `value` would read. */
   #survey(value: unknown, tables: Set<string>): void {
-    if (typeof value !== "object" || value === null) return;
+    if (typeof value !== "object" || value === null || this.#lazies.has(value)) return;
     if (Array.isArray(value)) {
       for (const child of value) this.#survey(child, tables);
       return;
@@ -226,6 +255,19 @@ export class Disclosure {
     into.set(table, held);
   }
 
+  static #minus(
+    this: void,
+    left: ReadonlyMap<string, ReadonlySet<string>>,
+    right: ReadonlyMap<string, ReadonlySet<string>>,
+  ): Map<string, Set<string>> {
+    const out = new Map<string, Set<string>>();
+    for (const [table, fields] of left) {
+      const kept = [...fields].filter((field) => right.get(table)?.has(field) !== true);
+      if (kept.length > 0) out.set(table, new Set(kept));
+    }
+    return out;
+  }
+
   static #union(
     this: void,
     left: ReadonlyMap<string, ReadonlySet<string>>,
@@ -244,6 +286,51 @@ export class Disclosure {
 
   returning(table: string): string[] {
     return [...(this.#returning?.get(table) ?? [])].sort();
+  }
+
+  /** {@link Outlined} */
+  outlined(table: string): string[] {
+    return [...(this.#outlined.get(table) ?? [])].sort();
+  }
+
+  get outlines(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.#outlined;
+  }
+
+  outline(place: Place, value: Value, lazy: readonly { at: string; list: boolean }[]): Value {
+    let out = value;
+    for (const { at, list } of lazy) {
+      const touch = (): never => this.#touch(place);
+      const stand = new Proxy<Value[] | Record<string, Value>>(list ? [] : {}, {
+        get: (_, key) => (list && key === "then" ? undefined : touch()),
+        set: touch,
+        has: touch,
+        deleteProperty: touch,
+        ownKeys: touch,
+        getOwnPropertyDescriptor: touch,
+        defineProperty: touch,
+        getPrototypeOf: touch,
+        setPrototypeOf: touch,
+        isExtensible: touch,
+        preventExtensions: touch,
+      });
+      this.#lazies.set(stand, { ...place, path: "", at });
+      if (at === "") out = stand;
+      else {
+        const holder = record(out);
+        const key = at.slice(1).replaceAll("~1", "/").replaceAll("~0", "~");
+        if (holder === undefined || !Object.hasOwn(holder, key))
+          throw new EmbeddedInvariantError(`An outline of ${place.field} names no ${at}.`);
+        holder[key] = stand;
+      }
+    }
+    return out;
+  }
+
+  #touch({ table, field }: Place): never {
+    Disclosure.#hold(this.#whole, table, field);
+    this.#stale = true;
+    throw new EmbeddedInvariantError(`A run read ${table}.${field} past its outline.`);
   }
 
   /** The collaborative fields the handler read, by table. */
@@ -510,6 +597,11 @@ export class Disclosure {
    */
   #settle(value: unknown, path = ""): unknown {
     if (typeof value !== "object" || value === null) return value;
+    const lazy = this.#lazies.get(value);
+    if (lazy !== undefined) {
+      this.#returned.push({ ...lazy, path });
+      return null;
+    }
     if (Array.isArray(value)) {
       let copy: unknown[] | undefined;
       for (const [index, child] of value.entries()) {

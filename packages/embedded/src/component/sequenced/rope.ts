@@ -1,4 +1,6 @@
 import { EmbeddedInvariantError } from "../../lib/error";
+import { pointerPart } from "../../schema/id";
+import { Schema, type Kind } from "../../sequence/schema";
 import { advance, scalars } from "../../sequence/text/delta";
 import type { Spliced } from "../../sequence/v2/field";
 import type { Infer } from "convex/values";
@@ -7,7 +9,10 @@ import type { Fresh, Head } from "./fields";
 import type { ropeValidator } from "./head";
 import type { Place } from "./shown";
 import { type Count, Store } from "./store";
-import type { Root as RootLaw } from "../../../../../docs/spec/storage/component/rendered.md";
+import type {
+  Outline as OutlineLaw,
+  Root as RootLaw,
+} from "../../../../../docs/spec/storage/component/rendered.md";
 
 /** A field's rendered root node, as its head holds it ({@link RootLaw}). */
 export type Root = Infer<typeof ropeValidator>;
@@ -66,6 +71,18 @@ type Want =
 interface Found {
   readonly at: number;
   readonly char: string;
+}
+
+export interface Lazy {
+  readonly at: string;
+  readonly list: boolean;
+}
+
+interface Open {
+  readonly at: number;
+  readonly key: string;
+  readonly list: boolean;
+  lazy: boolean;
 }
 
 /**
@@ -260,6 +277,110 @@ export class Rope {
     if (node.parts === undefined) return { text: node.text ?? "" };
     if (node.counts === undefined || node.shapes === undefined) throw missing();
     return { parts: node.parts, counts: node.counts, shapes: node.shapes };
+  }
+
+  /** {@link OutlineLaw} */
+  static async outline(
+    this: void,
+    root: Root,
+    kind: Kind,
+    nodes: (parts: readonly number[]) => Promise<ReadonlyMap<number, Body>>,
+  ): Promise<{ readonly json: string; readonly lazy: readonly Lazy[] }> {
+    const list = kind.kind === "list" || kind.kind === "tree" || kind.kind === "set";
+    const deep = list ? 1 : 2;
+    const held = new Map<number, Body>([[0, Rope.body(root)]]);
+    const passed = new Set<number>();
+    const take = async (parts: readonly number[]): Promise<void> => {
+      for (const [part, body] of await nodes(parts)) held.set(part, body);
+    };
+    let level = [{ part: 0, cursor: { depth: 0, state: 0 } }];
+    while (level.length > 0) {
+      const next: { part: number; cursor: Cursor }[] = [];
+      for (const { part, cursor } of level) {
+        const body = held.get(part);
+        if (body === undefined) throw missing();
+        if ("text" in body) continue;
+        const at = { ...cursor };
+        for (const [index, child] of body.parts.entries()) {
+          const shape = SHAPE * index + 4 * at.state;
+          const least = read(body.shapes, shape + 2);
+          if (at.depth >= deep && (least >= NONE || at.depth + least >= deep)) passed.add(child);
+          else next.push({ part: child, cursor: { ...at } });
+          at.state = read(body.shapes, shape);
+          at.depth += read(body.shapes, shape + 1);
+        }
+      }
+      if (list && passed.size > 0) return { json: "null", lazy: [{ at: "", list: true }] };
+      await take(next.map(({ part }) => part));
+      level = next;
+    }
+    for (;;) {
+      const outlined = Rope.#outlined(held, passed, kind);
+      if (!("read" in outlined)) return outlined;
+      let below = outlined.read;
+      while (below.length > 0) {
+        for (const part of below) passed.delete(part);
+        await take(below);
+        below = below.flatMap((part) => {
+          const body = held.get(part);
+          return body === undefined || "text" in body ? [] : body.parts;
+        });
+      }
+    }
+  }
+
+  static #outlined(
+    this: void,
+    held: ReadonlyMap<number, Body>,
+    passed: ReadonlySet<number>,
+    kind: Kind,
+  ): { readonly json: string; readonly lazy: readonly Lazy[] } | { readonly read: number[] } {
+    const cursor: Cursor = { depth: 0, state: 0 };
+    const lazy: Lazy[] = [];
+    const unread: number[] = [];
+    let json = "";
+    let member = 0;
+    let open: Open | undefined;
+    const walk = (part: number): void => {
+      const body = held.get(part);
+      if (body === undefined) throw missing();
+      if ("text" in body) {
+        for (const char of body.text) {
+          const level = step(cursor, char);
+          json += char;
+          if (level === undefined) continue;
+          if (char === "," && level === 1) member = json.length;
+          else if ((char === "{" || char === "[") && level === 0) member = json.length;
+          else if ((char === "{" || char === "[") && level === 1) {
+            const key = json.slice(member, json.length - 1);
+            const parsed: unknown = JSON.parse(key.slice(0, key.lastIndexOf(":")));
+            if (typeof parsed !== "string") throw missing();
+            open = { at: json.length - 1, key: parsed, list: char === "[", lazy: false };
+          } else if ((char === "}" || char === "]") && level === 1) {
+            if (open?.lazy === true) {
+              json = `${json.slice(0, open.at)}null`;
+              lazy.push({ at: `/${pointerPart(open.key)}`, list: open.list });
+            }
+            open = undefined;
+          }
+        }
+        return;
+      }
+      for (const [index, child] of body.parts.entries()) {
+        const shape = SHAPE * index + 4 * cursor.state;
+        if (passed.has(child)) {
+          const nested = open === undefined ? undefined : Schema.field(kind, open.key)?.kind;
+          const list = nested === "list" || nested === "tree" || nested === "set";
+          if (open !== undefined && (list || nested === "map") && open.list === list)
+            open.lazy = true;
+          else unread.push(child);
+          cursor.state = read(body.shapes, shape);
+          cursor.depth += read(body.shapes, shape + 1);
+        } else walk(child);
+      }
+    };
+    walk(0);
+    return unread.length > 0 ? { read: unread } : { json, lazy };
   }
 
   /** Read every stored node this rope has not, in one range. */

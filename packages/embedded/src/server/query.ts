@@ -53,7 +53,7 @@ import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
-import type { Again, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Again, Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Lean, Predicted } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -129,6 +129,7 @@ const transportValidator = v.object({
   built: v.optional(v.array(v.string())),
   /** {@link Returned} */
   returned: v.optional(v.array(v.string())),
+  outlined: v.optional(v.array(v.string())),
   carry: v.optional(v.bytes()),
 });
 
@@ -137,6 +138,7 @@ const unreadValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
+  at: v.optional(v.string()),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
@@ -169,6 +171,7 @@ const transportResultValidator = v.union(
     reads: v.array(readValidator),
     unread: v.optional(v.array(unreadValidator)),
     returned: v.optional(v.array(v.string())),
+    outlined: v.optional(v.array(v.string())),
     start: v.optional(startValidator),
     measured: v.optional(measuredValidator),
     journaled: v.optional(v.literal(true)),
@@ -321,12 +324,16 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           ),
         ),
       ].sort();
+      const outlined = [...disclosure.outlines].flatMap(([table, fields]) =>
+        [...fields].map((field) => memberKey(table, field)),
+      );
       return {
         embeddedResult: "eligible",
         result: ran.value,
         rows: capture.read(),
         reads: capture.reads?.list() ?? [],
         ...(unread.length === 0 ? {} : { unread: [...unread], returned }),
+        ...(outlined.length === 0 ? {} : { outlined: outlined.sort() }),
         ...(capture.start === undefined ? {} : { start: capture.start }),
         ...(capture.measured === undefined ? {} : { measured: capture.measured }),
         ...(capture.journaled ? { journaled: true as const } : {}),
@@ -507,6 +514,7 @@ class QueryRun {
             throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
           return await capture.fill(table);
         },
+        built(transport?.outlined ?? []),
       ));
       if (from !== undefined) QueryRun.#held(from, await meter.used(), heads.spent, paged);
     } catch (thrown) {
@@ -589,12 +597,14 @@ export async function invokeQueryCapture(
   fields?: readonly string[],
   carry?: ArrayBuffer,
   returned?: readonly string[],
+  outlined?: readonly string[],
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
   reads: Read[];
   unread?: Unread[];
   returned?: string[];
+  outlined?: string[];
   refused?: Refused;
   start?: Start;
   measured?: Measured;
@@ -613,6 +623,7 @@ export async function invokeQueryCapture(
         ...(measure === undefined ? {} : { measure }),
         ...(fields === undefined ? {} : { built: [...fields] }),
         ...(returned === undefined ? {} : { returned: [...returned] }),
+        ...(outlined === undefined || outlined.length === 0 ? {} : { outlined: [...outlined] }),
         ...(carry === undefined ? {} : { carry }),
       }),
       { transactionLimits: limits },
@@ -636,6 +647,7 @@ export async function invokeQueryCapture(
     reads: result.reads,
     ...(result.unread === undefined ? {} : { unread: result.unread }),
     ...(result.returned === undefined ? {} : { returned: result.returned }),
+    ...(result.outlined === undefined ? {} : { outlined: result.outlined }),
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
     ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
@@ -1058,7 +1070,7 @@ function readValues(rows: readonly QueryRow[]): (value: unknown) => ResultField 
   };
 }
 
-/** {@link Returned} */
+/** {@link Returned}, {@link Outlined} */
 function matchResult(
   authored: unknown,
   rows: QueryRow[],
@@ -1093,11 +1105,11 @@ function matchResult(
   const encode = (value: unknown, path: string): unknown => {
     const left = unreadAt.get(path);
     if (left !== undefined) {
-      const { table, rowId, field } = left;
+      const { table, rowId, field, at = "" } = left;
       const seq = byId.get(rowId)?.sync?.fields.find((held) => held.field === field)?.seq;
       if (seq === undefined)
         throw hostedError("EMBEDDED_INVARIANT", `A result holds ${table}.${field} undisclosed.`);
-      resultFields.push({ path, table, rowId, field, seq, at: "" });
+      resultFields.push({ path, table, rowId, field, seq, at });
       return null;
     }
     if (typeof value === "string") return named(value, path) ? null : value;

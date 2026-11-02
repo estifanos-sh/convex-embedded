@@ -716,6 +716,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               lo?: ArrayBuffer;
               members?: Array<{ hash?: string; id: string; table: string }>;
               order?: "asc" | "desc";
+              outlined?: Array<string>;
               pin?: {
                 rowId: string;
                 values: Array<
@@ -783,6 +784,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             lo?: ArrayBuffer;
             members: Array<{ hash: string; id: string; table: string }>;
             order?: "asc" | "desc";
+            outlined?: Array<string>;
             pin?: {
               rowId: string;
               values: Array<
@@ -1624,6 +1626,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             writer: ArrayBuffer;
           };
           identity?: string;
+          outlined?: Array<string>;
           returned?: Array<string>;
           rows: Array<{
             fields: Array<{ field: string; kind?: any; optional?: boolean }>;
@@ -1637,6 +1640,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             fields: Array<{
               cap?: string;
               field: string;
+              lazy?: Array<{ at: string; list: boolean }>;
               opened?: ArrayBuffer;
               ref: string;
               seq?: number;
