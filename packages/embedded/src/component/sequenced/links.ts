@@ -2,7 +2,6 @@ import { jsonToConvex } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Spliced } from "../../sequence/v2/field";
-import { FOLD } from "../../sequence/v2/integrate";
 import type { Key } from "../../sequence/v2/store";
 import type { Based, Linked, LinkedRead, Read } from "./answers";
 import { Bytes } from "./bytes";
@@ -50,8 +49,9 @@ export class Links {
     }
     const link = Framed.decode(Bytes.of(state));
     for (const entry of link.pages) held.pages.set(entry[0].key, entry);
-    const pages = [...held.pages.values()].filter(([key]) => chain.whole || key.version >= FOLD);
-    const frame = new Framed(link.version, link.tops, link.lists, pages).encode();
+    const frame = new Framed(link.version, link.tops, link.lists, [
+      ...held.pages.values(),
+    ]).encode();
     return { ...based, state: Bytes.buffer(frame), value: jsonToConvex(JSON.parse(held.json)) };
   }
 

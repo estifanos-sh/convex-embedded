@@ -204,7 +204,6 @@ const linkedValidator = v.object({
   chain: v.optional(
     v.object({
       at: v.number(),
-      whole: v.boolean(),
       json: v.optional(v.string()),
       edits: v.optional(v.array(splicedValidator)),
     }),

@@ -31,7 +31,6 @@ import { Bytes } from "./bytes";
 import type { Fresh, Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
 import { Framed } from "./framed";
-import { Ids } from "./ids";
 import { Kinds } from "./kinds";
 import { Log } from "./log";
 import { Rows } from "./rows";
@@ -137,7 +136,6 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     standing: number,
     folds: readonly Folded[],
     stand: number | undefined,
-    whole: boolean,
     cursor?: Cursor,
     chained = false,
   ): Promise<Answer> {
@@ -146,7 +144,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       const copy = field.clone();
       return { tops: copy.persist(held.overlay, new Hashes()), lists: copy.lists() };
     });
-    const carried = Composite.#carried(held.reach, held.overlay, whole);
+    const carried = Composite.#carried(held.reach, held.overlay);
     if (!chained)
       return {
         frame: new Framed(held.version, tops, lists, carried).encode(),
@@ -193,7 +191,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     held.chain = { since, sent, at };
     return {
       frame: new Framed(held.version, tops, lists, linked).encode(),
-      chain: { at, whole, ...value },
+      chain: { at, ...value },
       digest: Composite.#digest(held.version, tops, lists, pages),
     };
   }
@@ -431,21 +429,16 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /**
    * `B` as the compile receives it: the version it stands on, its tops and lists once the pages it
    * changed are written to memory, and those pages, `u64(version) lp(tops) lp(lists) count (key ‖
-   * lp(page))*`. Every other page is the version's or a fold cursor's: carried too when `whole`, the
-   * `B` of a field its record writes, every page it read, so its compile reads none of them again
-   * in the push that read them; read by its key otherwise, but a cursor's, which the compile's store
-   * of the shared tree does not reach.
+   * lp(page))*`, and the fold cursor's pages it read ({@link Sealed}).
    */
   static #carried<D extends QueryCtx["db"]>(
     this: void,
     reach: Reach<D>,
     overlay: Overlay,
-    whole: boolean,
   ): (readonly [Key, Uint8Array])[] {
-    const fetched = reach.store.fetched();
     return [
       ...Composite.#encoded(overlay),
-      ...(whole ? fetched : fetched.filter(([key]) => key.version >= FOLD)),
+      ...reach.store.fetched().filter(([key]) => key.version >= FOLD),
     ];
   }
 
@@ -460,17 +453,15 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return overlay.written().map(([key, page]) => [key, page.encode()]);
   }
 
-  /**
-   * The field a frame names, opened in part over its own pages, the ones it carried by key, and
-   * the version's read as its steps reach them.
-   */
-  static open<D extends QueryCtx["db"]>(
+  /** The field a frame names, opened in part, every view page read first when `views`. */
+  static async open<D extends QueryCtx["db"]>(
     this: void,
     db: D,
     name: string,
     kind: Kind,
     frame: Uint8Array,
-  ): { readonly reach: Reach<D>; readonly pages: ReadonlyMap<string, Page> } {
+    views: boolean,
+  ): Promise<{ readonly reach: Reach<D>; readonly pages: ReadonlyMap<string, Page> }> {
     const { version, tops, lists, pages } = Framed.decode(frame);
     const own = new Map<string, Page>();
     for (const [key, bytes] of pages)
@@ -478,9 +469,12 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
         key.key,
         key.position.tree === "order" ? OrderPage.decode(bytes) : ViewPage.decode(bytes),
       );
-    const store = new Store(db, name, "", version, undefined, own);
-    const ids = new Ids(store, version);
-    return { reach: new Reach(store, ids, Field.lazy(kind, store, tops, lists, ids)), pages: own };
+    const reach = await new Kinds(db, name, kind).open(
+      { seq: version, tops, lists, pages: 0 },
+      own,
+      views,
+    );
+    return { reach, pages: own };
   }
 
   /**

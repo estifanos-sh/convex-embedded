@@ -36,14 +36,7 @@ export class Reads {
     private readonly heads: Map<string, number | null> | undefined,
     /** The record's `since` and counter: the writer's records a text's `B` folds. */
     private readonly span?: Span,
-    /** The fields the record writes, by `fieldRef`: their `B` carries every page it read. */
-    private readonly writes: ReadonlySet<string> = new Set(),
   ) {}
-
-  /** The fields `record` writes, by `fieldRef`. */
-  static writes(this: void, record: Record): Set<string> {
-    return new Set(record.fields.map(({ field }) => new TextDecoder().decode(field)));
-  }
 
   /** The `B` of each field of `rows`. */
   async read(rows: Rows): Promise<LinkedRead> {
@@ -94,15 +87,7 @@ export class Reads {
     return this.base.seal(
       this.writer.bytes,
       ref,
-      await this.base.read(
-        ref,
-        kind,
-        this.writer.bytes,
-        base,
-        this.batch,
-        span,
-        this.writes.has(ref),
-      ),
+      await this.base.read(ref, kind, this.writer.bytes, base, this.batch, span),
     );
   }
 

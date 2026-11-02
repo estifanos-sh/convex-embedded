@@ -2435,6 +2435,16 @@ export class Field implements Base {
     if (body?.kind === "list") body.list.values(undefined, visit);
   }
 
+  span(path: Path, from: number, to: number): Leaf[] {
+    const body = this.#read(path);
+    return body?.kind === "list" ? body.list.span(undefined, from, to) : [];
+  }
+
+  spanned(path: Path, from: number, to: number): PageKey[] {
+    const body = this.#read(path);
+    return body?.kind === "list" ? body.list.spanned(undefined, from, to) : [];
+  }
+
   same(path: Path, written: Value): boolean {
     const handle = this.#find(path);
     const shown = handle === undefined ? undefined : this.#shown(handle);

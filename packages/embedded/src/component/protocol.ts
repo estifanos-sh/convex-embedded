@@ -84,7 +84,6 @@ export const join = mutation({
       v.object({
         ...joinReplayValidator.fields,
         bases: basesValidator,
-        writes: v.array(v.string()),
         checkpoints: v.array(checkpointValidator),
       }),
     ),

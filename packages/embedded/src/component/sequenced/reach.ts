@@ -3,6 +3,7 @@ import type { Path } from "../../sequence/op";
 import type { Field } from "../../sequence/v2/field";
 import { Miss } from "../../sequence/v2/list";
 import { type Key, Need, Pages, type Page, type Position } from "../../sequence/v2/store";
+import type { Leaf } from "../../sequence/v2/view";
 import type { QueryCtx } from "../server";
 import { type Ids, Lookup } from "./ids";
 import { Missing, Store } from "./store";
@@ -111,6 +112,26 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
       }
       keys = this.field.unloaded(paths);
     }
+  }
+
+  /** `Field.span`, its pages read first a level a round. */
+  async span(path: Path, from: number, to: number): Promise<Leaf[]> {
+    const read = new Set<string>();
+    for (
+      let keys = await this.read((field) => field.spanned(path, from, to));
+      keys.length > 0;
+      keys = await this.read((field) => field.spanned(path, from, to))
+    ) {
+      const pages = await Promise.all(
+        keys.map(async (key) => [key, await this.store.fetch(key)] as const),
+      );
+      for (const [key, page] of pages) {
+        if (read.has(key.key)) throw new EmbeddedInvariantError(`sequencer: ${key.key} read again`);
+        read.add(key.key);
+        this.field.load(page, key);
+      }
+    }
+    return await this.read((field) => field.span(path, from, to));
   }
 
   /** Read what `error` signals for, when it is a signal; one asked for twice breaks. */

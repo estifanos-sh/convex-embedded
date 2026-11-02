@@ -19,13 +19,14 @@ import { Hashes } from "../../src/sequence/v2/view";
 import { Values } from "../../src/sequence/values";
 import type { Id, MutationCtx } from "../../src/component/server";
 import type { Audited } from "../../../../docs/spec/sync/drift.yaml";
-import type { Chained } from "../../../../docs/spec/fields/base.yaml";
+import type { Chained, Window as WindowLaw } from "../../../../docs/spec/fields/base.yaml";
 import { Audit } from "../../src/component/sequenced/audit";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
 import type { Folded } from "../../src/component/sequenced/branch";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Compile } from "../../src/component/sequenced/compile";
+import type { Window } from "../../src/component/sequenced/windowed";
 import { Composite } from "../../src/component/sequenced/composite";
 import { Floors } from "../../src/component/sequenced/floors";
 import { Kinds } from "../../src/component/sequenced/kinds";
@@ -34,6 +35,7 @@ import { Rope } from "../../src/component/sequenced/rope";
 import { Sweeps } from "../../src/component/sequenced/sweeps";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Meter } from "../../src/component/meter";
+import { Windows } from "../../src/server/windows";
 import { Apps } from "./apps";
 import { Deployment, type Spent } from "./deployment";
 import { named } from "./kinds";
@@ -142,6 +144,10 @@ export class Kinds3 {
   /** Every `reclaim`-th push of a device, it then takes a fresh writer under its root; 0 for none. */
   reclaim = 0;
   reclaimed = 0;
+  /** {@link WindowLaw} */
+  crossed = 0;
+  check = false;
+  unequal = 0;
 
   constructor(
     readonly name: string,
@@ -324,15 +330,7 @@ export class Kinds3 {
       for (const rec of device.inflight.slice(from)) {
         const span = { since: rec.since, counter: rec.counter };
         const batch = new Map([[FIELD, mates]]);
-        const read = await base.read(
-          FIELD,
-          this.kind,
-          device.writer.bytes,
-          rec.base,
-          batch,
-          span,
-          true,
-        );
+        const read = await base.read(FIELD, this.kind, device.writer.bytes, rec.base, batch, span);
         const value = read.chain?.json ?? JSON.stringify(read.chain?.edits ?? read.value ?? null);
         answered.push((read.state?.byteLength ?? 0) + value.length);
         const { counter, base: at, pin, edits, clock } = rec;
@@ -361,7 +359,7 @@ export class Kinds3 {
         const span = { since: rec.since, counter: rec.counter };
         const batch = new Map([[FIELD, mates]]);
         const read = (base: Base) =>
-          base.read(FIELD, this.kind, device.writer.bytes, rec.base, batch, span, true);
+          base.read(FIELD, this.kind, device.writer.bytes, rec.base, batch, span);
         const link = chained.seal(device.writer.bytes, FIELD, await read(chained));
         const expected = whole.seal(device.writer.bytes, FIELD, await read(whole));
         try {
@@ -388,15 +386,10 @@ export class Kinds3 {
   }
 
   async #read(base: Base, device: Device, rec: Rec): ReturnType<Base["read"]> {
-    return base.read(
-      FIELD,
-      this.kind,
-      device.writer.bytes,
-      rec.base,
-      new Map(),
-      { since: rec.since, counter: rec.counter },
-      true,
-    );
+    return base.read(FIELD, this.kind, device.writer.bytes, rec.base, new Map(), {
+      since: rec.since,
+      counter: rec.counter,
+    });
   }
 
   async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
@@ -417,11 +410,12 @@ export class Kinds3 {
     // A divergent run's handler writes its other arguments' mutation of the value its `B` holds.
     let written = rec.written;
     if (this.diverge > 0 && rec.counter % this.diverge === this.diverge - 1) {
-      const { reach } = Composite.open(
+      const { reach } = await Composite.open(
         ctx.db,
         FIELD,
         this.kind,
         Bytes.of(read.state ?? new ArrayBuffer(0)),
+        true,
       );
       const value = await reach.read((field) => field.value());
       try {
@@ -430,13 +424,34 @@ export class Kinds3 {
         // The app's mutation reads a shape `B` may not hold yet: it writes the device's value.
       }
     }
-    let compiled;
-    try {
-      compiled = await Compile.of(ctx.db, record, device.writer, [
-        { field: FIELD, kind: this.kind, base: read, written },
-      ]);
-    } catch (error) {
-      if (!(error instanceof ConvexError)) throw error;
+    const cut =
+      read.value === undefined
+        ? { written, windows: [] }
+        : Windows.of(this.kind, read.value, written);
+    this.crossed +=
+      (read.state?.byteLength ?? 0) +
+      JSON.stringify(convexToJson(cut.written)).length +
+      JSON.stringify(cut.windows).length;
+    const compile = async (write: Value, windows: readonly Window[]) => {
+      try {
+        return await Compile.of(ctx.db, record, device.writer, [
+          { field: FIELD, kind: this.kind, base: read, written: write, windows },
+        ]);
+      } catch (error) {
+        if (!(error instanceof ConvexError)) throw error;
+        return JSON.stringify(error.data);
+      }
+    };
+    const compiled = await compile(cut.written, cut.windows);
+    if (this.check) {
+      const whole = await compile(written, []);
+      const shown = (out: typeof whole): string =>
+        typeof out === "string"
+          ? out
+          : `${out.outcome}:${out.queued.map((write) => [...write.changes].join()).join("|")}`;
+      if (shown(whole) !== shown(compiled)) this.unequal += 1;
+    }
+    if (typeof compiled === "string") {
       this.outcomes.rejected += 1;
       return;
     }

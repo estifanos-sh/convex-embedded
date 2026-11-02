@@ -266,7 +266,6 @@ export class Run {
       bases: replay.pushed.bases,
       since: record.since,
       counter: record.counter,
-      writes: record.fields.map(({ field }) => new TextDecoder().decode(field)),
     };
   }
 

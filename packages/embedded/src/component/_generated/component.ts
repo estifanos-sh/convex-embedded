@@ -424,7 +424,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             randomSeed: string;
             since: number;
             writer: ArrayBuffer;
-            writes: Array<string>;
           };
         },
         string,
@@ -846,7 +845,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 counter: number;
                 since: number;
                 writer: ArrayBuffer;
-                writes: Array<string>;
               }
             | { join: string };
           heads: Array<{ ref: string; seq: number }>;
@@ -1166,6 +1164,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             lineage: string;
             place: { field: string; rowId: string; table: string };
             search?: { field: string; id: string; table: string };
+            windows?: Array<{ at: number; cut: number; path: Array<string> }>;
             written: any;
           }>;
         },
@@ -1485,7 +1484,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                         }
                     >;
                     json?: string;
-                    whole: boolean;
                   };
                   fixes?: ArrayBuffer;
                   folded?: number;

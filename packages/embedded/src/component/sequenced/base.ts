@@ -145,7 +145,6 @@ export class Base {
     base: number,
     batch: Batched,
     span?: Span,
-    whole = false,
   ): Promise<Unsealed> {
     // A field's reads share its branch and fold, which a read carries on from the last: reads of
     // one field run one after another, however its rows' reads overlap.
@@ -155,7 +154,7 @@ export class Base {
       .then(async () =>
         kind === undefined || Texts.of(kind) !== undefined
           ? await this.#text(field, writer, base, span, batch)
-          : await this.#field(field, kind, writer, base, span, batch, whole),
+          : await this.#field(field, kind, writer, base, span, batch),
       );
     this.#reading.set(field, read);
     return await read;
@@ -172,7 +171,6 @@ export class Base {
     base: number,
     span: Span | undefined,
     batch: Batched,
-    whole: boolean,
   ): Promise<Unsealed> {
     const author = new Writer(writer);
     const composite =
@@ -198,7 +196,6 @@ export class Base {
       standing,
       folds,
       stand,
-      whole,
       cursor,
       this.chained,
     );
@@ -281,7 +278,7 @@ export class Base {
     record: Span,
   ): Promise<Based> {
     const span = { since: record.since, counter: record.counter };
-    return this.seal(writer, field, await this.read(field, kind, writer, 0, new Map(), span, true));
+    return this.seal(writer, field, await this.read(field, kind, writer, 0, new Map(), span));
   }
 
   /**

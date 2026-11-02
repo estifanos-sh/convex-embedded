@@ -73,6 +73,7 @@ import { Store } from "./sequenced/store";
 import { Sweeps } from "./sequenced/sweeps";
 import { Texts } from "./sequenced/texts";
 import { Tops } from "./sequenced/tops";
+import { windowValidator } from "./sequenced/windowed";
 import { Writes } from "./sequenced/writes";
 import { Stamp } from "./stamp";
 import {
@@ -221,17 +222,10 @@ export const prepare = query({
       if (at > 0 && base.worked + dearest > Slice.WORK) break;
       const worked = base.worked;
       const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
-      const reader = new Reads(
-        ctx.db,
-        base,
-        author,
-        bound,
-        batch,
-        lineages,
-        undefined,
-        { since: record.since, counter: record.counter },
-        Reads.writes(record),
-      );
+      const reader = new Reads(ctx.db, base, author, bound, batch, lineages, undefined, {
+        since: record.since,
+        counter: record.counter,
+      });
       const before = await meter.used();
       const read = await reader.read(rows);
       costliest = Meter.most(costliest, before, await meter.used());
@@ -272,8 +266,6 @@ export const ahead = query({
         /** The record's `since` and own counter. */
         since: v.number(),
         counter: v.number(),
-        /** The fields the record writes, by `fieldRef`. */
-        writes: v.array(v.string()),
       }),
       v.object({ join: v.id("joins") }),
     ),
@@ -286,16 +278,14 @@ export const ahead = query({
     const lineages = new Map<string, string>();
     let replay;
     let bound: Map<string, number>;
-    let writes: Set<string>;
     if ("join" in from) {
       replay = (await ctx.db.get(from.join))?.replay;
       if (replay === undefined)
         throw new EmbeddedInvariantError("A join read ahead holds no replay.");
-      ({ bases: bound, writes } = await joined(ctx.db, from.join, rows, lineages));
+      bound = await joined(ctx.db, from.join, rows, lineages);
     } else {
       replay = from;
       bound = new Map(from.bases.map(({ ref, base }) => [ref, base]));
-      writes = new Set(from.writes);
     }
     const { writer, since, counter } = replay;
     return await new Reads(
@@ -307,7 +297,6 @@ export const ahead = query({
       lineages,
       new Map(heads.map(({ ref, seq }) => [ref, seq])),
       { since, counter },
-      writes,
     ).read(rows);
   },
 });
@@ -331,9 +320,7 @@ async function joined(
 export const bound = query({
   args: { rows: rowsValidator, join: v.id("joins") },
   returns: v.array(v.string()),
-  handler: async (ctx, { rows, join }) => [
-    ...(await joined(ctx.db, join, rows, new Map())).bases.keys(),
-  ],
+  handler: async (ctx, { rows, join }) => [...(await joined(ctx.db, join, rows, new Map())).keys()],
 });
 
 /** The head seq of each field of `rows` but those `named`, on the push's snapshot ({@link ReadsLaw}). */
@@ -393,6 +380,7 @@ export const enqueue = mutation({
         /** The `B` its read handed over; absent for a field the run's insert starts. */
         base: v.optional(baseValidator),
         written: v.any(),
+        windows: v.optional(v.array(windowValidator)),
         /** Where a searched text's copy goes, for a field this write starts. */
         search: v.optional(searchValidator),
       }),
@@ -432,7 +420,7 @@ export const enqueue = mutation({
     const writes: Written[] = [];
     const started = new Map<string, (typeof args.writes)[number]>();
     for (const write of args.writes) {
-      const { field, kind, place, base: read, written } = write;
+      const { field, kind, place, base: read, written, windows } = write;
       if (read === undefined) Compile.seed(kind, place, written);
       else if (read.token !== "") base.verify(writer, field, read);
       let based = read ?? Base.empty(kind);
@@ -446,7 +434,7 @@ export const enqueue = mutation({
             );
         }
       }
-      writes.push({ field, kind, base: based, written });
+      writes.push({ field, kind, base: based, written, windows });
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
     const placed = new Set(compiled.queued.map(({ field }) => field));

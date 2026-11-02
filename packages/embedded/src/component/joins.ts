@@ -174,27 +174,22 @@ export class Joins {
     return join === null ? null : await db.get(join);
   }
 
-  /**
-   * What the replay carried of each of `refs`, by `fieldRef`: the seq its device's run read it at,
-   * and whether its record writes it.
-   */
+  /** What the replay carried of each of `refs`, by `fieldRef`: the seq its device's run read it at. */
   static async fields(
     this: void,
     db: Reader,
     join: Id<"joins">,
     refs: readonly string[],
-  ): Promise<{ bases: Map<string, number>; writes: Set<string> }> {
+  ): Promise<Map<string, number>> {
     const bases = new Map<string, number>();
-    const writes = new Set<string>();
     for (const ref of refs) {
       const row = await db
         .query("joinFields")
         .withIndex("by_join_and_ref", (q) => q.eq("join", join).eq("ref", ref))
         .unique();
-      if (row?.seq !== undefined) bases.set(ref, row.seq);
-      if (row?.written === true) writes.add(ref);
+      if (row !== null) bases.set(ref, row.seq);
     }
-    return { bases, writes };
+    return bases;
   }
 
   static async checkpoint(
@@ -351,19 +346,13 @@ export class Joins {
     counters: Counters,
     replay?: Infer<typeof joinReplayValidator> & {
       bases: readonly { ref: string; base: number }[];
-      writes: readonly string[];
       checkpoints: readonly Checkpoint[];
     },
   ): Promise<Id<"joins">> {
     if (replay === undefined) return await this.db.insert("joins", { counters });
-    const { bases, writes, checkpoints, ...held } = replay;
+    const { bases, checkpoints, ...held } = replay;
     const join = await this.db.insert("joins", { counters, replay: held });
-    const written = new Set(writes);
-    for (const { ref, base } of bases)
-      await this.db.insert("joinFields", { join, ref, seq: base, written: written.has(ref) });
-    const based = new Set(bases.map(({ ref }) => ref));
-    for (const ref of written)
-      if (!based.has(ref)) await this.db.insert("joinFields", { join, ref, written: true });
+    for (const { ref, base } of bases) await this.db.insert("joinFields", { join, ref, seq: base });
     for (const checkpoint of checkpoints)
       await this.db.insert("joinCheckpoints", { join, ordinal: checkpoint.ordinal, checkpoint });
     return join;

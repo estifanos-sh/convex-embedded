@@ -513,8 +513,7 @@ export default defineSchema({
   joinFields: defineTable({
     join: v.id("joins"),
     ref: v.string(),
-    seq: v.optional(v.number()),
-    written: v.boolean(),
+    seq: v.number(),
   }).index("by_join_and_ref", ["join", "ref"]),
   joinCheckpoints: defineTable({
     join: v.id("joins"),

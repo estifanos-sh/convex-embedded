@@ -15,6 +15,7 @@ import { ViewPage } from "../../src/sequence/v2/view";
 import { type HeadReads, Kinds3 } from "./composite";
 import type { Spent } from "./deployment";
 import { named } from "./kinds";
+import type { Window } from "../../../../docs/spec/fields/base.yaml";
 
 /** What one write's batch, `B` and compile spent. */
 export interface Cost {
@@ -125,6 +126,48 @@ export class CompositeCost {
       simulation.write(0, (value) => [...items(value), { n: 1, v: at }]);
     const [, ...links] = await simulation.chain(0, from);
     return Math.round(links.reduce((sum, bytes) => sum + bytes, 0) / Math.max(links.length, 1));
+  }
+
+  /** The bytes an append's push hands its compile ({@link Window}). */
+  static async crossed(size: number): Promise<number> {
+    const simulation = await CompositeCost.#seed(size, false);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    simulation.write(0, (value) => [...items(value), { n: 1, v: 1 }]);
+    simulation.crossed = 0;
+    await simulation.push(0, from);
+    return simulation.crossed;
+  }
+
+  /** The records of each kind whose windowed compile differs from the whole law's ({@link Window}). */
+  static async windowed(rounds: number): Promise<number> {
+    let wrong = 0;
+    for (const name of ["list", "ids", "tree", "map", "set", "optional", "doc", "count", "cell"]) {
+      const kind = named(name);
+      if (kind === undefined) throw new Error(`no ${name} kind`);
+      const simulation = new Kinds3(name, kind, 2);
+      simulation.check = true;
+      simulation.diverge = 3;
+      await simulation.start();
+      let state = 7;
+      const next = (): number => (state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0);
+      for (let round = 0; round < rounds; round++) {
+        for (let at = 0; at < 6; at++) {
+          const w = next() % 2;
+          simulation.author(w, [next() % 1_000, next() % 1_000, next() % 100_000, next() % 1_000]);
+        }
+        for (const w of [0, 1]) {
+          await simulation.push(w, 0);
+          await simulation.sequence();
+          simulation.learn(0);
+          simulation.learn(1);
+          await simulation.pins();
+        }
+      }
+      wrong += simulation.unequal;
+    }
+    return wrong;
   }
 
   /** The records of each kind, read ahead as segments, that a link rebuilds into another `B`. */

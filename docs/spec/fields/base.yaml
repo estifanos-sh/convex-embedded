@@ -37,8 +37,26 @@ Sealed:
     caller hands the compile a base of its own. A field's of any kind but text seals its frame by a
     digest of its version, tops and lists and of each page's key and digest in key order, so the
     frame the push rebuilds from a chain (Chained) verifies against the seal of the link's frame;
-    one naming a page twice, lacking one or holding another is refused.
-  from: [principles.Authorization]
+    one naming a page twice, lacking one or holding another is refused. The frame carries only the
+    pages its folds changed and its fold cursor's: every other page is the version's, an immutable
+    row the compile reads by its key, so what crosses follows the writer's pending records, never
+    the field's size.
+  from: [principles.Authorization, principles.Cost]
+
+Window:
+  rule: >-
+    A device's record's write crosses from its run to its compile as windows on `B`: each list its
+    field's maps reach is cut to the items between the longest prefix and suffix the written value
+    shares with `B`'s render, the law's own identity deciding what is shared (a plain value's
+    index key, an item of maps equal whole, `_id` included). A plain list's suffix ends past every
+    value its two windows hold unequally many of, since the law matches a value's k-th occurrence
+    to `B`'s k-th; a list of maps whose written window names an `_id` `B`'s window does not hold
+    once is cut whole, so the law refuses it as it would. The compile reads each window's items,
+    runs the write law (fields/kinds.yaml, Diff) with the windows as the lists and no container on
+    a window's path rendering the written value, and moves each list's ranks past its prefix: the
+    edits the law authors on the whole value, byte for byte. Any other container crosses whole, and
+    a write with no window reads `B`'s views whole first.
+  from: [fields/kinds.Diff, Sealed, principles.Cost]
 
 Once:
   rule: >-
@@ -71,9 +89,9 @@ Chained:
   rule: >-
     A push's read-ahead answers the `B` of a field of any kind but text as a chain: the first record
     of its segment to read the field on a branch gets it whole, its value as the rendered JSON
-    (storage/component/rendered.md, Json), and each later record reading the same branch gets only
-    the frame's pages no record before it got as they stand and its value's edits since the record
-    before (`Field.edits`). The push rebuilds each `B` whole before its record runs, so the run and
+    (storage/component/rendered.md, Json) and its frame (Sealed), and each later record reading the
+    same branch gets only the frame's pages no record before it got as they stand and its value's
+    edits since the record before (`Field.edits`). The push rebuilds each `B` whole before its record runs, so the run and
     its compile read exactly the `B` read whole: a segment pays the field's whole once, and each
     record after it what changed. A text's `B` is answered whole.
   from: [Batched, Flat, Sealed, principles.Cost]

@@ -103,15 +103,7 @@ export class Hosted {
       const marks = (await Branch.rendered(descent)) ?? [];
       return { ...held, text: descent.text.render(), marks };
     }
-    const read = await base.read(
-      this.field,
-      this.kind,
-      this.writer.bytes,
-      doc.seq,
-      new Map(),
-      undefined,
-      true,
-    );
+    const read = await base.read(this.field, this.kind, this.writer.bytes, doc.seq, new Map());
     return { ...read, head: Hosted.#handed(doc), token: Hosted.TOKEN };
   }
 

@@ -1764,6 +1764,19 @@ export class List {
     });
   }
 
+  /** The leaves of list `parent` at ranks `from..to`, in order. */
+  span(parent: Id | undefined, from: number, to: number): Leaf[] {
+    const out: Leaf[] = [];
+    this.list(parent)?.view.span(from, to, out);
+    return out;
+  }
+
+  spanned(parent: Id | undefined, from: number, to: number): Key[] {
+    const leaves: number[] = [];
+    for (let at = from; at < to; at++) leaves.push(at);
+    return this.list(parent)?.view.unloadedAt(leaves) ?? [];
+  }
+
   /** The leaves of list `parent`, in order: a whole-value read. */
   leaves(parent: Id | undefined): Leaf[] {
     this.#whole();

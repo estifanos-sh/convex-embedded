@@ -342,6 +342,23 @@ export class Scale {
       large: await CompositeCost.linked(16),
       bound: 0,
     });
+    gates.push({
+      item: "C1",
+      name: "composite write crossed bytes",
+      unit: "bytes a record's push hands its compile",
+      n: 200,
+      small: await CompositeCost.crossed(200),
+      large: await CompositeCost.crossed(2_000),
+    });
+    gates.push({
+      item: "C1",
+      name: "composite windowed compile mismatches",
+      unit: "records whose windowed compile differs from the whole law's",
+      n: 4,
+      small: await CompositeCost.windowed(4),
+      large: await CompositeCost.windowed(16),
+      bound: 0,
+    });
     const [hostedFew, hostedMany] = [await HostedCost.append(800), await HostedCost.append(8_000)];
     for (const [name, unit, count] of [
       [

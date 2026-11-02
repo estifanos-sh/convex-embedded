@@ -26,6 +26,7 @@ import { Frame } from "./frame";
 import { Kept } from "./kept";
 import { Bytes } from "./bytes";
 import { type Name, Named } from "./named";
+import { type Window, Windowed } from "./windowed";
 import type { Rich } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Merged, Rooted } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -36,6 +37,7 @@ export interface Written {
   readonly kind?: Kind | undefined;
   readonly base: Unsealed;
   readonly written: Value;
+  readonly windows?: readonly Window[] | undefined;
 }
 
 /** One field's write as the sequencer will place it: the record's, or the run's own (Head). */
@@ -265,7 +267,15 @@ export class Compile {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: `the base of ${write.field} holds no field`,
       });
-    const { reach, pages } = Composite.open(db, write.field, write.kind, Bytes.of(state));
+    const windows = write.windows ?? [];
+    const { reach, pages } = await Composite.open(
+      db,
+      write.field,
+      write.kind,
+      Bytes.of(state),
+      windows.length === 0,
+    );
+    const windowed = windows.length === 0 ? undefined : await Windowed.read(reach, windows);
     const placing = {
       writer,
       base,
@@ -277,12 +287,14 @@ export class Compile {
     const resolve = async (to: Mint): Promise<Edit2[]> => {
       try {
         const changes = await reach.read((field) =>
-          Diff.edits(
-            shown === undefined ? field : new Kept(field, shown),
-            write.written,
-            to.writer,
-            to.clock,
-          ),
+          windowed === undefined
+            ? Diff.edits(
+                shown === undefined ? field : new Kept(field, shown),
+                write.written,
+                to.writer,
+                to.clock,
+              )
+            : windowed.ranked(Diff.edits(windowed.on(field), write.written, to.writer, to.clock)),
         );
         // A run cut by a load runs again on the field as it stood, the mint's walk with it.
         const start = to.clock;
@@ -302,7 +314,8 @@ export class Compile {
         throw error;
       }
     };
-    return { edits: await resolve(mint), again: resolve, pages };
+    const edits = await resolve(mint);
+    return { edits, again: resolve, pages: new Map([...pages, ...reach.store.loaded()]) };
   }
 
   /**

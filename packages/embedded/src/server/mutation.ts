@@ -38,9 +38,11 @@ import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Transport } from "./transport";
+import { Windows } from "./windows";
 import { Writes, type Written } from "./writes";
 import type { Replace } from "../../../../docs/spec/search/versions.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Window } from "../../../../docs/spec/fields/base.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 
 /**
@@ -278,7 +280,7 @@ export class Mutation {
       // included, so no row from there is released while it may be resent.
       released: Math.min(...replay.pending, record.since),
       wake: replay.wake,
-      writes: this.#queued(writes),
+      writes: this.#queued(writes, true),
       effects: {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
         schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
@@ -303,7 +305,7 @@ export class Mutation {
    * Each written field as the component queues it; a field it starts that a search index names
    * with where its sequencer writes the text's copy.
    */
-  #queued(writes: readonly Written[]) {
+  #queued(writes: readonly Written[], windowed = false) {
     const queued = [];
     for (const written of writes) {
       const { table, rowId, field, ref, lineage, kind, base } = written;
@@ -313,12 +315,24 @@ export class Mutation {
         ...(kind === undefined ? {} : { kind }),
         place: { table, rowId, field },
         lineage,
-        ...(base === undefined ? {} : { base }),
-        written: written.written,
+        ...(windowed
+          ? Mutation.#cut(written)
+          : { ...(base === undefined ? {} : { base }), written: written.written }),
         ...(search === undefined ? {} : { search }),
       });
     }
     return queued;
+  }
+
+  /** {@link Window} */
+  static #cut(this: void, written: Written) {
+    const { kind, base } = written;
+    if (base === undefined) return { written: written.written };
+    const { value, ...sealed } = base;
+    if (kind === undefined || base.token === "" || base.state === undefined || value === undefined)
+      return { base: sealed, written: written.written };
+    const cut = Windows.of(kind, value, written.written);
+    return { base: sealed, written: cut.written, windows: [...cut.windows] };
   }
 
   /**

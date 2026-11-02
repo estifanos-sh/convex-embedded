@@ -326,6 +326,11 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     return [...this.#rows.values()].map(({ key, data }) => [key, data]);
   }
 
+  /** Every page read, by key. */
+  loaded(): Map<string, Page> {
+    return new Map([...this.#rows].map(([key, { page }]) => [key, page]));
+  }
+
   read(key: Key): Page {
     const page = this.held(key);
     if (page === undefined) throw new Missing(key);
