@@ -876,6 +876,7 @@ const DIAGNOSTIC_SYMBOLS = ["cem_android_memory", "cem_android_hold"];
 const PAGE_ALIGNMENT = 0x4000;
 const NATIVE = join(PACKAGE, "native");
 const HEADER = join(ROOT, "crates/host/include/convex_embedded_host.h");
+const MODULE_MAP = join(ROOT, "crates/host/include/module.modulemap");
 
 /** The slices `CONVEX_EMBEDDED_MOBILE_SLICES` selects from `every`, else all. */
 const slices = (every: string[]): string[] => {
@@ -1168,10 +1169,7 @@ const ios = (env: Env = process.env): void => {
   rmSync(destination, { recursive: true, force: true });
   mkdirSync(headers, { recursive: true });
   copyFileSync(HEADER, join(headers, "convex_embedded_host.h"));
-  writeFileSync(
-    join(headers, "module.modulemap"),
-    'module ConvexEmbeddedHost { header "convex_embedded_host.h" export * }\n',
-  );
+  copyFileSync(MODULE_MAP, join(headers, "module.modulemap"));
   const libraries = chosen.flatMap((triple) => {
     const library = join(TARGET, triple, MOBILE_PROFILE, `${MOBILE}.a`);
     present(library);

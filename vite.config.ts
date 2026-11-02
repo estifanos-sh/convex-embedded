@@ -235,6 +235,29 @@ export default defineConfig({
       },
       // The crate half of `no-core-async` (`deny.toml`): no executor or channel crate ships.
       bans: { command: "cargo deny check bans" },
+      // Type-checks the Swift and Kotlin libraries against the core's C header and wire types; the
+      // Swift sources need no XCFramework, which only links. `JAVA_HOME` and `ANDROID_HOME` come
+      // from the environment (AGENTS.md, "Setup").
+      hosts: {
+        command: [
+          'swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.0-simulator -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -I crates/host/include $(find packages/swift/Sources/ConvexMobile -name "*.swift")',
+          "gradle -p packages/kotlin compileDebugKotlin",
+        ],
+        cache: {
+          env: ["JAVA_HOME", "ANDROID_HOME"],
+          input: [
+            "packages/swift/Sources/**",
+            "packages/swift/Package.swift",
+            "packages/kotlin/**",
+            "!packages/kotlin/build/**",
+            "!packages/kotlin/.gradle/**",
+            "!packages/kotlin/plugin/build/**",
+            "!packages/kotlin/plugin/.gradle/**",
+            "!packages/kotlin/plugin/.kotlin/**",
+            "crates/host/include/**",
+          ],
+        },
+      },
       // The definition of done (AGENTS.md, "Checks"): its parts run concurrently and cache apart.
       checks: {
         command: "true",
@@ -248,6 +271,7 @@ export default defineConfig({
           "engines",
           "clippy",
           "bans",
+          "hosts",
         ],
       },
       // Unused files, exports and types, layer boundaries, and the production graph.
