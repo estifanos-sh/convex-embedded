@@ -1,15 +1,16 @@
 import { v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import { LIMITS } from "../lib/limits";
 import { Detached } from "./sequenced/detached";
-import { Driver, type Listing } from "./sequenced/driver";
+import { Driver, listingValidator } from "./sequenced/driver";
 import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
 import { internalAction, internalMutation, internalQuery } from "./server";
 import type { Component } from "../../../../docs/engineering/size.yaml";
 import type {
   Driver as DriverLaw,
+  Seeded as SeededLaw,
   Wake as WakeLaw,
 } from "../../../../docs/spec/fields/sequencer.yaml";
 
@@ -48,14 +49,16 @@ export const due = internalQuery({
   handler: async (ctx, { handles }) => await Driver.due(ctx.db, handles),
 });
 
-/** Whether a driver runs with `handles` and its job lives, on the snapshot `snap` ({@link WakeLaw}). */
+/** Whether a driver runs with `handles` on `snap` ({@link WakeLaw}), else its first listing ({@link SeededLaw}). */
 export const driving = internalQuery({
   args: { handles: v.optional(handlesValidator) },
-  returns: v.object({ live: v.boolean(), snap: v.int64() }),
-  handler: async (ctx, { handles }) => ({
-    live: await Driver.live(ctx.db, handles),
-    snap: ctx.meta.getSnapshotTs(),
-  }),
+  returns: v.object({ live: v.boolean(), snap: v.int64(), listing: v.optional(listingValidator) }),
+  handler: async (ctx, { handles }) => {
+    const live = await Driver.live(ctx.db, handles);
+    const snap = ctx.meta.getSnapshotTs();
+    if (live) return { live, snap };
+    return { live, snap, listing: await Driver.list(ctx.db, LIMITS.sequencerBatch, [], []) };
+  },
 });
 
 /** A device call's handles start a term when `wake`, and run what refused ones left (`Driver.revive`). */
@@ -70,10 +73,14 @@ export const revive = internalMutation({
 });
 
 export const drive = internalAction({
-  args: { term: v.number(), handles: v.optional(handlesValidator) },
+  args: {
+    term: v.number(),
+    handles: v.optional(handlesValidator),
+    listing: v.optional(listingValidator),
+  },
   returns: v.null(),
-  handler: async (ctx, { term, handles }) => {
-    await new Driver(ctx, term, handles).run();
+  handler: async (ctx, { term, handles, listing }) => {
+    await new Driver(ctx, term, handles, listing).run();
     return null;
   },
 });
@@ -94,48 +101,12 @@ export const relay = internalMutation({
   },
 });
 
-/**
- * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
- * (placed, or being placed as this reads), and the driver's current term: the next batch of each,
- * for a driver of that term. A `resting` record (one whose batch of one lost to contention, or
- * whose refusal failed) holds its field: nothing at or after it is listed, so no later record of
- * the field is placed ahead of it. The `by_field` index is skipped from field to field, each
- * queue document read once, so a listing reads the ids it hands out and those of `after` it
- * passes, never a hot field's backlog.
- */
+/** Every field's next batch (`Driver.list`) and the driver's current term, for a driver of that term. */
 export const queued = internalQuery({
   args: { limit: v.number(), after: v.array(v.id("queue")), resting: v.array(v.id("queue")) },
-  returns: v.object({
-    term: v.number(),
-    listing: v.array(v.object({ field: v.string(), ids: v.array(v.id("queue")) })),
-  }),
+  returns: v.object({ term: v.number(), listing: listingValidator }),
   handler: async (ctx, { limit, after, resting }) => {
-    const placing = new Set<string>(after);
-    const held = new Set<string>(resting);
-    const listing: Listing = [];
-    let head = await ctx.db.query("queue").withIndex("by_field").first();
-    while (head !== null) {
-      const { field, _id: first, _creationTime: since } = head;
-      const ids: Id<"queue">[] = [];
-      const holds = held.has(first);
-      if (!holds && !placing.has(first)) ids.push(first);
-      if (!holds && ids.length < limit) {
-        const rest = ctx.db
-          .query("queue")
-          .withIndex("by_field", (q) => q.eq("field", field).gt("_creationTime", since));
-        for await (const entry of rest) {
-          if (held.has(entry._id)) break;
-          if (placing.has(entry._id)) continue;
-          ids.push(entry._id);
-          if (ids.length >= limit) break;
-        }
-      }
-      if (ids.length > 0) listing.push({ field, ids });
-      head = await ctx.db
-        .query("queue")
-        .withIndex("by_field", (q) => q.gt("field", field))
-        .first();
-    }
+    const listing = await Driver.list(ctx.db, limit, after, resting);
     const driver = await ctx.db.query("sequencers").first();
     return { term: driver?.term ?? 0, listing };
   },

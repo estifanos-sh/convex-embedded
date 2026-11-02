@@ -1,5 +1,5 @@
 import type { GenericActionCtx } from "convex/server";
-import { ConvexError } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
@@ -10,9 +10,13 @@ import { Detached } from "./detached";
 import type { Handles } from "./handles";
 import { Search } from "./search";
 import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Reject, Row, Wake } from "../../../../../docs/spec/fields/sequencer.yaml";
+import type { Reject, Row, Seeded, Wake } from "../../../../../docs/spec/fields/sequencer.yaml";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
+
+export const listingValidator = v.array(
+  v.object({ field: v.string(), ids: v.array(v.id("queue")) }),
+);
 
 /** Every queue's next batch, and the term the driver row names as it was read. */
 export interface Listed {
@@ -64,12 +68,16 @@ export class Driver {
   #started = 0;
   #known: Listing = [];
   #refused = false;
+  #seeded: Listing | undefined;
 
   constructor(
     private readonly ctx: GenericActionCtx<DataModel>,
     private readonly term: number,
     private readonly handles: Handles | undefined,
-  ) {}
+    seeded?: Listing,
+  ) {
+    this.#seeded = seeded;
+  }
 
   /**
    * Whether a call with `handles` has a term to start: no driver runs with them, or its job ended,
@@ -116,25 +124,76 @@ export class Driver {
    * Starts the next term with `handles` unless one runs with them. It reads only the driver's
    * row and job, never a queue, so no push's enqueue meets it: a push's wake follows the record it
    * queued, and a revive follows a stale view that found one (`due`); a term that finds every
-   * queue empty lists, stops and ends ({@link Wake}).
+   * queue empty lists, stops and ends ({@link Wake}). The term takes the queues as the wake's
+   * snapshot lists them for its first batches ({@link Seeded}).
    */
   static async wake(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
-    const seen = await ctx.runQuery(
-      internal.jobs.driving,
-      handles === undefined ? {} : { handles },
-      { useStaleSnapshot: true },
-    );
-    if (seen.live && seen.snap >= ctx.meta.getSnapshotTs()) return;
+    const carried = handles === undefined ? {} : { handles };
+    const seen = await ctx.runQuery(internal.jobs.driving, carried, { useStaleSnapshot: true });
+    const current = seen.snap >= ctx.meta.getSnapshotTs();
+    if (seen.live && current) return;
     const starting = await Driver.#starting(ctx.db, handles);
     if (starting === null) return;
     const term = starting.term + 1;
+    const seeded = current && seen.listing !== undefined ? { listing: seen.listing } : {};
+    const fits = await new Meter(ctx).reserve(
+      Meter.plus(Meter.STEP, {
+        functionsScheduled: 1,
+        scheduledFunctionArgsBytes: DocumentSize.value({ term, ...carried, ...seeded }),
+      }),
+    );
     const job = await ctx.scheduler.runAfter(0, internal.jobs.drive, {
       term,
-      ...(handles === undefined ? {} : { handles }),
+      ...carried,
+      ...(fits ? seeded : {}),
     });
     const driver = { running: true, job, term, ...(handles === undefined ? {} : { handles }) };
     if (starting.row === undefined) await ctx.db.insert("sequencers", driver);
     else await ctx.db.replace(starting.row, driver);
+  }
+
+  /**
+   * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
+   * (placed, or being placed as this reads). A `resting` record (one whose batch of one lost to
+   * contention, or whose refusal failed) holds its field: nothing at or after it is listed, so no
+   * later record of the field is placed ahead of it. The `by_field` index is skipped from field to
+   * field, each queue document read once, so a listing reads the ids it hands out and those of
+   * `after` it passes, never a hot field's backlog.
+   */
+  static async list(
+    this: void,
+    db: QueryCtx["db"],
+    limit: number,
+    after: readonly Id<"queue">[],
+    resting: readonly Id<"queue">[],
+  ): Promise<Listing> {
+    const placing = new Set<string>(after);
+    const held = new Set<string>(resting);
+    const listing: Listing = [];
+    let head = await db.query("queue").withIndex("by_field").first();
+    while (head !== null) {
+      const { field, _id: first, _creationTime: since } = head;
+      const ids: Id<"queue">[] = [];
+      const holds = held.has(first);
+      if (!holds && !placing.has(first)) ids.push(first);
+      if (!holds && ids.length < limit) {
+        const rest = db
+          .query("queue")
+          .withIndex("by_field", (q) => q.eq("field", field).gt("_creationTime", since));
+        for await (const entry of rest) {
+          if (held.has(entry._id)) break;
+          if (placing.has(entry._id)) continue;
+          ids.push(entry._id);
+          if (ids.length >= limit) break;
+        }
+      }
+      if (ids.length > 0) listing.push({ field, ids });
+      head = await db
+        .query("queue")
+        .withIndex("by_field", (q) => q.gt("field", field))
+        .first();
+    }
+    return listing;
   }
 
   /**
@@ -291,7 +350,9 @@ export class Driver {
           )
             this.#start(field, ids);
       }
-      const listed = await this.#list();
+      const seeded = this.#seeded;
+      this.#seeded = undefined;
+      const listed = seeded === undefined ? await this.#list() : { term, listing: seeded };
       if (listed.term !== term) {
         await Promise.all(this.#running.values());
         return;

@@ -11,6 +11,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Carried, Disclosed } from "../../../docs/spec/fields/pins.yaml";
+import type { Seeded } from "../../../docs/spec/fields/sequencer.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
@@ -24,14 +25,20 @@ type Push = { at: number; written: number; ms: number };
 type Session = {
   pushes: number;
   written: number;
-  edit: { settledMs: number; written: number; pushes: number };
+  edit: {
+    settledMs: number;
+    written: number;
+    pushes: number;
+    sequencer: Record<string, number>;
+  };
 };
 
 /**
  * The `pushes` product check: `scale` notes, half typed into, so half the bodies a page discloses
  * stand at seq 0 ({@link Disclosed}). Device `rest` pages every note, goes idle and types once: its
  * pushes write nothing before the keystroke. Device `backlog` types as its last page lands: the
- * keystroke's call writes no more than `rest`'s ({@link Carried}). Counted off the function log.
+ * keystroke's call writes no more than `rest`'s ({@link Carried}), and the term `rest`'s keystroke
+ * wakes starts its batch with no listing of its own ({@link Seeded}). Counted off the function log.
  */
 export class PushesCheck {
   constructor(private readonly setting: Setting) {}
@@ -107,9 +114,21 @@ export class PushesCheck {
       const settledMs = performance.now() - editStarted;
       const settled = Date.now() / 1000;
       await bounded("idle after", device.idle());
+      const idled = Date.now() / 1000;
       for (const stop of stops) stop();
       await device.destroy();
       const pushes = await PushesCheck.pushes(marks, since, hosted);
+      const sequencer: Record<string, number> = {};
+      const runs = marks
+        .lines(asked)
+        .filter((event) => event.componentPath === "embedded" && Number(event.timestamp) <= idled)
+        .sort((a, b) => Number(a.executionTimestamp) - Number(b.executionTimestamp));
+      for (const event of runs) {
+        const name = String(event.identifier);
+        sequencer[name] = (sequencer[name] ?? 0) + 1;
+      }
+      const placed = runs.findIndex((event) => event.identifier === "sequencer:sequence");
+      const listed = runs.slice(0, placed).filter((event) => event.identifier === "jobs:queued");
       const before = pushes.filter((push) => push.at < asked);
       const edit = pushes.filter((push) => push.at >= asked && push.at <= settled).at(-1);
       sessions[name] = {
@@ -119,6 +138,7 @@ export class PushesCheck {
           settledMs,
           written: edit?.written ?? 0,
           pushes: pushes.filter((push) => push.at >= asked && push.at <= settled).length,
+          sequencer,
         },
       };
       if (name === "rest") {
@@ -129,6 +149,10 @@ export class PushesCheck {
           );
       }
       if (edit === undefined) failures.push(`${name}: no push answered the keystroke`);
+      if (name === "rest" && (placed < 0 || listed.length > 0))
+        failures.push(
+          `rest: the keystroke's batch ran after ${listed.length} listings of its term: ${JSON.stringify(sequencer)}`,
+        );
     }
     clearTimeout(guard);
     const rest = sessions.rest?.edit.written ?? 0;

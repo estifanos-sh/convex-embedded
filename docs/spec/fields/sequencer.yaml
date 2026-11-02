@@ -23,6 +23,15 @@ Wake:
     the record that woke it. Concurrent wakes of a stopped driver still meet, one starting the term.
   from: [Driver, Row]
 
+Seeded:
+  rule: >-
+    A wake that starts a term hands it the queues as the wake's snapshot lists them, read in the
+    query that found no term live, and the term starts its first batches from that listing: it is
+    the listing a term reads, taken earlier, and a record queued after it has a wake of its own,
+    which finds the term live, and is in the term's next listing.
+  from: [Wake, Driver]
+  checked: [pushes]
+
 Batch:
   rule: >-
     A batch is one transaction: its records placed at the head, each merged on its writer's branch,
