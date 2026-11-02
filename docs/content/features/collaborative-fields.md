@@ -46,7 +46,19 @@ write an item without `_id` to add it, leave one out to remove it, and reorder t
 
 Large documents are normalized the Convex way: keep each block in a row of its own with its own
 rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks with an ordinary
-paginated query. `e.list`, `e.tree` and `e.cell` are declared inside an `e.doc` projection only;
+paginated query. The list is the recommendation because concurrent offline reorders merge.
+
+Its cost is that of any Convex array field: a handler that reads the list reads all of it, so the
+cost of a mutation that does grows with the list (about 57 KB per insert at 2,000 blocks), and the
+list holds at most 8,192 items ([Convex's limits](https://docs.convex.dev/production/state/limits)).
+For a collection larger than that, or one whose handlers should not read it whole, order the rows
+by a key of their own (a number or a fractional string in an indexed field) and read them with an
+index; the choice is the application's, and what it gives up is the merged reorder: a row's key is
+a plain column, so concurrent moves of one row behave as plain Convex does: each move runs again
+on the deployment in arrival order, the last one stands, and a device whose move ran on a different
+order than it showed keeps what it showed as a `rejected` revision.
+
+`e.list`, `e.tree` and `e.cell` are declared inside an `e.doc` projection only;
 `e.text`, `e.count` and `e.set` are fields of their own too. Offline, a mutation runs on the device
 and its change merges when it reaches the deployment; a scheduled or internal mutation writes the
 same way on the deployment. When the deployment's run of the mutation writes the field differently

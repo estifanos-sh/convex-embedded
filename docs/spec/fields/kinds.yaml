@@ -70,7 +70,15 @@ Normalized:
   rule: >-
     There are no paged fields: a large document is rows of a blocks table, each its own rich text,
     ordered by an `e.list(v.id("blocks"))` on the parent and each block, read by a paginated query.
-  from: [principles.OnePath, principles.Convex]
+    The list is chosen because concurrent offline reorders merge. A handler that reads the list
+    reads all of it, so a mutation's cost grows with the list as a Convex array document field's
+    does, up to the 8,192 items an array holds; an app that needs more orders its rows by a key of
+    their own (an index on a per-row order key) and loses the merged reorder.
+  from: [principles.OnePath, principles.Convex, principles.Cost]
+  source:
+    - name: Convex limits
+      what: the 8,192-item array bound and a document read whole
+      url: https://docs.convex.dev/production/state/limits
 
 Commands:
   rule: >-
