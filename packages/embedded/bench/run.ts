@@ -109,6 +109,7 @@ const CHECKS = [
   "forged",
   "basezero",
   "letgo",
+  "pushes",
   "inserts",
   "actions",
   "parts",
