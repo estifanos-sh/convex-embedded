@@ -152,6 +152,7 @@ const CHECKS = [
   "priority",
   "open",
   "listed",
+  "touched",
   "written",
   "collect",
   "sweep",

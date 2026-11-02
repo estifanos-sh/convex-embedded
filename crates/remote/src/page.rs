@@ -88,10 +88,7 @@ pub enum PageRequest {
     /// reads them at one snapshot, in order, as many as its transaction holds room for.
     Open { opens: Vec<Value> },
     /// docs/spec/sync/pages.yaml, Detected
-    Detect {
-        opens: Vec<Value>,
-        detection: String,
-    },
+    Detect { open: Value, detection: String },
     Rerun {
         page_id: String,
         /// The base the store holds the page at: a page held at another base than the
@@ -209,9 +206,9 @@ impl PageRequest {
                 request = request.value("opens", Value::Array(opens.clone()));
                 "open"
             }
-            Self::Detect { opens, detection } => {
+            Self::Detect { open, detection } => {
                 request = request
-                    .value("opens", Value::Array(opens.clone()))
+                    .value("open", open.clone())
                     .text("detection", detection);
                 "detect"
             }
@@ -280,7 +277,9 @@ impl PageRead {
             Some(Value::Bytes(packed)) => Self::carried(&pages, &packed)?,
             Some(_) => return Err(fields.invalid("opened", "bytes")),
         };
-        fields.optional_string("detection")?;
+        if !matches!(fields.optional("detections"), None | Some(Value::Array(_))) {
+            return Err(fields.invalid("detections", "array"));
+        }
         fields.only(&[])?;
         Ok(Answered::Pages(Self {
             pages,

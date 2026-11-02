@@ -2,7 +2,7 @@
 //! watches that keep them current, and the re-runs that tile or read them whole again. Every page
 //! write goes through the pull lane's write queue, one batch at a time.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -735,7 +735,7 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/pages.yaml, Detected
     detectors: BTreeMap<QueryId, Detector>,
     detected: BTreeMap<Arc<str>, QueryId>,
-    kept: BTreeMap<Option<u64>, SubscriberId>,
+    kept: BTreeMap<Option<u64>, Vec<(Arc<str>, SubscriberId)>>,
     /// The function and retained result of each open a subscribed read names, by its query.
     opened: BTreeMap<QueryId, Vec<(String, String)>>,
     asked: BTreeMap<QueryId, Vec<Value>>,
@@ -871,7 +871,12 @@ impl RowsLane {
 
     /// docs/spec/sync/hosted.yaml, Printed
     pub(crate) fn detecting(&self, query: QueryId) -> bool {
-        self.detectors.contains_key(&query) || self.kept.values().any(|kept| kept.query() == query)
+        self.detectors.contains_key(&query)
+            || self
+                .kept
+                .values()
+                .flatten()
+                .any(|(_, kept)| kept.query() == query)
     }
 
     /// The application function and retained result of the held page `page_id`.
@@ -1178,33 +1183,60 @@ impl RowsLane {
         else {
             return Ok(Some(result));
         };
-        let (Some(Value::String(detection)), Some(Value::Array(groups))) = (
-            answer.get("detection"),
+        let (
+            Some(Value::Array(detections)),
+            Some(Value::Array(groups)),
+            Then::Open { opens: held, .. },
+        ) = (
+            answer.get("detections"),
             answer
                 .get("registration")
                 .and_then(|registration| registration.get("groups")),
-        ) else {
+            &asking.then,
+        )
+        else {
             return Ok(Some(result));
         };
-        let request = PageRequest::Detect {
-            opens: opens.into_iter().take(groups.len()).collect(),
-            detection: detection.clone(),
-        };
-        let args = SyncClient::serialize(request.args(
-            &session.config.runtime,
-            asking.replica.as_str(),
-            asking.era,
-        )?);
         let path = protocol::pull_function()?.into_udf_path();
-        if let Some(shared) = session.base.query_of(&path, &args) {
-            if self.detectors.contains_key(&shared) {
-                self.fire(shared);
-                self.watched(session)?;
-            }
+        let mut asked = Vec::with_capacity(groups.len());
+        let mut shared = Vec::new();
+        for ((open, held), detection) in opens
+            .into_iter()
+            .zip(held)
+            .zip(detections)
+            .take(groups.len())
+        {
+            let Value::String(detection) = detection else {
+                continue;
+            };
+            let request = PageRequest::Detect {
+                open,
+                detection: detection.clone(),
+            };
+            let args = SyncClient::serialize(request.args(
+                &session.config.runtime,
+                asking.replica.as_str(),
+                asking.era,
+            )?);
+            shared.extend(session.base.query_of(&path, &args));
+            asked.push((Arc::clone(&held.scope), args));
+        }
+        let shared = shared
+            .into_iter()
+            .filter(|query| self.detectors.contains_key(query))
+            .collect::<Vec<_>>();
+        for query in &shared {
+            self.fire(*query);
+        }
+        if !shared.is_empty() {
+            self.watched(session)?;
         }
         self.unsubscribe(session);
-        self.kept
-            .insert(front, session.base.subscribe_serialized(path, args));
+        let kept = asked
+            .into_iter()
+            .map(|(scope, args)| (scope, session.base.subscribe_serialized(path.clone(), args)))
+            .collect();
+        self.kept.insert(front, kept);
         session.need()?;
         Ok(Some(result))
     }
@@ -1221,7 +1253,7 @@ impl RowsLane {
     }
 
     fn unkeep(&mut self, front: Option<u64>) {
-        if let Some(subscriber_id) = self.kept.remove(&front) {
+        for (_, subscriber_id) in self.kept.remove(&front).into_iter().flatten() {
             self.dropped.push(subscriber_id);
         }
     }
@@ -1232,35 +1264,47 @@ impl RowsLane {
         session: &Session,
         owned: &[(PageAnswer, HeldPage)],
         front: Option<u64>,
-    ) -> Option<QueryId> {
-        let subscriber_id = self.kept.remove(&front)?;
-        if Self::fired(session.base.latest_results(), &subscriber_id) {
-            self.dropped.push(subscriber_id);
-            return None;
+    ) -> BTreeMap<String, QueryId> {
+        let mut parking = BTreeMap::new();
+        let Some(kept) = self.kept.remove(&front) else {
+            return parking;
+        };
+        let mut answered = BTreeMap::<&str, (BTreeSet<Arc<str>>, Vec<&str>)>::new();
+        for (answer, held) in owned {
+            if let PageAnswer::Rows { page_id, page } = answer {
+                let (pages, fields) = answered.entry(&held.scope).or_default();
+                pages.insert(self.page_key(page_id));
+                fields.extend(page.merge.iter().map(|merge| merge.reference.as_str()));
+            }
         }
-        let pages = owned
-            .iter()
-            .filter_map(|(answer, _)| match answer {
-                PageAnswer::Rows { page_id, .. } => Some(self.page_key(page_id)),
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>();
-        if pages.is_empty() {
-            self.dropped.push(subscriber_id);
-            return None;
+        for (scope, subscriber_id) in kept {
+            let Some((pages, fields)) = answered.remove(&*scope) else {
+                self.dropped.push(subscriber_id);
+                continue;
+            };
+            if Self::fired(session.base.latest_results(), &subscriber_id) {
+                self.dropped.push(subscriber_id);
+                continue;
+            }
+            let query = subscriber_id.query();
+            for page_id in &pages {
+                self.detected.insert(Arc::clone(page_id), query);
+            }
+            parking.extend(fields.into_iter().map(|field| (field.to_owned(), query)));
+            match self.detectors.entry(query) {
+                Entry::Occupied(mut shared) => {
+                    shared.get_mut().pages.extend(pages);
+                    self.dropped.push(subscriber_id);
+                }
+                Entry::Vacant(free) => {
+                    free.insert(Detector {
+                        subscriber_id,
+                        pages,
+                    });
+                }
+            }
         }
-        let query = subscriber_id.query();
-        for page_id in &pages {
-            self.detected.insert(Arc::clone(page_id), query);
-        }
-        self.detectors.insert(
-            query,
-            Detector {
-                subscriber_id,
-                pages,
-            },
-        );
-        Some(query)
+        parking
     }
 
     /// The scope's own key for the entry `key`, which every set of entries shares.
@@ -2177,7 +2221,7 @@ impl RowsLane {
             session.base.unsubscribe(watch.subscriber_id);
         }
         self.undetect_all();
-        for (_, subscriber_id) in std::mem::take(&mut self.kept) {
+        for (_, subscriber_id) in std::mem::take(&mut self.kept).into_values().flatten() {
             self.dropped.push(subscriber_id);
         }
         self.unsubscribe(session);
@@ -3236,9 +3280,8 @@ impl RowsLane {
             .map(|answer| answer.at(snapshot))
             .collect();
         let owned = self.opened(opens, &groups, answers, front.is_some())?;
-        if let Some(query) = self.kept(session, &owned, front) {
-            pulls.feeds.park(&token, query);
-        }
+        let parking = self.kept(session, &owned, front);
+        pulls.feeds.park(&token, &parking);
         let tick = self.apply(session, pulls, owned, None)?;
         pulls.feeds.decided(self.reads);
         Ok(tick)

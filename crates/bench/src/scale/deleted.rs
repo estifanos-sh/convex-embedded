@@ -302,7 +302,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"d"}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detections":["d"]}}"#,
             pages.join(","),
             groups.join(",")
         )

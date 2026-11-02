@@ -313,7 +313,7 @@ impl Played {
                                 .collect();
                             let groups = vec![r#"{"pages":[{"at":0}]}"#; pages.len()];
                             format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"d"}}"#,
+                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detections":["d"]}}"#,
                                 pages.join(","),
                                 groups.join(",")
                             )

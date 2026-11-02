@@ -294,7 +294,14 @@ shown beside plain Convex's answer of the same query, and the bytes the device r
 shows the edit counted by the answer that carried them; the gate holds the bytes the open's own
 subscription sends for the change at 640 rows within 1.5x of those at 64, and the open's bytes per
 row shown within 4x of plain Convex's at both; docs/spec/sync/pages.yaml, Detected and Lean,
-docs/spec/fields/feeds.yaml, Carried, `bench/listed.ts`), `written`
+docs/spec/fields/feeds.yaml, Carried, `bench/listed.ts`), `touched` (a device holds 100 and then
+1,000 pages of 64 plain rows, once as a paginated list loaded a page at a time from the cursor the
+page before answered and once as as many queries of a page each asked at once, and the deployment
+rewrites a row of the middle page; plain Convex's client holds the same pages beside it: the bytes
+the device receives and the page subscriptions it adds for the change, counted until its `ack` ran
+the page's watch again, and the runs of `embedded:pull` and documents they read over the change,
+counted from the backend's log beside plain Convex's runs of the same queries, at 1,000 pages stay
+those at 100, docs/spec/sync/pages.yaml, Detected, `bench/touched.ts`), `written`
 (a device loads a paginated list of `--scales` rows 40 a page over a hop 50 ms each way, and while
 its third page is on the wire inserts a row past the list's end, or removes one of its first page:
 every page still loads, 40 rows each, to the deployment's end, and the write lands,

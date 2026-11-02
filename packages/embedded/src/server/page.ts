@@ -119,7 +119,7 @@ export const openValidator = v.object({
 export const detectValidator = v.object({
   kind: v.literal("detect"),
   ...scope,
-  opens: v.array(openingValidator),
+  open: openingValidator,
   detection: v.string(),
 });
 
@@ -309,7 +309,7 @@ export const readValidator = v.object({
   /** {@link Carried} */
   opened: v.optional(v.bytes()),
   /** {@link Detected} */
-  detection: v.optional(v.string()),
+  detections: v.optional(v.array(v.string())),
 });
 
 /** {@link Detected} */
@@ -658,11 +658,13 @@ export class Page {
     const { rows } = this.installation.component;
     const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
     if (request.kind === "open") {
-      const { groups, pages } = await this.opens(ctx, request, carry);
-      const answer = {
-        ...(await this.answered(ctx, scope, groups, pages)),
-        detection: Page.detection(groups, pages),
-      };
+      const { groups, pages, detections } = await this.opens(
+        ctx,
+        request.runtime,
+        request.opens,
+        carry,
+      );
+      const answer = { ...(await this.answered(ctx, scope, groups, pages)), detections };
       const opened = Page.whole(answer, Page.carry(groups));
       return { ...answer, ...(opened === undefined ? {} : { opened }) };
     }
@@ -689,8 +691,8 @@ export class Page {
   /** {@link Detected} */
   async detect(ctx: Reader, request: DetectRequest): Promise<Infer<typeof detectedValidator>> {
     await Page.scope(ctx, request);
-    const { groups, pages } = await this.opens(ctx, request, undefined);
-    return { detected: Page.detection(groups, pages) !== request.detection };
+    const { detections } = await this.opens(ctx, request.runtime, [request.open], undefined);
+    return { detected: detections[0] !== request.detection };
   }
 
   /**
@@ -704,21 +706,23 @@ export class Page {
    */
   private async opens(
     ctx: Reader,
-    request: OpenRequest | DetectRequest,
+    runtime: PageRequest["runtime"],
+    openings: readonly Opening[],
     carry: ArrayBuffer | undefined,
-  ): Promise<{ groups: Read[]; pages: PageResult[] }> {
+  ): Promise<{ groups: Read[]; pages: PageResult[]; detections: string[] }> {
     const groups: Read[] = [];
     const pages: PageResult[] = [];
+    const detections: string[] = [];
     const meter = new Meter(ctx);
     let most: Partial<Usage> = {};
-    for (const [index, opening] of request.opens.entries()) {
+    for (const [index, opening] of openings.entries()) {
       if (index > 0 && !(await meter.reserve(Meter.plus(most, Page.#LATER)))) break;
       const before = await meter.used();
       let pieces: Piece[];
       let answered: PageResult[];
       try {
         pieces = await this.opened(ctx, opening, carry, String(index));
-        answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
+        answered = await this.answers(ctx, runtime, pieces, [], new Map(), []);
       } catch (error) {
         const why = Page.failed(error);
         if (why === undefined) {
@@ -726,19 +730,23 @@ export class Page {
           throw error;
         }
         if (index > 0 && why.refusal === "limitExceeded") break;
+        const refused: PageResult = { pageId: "", ...why, removed: [] };
         groups.push(why);
-        pages.push({ pageId: "", ...why, removed: [] });
+        pages.push(refused);
+        detections.push(Page.detection(why, [refused]));
         most = Meter.most(most, before, await meter.used());
         continue;
       }
       if (index > 0 && pieces.some((piece) => piece.run?.refused?.refusal === "limitExceeded"))
         break;
-      groups.push({ pages: Page.registered(pieces, answered), pieces });
+      const group = { pages: Page.registered(pieces, answered), pieces };
+      groups.push(group);
       pages.push(...answered);
+      detections.push(Page.detection(group, answered));
       most = Meter.most(most, before, await meter.used());
       if (pieces.some((piece) => piece.run?.journaled === true)) break;
     }
-    return { groups, pages };
+    return { groups, pages, detections };
   }
 
   private async answered(
@@ -759,11 +767,9 @@ export class Page {
   }
 
   /** {@link Detected} */
-  private static detection(groups: readonly Read[], pages: readonly PageResult[]): string {
+  private static detection(group: Read, pages: readonly PageResult[]): string {
     return hashValue(Domain.VALUE, {
-      groups: groups.map((group) =>
-        "pieces" in group ? { replaces: group.replaces ?? null, pages: group.pages } : group,
-      ),
+      group: "pieces" in group ? { replaces: group.replaces ?? null, pages: group.pages } : group,
       refused: pages.filter((page) => "refused" in page),
     });
   }

@@ -1568,11 +1568,14 @@ impl Feeds {
     }
 
     /// docs/spec/fields/feeds.yaml, Parked
-    pub(crate) fn park(&mut self, token: &str, query: QueryId) {
+    pub(crate) fn park(&mut self, token: &str, by: &BTreeMap<String, QueryId>) {
         let Some(pins) = self.riding.get(token) else {
             return;
         };
         for pin in pins {
+            let Some(&query) = by.get(&pin.field) else {
+                continue;
+            };
             if self.parking.insert(pin.field.clone(), query).is_none() {
                 self.parked
                     .entry(query)

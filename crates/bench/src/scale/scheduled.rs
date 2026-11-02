@@ -137,7 +137,7 @@ impl Played {
                         })
                         .unzip();
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"d"}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detections":["d"]}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
                         pages.join(","),
                         groups.join(","),

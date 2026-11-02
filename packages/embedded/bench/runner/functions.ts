@@ -5,6 +5,7 @@ import { Table } from "./table.ts";
 import type { Line as SequencerLine } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Batched } from "../../../../docs/spec/fields/base.yaml";
+import type { Detected } from "../../../../docs/spec/sync/pages.yaml";
 
 /** A workload's timed part, in epoch seconds. */
 export interface Window {
@@ -362,8 +363,80 @@ export class Verdicts {
       report.check.pass === true &&
       !this.red.has(name) &&
       this.lined(name, report).length === 0 &&
-      this.grown(report).every((gate) => gate.pass)
+      this.counted(report).every((gate) => gate.pass)
     );
+  }
+
+  counted(report: Json): Gate[] {
+    return [...this.grown(report), ...this.touched(report)];
+  }
+
+  /** {@link Detected}: `embedded:pull`'s runs and documents over one change, beside plain Convex's. */
+  touched(report: Json): Gate[] {
+    const changes = records(report.changes);
+    const cost = (shape: unknown, subject: string, pages: number, identifiers: string[]) => {
+      const change = changes.find(
+        (each) => each.shape === shape && each.subject === subject && each.pages === pages,
+      );
+      const within =
+        change === undefined
+          ? []
+          : this.functions.within({
+              name: "",
+              first: Number(change.from),
+              last: Number(change.to),
+            });
+      const runs = within
+        .slice(within.findIndex((event) => event.identifier === change?.by) + 1)
+        .filter(
+          (event) =>
+            identifiers.includes(text(event.identifier)) &&
+            !event.error &&
+            event.cachedResult !== true,
+        );
+      return {
+        runs: runs.length,
+        documents: runs.reduce(
+          (sum, event) =>
+            sum +
+            Number(record(event.usageStats) ? (event.usageStats.databaseReadDocuments ?? 0) : 0),
+          0,
+        ),
+      };
+    };
+    const held = [...new Set(changes.map((change) => Number(change.pages)))].sort((a, b) => a - b);
+    const [n, m] = held;
+    if (n === undefined || m === undefined) return [];
+    return [...new Set(changes.map((change) => change.shape))].flatMap((shape) => {
+      const small = cost(shape, "embedded", n, ["embedded:pull"]);
+      const large = cost(shape, "embedded", m, ["embedded:pull"]);
+      const plain = cost(shape, "plain", n, ["watch:paged", "watch:window"]);
+      const plainM = cost(shape, "plain", m, ["watch:paged", "watch:window"]);
+      return [
+        {
+          item: "touched",
+          gate: `${text(shape)}: embedded:pull runs one change costs (plain Convex ${plain.runs} at N, ${plainM.runs} at M)`,
+          unit: "runs per change",
+          n,
+          m,
+          at: small.runs,
+          atM: large.runs,
+          bound: "at M <= at N",
+          pass: small.runs > 0 && large.runs <= small.runs,
+        },
+        {
+          item: "touched",
+          gate: `${text(shape)}: embedded:pull documents one change reads (plain Convex ${plain.documents} at N, ${plainM.documents} at M)`,
+          unit: "documents read per change",
+          n,
+          m,
+          at: small.documents,
+          atM: large.documents,
+          bound: "<= 1.5x",
+          pass: small.documents > 0 && large.documents <= 1.5 * small.documents,
+        },
+      ];
+    });
   }
 
   /** {@link Batched}: the most-written push of each call's window, read per written, must not grow. */
@@ -404,7 +477,7 @@ export class Verdicts {
 
   get gates(): string[] {
     return this.rows.flatMap(([, report]) =>
-      this.grown(report).map((gate) => `gate ${JSON.stringify(gate)}`),
+      this.counted(report).map((gate) => `gate ${JSON.stringify(gate)}`),
     );
   }
 
@@ -430,7 +503,7 @@ export class Verdicts {
           const failures = [
             ...(Array.isArray(check.failures) ? check.failures.map(text) : []),
             ...this.lined(name, report),
-            ...this.grown(report)
+            ...this.counted(report)
               .filter((gate) => !gate.pass)
               .map(
                 (gate) =>

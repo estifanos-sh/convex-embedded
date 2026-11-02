@@ -1158,7 +1158,7 @@ pub(super) struct Deployment {
     /// Each detection's query, answered that its opens read otherwise once their hold answers:
     /// an open's pages land with its read and are watched only once its detection answers so
     /// (docs/spec/sync/pages.yaml, Detected).
-    pub(super) detections: Vec<u64>,
+    pub(super) detections: Vec<(u64, u64)>,
     /// Whether a hold's answer has every detection answer that its opens read otherwise.
     pub(super) fires: bool,
     pub(super) blocks: u64,
@@ -1370,9 +1370,10 @@ impl Deployment {
             .map(|open| self.group(open, hash))
             .unzip();
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detection":"{hash}"}}"#,
+            r#"{{"pages":[{}],"registration":{{"groups":[{}]}},"detections":[{}]}}"#,
             pages.join(","),
-            groups.join(",")
+            groups.join(","),
+            vec![format!(r#""{hash}""#); groups.len()].join(",")
         )
     }
 
@@ -1412,7 +1413,8 @@ impl Deployment {
                         Some("open") => updates.push((query, self.opened(request, "h"))),
                         Some("detect") => {
                             updates.push((query, r#"{"detected":false}"#.to_owned()));
-                            self.detections.push(query);
+                            self.detections
+                                .push((query, request["open"]["args"]["n"].as_u64().unwrap_or(0)));
                         }
                         Some("watch") => {
                             let id = request["pageId"].as_str().unwrap_or("").to_owned();
@@ -1439,7 +1441,7 @@ impl Deployment {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
                     Some("hold") if self.fires => {
-                        for query in std::mem::take(&mut self.detections) {
+                        for (query, _) in std::mem::take(&mut self.detections) {
                             again.push((query, r#"{"detected":true}"#.to_owned()));
                         }
                         self.hold(request)
@@ -2045,36 +2047,40 @@ fn detected(dir: &Path, n: usize) -> Result<(usize, u64, u64), String> {
     deployment.fires = false;
     deployment.drain()?;
     let detections = std::mem::take(&mut deployment.detections);
-    if !deployment.watching.is_empty() || detections.is_empty() {
+    if !deployment.watching.is_empty() || detections.len() != n {
         return Err(format!(
-            "{} pages watched under {} detections before any answered a change",
+            "{} pages watched under {} detections of {n} entries before any answered a change",
             deployment.watching.len(),
             detections.len()
         ));
     }
-    let answered = |detected: bool| {
-        detections
-            .iter()
-            .map(|query| (*query, format!(r#"{{"detected":{detected}}}"#)))
-            .collect::<Vec<_>>()
-    };
+    let stood = detections
+        .iter()
+        .map(|(query, _)| (*query, r#"{"detected":false}"#.to_owned()))
+        .collect::<Vec<_>>();
     deployment.allocated = 0;
-    deployment.transition(deployment.version.0, &answered(false));
+    deployment.transition(deployment.version.0, &stood);
     deployment.drain()?;
-    let stood = deployment.allocated;
+    let standing = deployment.allocated;
     if !deployment.watching.is_empty() {
         return Err("a detection that read alike watched its pages".to_owned());
     }
+    let touched = as_u64(n / 2);
+    let changed = detections
+        .iter()
+        .filter(|(_, at)| *at == touched)
+        .map(|(query, _)| (*query, r#"{"detected":true}"#.to_owned()))
+        .collect::<Vec<_>>();
     deployment.allocated = 0;
-    deployment.transition(deployment.version.0, &answered(true));
+    deployment.transition(deployment.version.0, &changed);
     deployment.drain()?;
-    if deployment.watching.len() != n {
+    if deployment.watching.len() != 1 {
         return Err(format!(
-            "{} of {n} pages watched once their detections answered a change",
+            "{} of {n} pages watched once one entry's detection answered a change",
             deployment.watching.len()
         ));
     }
-    Ok((detections.len(), stood, deployment.allocated))
+    Ok((detections.len(), standing, deployment.allocated))
 }
 
 fn detections(dir: &Path) -> Result<bool, String> {
@@ -2082,7 +2088,7 @@ fn detections(dir: &Path) -> Result<bool, String> {
     let (count, stood, fired) = detected(dir, n)?;
     let (count_m, stood_m, fired_m) = detected(dir, 10 * n)?;
     println!(
-        "driver: detections of {n} entries: {count}, a standing answer of each {stood} B, a change {fired} B; of {}: {count_m}, {stood_m} B, {fired_m} B",
+        "driver: detections of {n} entries: {count}, their standing answer {stood} B, a change to one entry {fired} B; of {}: {count_m}, {stood_m} B, {fired_m} B",
         10 * n
     );
     let mut held = report(
@@ -2095,13 +2101,13 @@ fn detections(dir: &Path) -> Result<bool, String> {
         stood_m / as_u64(count_m.max(1)) <= 2 * (stood / as_u64(count.max(1))).max(1),
     );
     held &= report(
-        "detection: a change its detection answers",
-        "bytes allocated a page watched",
+        "detection: a change to one entry, over entries held",
+        "bytes allocated a change",
         n,
-        as_i64(usize::try_from(fired).unwrap_or(usize::MAX) / n),
-        as_i64(usize::try_from(fired_m).unwrap_or(usize::MAX) / (10 * n)),
+        as_i64(usize::try_from(fired).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(fired_m).unwrap_or(usize::MAX)),
         "<= 2x",
-        fired_m / as_u64(10 * n) <= 2 * (fired / as_u64(n)).max(1),
+        fired_m <= 2 * fired.max(1),
     );
     Ok(held)
 }
