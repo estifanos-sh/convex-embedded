@@ -17,46 +17,14 @@ Nested:
 
 Watch:
   rule: >-
-    Each held page's watch (`embedded:pull` `watch`) answers whole the rows whose member hash
-    differs and the rows it no longer returns, or `split`; a detected page is watched only once its
-    detection fires (Detected).
+    An open is let go of once it answers, and each page it held is watched (`embedded:pull` `watch`)
+    once its hold names it (Staged). A watch answers whole the rows whose member hash differs from
+    what the page's hold recorded and the rows it no longer returns, or `split`, so a change reruns
+    only the watches of the pages whose reads it wrote, and the first change after an open costs what
+    any later one does (Cost). An open costs its pages' watches' first runs, each reading only its
+    own page.
   from: [principles.Deterministic, principles.Cost]
-
-Detected:
-  rule: >-
-    An open's answer carries, for each open it answered, a digest of what that open read but for the
-    snapshots it carried. An open asked alone that answered one page stays subscribed as that page's
-    own detection, as a Convex query stays subscribed, its read carrying a token so no other open
-    shares it, until an answer of it the device takes carries a snapshot (fields/feeds.yaml,
-    Carried); then it is let go of and its detection asked to push is subscribed in its place: that
-    open and the digest taken, whose run answers one boolean while its open reads that digest and
-    else its open's whole answer, carrying no snapshot, as a re-run carries none. Convex sends
-    either's result again only when it differs, and the device takes that whole answer as a re-run
-    of the page reads it, held by the re-run's hold (Redeemed), when it reads the page's own range
-    (one page, ending where the page ends), so a change costs one run and one hold. That hold
-    carries the first pins of the fields the answer newly discloses, as an open's does
-    (fields/pins.yaml, Held), and those fields park behind the open (fields/feeds.yaml, Parked). An
-    answer whose digest is the one taken changes nothing; one whose range moved (a row in or out of
-    the page) fires, as does a failure, and a take whose hold does not land its page fires. The
-    opens of a read of several, or an open tiled in several pages, are let go of once it answers,
-    and each open's detection subscribed in its place: that open and its digest, whose run reads it
-    again and answers only whether it reads otherwise, so a change reruns only the detection whose
-    open read it, never the opens read beside them. A detection fires when it answers that its open
-    reads otherwise, or fails. A page a detection stands for is not watched and stands at every
-    transition until it fires, a lone open's only while the page holds its latest answer; once it
-    fires each of its pages is watched, which answers against the members its hold recorded, the
-    fields its pages parked join their feeds (fields/feeds.yaml, Parked), and the detection is
-    unsubscribed once. A pending, refused or closed page is watched as any other; an open no page of
-    which answered rows, a page released, re-run or refused by the store, a rebase and a close let
-    go of its detection; a detection asked again with the same arguments first lets go of the one it
-    would share. A new connection asks a lone open's subscription as its detection asked to push,
-    with the digest last taken, so an unchanged page answers one boolean there rather than its whole
-    answer and a changed one its answer, taken as any; a boolean that its page reads as a digest
-    other than the one it holds fires. A read of several costs one run more an open, its detection's
-    first, and a lone open whose answer carried a snapshot one run more, its pushing detection's
-    first, which runs the open whole.
-  from: [Watch, Staged, Redeemed, Applied, principles.Convex, principles.Cost, principles.Events]
-  checked: [touched]
+  checked: [touched, listed, edited]
 
 Caller:
   rule: >-
@@ -152,8 +120,7 @@ Staged:
   rule: >-
     An open's pages land when its read answers, each record keeping the group it was read in; the page
     is watched, acknowledged, re-run or closed only once its hold names its id, and has not answered for
-    Applied until then, after which it has answered at its read's time, or stands as Detected
-    states. A store reopened before the
+    Applied until then, after which it has answered at its read's time. A store reopened before the
     hold answered sends it again, which the group's redemption answers alike.
   from:
     [Hold, Redeemed, Applied, queries/watches.Settled, principles.Deterministic, principles.NoLoss]
@@ -314,10 +281,8 @@ Collected:
 Cost:
   rule: >-
     A re-run costs what the page returns, within a log factor, and an `ack` what the answers changed:
-    a change costs a watched page two runs, and K changes send K bodies, never K²; a page its lone
-    open stands for costs one run and one hold a change, sending its page whole as Convex does, and
-    no snapshot (Detected). The second run is the
-    `ack`'s: a watch leaves out a row it already sent only by reading a fact that orders the
+    a change costs a watched page two runs, and K changes send K bodies, never K². The second run is
+    the `ack`'s: a watch leaves out a row it already sent only by reading a fact that orders the
     device's `ack` against the row's change, which is either the `ack`'s own write, then in the
     read set of the run that sent the row, or a stamp every write to the page's rows carries, read
     as a bound on the acks a run reads. Convex gives a query no such stamp (no commit or snapshot

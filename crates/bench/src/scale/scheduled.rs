@@ -137,16 +137,17 @@ impl Played {
                         })
                         .unzip();
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detections":["d"]}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
                         pages.join(","),
                         groups.join(","),
                     ));
                 }
-                if add["type"] == "Add" && request["kind"] == "detect" {
+                if add["type"] == "Add" && request["kind"] == "watch" {
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"detected":false}},"logLines":[]}}"#,
-                        add["queryId"].as_u64().unwrap_or(0)
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pageId":"{}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#,
+                        add["queryId"].as_u64().unwrap_or(0),
+                        request["pageId"].as_str().unwrap_or("")
                     ));
                 }
                 if add["type"] == "Add" && request["kind"] == "identity" {

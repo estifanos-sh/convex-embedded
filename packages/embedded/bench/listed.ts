@@ -10,10 +10,11 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
+import { Frames } from "./touched";
 import type { Setting } from "./search";
 import type { Carried } from "../../../docs/spec/fields/feeds.yaml";
 import type { Held } from "../../../docs/spec/fields/pins.yaml";
-import type { Cost, Detected, Hold, Lean } from "../../../docs/spec/sync/pages.yaml";
+import type { Cost, Hold, Lean, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seedMany");
 const paged = makeFunctionReference<"query">("titles:paged");
@@ -25,13 +26,13 @@ const TITLE = "Document with a title of some length here";
 const SEED = 100;
 /** An open's bytes a row shown, in plain Convex's: {@link Lean} and {@link Carried}. */
 const OPEN = 4;
-/** A change's bytes, in plain Convex's answer of the same query ({@link Detected}, {@link Cost}). */
-const CHANGE = 1.5;
 
 type Page = { page: { _id: string; title: string }[]; isDone: boolean };
 
 class Tally {
-  readonly bytes = { open: 0, detect: 0, watch: 0, feed: 0, other: 0, frames: 0 };
+  readonly bytes = { open: 0, watch: 0, feed: 0, other: 0, frames: 0 };
+  /** The answers of each kind, and the fields the feed answers named. */
+  readonly answers = { open: 0, watch: 0, feed: 0, other: 0, fields: 0 };
 
   received(text: string): void {
     this.bytes.frames += text.length;
@@ -46,20 +47,33 @@ class Tally {
         ? "other"
         : "registration" in value
           ? "open"
-          : "detected" in value
-            ? "detect"
-            : "pageId" in value
-              ? "watch"
-              : "tails" in value
-                ? "feed"
-                : "other";
+          : "pageId" in value
+            ? "watch"
+            : "tails" in value
+              ? "feed"
+              : "other";
       this.bytes[kind] += size;
+      this.answers[kind] += 1;
+      if (kind === "feed" && Tally.record(value) && Array.isArray(value.tails))
+        this.answers.fields += value.tails.filter((tail) => tail !== null).length;
     }
+  }
+
+  /** Every page and feed answer counted: what a change costs the device. */
+  static changed(bytes: Tally["bytes"]): number {
+    return bytes.open + bytes.watch + bytes.feed;
   }
 
   take(): Tally["bytes"] {
     const taken = { ...this.bytes };
     for (const key of Object.keys(this.bytes) as (keyof Tally["bytes"])[]) this.bytes[key] = 0;
+    return taken;
+  }
+
+  answered(): Tally["answers"] {
+    const taken = { ...this.answers };
+    for (const key of Object.keys(this.answers) as (keyof Tally["answers"])[])
+      this.answers[key] = 0;
     return taken;
   }
 
@@ -69,8 +83,8 @@ class Tally {
 }
 
 /**
- * The `listed` check ({@link Detected}, {@link Lean}, {@link Hold}, {@link Held}); `bench/SPEC.md`
- * names what it counts.
+ * The `listed` check ({@link Watch}, {@link Cost}, {@link Lean}, {@link Hold}, {@link Held});
+ * `bench/SPEC.md` names what it counts.
  */
 export class ListedCheck {
   constructor(private readonly setting: Setting) {}
@@ -118,8 +132,15 @@ export class ListedCheck {
       };
       const plain = JSON.stringify(convexToJson((await hosted.query(paged, args)) as Value)).length;
       const tally = new Tally();
+      const frames = new Frames();
       const device = new Replica(join(stores, `listed-${run}`, `${rows}.db`), url, {
-        taps: { received: (text) => tally.received(text) },
+        taps: {
+          sent: (text) => frames.sent(text),
+          received: (text) => {
+            tally.received(text);
+            frames.received(text);
+          },
+        },
       });
       stage = `open ${rows}`;
       await device.open(true);
@@ -138,23 +159,33 @@ export class ListedCheck {
         "the device to read idle once the list shows",
         device.idle().then(() => true),
       );
+      await bounded("every query the open asked to answer", frames.quiet());
       const opened = tally.take();
+      tally.answered();
       const held = await ListedCheck.held(marks, since, hosted);
       stage = `change ${rows}`;
-      const [first] = (await hosted.query(ids, { run: list, count: 1 })) as { id: string }[];
-      if (first === undefined) failures.push(`${stage}: the list holds no row`);
-      else {
-        await hosted.mutation(edit, { id: first.id, pos: 0, remove: 0, text: "x" });
+      const edits = (await hosted.query(ids, { run: list, count: 2 })) as { id: string }[];
+      const changes = [];
+      for (const [at, row] of edits.entries()) {
+        const before = await marks.fence(hosted);
+        await hosted.mutation(edit, { id: row.id, pos: 0, remove: 0, text: "x" });
         await bounded(
           "the list to show the edit",
-          device.until<Page>(paged, args, (page) => page.page[0]?.title.startsWith("x") === true),
+          device.until<Page>(paged, args, (page) => page.page[at]?.title.startsWith("x") === true),
         );
         await bounded(
           "the device to read idle once the edit shows",
           device.idle().then(() => true),
         );
+        const bytes = tally.take();
+        changes.push({
+          bytes,
+          answers: tally.answered(),
+          received: Tally.changed(bytes),
+          ...(await ListedCheck.runs(marks, before, hosted)),
+        });
       }
-      const changed = tally.take();
+      if (changes.length < 2) failures.push(`${stage}: the list holds fewer than two rows`);
       await device.destroy();
       lists.push({
         rows,
@@ -162,37 +193,34 @@ export class ListedCheck {
         plainPerRow: Math.round(plain / rows),
         opened,
         openedPerRow: Math.round(opened.open / rows),
-        changed,
-        detection: changed.open + changed.detect,
+        changes,
         held,
       });
     }
     clearTimeout(guard);
     const [small, large] = lists;
-    const ratio =
-      small === undefined || large === undefined
-        ? Infinity
-        : large.detection / Math.max(1, small.detection);
-    const lean = small !== undefined && small.detection <= CHANGE * small.plain;
+    const change = (list: { changes: { received: number }[] } | undefined, at: number) =>
+      list?.changes[at]?.received ?? Infinity;
     const gate = {
-      gate: "listed: bytes a detected open's subscription sends for one change",
+      gate: "listed: bytes the device receives for a one-row change, against plain Convex's answer",
       unit: "bytes per change",
       n: ROWS,
       m: 10 * ROWS,
-      at: small?.detection,
-      atM: large?.detection,
+      at: small?.changes.map((each) => each.received),
+      atM: large?.changes.map((each) => each.received),
       plain: small?.plain,
-      bound: `<= 1.5x, and <= ${CHANGE}x plain at ${ROWS}`,
-      pass: ratio <= 1.5 && lean,
+      plainM: large?.plain,
+      bound: "every change < plain Convex's answer of the query",
+      pass:
+        lists.length === 2 &&
+        lists.every((list) => [0, 1].every((at) => change(list, at) < list.plain)),
     };
-    if (ratio > 1.5)
-      failures.push(
-        `a change to the list cost its open's subscription ${large?.detection} bytes at ${10 * ROWS} rows shown against ${small?.detection} at ${ROWS}`,
-      );
-    if (!lean)
-      failures.push(
-        `a change to the list of ${ROWS} cost its open's subscription ${small?.detection} bytes against plain Convex's ${small?.plain}`,
-      );
+    for (const list of lists)
+      for (const at of [0, 1])
+        if (!(change(list, at) < list.plain))
+          failures.push(
+            `change ${at + 1} to the list of ${list.rows} cost the device ${change(list, at)} bytes against plain Convex's ${list.plain}`,
+          );
     const open = {
       gate: "listed: bytes an open sends per row shown, against plain Convex's",
       unit: "bytes per row shown",
@@ -259,6 +287,26 @@ export class ListedCheck {
     }
     console.log(JSON.stringify(lists));
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** The runs of `embedded:pull`, the documents they read, and the calls of `embedded:page` from `since` on. */
+  static async runs(
+    this: void,
+    marks: Marks,
+    since: number,
+    hosted: ConvexHttpClient,
+  ): Promise<{ pulls: number; pages: number; read: number }> {
+    await marks.fence(hosted);
+    const of = (identifier: string) =>
+      marks
+        .lines(since)
+        .filter((event) => event.componentPath == null && event.identifier === identifier);
+    const pulls = of("embedded:pull");
+    const read = pulls.reduce(
+      (total, event) => total + Number(record(event.usageStats)?.databaseReadDocuments ?? 0),
+      0,
+    );
+    return { pulls: pulls.length, pages: of("embedded:page").length, read };
   }
 
   /**

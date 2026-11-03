@@ -66,26 +66,14 @@ Joined:
 
 Parked:
   rule: >-
-    A field whose first pin its page's hold took joins its feed only once the open that disclosed it
-    stops detecting (sync/pages.yaml, Detected), all such fields of one open in one feed: until
-    then its feed would answer nothing, since every move, newer capability and collection of a field
-    writes what the open's run read of its head, and the field's floor never passes its head, and
-    the pin keeps every entry past the seq disclosed for the feed to read once it joins. A store
-    reopened while it is parked keeps it parked behind its pages' watches, which answer its row
-    again once its head moves. A page disclosing it at a later seq (an answer its lone open or that
-    open's detection pushed and the device took, sync/pages.yaml, Detected, among them), a device
-    record written in it, a pin refused or left unanswered, or the field let go, has it join at
-    once.
-  from:
-    [
-      Joined,
-      Quiet,
-      fields/pins.Held,
-      sync/pages.Detected,
-      sync/pages.Watch,
-      principles.Cost,
-      principles.Events,
-    ]
+    A field whose first pin its page's hold took parks behind its page's watch (sync/pages.yaml,
+    Watch), which reads its head and answers its row again once the head moves: until then its feed
+    would answer nothing, since the field's floor never passes its head, and the pin keeps every
+    entry past the seq disclosed for the feed to read once it joins. So a change to one row of a page
+    has that row's fields alone join, never the page's. A store reopened while it is parked keeps it
+    parked so. A page disclosing it at a later seq, a device record written in it, a pin refused or
+    left unanswered, or the field let go, has it join at once.
+  from: [Joined, Quiet, fields/pins.Held, sync/pages.Watch, principles.Cost, principles.Events]
 
 Quiet:
   rule: >-
@@ -158,7 +146,7 @@ Carried:
     open takes no hold, in the order the pages disclose them and as many as its result and
     transaction hold (runtime/limits/transactions.yaml, Whole): so a page whose fields' snapshots
     each answer in one page lands whole in one round trip. A re-run, whose rows its replica holds,
-    carries none, nor does a lone open's detection asked to push (sync/pages.yaml, Detected). The
+    carries none. The
     render that builds a field's value for the read reads its open's answer from the same head and
     pages, the pages its head carries read from it (storage/component/heads.md, Carried), so a
     carried field's head and pages are read once a read, and nothing of the replica's pins or snapshots is read for it. The device takes such an answer as the
@@ -192,7 +180,7 @@ Many:
 Installed:
   rule: >-
     The field answers from the snapshot once its last page is staged, before any close answers, then
-    follows its feed from the seq the open read, or once its open stops detecting (Parked).
+    follows its feed from the seq the open read, or once its page's watch answers it again (Parked).
   from: [Install, principles.Deterministic]
 
 LetGo:

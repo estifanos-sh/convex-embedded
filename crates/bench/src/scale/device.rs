@@ -1055,14 +1055,15 @@ impl Played {
                         let pages = (0..opens).map(|_| self.page()).collect::<Vec<_>>();
                         let groups = vec![r#"{"pages":[{"at":0}]}"#; opens];
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detections":["d"]}},"logLines":[]}}"#,
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
                             pages.join(","),
                             groups.join(",")
                         ));
                     }
-                    if add["type"] == "Add" && request["kind"] == "detect" {
+                    if add["type"] == "Add" && request["kind"] == "watch" {
+                        let id = request["pageId"].as_str().unwrap_or("");
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"detected":false}},"logLines":[]}}"#
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#
                         ));
                     }
                 }

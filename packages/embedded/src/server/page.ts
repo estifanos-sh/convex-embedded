@@ -67,7 +67,6 @@ import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yam
 import type { Unread } from "../schema/disclosure";
 import type {
   Cut,
-  Detected,
   Hold,
   Lean,
   Owed,
@@ -116,18 +115,6 @@ export const openValidator = v.object({
   kind: v.literal("open"),
   ...scope,
   opens: v.array(openingValidator),
-  /** {@link Detected} */
-  token: v.optional(v.string()),
-});
-
-/** {@link Detected} */
-export const detectValidator = v.object({
-  kind: v.literal("detect"),
-  ...scope,
-  open: openingValidator,
-  detection: v.string(),
-  /** {@link Detected} */
-  push: v.optional(v.literal(true)),
 });
 
 export const rerunValidator = v.object({
@@ -278,7 +265,6 @@ type WatchRequest = Infer<typeof watchRequestValidator>;
 type Watched = Infer<typeof watchedValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
-type DetectRequest = Infer<typeof detectValidator>;
 type Opening = Infer<typeof openingValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
 type Registration = Infer<typeof registrationValidator>;
@@ -315,12 +301,7 @@ export const readValidator = v.object({
   registration: registrationValidator,
   /** {@link Carried} */
   opened: v.optional(v.bytes()),
-  /** {@link Detected} */
-  detections: v.optional(v.array(v.string())),
 });
-
-/** {@link Detected} */
-export const detectedValidator = v.object({ detected: v.boolean() });
 
 type Held = Infer<typeof heldValidator>;
 type Snapshot = Infer<typeof readValidator> | Infer<typeof eraValidator>;
@@ -666,13 +647,8 @@ export class Page {
     const { rows } = this.installation.component;
     const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
     if (request.kind === "open") {
-      const { groups, pages, detections } = await this.opens(
-        ctx,
-        request.runtime,
-        request.opens,
-        carry,
-      );
-      const answer = { ...(await this.answered(ctx, scope, groups, pages)), detections };
+      const { groups, pages } = await this.opens(ctx, request.runtime, request.opens, carry);
+      const answer = await this.answered(ctx, scope, groups, pages);
       const opened = Page.whole(answer, Page.carry(groups));
       return { ...answer, ...(opened === undefined ? {} : { opened }) };
     }
@@ -696,23 +672,6 @@ export class Page {
     return { ...answer, ...(opened === undefined ? {} : { opened }) };
   }
 
-  /** {@link Detected} */
-  async detect(
-    ctx: Reader,
-    request: DetectRequest,
-  ): Promise<Infer<typeof detectedValidator> | Omit<Infer<typeof readValidator>, "opened">> {
-    const scope = await Page.scope(ctx, request);
-    const { groups, pages, detections } = await this.opens(
-      ctx,
-      request.runtime,
-      [request.open],
-      undefined,
-    );
-    if (detections[0] === request.detection) return { detected: false };
-    if (request.push !== true) return { detected: true };
-    return { ...(await this.answered(ctx, scope, groups, pages)), detections };
-  }
-
   /**
    * The pages `request`'s opens read at the query's snapshot, in order: the opens a read leaves
    * past its transaction's limits, or past the one Convex `paginate` a search spent, are answered
@@ -726,11 +685,10 @@ export class Page {
     ctx: Reader,
     runtime: PageRequest["runtime"],
     openings: readonly Opening[],
-    carry: ArrayBuffer | undefined,
-  ): Promise<{ groups: Read[]; pages: PageResult[]; detections: string[] }> {
+    carry: ArrayBuffer,
+  ): Promise<{ groups: Read[]; pages: PageResult[] }> {
     const groups: Read[] = [];
     const pages: PageResult[] = [];
-    const detections: string[] = [];
     const meter = new Meter(ctx);
     let most: Partial<Usage> = {};
     for (const [index, opening] of openings.entries()) {
@@ -751,7 +709,6 @@ export class Page {
         const refused: PageResult = { pageId: "", ...why, removed: [] };
         groups.push(why);
         pages.push(refused);
-        detections.push(Page.detection(why, [refused]));
         most = Meter.most(most, before, await meter.used());
         continue;
       }
@@ -760,11 +717,10 @@ export class Page {
       const group = { pages: Page.registered(pieces, answered), pieces };
       groups.push(group);
       pages.push(...answered);
-      detections.push(Page.detection(group, answered));
       most = Meter.most(most, before, await meter.used());
       if (pieces.some((piece) => piece.run?.journaled === true)) break;
     }
-    return { groups, pages, detections };
+    return { groups, pages };
   }
 
   private async answered(
@@ -782,14 +738,6 @@ export class Page {
           },
     );
     return { pages: await Page.carried(ctx, pages), registration: { scope, groups: sent } };
-  }
-
-  /** {@link Detected} */
-  private static detection(group: Read, pages: readonly PageResult[]): string {
-    return hashValue(Domain.VALUE, {
-      group: "pieces" in group ? { replaces: group.replaces ?? null, pages: group.pages } : group,
-      refused: pages.filter((page) => "refused" in page),
-    });
   }
 
   /** {@link Carried} */

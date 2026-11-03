@@ -1,7 +1,7 @@
 //! `typing <pack> [dir]`: what one keystroke into a row of a long list costs the core while every
 //! page of the list is watched, at `n` and `10n` rows, over the bench application's pack. A
 //! deployment played in process holds the rows and answers each page's open, hold and watch
-//! (docs/spec/sync/pages.yaml, Detected), so every page pins and a keystroke reads its page
+//! (docs/spec/sync/pages.yaml, Watch), so every page pins and a keystroke reads its page
 //! through the own-write overlay (docs/spec/queries/pagination.yaml, Unpinned keeps an unpinned
 //! page loading online). The keystrokes are counted online, with the network then turned off, and
 //! over rows only the device wrote, which no deployment pins and the store answers.

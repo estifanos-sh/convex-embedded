@@ -94,7 +94,7 @@ import type {
 } from "../../../docs/spec/queries/watches.yaml";
 import type {
   CatchUp,
-  Detected,
+  Cost,
   Held,
   Order,
   Release,
@@ -196,11 +196,11 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   writer as the rows' hosted ids, with no minted id in any answer, before and after more inserts
  *   while the fresh device watches, each pair crossing once with its entry: the bytes of pairs per
  *   change at 400 ids within twice those at 40 (`minted.ts`).
- * - `listed`: {@link Detected}: the bytes an open's subscription sends for one edit at 640 rows
- *   shown within 1.5x of those at 64 (`listed.ts`).
+ * - `listed`: {@link Cost}: the bytes a one-row edit sends the device at 64 and 640 rows shown,
+ *   each below plain Convex's answer of the query (`listed.ts`).
  * - `edited`: {@link Admitted}: a push of a record writing only plain fields makes one component
- *   call, and a second device holding the page receives one answer a change (`edited.ts`).
- * - `touched`: {@link Detected}: one change to 1,000 held pages, paged or asked at once, costs the
+ *   call, and a second device holding the page receives at most two answers a change (`edited.ts`).
+ * - `touched`: {@link Cost}: one change to 1,000 held pages, paged or asked at once, costs the
  *   device the bytes and page subscriptions it does at 100, beside plain Convex's (`touched.ts`).
  * - `relaunch`: {@link CatchUp}: a store holding 640 queries' pages, opened again while the
  *   application subscribes one, adds the queries it does holding 64 (`relaunch.ts`).

@@ -5,7 +5,7 @@ import { Table } from "./table.ts";
 import type { Line as SequencerLine } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Batched } from "../../../../docs/spec/fields/base.yaml";
-import type { Detected } from "../../../../docs/spec/sync/pages.yaml";
+import type { Cost } from "../../../../docs/spec/sync/pages.yaml";
 
 /** A workload's timed part, in epoch seconds. */
 export interface Window {
@@ -371,7 +371,7 @@ export class Verdicts {
     return [...this.grown(report), ...this.touched(report)];
   }
 
-  /** {@link Detected}: `embedded:pull`'s runs and documents over one change, beside plain Convex's. */
+  /** {@link Cost}: `embedded:pull`'s runs and documents over one change, beside plain Convex's. */
   touched(report: Json): Gate[] {
     const changes = records(report.changes);
     const cost = (shape: unknown, subject: string, pages: number, identifiers: string[]) => {

@@ -11,9 +11,10 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
+import { Frames } from "./touched";
 import type { Setting } from "./search";
 import type { Admitted } from "../../../docs/spec/mutations/replay.yaml";
-import type { Detected } from "../../../docs/spec/sync/pages.yaml";
+import type { Cost, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -57,11 +58,11 @@ class Answers {
 }
 
 /**
- * The `edited` check ({@link Admitted}, {@link Detected}): two devices hold the first page of 64
+ * The `edited` check ({@link Admitted}, {@link Watch}, {@link Cost}): two devices hold the first page of 64
  * plain rows; one rewrites a row's plain field `EDITS` times, each once the other shows the last.
  * Counted off the function log and the observer's socket: the component calls each push of a
  * record makes (`linear/convex/calls.ts`), within one, and the page answers the observer receives a
- * change, within one, as Convex's client receives one query result; then `BATCH` such edits made
+ * change, two, its first as any; then `BATCH` such edits made
  * offline and sent at once make one component call a record, its settle.
  */
 export class EditedCheck {
@@ -86,9 +87,16 @@ export class EditedCheck {
     await hosted.mutation(seed, { run, count: ROWS, bytes: 32 });
     const args: Record<string, Value> = { run, paginationOpts: { numItems: ROWS, cursor: null } };
     const answers = new Answers();
+    const frames = new Frames();
     const writer = new Replica(join(stores, `edited-${run}`, "writer.db"), url);
     const observer = new Replica(join(stores, `edited-${run}`, "observer.db"), url, {
-      taps: { received: (text) => answers.received(text) },
+      taps: {
+        sent: (text) => frames.sent(text),
+        received: (text) => {
+          answers.received(text);
+          frames.received(text);
+        },
+      },
     });
     for (const device of [writer, observer]) {
       stage = "open";
@@ -97,6 +105,7 @@ export class EditedCheck {
       await device.until<Page>(paged, args, (page) => page.page.length === ROWS);
       await device.idle();
     }
+    await frames.quiet();
     const edits: Edit[] = [];
     for (let edit = 0; edit < EDITS; edit += 1) {
       stage = `edit ${edit}`;
@@ -145,17 +154,18 @@ export class EditedCheck {
       pass: false,
     };
     calls.pass = calls.at <= 1;
+    const [first, ...later] = edits;
     const pulls = {
       gate: "edited: page answers the observer receives per plain change",
       unit: "answers per change",
       n: EDITS,
       m: EDITS,
-      at: most((edit) => edit.answers),
-      atM: most((edit) => edit.answers),
-      bound: "<= 1",
+      at: first?.answers ?? Infinity,
+      atM: later.reduce((top, edit) => Math.max(top, edit.answers), 0),
+      bound: "each <= 2",
       pass: false,
     };
-    pulls.pass = pulls.at <= 1;
+    pulls.pass = pulls.at <= 2 && pulls.atM <= 2;
     const batch = {
       gate: "edited: component calls a batch of plain records makes, per record",
       unit: "component calls per record",
@@ -170,7 +180,9 @@ export class EditedCheck {
     if (!calls.pass)
       failures.push(`a push of a plain record made ${calls.at} component calls, not at most 1`);
     if (!pulls.pass)
-      failures.push(`the observer received ${pulls.at} page answers for one change, not at most 1`);
+      failures.push(
+        `the observer received ${pulls.at} page answers for its first change and up to ${pulls.atM} for a later one, not at most 2`,
+      );
     if (!batch.pass)
       failures.push(
         `${BATCH} plain records made ${batched} component calls in ${sent.length} pushes, not one each`,

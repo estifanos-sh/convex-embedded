@@ -106,8 +106,8 @@ struct Played {
     feeds: BTreeMap<String, (u64, usize)>,
     /// The subscriptions the driver removed.
     removed: Vec<u64>,
-    /// Each page open the driver subscribed, with its answer.
-    detecting: Vec<(u64, String)>,
+    /// Each page watch the driver subscribed, with the page it watches.
+    watching: Vec<(u64, String)>,
     /// Each receipt the driver subscribed.
     placing: Vec<u64>,
     /// Every frame the driver sent.
@@ -205,7 +205,7 @@ impl Played {
             opens: Vec::new(),
             feeds: BTreeMap::new(),
             removed: Vec::new(),
-            detecting: Vec::new(),
+            watching: Vec::new(),
             placing: Vec::new(),
             sent: Vec::new(),
             ended: None,
@@ -375,21 +375,18 @@ impl Played {
                     match request["kind"].as_str() {
                         Some("watch") => {
                             let id = request["pageId"].as_str().unwrap_or("");
+                            self.watching.push((query, id.to_owned()));
                             updates.push(format!(
                                 r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#
                             ));
                         }
-                        Some("detect") => updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"detected":true}},"logLines":[]}}"#
-                        )),
                         Some("open") => {
                             let opens = request["opens"].as_array().map_or(0, Vec::len);
                             let update = format!(
-                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detections":["d"]}},"logLines":[]}}"#,
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
                                 vec![Self::page(); opens].join(","),
                                 vec![r#"{"pages":[{"at":0}]}"#; opens].join(",")
                             );
-                            self.detecting.push((query, update.clone()));
                             updates.push(update);
                         }
                         Some("placed") => self.placing.push(query),
@@ -444,6 +441,10 @@ impl Played {
                         super::driver::holding(&held.join(","), request)
                     }
                     Some("remove") => r#"{"pages":[]}"#.to_owned(),
+                    Some("ack") => {
+                        let pages = request["pages"].as_array().map_or(0, Vec::len);
+                        format!(r#"{{"acknowledged":{pages}}}"#)
+                    }
                     Some("close") => {
                         let closed = request["pageIds"]
                             .as_array()
@@ -548,26 +549,20 @@ impl Played {
         Ok(count(receipts.iter().filter(|(.., held)| !held).count()))
     }
 
-    /// docs/spec/sync/pages.yaml, Detected
+    /// The held page's watch answers its row at a later seq, which has its field join its feed
+    /// (docs/spec/fields/feeds.yaml, Parked).
     fn moved(&mut self) -> Result<(), String> {
-        let (_, update) = self
-            .detecting
+        let (query, id) = self
+            .watching
             .last()
             .cloned()
-            .ok_or("the driver opened no page")?;
+            .ok_or("the driver watched no page")?;
         let query_set = self.version.0;
         self.transition(
             query_set,
-            &[update
-                .replace(
-                    r#""resultHash":"notes:get""#,
-                    r#""resultHash":"notes:moved""#,
-                )
-                .replace(
-                    r#""result":[null]"#,
-                    r#""result":{"isDone":false,"continueCursor":"moved"}"#,
-                )
-                .replace(r#""detections":["d"]"#, r#""detections":["moved"]"#)],
+            &[format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{HELD}","seq":2,"cap":"{CAP}"}}]}}],"files":[]}},"logLines":[]}}"#
+            )],
         );
         self.drain()
     }

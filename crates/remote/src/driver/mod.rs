@@ -1076,16 +1076,6 @@ impl RemoteDriver {
     /// (docs/spec/sync/hosted.yaml, Printed).
     fn heard(&mut self) -> RemoteResult<()> {
         for heard in self.session.base.take_heard() {
-            let lone = match heard.asked {
-                Asked::Query(query) => self.rows.printed(query, &self.session.base),
-                Asked::Request(_) => None,
-            };
-            if lone.is_none()
-                && matches!(heard.asked, Asked::Query(query) if self.rows.detecting(query))
-            {
-                continue;
-            }
-            let deferred = lone.as_ref().map(|(page_id, _)| Arc::clone(page_id));
             if let Asked::Query(query) = heard.asked {
                 self.rows.reread(query, heard.lines());
             }
@@ -1111,12 +1101,11 @@ impl RemoteDriver {
                 Asked::Query(query) => pages.opens_of(query),
                 Asked::Request(_) => None,
             };
-            let named = match (lone, watched, opened) {
-                (Some((_, page)), _, _) => heard.opened(std::slice::from_ref(&page)),
-                (None, Some((_, page)), _) => vec![heard.held(page)],
-                (None, None, Some(_)) if heard.again => Vec::new(),
-                (None, None, Some(opens)) => heard.opened(opens),
-                (None, None, None) => heard.named(&|page| pages.page_of(page)),
+            let named = match (watched, opened) {
+                (Some((_, page)), _) => vec![heard.held(page)],
+                (None, Some(_)) if heard.again => Vec::new(),
+                (None, Some(opens)) => heard.opened(opens),
+                (None, None) => heard.named(&|page| pages.page_of(page)),
             };
             for named in named {
                 let route = match (waiting, named.mutation, named.page) {
@@ -1134,14 +1123,10 @@ impl RemoteDriver {
                     _ if !queries.is_empty() => Route::Queries(queries.clone()),
                     _ => continue,
                 };
-                let effect = Effect::Log {
+                self.session.effects.push(Effect::Log {
                     route,
                     logged: named.logged,
-                };
-                match &deferred {
-                    Some(page_id) => self.rows.defer(page_id, effect),
-                    None => self.session.effects.push(effect),
-                }
+                });
             }
         }
         Ok(())
@@ -1234,11 +1219,6 @@ impl RemoteDriver {
                 let result = results.get(&subscriber).cloned();
                 self.session.ops.park(subscriber, Waiter::Epoch, stamp);
                 result
-            } else if matches!(waiter, Waiter::Page | Waiter::Open { .. })
-                && self.rows.detects(waiter.front())
-            {
-                self.rows
-                    .keep(&mut self.session, subscriber, waiter.front())?
             } else {
                 if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {
                     self.rows.released(subscriber.query());
@@ -1384,9 +1364,6 @@ impl RemoteDriver {
             self.lanes(tick)?;
         }
         self.unreachable();
-        for query in self.rows.undetected() {
-            self.pulls.feeds.unpark(query);
-        }
         for page in self.rows.woken() {
             self.pulls.feeds.wake(&self.session, &page)?;
         }
@@ -1734,12 +1711,7 @@ impl RemoteDriver {
             for (from, to) in self.rows.moved(&subscription) {
                 self.pulls.feeds.named(&from, &to);
             }
-            self.rows.landed(
-                &subscription,
-                read_at,
-                generation,
-                self.session.base.latest_results(),
-            );
+            self.rows.landed(&subscription, read_at, generation);
             self.rows_fence_release();
         } else if stale {
             self.rows.stale(&subscription);

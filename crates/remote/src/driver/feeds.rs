@@ -166,8 +166,6 @@ pub(crate) struct Feeds {
     /// docs/spec/fields/feeds.yaml, Joined
     asleep: BTreeMap<u64, BTreeSet<String>>,
     /// docs/spec/fields/feeds.yaml, Parked
-    parked: BTreeMap<QueryId, BTreeSet<String>>,
-    parking: BTreeMap<String, QueryId>,
     watched: BTreeSet<String>,
     marks: Vec<(String, bool)>,
 }
@@ -1055,7 +1053,7 @@ impl Feeds {
             Some(number) => {
                 self.ending.entry(number).or_insert(None);
             }
-            None if self.parking.contains_key(reference) || self.watched.contains(reference) => {}
+            None if self.watched.contains(reference) => {}
             None => match self.joining.last_mut() {
                 Some(group) => {
                     group.insert(reference.to_owned());
@@ -1674,45 +1672,15 @@ impl Feeds {
     }
 
     /// docs/spec/fields/feeds.yaml, Parked
-    pub(crate) fn park(&mut self, token: &str, by: &BTreeMap<String, QueryId>) {
+    pub(crate) fn park(&mut self, token: &str, disclosed: &BTreeSet<&str>) {
         let Some(pins) = self.riding.get(token) else {
             return;
         };
         for pin in pins {
-            let Some(&query) = by.get(&pin.field) else {
-                continue;
-            };
-            if self.parking.insert(pin.field.clone(), query).is_none() {
-                self.parked
-                    .entry(query)
-                    .or_default()
-                    .insert(pin.field.clone());
+            if disclosed.contains(pin.field.as_str()) {
+                self.watched.insert(pin.field.clone());
             }
         }
-    }
-
-    /// docs/spec/fields/feeds.yaml, Parked
-    pub(crate) fn repark(&mut self, from: QueryId, to: QueryId) {
-        let Some(fields) = self.parked.remove(&from) else {
-            return;
-        };
-        for reference in &fields {
-            self.parking.insert(reference.clone(), to);
-        }
-        self.parked.entry(to).or_default().extend(fields);
-    }
-
-    pub(crate) fn unpark(&mut self, query: QueryId) {
-        let Some(fields) = self.parked.remove(&query) else {
-            return;
-        };
-        self.group();
-        for reference in fields {
-            self.parking.remove(&reference);
-            self.join(&reference);
-            self.marks.push((reference, false));
-        }
-        self.group();
     }
 
     fn unpark_field(&mut self, reference: &str) {
@@ -1722,20 +1690,10 @@ impl Feeds {
     }
 
     fn unparked(&mut self, reference: &str) -> bool {
-        if self.watched.remove(reference) {
-            self.marks.push((reference.to_owned(), false));
-            return true;
-        }
-        let Some(query) = self.parking.remove(reference) else {
+        if !self.watched.remove(reference) {
             return false;
-        };
-        self.marks.push((reference.to_owned(), false));
-        if let Some(fields) = self.parked.get_mut(&query) {
-            fields.remove(reference);
-            if fields.is_empty() {
-                self.parked.remove(&query);
-            }
         }
+        self.marks.push((reference.to_owned(), false));
         true
     }
 
@@ -1790,7 +1748,7 @@ impl Feeds {
                     marks.push((pin.field, false));
                 }
                 Some(Pinned::Taken) => {
-                    if self.parking.contains_key(&pin.field) {
+                    if self.watched.contains(&pin.field) {
                         parked.push((pin.field.clone(), true));
                     }
                     marks.push((

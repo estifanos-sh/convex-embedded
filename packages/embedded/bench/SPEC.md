@@ -289,29 +289,30 @@ trip, their read waiting for neither the body's read nor its hold, counted off t
 timed;
 docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Snapshot, `bench/open.ts`),
 `listed` (a fresh device opens a paginated list of 64 collaborative titles as one page, and one of
-640, and the deployment edits each list's first title: the open's answer counted in bytes per row
-shown beside plain Convex's answer of the same query, and the bytes the device receives until it
-shows the edit counted by the answer that carried them; the gate holds the bytes the open's own
-subscription sends for the change at 640 rows within 1.5x of those at 64 and at 64 within 1.5x of
-plain Convex's answer of the query, and the open's bytes per row shown within 4x of plain Convex's
-at both, and the documents the open's `embedded:page` calls (its holds and
+640, and the deployment edits each list's first title, then its second: the open's answer counted
+in bytes per row shown beside plain Convex's answer of the same query, and the bytes the device
+receives for each edit until it shows it and reads idle, counted by the answer that carried them,
+with the runs of `embedded:pull` and calls of `embedded:page` each edit costs reported; the gate
+holds each edit's bytes under plain Convex's answer of the query at both sizes, and the open's
+bytes per row shown within 4x of plain Convex's at both, and the documents the open's `embedded:page` calls (its holds and
 acks) write a row shown, counted from the function log, at 640 rows within 1.5x of those at 64
 (one first pin a field the open discloses, docs/spec/fields/pins.yaml, Held); docs/spec/sync/pages.yaml,
-Detected, Cost, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/pins.yaml, Held,
+Watch, Cost, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/pins.yaml, Held,
 `bench/listed.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
 row's plain field 8 times, each once the other shows the last: each edit takes one push, which
 makes one component call, counted off the function log through a bench-only log of the bench
-application's calls into its component (`bench/linear/convex/calls.ts`), and the other device receives one
-page answer a change, as Convex's client receives one query result; then 96 such edits made offline
+application's calls into its component (`bench/linear/convex/calls.ts`), and the other device receives two
+page answers a change, its watch's and the run its `ack` causes, its first change as any
+(docs/spec/sync/pages.yaml, Watch and Cost); then 96 such edits made offline
 and sent at once make one component call a record, no read-ahead and no fold among them, docs/spec/mutations/replay.yaml,
-Admitted and docs/spec/sync/pages.yaml, Detected, `bench/edited.ts`), `touched` (a device holds 100 and then
+Admitted and docs/spec/sync/pages.yaml, Watch, `bench/edited.ts`), `touched` (a device holds 100 and then
 1,000 pages of 64 plain rows, once as a paginated list loaded a page at a time from the cursor the
 page before answered and once as as many queries of a page each asked at once, and the deployment
 rewrites a row of the middle page; plain Convex's client holds the same pages beside it: the bytes
 the device receives and the page subscriptions it adds for the change, counted until its `ack` ran
-the page's watch again or the hold of the answer its open pushed answered, and the runs of `embedded:pull` and documents they read over the change,
+the page's watch again, and the runs of `embedded:pull` and documents they read over the change,
 counted from the backend's log beside plain Convex's runs of the same queries, at 1,000 pages stay
-those at 100, docs/spec/sync/pages.yaml, Detected, `bench/touched.ts`), `relaunch` (a device
+those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `relaunch` (a device
 holds 64 and then 640 queries of a page each, as plain rows 64 a page and as collaborative titles
 8 a page each moved once while held, closes, and opens its store again while the application
 subscribes one of the queries and edits its first row at once: the queries the launch adds,

@@ -20,8 +20,6 @@ import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import {
   Page,
-  detectValidator,
-  detectedValidator,
   openValidator,
   readValidator,
   eraValidator,
@@ -31,13 +29,12 @@ import {
 } from "./page";
 import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
-import type { Detected, Watch } from "../../../../docs/spec/sync/pages.yaml";
+import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Epoch, Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * What `embedded:pull` reads: the identity, a set of fields' feed ({@link Feed}) or snapshot
- * ({@link Snapshot}), or a page's watch, open, detection or re-run ({@link Watch},
- * {@link Detected}, {@link Split}).
+ * ({@link Snapshot}), or a page's watch, open or re-run ({@link Watch}, {@link Split}).
  */
 const pullRequestValidator = v.union(
   v.object({
@@ -81,7 +78,6 @@ const pullRequestValidator = v.union(
   }),
   watchRequestValidator,
   openValidator,
-  detectValidator,
   rerunValidator,
 );
 
@@ -142,7 +138,6 @@ const pullReturnsValidator = v.union(
   }),
   watchedValidator,
   readValidator,
-  detectedValidator,
 );
 
 /**
@@ -202,7 +197,6 @@ export class Pull {
     }
     if (args.kind === "watch") return await this.#page.watch(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
-    if (args.kind === "detect") return await this.#page.detect(ctx, args);
     currentRuntime(args.runtime);
     if (args.kind === "placed") {
       const { replicaId, field, counter } = args;

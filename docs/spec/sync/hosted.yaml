@@ -73,17 +73,14 @@ Logs:
 
 Printed:
   rule: >-
-    A held page prints the lines of each change once, as Convex prints a query's run once a change:
-    a lone open standing for its page prints the runs Convex sent as the page's once the device
-    takes their answer, which is the change, and prints nothing of an answer it does not take
-    (sync/pages.yaml, Detected); a detection only detects a change and prints nothing,
-    the watch it starts running the change and printing it; a watch's answer that arrives while its
+    A held page prints the lines of each change once, as Convex prints a query's run once a change,
+    its watch running the change and printing it; a watch's answer that arrives while its
     page awaits the run its `ack` causes (sync/pages.yaml, Await) prints nothing, since that run
     answers the same change; and an answer that changes nothing of its page and repeats the lines
     its watch, or a re-run of its page since, last printed prints nothing, as Convex sends no
     transition for a result and lines that hash alike, so the run an `ack` causes prints only lines
     that differ.
-  from: [Logs, sync/pages.Detected, sync/pages.Await, principles.Convex]
+  from: [Logs, sync/pages.Watch, sync/pages.Await, principles.Convex]
   source:
     - name: Convex sync worker
       what: a query's re-run whose result and log lines hash as the last sends no transition

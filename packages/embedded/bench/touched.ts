@@ -11,7 +11,7 @@ import { Replica } from "./linear/replica";
 import { Wire } from "./linear/wire";
 import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
-import type { Cost, Detected } from "../../../docs/spec/sync/pages.yaml";
+import type { Cost, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -109,7 +109,7 @@ export class Frames {
   }
 }
 
-/** The `touched` check ({@link Detected}); `bench/SPEC.md` names what it counts. */
+/** The `touched` check ({@link Watch}, {@link Cost}); `bench/SPEC.md` names what it counts. */
 export class TouchedCheck {
   constructor(private readonly setting: Setting) {}
 

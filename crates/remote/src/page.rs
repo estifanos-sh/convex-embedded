@@ -86,17 +86,7 @@ impl Open {
 pub enum PageRequest {
     /// Every page the replica opens at once, each as [`Open::value`] names it: the deployment
     /// reads them at one snapshot, in order, as many as its transaction holds room for.
-    Open {
-        opens: Vec<Value>,
-        /// docs/spec/sync/pages.yaml, Detected
-        token: Option<String>,
-    },
-    /// docs/spec/sync/pages.yaml, Detected
-    Detect {
-        open: Value,
-        detection: String,
-        push: bool,
-    },
+    Open { opens: Vec<Value> },
     Rerun {
         page_id: String,
         /// The base the store holds the page at: a page held at another base than the
@@ -210,25 +200,9 @@ impl PageRequest {
         let mut request = Object::default();
         let mut replica_id = replica_id;
         let kind = match self {
-            Self::Open { opens, token } => {
+            Self::Open { opens } => {
                 request = request.value("opens", Value::Array(opens.clone()));
-                if let Some(token) = token {
-                    request = request.text("token", token);
-                }
                 "open"
-            }
-            Self::Detect {
-                open,
-                detection,
-                push,
-            } => {
-                request = request
-                    .value("open", open.clone())
-                    .text("detection", detection);
-                if *push {
-                    request = request.value("push", Value::Boolean(true));
-                }
-                "detect"
             }
             Self::Rerun { page_id, base } => {
                 request = request.text("pageId", page_id).value(
@@ -295,9 +269,6 @@ impl PageRead {
             Some(Value::Bytes(packed)) => Self::carried(&pages, &packed)?,
             Some(_) => return Err(fields.invalid("opened", "bytes")),
         };
-        if !matches!(fields.optional("detections"), None | Some(Value::Array(_))) {
-            return Err(fields.invalid("detections", "array"));
-        }
         fields.only(&[])?;
         Ok(Answered::Pages(Self {
             pages,
@@ -437,51 +408,6 @@ impl PageRead {
             pins,
         }
         .args(runtime, replica_id, era)
-    }
-
-    /// The one page a read of one open answered rows for, held as one page: what a lone open's
-    /// pushed answer is taken as (docs/spec/sync/pages.yaml, Detected).
-    #[must_use]
-    pub(crate) fn alone(&self) -> Option<&Value> {
-        let [page] = self.pages.as_slice() else {
-            return None;
-        };
-        let Some(Value::Array(groups)) = self.registration.get("groups") else {
-            return None;
-        };
-        let [group] = groups.as_slice() else {
-            return None;
-        };
-        let one = matches!(group.get("pages"), Some(Value::Array(pages)) if pages.len() == 1);
-        let rows = ["pending", "refused", "closed"]
-            .iter()
-            .all(|key| page.get(key).is_none());
-        (one && rows).then_some(page)
-    }
-
-    /// The read as a re-run of `page_id` reads it: the page and its registration at `base`,
-    /// the group replacing the page (docs/spec/sync/pages.yaml, Detected).
-    pub(crate) fn rerun(&mut self, page_id: &str, base: i64) {
-        let base = Value::Float64(Number::encode(base));
-        if let Some(Value::Object(page)) = self.pages.first_mut() {
-            page.insert("pageId".to_owned(), Value::String(page_id.to_owned()));
-            page.insert("base".to_owned(), base.clone());
-        }
-        let Value::Object(registration) = &mut self.registration else {
-            return;
-        };
-        let Some(Value::Array(groups)) = registration.get_mut("groups") else {
-            return;
-        };
-        let Some(Value::Object(group)) = groups.first_mut() else {
-            return;
-        };
-        if let Some(Value::Array(pages)) = group.get_mut("pages") {
-            if let Some(Value::Object(page)) = pages.first_mut() {
-                page.insert("base".to_owned(), base);
-            }
-        }
-        group.insert("replaces".to_owned(), Value::String(page_id.to_owned()));
     }
 
     /// Whether no group of pages the read registers closed since it was held: only then do its

@@ -187,10 +187,6 @@ impl Played {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one case a request the deployment answers"
-    )]
     fn answer(&mut self, frame: &str) -> Result<(), String> {
         let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
         match frame["type"].as_str() {
@@ -204,11 +200,6 @@ impl Played {
                         let id = request["pageId"].as_str().unwrap_or("");
                         updates.push(format!(
                             r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#
-                        ));
-                    }
-                    if add["type"] == "Add" && request["kind"] == "detect" {
-                        updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"detected":true}},"logLines":[]}}"#
                         ));
                     }
                     if add["type"] != "Add" || request["kind"] != "open" {
@@ -226,7 +217,7 @@ impl Played {
                         })
                         .unzip();
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}},"detections":["d"]}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
                         pages.join(","),
                         groups.join(",")
                     ));
