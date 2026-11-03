@@ -9,6 +9,7 @@ import type { GenericId } from "convex/values";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { ResetCheck } from "./reset";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
 import { Scores } from "./scores";
@@ -340,6 +341,7 @@ export class SearchCheck {
       guardMs,
     );
     const run = crypto.randomUUID().slice(0, 8);
+    await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     stage = "seed";
     for (let n = 0; n < TITLES; n += 1) {

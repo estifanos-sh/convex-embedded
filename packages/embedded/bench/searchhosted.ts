@@ -6,6 +6,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
+import { ResetCheck } from "./reset";
 import { Versions } from "./versions";
 import type { Versions as VersionsRule } from "../../../docs/spec/search/versions.yaml";
 
@@ -57,6 +58,7 @@ export class SearchHostedCheck {
 
   async run(): Promise<void> {
     const { url, scale, out } = this.setting;
+    await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     const run = `h${crypto.randomUUID().slice(0, 8)}`;
     await hosted.mutation(seed, { run, n: 0, title: "alpha beta" });
