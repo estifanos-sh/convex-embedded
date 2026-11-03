@@ -24,6 +24,7 @@ const entry = {
   "component/rev": "src/component/rev.ts",
   "component/rows": "src/component/rows.ts",
   "component/jobs": "src/component/jobs.ts",
+  "component/receipts": "src/component/receipts.ts",
   "component/schema": "src/component/schema.ts",
   "component/steps": "src/component/steps.ts",
   "devtools/index": "src/devtools.ts",
@@ -54,6 +55,7 @@ const COMPONENT = new Set([
   "component/rev",
   "component/rows",
   "component/jobs",
+  "component/receipts",
   "component/sequencer",
   "component/steps",
 ]);

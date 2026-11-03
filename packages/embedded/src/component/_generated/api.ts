@@ -23,6 +23,7 @@ import type * as pages from "../pages.js";
 import type * as pass from "../pass.js";
 import type * as plan from "../plan.js";
 import type * as protocol from "../protocol.js";
+import type * as receipts from "../receipts.js";
 import type * as replicas from "../replicas.js";
 import type * as reset from "../reset.js";
 import type * as rev from "../rev.js";
@@ -123,6 +124,7 @@ const fullApi: ApiFromModules<{
   pass: typeof pass;
   plan: typeof plan;
   protocol: typeof protocol;
+  receipts: typeof receipts;
   replicas: typeof replicas;
   reset: typeof reset;
   rev: typeof rev;

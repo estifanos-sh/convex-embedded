@@ -109,9 +109,11 @@ Component:
   rule: >-
     The component's modules are held to the same bar, Convex evaluating a module's graph for each
     call into it as for an application's: the sequencer's jobs that place no record (the driver's
-    term and the detached pass, `component/jobs.ts`) bundle neither the merge engine nor the
+    term and the detached pass, `component/jobs.ts`) and the settle of a record whose run wrote no
+    collaborative field (`component/receipts.ts`) bundle neither the merge engine nor the
     sequencer's store: a scheduled no-op spends 30 ms of isolate time in the sequencer's module
-    (447 KB minified), 18 in `jobs.ts` (92 KB) and 7 in a 34 KB module (cloud, interleaved).
+    (447 KB minified), 18 in `jobs.ts` (92 KB) and 7 in a 34 KB module (cloud, interleaved), and a
+    request's first call into `receipts.ts` (154 KB) 34 ms against 72 into the sequencer's (483 KB).
   from: [Deployment, principles.Cost]
 
 Pack:

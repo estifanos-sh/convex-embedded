@@ -503,6 +503,82 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    receipts: {
+      settle: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          epoch: string | null;
+          identity?: string;
+          inserted: Array<{
+            id: string;
+            lineage: string;
+            ordinal: number;
+            table: string;
+          }>;
+          push: {
+            args: any;
+            deployment: string;
+            functionName: string;
+            idPaths: any;
+            inserts: any;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          record: ArrayBuffer;
+          root: string;
+          stood: Array<{ field: string; needs: number }>;
+          writer: ArrayBuffer;
+        },
+        {
+          clock?: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          follow?: Array<{ cap: string; field: string; seq: number }>;
+          handle?: string;
+          heads?: Array<{ field: string; seq: number }>;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock"
+            | "unbound";
+          queued: boolean;
+          readyThrough: number;
+          seq: number;
+        },
+        Name
+      >;
+    };
     rev: {
       create: FunctionReference<
         "mutation",

@@ -45,6 +45,8 @@
     "dist/component/jobs.js",
     "dist/component/protocol.d.mts",
     "dist/component/protocol.js",
+    "dist/component/receipts.d.mts",
+    "dist/component/receipts.js",
     "dist/component/rev.d.mts",
     "dist/component/rev.js",
     "dist/component/rows.d.mts",

@@ -11,6 +11,7 @@ import schema from "./component/schema";
 const modules: Record<string, () => Promise<unknown>> = {
   "./component/_generated/component.js": () => import("./component/_generated/component"),
   "./component/protocol.js": () => import("./component/protocol"),
+  "./component/receipts.js": () => import("./component/receipts"),
   "./component/rev.js": () => import("./component/rev"),
   "./component/rows.js": () => import("./component/rows"),
   "./component/sequencer.js": () => import("./component/sequencer"),

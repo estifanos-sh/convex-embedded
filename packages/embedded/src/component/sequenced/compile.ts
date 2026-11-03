@@ -1,7 +1,6 @@
 import { ConvexError, type Value } from "convex/values";
 
 import { EmbeddedError, EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
-import { LIMITS } from "../../lib/limits";
 import { record } from "../../lib/record";
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
@@ -21,6 +20,7 @@ import type { QueryCtx } from "../server";
 import type { Based } from "./answers";
 import type { Unsealed } from "./base";
 import { Composite } from "./composite";
+import { Replicas } from "./replicas";
 import type { Page } from "../../sequence/v2/store";
 import { Frame } from "./frame";
 import { Kept } from "./kept";
@@ -99,7 +99,7 @@ export class Compile {
     writer: Writer,
     writes: readonly Written[],
   ): Promise<Compiled> {
-    Compile.#bound(recordCommands(record));
+    Replicas.commands(recordCommands(record));
     const carried = new Map<
       string,
       {
@@ -143,7 +143,7 @@ export class Compile {
         write,
         ...(await compile(write, carried.get(write.field)?.clock ?? clock)),
       });
-    Compile.#bound(compiled.reduce((sum, { bytes }) => sum + bytes.count, 0));
+    Replicas.commands(compiled.reduce((sum, { bytes }) => sum + bytes.count, 0));
     const authored = compiled.filter(({ bytes }) => bytes.count > 0);
     if (authored.length === 0) return { outcome: "none", queued: [] };
     const written = new Set(authored.map(({ write }) => write.field));
@@ -384,15 +384,6 @@ export class Compile {
         message: error.message,
       });
     }
-  }
-
-  static #bound(this: void, commands: number): void {
-    if (commands > LIMITS.recordCommands)
-      throw new ConvexError({
-        code: "EMBEDDED_INADMISSIBLE",
-        refusal: "limitExceeded",
-        message: `a record holds more than ${LIMITS.recordCommands} commands`,
-      });
   }
 
   static #queued(this: void, write: Written, clock: number, compiled: Bytes2): Queued {

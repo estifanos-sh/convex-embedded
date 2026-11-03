@@ -166,6 +166,16 @@ export class Replicas {
     return { outcome: "unbound", seq: 0, readyThrough: -1 };
   }
 
+  /** Refuse `limitExceeded` a record that carries, or whose run compiles, `count` commands past the bound. */
+  static commands(this: void, count: number): void {
+    if (count > LIMITS.recordCommands)
+      throw new ConvexError({
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "limitExceeded",
+        message: `a record holds more than ${LIMITS.recordCommands} commands`,
+      });
+  }
+
   /** {@link Admitted} */
   static unadmitted(
     this: void,

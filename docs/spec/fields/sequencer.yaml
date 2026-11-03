@@ -114,8 +114,10 @@ Lag:
     without them; a device that pushed the record reads idle only once they are placed in each
     field its answer follows (sync/push.yaml, Settles), and in each other shows its own write until
     a page or feed it holds reaches the placement its receipt names (fields/disclosure.yaml, Receipt),
-    never the field without it.
-  from: [Driver, sync/push.Settles, fields/disclosure.Follow, fields/disclosure.Receipt]
+    never the field without it. Placement follows the push by two scheduled jobs, its wake and the
+    term's action: a push neither places at the head, which every push of the field would contend
+    for, nor reads the driver's row (Row), and its snapshot precedes its own commit (Wake).
+  from: [Driver, Row, Wake, sync/push.Settles, fields/disclosure.Follow, fields/disclosure.Receipt]
 
 Bounds:
   rule: >-

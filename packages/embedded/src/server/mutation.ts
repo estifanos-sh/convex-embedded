@@ -268,7 +268,7 @@ export class Mutation {
       true,
     );
     await run.close();
-    const answered = await ctx.runMutation(component.sequencer.enqueue, {
+    const settled = {
       writer,
       ...(identity === undefined ? {} : { identity }),
       record: pushed.record,
@@ -281,11 +281,6 @@ export class Mutation {
         record.counter,
       ),
       acked: replay.acked,
-      // A record's `B` may fold every record of its writer from its `since` on, a resolved one
-      // included, so no row from there is released while it may be resent.
-      released: Math.min(...replay.pending, record.since),
-      wake: replay.wake,
-      writes: this.#queued(writes, true),
       effects: {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
         schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
@@ -296,9 +291,20 @@ export class Mutation {
         localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
       ),
       stood: replay.stood,
-      ...(await this.installation.search.handed()),
       epoch: replay.epoch,
-    });
+    };
+    const answered =
+      writes.length === 0
+        ? await ctx.runMutation(component.receipts.settle, settled)
+        : await ctx.runMutation(component.sequencer.enqueue, {
+            ...settled,
+            // A record's `B` may fold every record of its writer from its `since` on, a resolved
+            // one included, so no row from there is released while it may be resent.
+            released: Math.min(...replay.pending, record.since),
+            wake: replay.wake,
+            writes: this.#queued(writes, true),
+            ...(await this.installation.search.handed()),
+          });
     await this.#version(ctx, capture);
     await new Detach(ctx, this.installation).rows(await capture.deleted());
     // The answer discloses only the rows this run of the handler wrote: a row the device's run
