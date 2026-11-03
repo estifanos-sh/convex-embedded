@@ -36,7 +36,6 @@ type Answers = (
 const PAGE_KEY: &str = "page:";
 /// The write queue's key for forgetting a superseded page's record, apart from its page's own.
 const SUPERSEDE_KEY: &str = "supersede:";
-/// The write queue's key for marking dropped pages' records closing, apart from every page's.
 /// The replay fence a page write lost to a crash holds, keyed apart from every page.
 pub(crate) const FENCE: &str = PAGE_KEY;
 /// The write that clears an orphaned entry's retained result, keyed apart from every page.
@@ -503,7 +502,7 @@ struct Asking {
 
 /// What a page request's answer continues.
 enum Then {
-    /// A retired replica's pages are removed: its record leaves the store.
+    /// A retired replica is removed: its record leaves the store.
     Remove { bytes: Vec<u8> },
     /// Every page one read opens, in the order it named them, and how many answers each of the
     /// read's groups names, one group an open: an open past the last group is one the read had no
@@ -762,6 +761,8 @@ pub(crate) struct RowsLane {
     pushed: Option<Timestamp>,
     /// Pages whose span split, or that are pending, that no re-run has taken up yet.
     backlog: Backlog,
+    /// docs/spec/queries/watches.yaml, Behind
+    behind: bool,
     /// Each held page's span while the replica watches its pages, by page, and the pages each
     /// span's query, and each `rows` read's, answers for: pages holding one span share it.
     watches: BTreeMap<Arc<str>, PageWatch>,
@@ -1817,8 +1818,7 @@ impl RowsLane {
     }
 
     /// Whether every page the scope holds has landed the latest answer the deployment gave it,
-    /// with nothing opening, closing, pending or to be read again: what the device holds is then
-    /// every held query's answer at the latest results.
+    /// with nothing opening, pending or to be read again (docs/spec/sync/pages.yaml, Quiet).
     #[must_use]
     pub(crate) fn quiet(&self, session: &Session) -> bool {
         self.idle()
@@ -1836,7 +1836,7 @@ impl RowsLane {
             && !self.unobserved(session)
     }
 
-    /// The deployment holds pages at `era`, and none of this replica's: every page held is
+    /// The deployment answers at `era` (docs/spec/sync/pages.yaml, Stateless): every page held is
     /// superseded, and each scope entry opens a page again there.
     fn rebase(&mut self, session: &mut Session, era: i64) {
         self.era = era;
@@ -1888,10 +1888,8 @@ impl RowsLane {
         self.clear(session);
     }
 
-    /// Releases the superseded pages once every scope entry a page serves holds one again: the
-    /// writes of the pages that replace them are staged ahead of the release, so a row or field
-    /// an answered page holds never leaves between the two. An entry whose first page is read
-    /// ahead of the pass is not among those opening.
+    /// docs/spec/sync/pages.yaml, Swap: an entry whose first page is read ahead of the pass is not
+    /// among those opening.
     fn settle(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
         self.supersede(session, pulls)?;
         if self.superseded.is_empty() || !self.opening.is_empty() || !self.ahead.is_empty() {
@@ -2316,8 +2314,12 @@ impl RowsLane {
         if let Some(fault) = fault {
             return Err(fault);
         }
+        self.behind &= !self.reaches(session);
         let mut rerun = None;
-        while let Some(page_id) = rerun.is_none().then(|| self.backlog.pop_front()).flatten() {
+        while let Some(page_id) = (rerun.is_none() && !self.behind)
+            .then(|| self.backlog.pop_front())
+            .flatten()
+        {
             if self.pages.contains_key(&page_id) {
                 rerun = Some(page_id);
                 break;
@@ -2485,6 +2487,7 @@ impl RowsLane {
         let first = match &then {
             // docs/spec/queries/watches.yaml, Behind
             Then::Rerun { page_id } if !self.reaches(session) => {
+                self.behind = true;
                 if self
                     .pages
                     .get(&**page_id)

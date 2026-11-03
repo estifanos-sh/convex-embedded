@@ -3,20 +3,26 @@ import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import { jsonToConvex, type Value } from "convex/values";
 
+import { SignIn } from "../../../demos/notes/lib/signin";
 import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Alone, Cut, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type { Alone, Cut, Stateless, Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
+const enroll = makeFunctionReference<"mutation">("signin:enroll");
+const caller = makeFunctionReference<"query">("signin:read");
+const pull = makeFunctionReference<"query">("embedded:pull");
 const set = makeFunctionReference<"mutation">("refused:set");
 const rows = makeFunctionReference<"query">("refused:rows");
 
 type Json = Record<string, unknown>;
 type Row = { n: number; body: string };
 type Counts = { connects: number; reads: number };
+type Asked = { open?: Json; span?: Json };
 
 /**
  * The `withheld` product check: {@link Withheld} (an open its read refuses typed), Principles 3,
@@ -36,6 +42,11 @@ type Counts = { connects: number; reads: number };
  *    goes out and the refused query answers nothing, for no event reopens it.
  * 4. `fixed`: the deployment shrinks the refused query's rows, and the network drops and returns:
  *    the reconnect, the refused query's event, reads it once, and it answers every row.
+ * 5. `forged`: a second device signed in as one caller holds `signin:read`, whose page is that
+ *    caller's row; its open and its span, taken off its wire, are sent again under another caller
+ *    and signed out, as an open, a re-run naming the device's replica, a span and a `rows` read:
+ *    none answers the row's id or the span's fingerprints, while the same requests under the
+ *    first caller do ({@link Stateless}).
  */
 export class WithheldCheck {
   constructor(private readonly setting: Setting) {}
@@ -180,6 +191,9 @@ export class WithheldCheck {
     const afterFix = taken();
     for (const halt of aloneStops) halt();
     await device.close();
+
+    phase = "forged";
+    const forged = await this.forged(url, join(stores, `withheld-${run}-signed.db`), run);
     clearTimeout(guard);
 
     const failures = [
@@ -212,6 +226,7 @@ export class WithheldCheck {
         ? []
         : [`the reconnect took ${JSON.stringify(afterFix)}, not one connection and one read`]),
       ...(fixed.length === 17 ? [] : [`the fixed query answered ${fixed.length} rows`]),
+      ...forged.failures,
     ];
     const report = {
       browser: "node",
@@ -224,6 +239,7 @@ export class WithheldCheck {
       idleWrites: operations,
       whileIdle,
       afterFix,
+      forged: forged.answered,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {
@@ -236,5 +252,102 @@ export class WithheldCheck {
       console.error(`check withheld: ${failures.join("; ")}`);
       process.exitCode = 1;
     }
+  }
+
+  /** The `forged` phase: what each request a signed-in device sent answers under other callers. */
+  private async forged(
+    url: string,
+    store: string,
+    run: string,
+  ): Promise<{ failures: string[]; answered: Record<string, boolean[]> }> {
+    const hosted = new ConvexHttpClient(url);
+    const owner = String(await hosted.mutation(enroll, { run: `${run}-owner` }));
+    const other = String(await hosted.mutation(enroll, { run: `${run}-other` }));
+    const asked: Asked = {};
+    const signed = new Replica(store, url, {
+      taps: {
+        sent: (text) => {
+          const frame = JSON.parse(text) as Json;
+          if (frame.type !== "ModifyQuerySet") return;
+          for (const change of (frame.modifications as Json[]) ?? []) {
+            if (change.type !== "Add" || change.udfPath !== "embedded:pull") continue;
+            const [first] = (change.args as Json[] | undefined) ?? [];
+            const request = first?.request as Json | undefined;
+            const opens = (request?.opens as Json[] | undefined) ?? [];
+            if (
+              request?.kind === "open" &&
+              opens.some((open) => open.functionName === "signin:read")
+            )
+              asked.open ??= first;
+            if (request?.kind === "span" && request.query === "signin:read") asked.span ??= first;
+          }
+        },
+      },
+    });
+    await signed.open(true);
+    const admitted = await new Promise<boolean>((resolve) =>
+      signed.auth(
+        async () => await new SignIn(owner).token(performance.timeOrigin + performance.now()),
+        resolve,
+      ),
+    );
+    await signed.until(caller, {}, (answer) => JSON.stringify(answer).includes(owner));
+    await signed.idle();
+    await signed.destroy();
+    const { open, span } = asked;
+    if (!admitted || open === undefined || span === undefined)
+      return {
+        failures: [`forged: the signed-in device sent no open and span of its caller's page`],
+        answered: {},
+      };
+    const rebuilt = (args: Json, request: Json): Value =>
+      jsonToConvex(JSON.parse(JSON.stringify({ ...args, request })));
+    const spanned = span.request as Json;
+    const { owed: _owed, ...rerun } = spanned;
+    const requests = {
+      open: rebuilt(open, open.request as Json),
+      rerun: rebuilt(span, {
+        ...rerun,
+        kind: "rerun",
+        replicaId: (open.request as Json).replicaId,
+        known: { $bytes: "" },
+      }),
+      span: rebuilt(span, spanned),
+      rows: rebuilt(span, { ...spanned, kind: "rows", known: { $bytes: "" } }),
+    };
+    const shown = (answer: unknown): string =>
+      JSON.stringify(answer, (_, value: unknown) =>
+        value instanceof ArrayBuffer ? Buffer.from(value).toString("hex") : value,
+      );
+    const callers = { owner, other, signedOut: undefined };
+    const answered: Record<string, boolean[]> = {};
+    const prints: Record<string, string[]> = {};
+    for (const [name, subject] of Object.entries(callers)) {
+      const client = new ConvexHttpClient(url);
+      if (subject !== undefined)
+        client.setAuth(await new SignIn(subject).token(performance.timeOrigin + performance.now()));
+      const answers = await Promise.all(
+        Object.values(requests).map(async (args) => shown(await client.query(pull, args))),
+      );
+      answered[name] = answers.map((text) => text.includes(owner));
+      prints[name] = answers;
+    }
+    const failures: string[] = [];
+    const kinds = Object.keys(requests);
+    for (const [at, kind] of kinds.entries()) {
+      const own = prints.owner?.[at] ?? "";
+      if (kind === "span") {
+        for (const name of ["other", "signedOut"])
+          if (prints[name]?.[at] === own)
+            failures.push(`forged: the ${kind} answered ${name} the owner's fingerprints`);
+        continue;
+      }
+      if (answered.owner?.[at] !== true)
+        failures.push(`forged: the ${kind} answered its own caller no row`);
+      for (const name of ["other", "signedOut"])
+        if (answered[name]?.[at] === true)
+          failures.push(`forged: the ${kind} answered ${name} the owner's row`);
+    }
+    return { failures, answered };
   }
 }

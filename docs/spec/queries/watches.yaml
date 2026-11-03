@@ -133,8 +133,10 @@ Behind:
   rule: >-
     A re-run's read held back by Settled leaves its page as the device held it and lands none of
     its pieces: the page is read again, ahead of every re-run already owed where it holds no rows,
-    since no tiling of it stands anywhere but on the device (sync/pages.yaml, Stateless).
-  from: [Settled, queries/pagination.Split, sync/pages.Stateless]
+    since no tiling of it stands anywhere but on the device (sync/pages.yaml, Stateless), and no
+    re-run goes until the results reach the push that held it back, so a read is held back again
+    only by a push answered since (Writer), never by the same one.
+  from: [Settled, Writer, queries/pagination.Split, sync/pages.Stateless, principles.Events]
 
 Refused:
   rule: >-

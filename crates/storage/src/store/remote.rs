@@ -794,6 +794,7 @@ impl Txn<'_> {
         self.queued_drain()
     }
 
+    /// docs/spec/sync/pages.yaml, Rejected
     pub(super) fn remote_settle_rejected_dirty(
         &self,
         mutation_id: &str,
@@ -1734,9 +1735,8 @@ impl Txn<'_> {
         Ok(changed)
     }
 
-    /// Adopts again each disclosed row the store holds under a mapping it lost, from the row the
-    /// page carries, as one the device does not hold yet; one the page does not carry stays a
-    /// desync.
+    /// docs/spec/sync/pages.yaml, Adopt: each disclosed row the store holds under a mapping it
+    /// lost, from the row the page carries; one the page does not carry stays a desync.
     fn remote_page_adopt(
         &self,
         carried: &[(String, String)],

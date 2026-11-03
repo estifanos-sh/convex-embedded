@@ -6,10 +6,9 @@ import { Writer } from "../../src/lib/writer";
 
 /**
  * What the tamper breaks in each page answer the device receives:
- * - `rows`: its first changed row carried twice, its hashes with it, as a deployment carrying a
- *   row twice sends it, which the store refuses as a protocol-integrity failure ("remote pull
- *   membership contains a duplicate row", `validate_remote_pull` in
- *   `crates/storage/src/store/remote.rs`).
+ * - `rows`: its first changed row carried twice, as a deployment carrying a row twice sends it,
+ *   which the store refuses as a protocol-integrity failure ("remote pull membership contains a
+ *   duplicate row", `validate_remote_pull` in `crates/storage/src/store/remote.rs`).
  * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
  *   with does: the device's session sends it again on its next connection (the `epochs` check).
  * - `unnamed`: nothing is broken; each `embedded:push` that writes and names no epoch is counted
@@ -429,23 +428,14 @@ export class Tamper {
     const fields = record(value);
     if (fields === undefined) return false;
     const listed = fields.changes;
-    if ("members" in fields && Array.isArray(listed) && listed.length > 0) {
+    if (Array.isArray(fields.files) && Array.isArray(listed) && listed.length > 0) {
       listed.push(listed[0]);
-      for (const name of ["plain", "hash"]) fields[name] = repeated(fields[name]);
       return true;
     }
     let found = false;
     for (const field of Object.values(fields)) found = this.alter(field) || found;
     return found;
   }
-}
-
-/** Hashes in Convex JSON with the first change's carried again at their end, as its row is. */
-function repeated(hashes: unknown): unknown {
-  const encoded = record(hashes)?.$bytes;
-  if (typeof encoded !== "string") return hashes;
-  const bytes = Buffer.from(encoded, "base64");
-  return { $bytes: Buffer.concat([bytes, bytes.subarray(0, 32)]).toString("base64") };
 }
 
 /** A carried snapshot's pairs are inside its answer's packed bytes, a feed answer's in its JSON. */
