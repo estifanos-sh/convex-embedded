@@ -162,7 +162,8 @@ Snapshot:
     carry it (Carried), as its page's write lands, carrying the field's first pin
     (fields/pins.yaml, Opened); either is staged
     only once the disclosure is held. A disclosure that
-    never lands lets the install go (LetGo).
+    never lands, its page's write landing without it or never taken up, lets the install go
+    (LetGo).
   from: [Feed, principles.Cost]
   checked: [paged]
 

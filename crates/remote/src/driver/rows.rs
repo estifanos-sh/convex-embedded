@@ -2692,31 +2692,34 @@ impl RowsLane {
         let ((mut watched, results), fault) = self.watch_answers(session);
         if !watched.is_empty() {
             let first = self.reads;
+            let mut carried = Ok(());
             for (answer, _) in &mut watched {
                 if let PageAnswer::Rows { page, .. } = answer {
-                    if !page.opened.is_empty() {
+                    if carried.is_ok() && !page.opened.is_empty() {
                         self.reads += 1;
                         let opened = std::mem::take(&mut page.opened);
-                        pulls.feeds.carried(
+                        carried = pulls.feeds.carried(
                             session,
                             &page.merge,
                             opened,
                             page.read_at,
                             self.reads,
-                        )?;
+                        );
                     }
                 }
             }
-            match self.apply(session, pulls, watched, None) {
+            let applied = carried.and_then(|()| self.apply(session, pulls, watched, None));
+            // docs/spec/fields/feeds.yaml, Snapshot
+            for read in first + 1..=self.reads {
+                pulls.feeds.decided(read);
+            }
+            match applied {
                 Ok(applied) => tick.merge(applied),
                 Err(error) => {
                     self.untaken
                         .extend(results.into_iter().map(|(page_id, ..)| page_id));
                     return Err(error);
                 }
-            }
-            for read in first + 1..=self.reads {
-                pulls.feeds.decided(read);
             }
             self.took(session, results);
             return fault.map_or(Ok(None), Err);
