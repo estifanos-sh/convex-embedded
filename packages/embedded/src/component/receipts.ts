@@ -10,9 +10,6 @@ import {
 import { envelopeValidator } from "./sequenced/claim";
 import { Insertions } from "./sequenced/insertions";
 import { Replicas } from "./sequenced/replicas";
-import { Secret } from "./sequenced/secret";
-import { Tops } from "./sequenced/tops";
-import { Stamp } from "./stamp";
 import { mutation } from "./server";
 import type { Component } from "../../../../docs/engineering/size.yaml";
 import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
@@ -36,10 +33,7 @@ export const settle = mutation({
   },
   returns: enqueuedValidator,
   handler: async (ctx, args) => {
-    await Stamp.pushed(ctx.db, args.epoch);
-    await Stamp.admit(ctx);
-    await Tops.stood(ctx.db, args.stood);
-    const replicas = await Replicas.open(ctx.db, Secret.open(ctx.db), args);
+    const replicas = await Replicas.open(ctx, args);
     if (replicas.answer() !== undefined) throw Replicas.unadmitted();
     Replicas.commands(recordCommands(replicas.record));
     await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);

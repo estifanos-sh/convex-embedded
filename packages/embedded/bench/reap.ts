@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Lineage } from "../src/component/sequenced/lineage";
@@ -25,6 +25,7 @@ const bold = makeFunctionReference<"mutation">("papers:bold");
 const clear = makeFunctionReference<"mutation">("papers:clear");
 const page = makeFunctionReference<"query">("papers:page");
 const kept = makeFunctionReference<"query">("sequencer:kept");
+const stats = makeFunctionReference<"query">("sequencer:stats");
 const lineages = makeFunctionReference<"query">("sequencer:lineages");
 const hold = makeFunctionReference<"mutation">("scheduler:hold");
 const holding = makeFunctionReference<"query">("scheduler:holding");
@@ -105,7 +106,7 @@ export class ReapCheck {
             event.componentPath === "embedded" &&
             event.identifier === "jobs:reap",
         );
-      const runs = attempts.filter((event) => record(event.occInfo)?.willRetry !== true);
+      const runs = attempts.filter((event) => event.willRetry !== true);
       const usage = runs.map((event) => record(event.usageStats) ?? {});
       const writes = usage.map((used) => Number(used.databaseWriteDocuments));
       const written = writes.reduce((sum, each) => sum + each, 0);
@@ -180,12 +181,30 @@ export class ReapCheck {
     if (id === undefined) verdict.fail("deep: the seed made no block");
     let text = "k";
     await hosted.mutation(type, { id, text, base: "" });
-    await device.until<{ page: unknown[] }>(
-      page,
-      { paper, paginationOpts: { numItems: 2, cursor: null } },
-      (answer) => answer.page.length === 1,
-    );
+    let unhold = () => {};
+    await new Promise<void>((resolve) => {
+      unhold = device.watch<{ page: unknown[] }>(
+        page,
+        { paper, paginationOpts: { numItems: 2, cursor: null } },
+        (answer) => {
+          if (answer.page.length === 1) resolve();
+        },
+      );
+    });
     await device.idle();
+    const watcher = new ConvexClient(url);
+    let unwatch = () => {};
+    await new Promise<void>((resolve) => {
+      unwatch = watcher.onUpdate(
+        stats,
+        { field: Lineage.ref("paragraphs", id, "content") },
+        (answer: { pin: number | null } | null) => {
+          if (answer !== null && answer.pin !== null) resolve();
+        },
+      );
+    });
+    unwatch();
+    await watcher.close();
     await device.online(false);
     for (let at = 0; at < TYPED; at++) {
       const next = `${text}k`;
@@ -206,6 +225,7 @@ export class ReapCheck {
       failures.push(`deep: ${left.length} tables still hold the field: ${left.join(", ")}`);
     const ended = performance.now();
     const deep = count("deep", fields.length, since, await marks.fence(hosted));
+    unhold();
     if (deep.mostWritten <= RANGES * TAKE)
       failures.push(
         `deep: the largest reap run wrote ${deep.mostWritten} documents, no range past one read's ${TAKE}`,

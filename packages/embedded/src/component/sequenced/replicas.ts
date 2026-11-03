@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, type Infer } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
@@ -6,11 +6,23 @@ import { Value } from "../../client/value";
 import { Writer } from "../../sequence/id";
 import { decodeRecord, type Record, recordMinted } from "../../sequence/op";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
-import type { Answered, Bases, Effects, Headed, Receipt, Refused, Settled } from "./answers";
+import type {
+  Answered,
+  Bases,
+  Effects,
+  Headed,
+  Receipt,
+  Refused,
+  Settled,
+  stoodValidator,
+} from "./answers";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Capabilities, type CapabilityRefusal } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
+import { Secret } from "./secret";
+import { Tops } from "./tops";
+import { Stamp } from "../stamp";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
   Admission,
@@ -57,6 +69,7 @@ export class Replicas {
     private readonly receipt: Receipt | null,
     private readonly acked: number,
     private readonly handle: (counter: number) => string,
+    readonly secret: Uint8Array,
   ) {}
 
   get record(): Record {
@@ -248,22 +261,27 @@ export class Replicas {
   }
 
   /**
-   * The admission of one replica's push of a record; `secret` is the component's, read beside the
-   * replica's row.
+   * The admission of one replica's push of a record, read in its settle's transaction past the
+   * push's epoch and the oldest version each `B` its read-ahead read stands on ({@link Admitted}).
    */
   static async open(
-    db: MutationCtx["db"],
-    secret: Promise<Uint8Array>,
+    ctx: MutationCtx,
     push: Pushed & {
       readonly writer: ArrayBuffer;
       readonly root: string;
       readonly acked: number;
       readonly identity?: string | undefined;
+      readonly stood: Infer<typeof stoodValidator>;
+      readonly epoch: string | null;
     },
   ): Promise<Replicas> {
+    const db = ctx.db;
+    await Stamp.pushed(db, push.epoch);
+    await Stamp.admit(ctx);
+    await Tops.stood(db, push.stood);
     const claimed = Replicas.claim(push.writer, push);
     const writer = new Writer(Bytes.of(push.writer));
-    const [key, row] = await Promise.all([secret, Replicas.row(db, writer.hex)]);
+    const [key, row] = await Promise.all([Secret.open(db), Replicas.row(db, writer.hex)]);
     const [receipt, bound] = await Promise.all([
       Replicas.#resent(db, row, claimed.record),
       Replicas.binds(db, row, push.root, push.identity),
@@ -281,6 +299,7 @@ export class Replicas {
       receipt,
       push.acked,
       handle,
+      key,
     );
   }
 

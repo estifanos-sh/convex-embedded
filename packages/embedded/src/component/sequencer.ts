@@ -399,22 +399,18 @@ export const enqueue = mutation({
   },
   returns: enqueuedValidator,
   handler: async (ctx, args) => {
-    await Stamp.pushed(ctx.db, args.epoch);
-    await Stamp.admit(ctx);
-    await Tops.stood(ctx.db, args.stood);
     const writer = Bytes.of(args.writer);
-    const secret = Secret.open(ctx.db);
-    const replicas = await Replicas.open(ctx.db, secret, args);
+    const replicas = await Replicas.open(ctx, args);
     if (replicas.answer() !== undefined) throw Replicas.unadmitted();
-    const follow = async (answered: Answered, started: readonly string[]) =>
+    const follow = (answered: Answered, started: readonly string[]) =>
       Replicas.follow(
-        new Capabilities(await secret),
+        new Capabilities(replicas.secret),
         args.identity,
         replicas.record,
         answered,
         started,
       );
-    const base = new Base(ctx.db, await secret);
+    const base = new Base(ctx.db, replicas.secret);
     const hex = new Writer(writer).hex;
     await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);
     const fields = new Writes(ctx.db);
@@ -511,7 +507,7 @@ export const enqueue = mutation({
     }
     const starts = [...started.keys()];
     const settled = await replicas.settle(compiled.outcome, args.effects, undefined, heads, starts);
-    return { ...(await follow(settled, starts)), queued: carrier >= 0 };
+    return { ...follow(settled, starts), queued: carrier >= 0 };
   },
 });
 
@@ -538,16 +534,12 @@ export const refuse = mutation({
   },
   returns: admittedValidator,
   handler: async (ctx, args) => {
-    await Stamp.pushed(ctx.db, args.epoch);
-    await Stamp.admit(ctx);
-    await Tops.stood(ctx.db, args.stood);
-    const secret = Secret.open(ctx.db);
-    const replicas = await Replicas.open(ctx.db, secret, args);
+    const replicas = await Replicas.open(ctx, args);
     const answered = replicas.answer();
     if (answered !== undefined)
       return {
         ...Replicas.follow(
-          new Capabilities(await secret),
+          new Capabilities(replicas.secret),
           args.identity,
           replicas.record,
           answered,
