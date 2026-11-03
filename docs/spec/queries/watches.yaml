@@ -73,6 +73,14 @@ Fields:
     row of the table runs it again; the read that failed recorded nothing else that would.
   from: [Online, principles.Events, fields/disclosure.Landing]
 
+Holds:
+  rule: >-
+    A hosted watch whose last answer is a value keeps it, online, while a run of it loads for a
+    collaborative field the store cannot read yet (Fields; fields/feeds.yaml, Ahead), and answers
+    once the field lands, never `undefined` between, as Convex's client keeps a query's result until
+    the transition that moves it lands whole; one that has answered nothing yet loads.
+  from: [Online, Fields, Transition, principles.Convex, principles.Deterministic]
+
 Throws:
   rule: >-
     A run that throws waits as one that returns: online, it answers the deployment's copy once that

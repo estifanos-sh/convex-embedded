@@ -14,9 +14,9 @@ import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
-import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
+import type { Holds, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { CatchUp, Cost } from "../../../docs/spec/sync/pages.yaml";
-import type { Snapshot } from "../../../docs/spec/fields/feeds.yaml";
+import type { Ahead, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 import type { Acked } from "../../../docs/spec/fields/pins.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -115,6 +115,8 @@ class Device {
   readonly wire = new Wire();
   readonly frames = new Frames();
   readonly replica: Replica;
+  first: Page | undefined;
+  flashes = 0;
 
   constructor(
     path: string,
@@ -138,9 +140,24 @@ class Device {
 
   async hold(rows: number): Promise<void> {
     await this.replica.open(true);
-    this.replica.watch(this.query, this.args, () => {});
+    this.watch();
     await this.replica.until<Page>(this.query, this.args, (page) => page.page.length === rows);
     await this.settle();
+  }
+
+  /** Watches its list, keeping the first answer and counting each return to loading after one. */
+  watch(): void {
+    this.replica.watch<Page>(
+      this.query,
+      this.args,
+      (page) => {
+        this.first ??= page;
+      },
+      undefined,
+      () => {
+        if (this.first !== undefined) this.flashes += 1;
+      },
+    );
   }
 
   async settle(): Promise<void> {
@@ -270,10 +287,10 @@ class Work {
 }
 
 /**
- * The `gap` check ({@link OwnWrites}, {@link Cost}, {@link Lazy}): what a device does beside plain
- * Convex's own client on the same backend, each measure in `ROUNDS` interleaved rounds on the
- * client's clock and in counted work, medians reported. The notes app has no optimistic update, so
- * plain Convex's own edit is its mutation's round trip.
+ * The `gap` check ({@link OwnWrites}, {@link Cost}, {@link Lazy}, {@link Ahead}, {@link Holds}):
+ * what a device does beside plain Convex's own client on the same backend, each measure in `ROUNDS`
+ * interleaved rounds on the client's clock and in counted work, medians reported. The notes app has
+ * no optimistic update, so plain Convex's own edit is its mutation's round trip.
  */
 export class GapCheck {
   /** {@link Cost}: the mutation. */
@@ -490,7 +507,7 @@ export class GapCheck {
           await bounded(
             "the store to open and show",
             reopen.replica.open(true).then(() => {
-              reopen.replica.watch(titled, lists.ours.args, () => {});
+              reopen.watch();
               return reopen.replica.until<Page>(
                 titled,
                 lists.ours.args,
@@ -511,6 +528,12 @@ export class GapCheck {
           );
           await bounded("the reopened device to settle", reopen.settle());
           await reopen.replica.close();
+          if (reopen.first === undefined || !shows("ours")(reopen.first))
+            failures.push(`${stage}: the first answer showed the changed row before it landed`);
+          if (reopen.flashes > 0)
+            failures.push(
+              `${stage}: the list loaded again ${reopen.flashes} times after answering`,
+            );
           const reopenCost = await work.since(reopenSince);
           samples.add(measure("deployment runs until idle"), "ours", reopenCost.runs);
           samples.tally(measure("deployment runs until idle"), "ours", reopenCost.by);
@@ -582,6 +605,17 @@ export class GapCheck {
           }
         }
       }
+
+      for (const [name, device] of Object.entries({
+        writer,
+        observer,
+        narrow,
+        wide,
+        typist,
+        stringTypist,
+      }))
+        if (device.flashes > 0)
+          failures.push(`${name}: the list loaded again ${device.flashes} times after answering`);
 
       stage = "offline";
       await writer.replica.online(false);

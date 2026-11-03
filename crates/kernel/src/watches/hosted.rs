@@ -1587,6 +1587,16 @@ impl Watches {
         }
     }
 
+    /// docs/spec/queries/watches.yaml, Holds
+    pub(super) fn holds(&self, watch: Watch, shown: &Shown) -> bool {
+        matches!(shown, Shown::Loading)
+            && self.online()
+            && self
+                .watched
+                .get(&watch)
+                .is_some_and(|entry| matches!(entry.view.last, Last::Value(_)))
+    }
+
     /// What a run publishes at `at`, unless it is what the watch last published.
     pub(super) fn publication(
         &mut self,
@@ -1743,6 +1753,17 @@ fn pending(answer: &binding::CoreAnswer) -> bool {
             failure.code.as_deref() == Some(CODE)
         }
         _ => false,
+    }
+}
+
+/// Whether a run threw `EMBEDDED_FIELD_PENDING`, or returned after catching it.
+pub(super) fn landing(done: &Done, reads: &Reads) -> bool {
+    match done {
+        Done::Threw(failure) | Done::Failed(failure) => {
+            failure.code.as_deref() == Some("EMBEDDED_FIELD_PENDING")
+        }
+        Done::Returned(_) => reads.unreached,
+        Done::Rejected { .. } => false,
     }
 }
 

@@ -137,7 +137,6 @@ impl Samples {
                 meta.seq = 7;
                 meta.mark = Some([4; 16]);
                 meta.due = 7;
-                meta.ready = true;
                 meta.generation = 2;
                 meta.version = 5;
                 meta.tops = vec![1, 2, 3];

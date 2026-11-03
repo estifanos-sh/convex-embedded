@@ -579,8 +579,13 @@ impl Feeds {
             if let Some((_, references)) = carried.get_mut(index) {
                 references.insert(reference.clone());
             }
+            let followed = self.held.contains_key(reference.as_str());
             // docs/spec/fields/feeds.yaml, Arrives
-            if feed.ready && !sealed && !self.held.contains_key(reference.as_str()) {
+            if feed.ready && !sealed && !followed {
+                tick.row(feed.place.changed());
+            }
+            // docs/spec/fields/feeds.yaml, Ahead
+            if !feed.ready && followed {
                 tick.row(feed.place.changed());
             }
             self.held_again(reference, feed);

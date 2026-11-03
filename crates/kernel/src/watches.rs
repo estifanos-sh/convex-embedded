@@ -318,7 +318,7 @@ impl Watches {
         {
             return;
         }
-        let (shown, reads, kept) = match outcome {
+        let (shown, reads, kept, landing) = match outcome {
             Some((done, value, reads)) => {
                 let kept = match &done {
                     Done::Returned(bytes) if self.loading(watch) => Some(Kept {
@@ -329,13 +329,20 @@ impl Watches {
                     }),
                     _ => None,
                 };
+                let landing = hosted::landing(&done, &reads);
                 (
                     self.evaluated(watch, Some((done, value, &reads)), lens),
                     reads.set,
                     kept,
+                    landing,
                 )
             }
-            None => (self.evaluated(watch, None, lens), ReadSet::empty(), None),
+            None => (
+                self.evaluated(watch, None, lens),
+                ReadSet::empty(),
+                None,
+                false,
+            ),
         };
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
@@ -353,7 +360,11 @@ impl Watches {
             let left = std::mem::replace(&mut entry.reads, reads);
             self.unshow(&left);
         }
-        let publication = self.publication(watch, signed(self.version), shown);
+        let publication = if landing && self.holds(watch, &shown) {
+            None
+        } else {
+            self.publication(watch, signed(self.version), shown)
+        };
         outbox.answer(watch, publication);
         self.report(outbox);
     }

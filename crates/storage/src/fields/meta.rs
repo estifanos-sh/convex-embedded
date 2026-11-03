@@ -121,7 +121,6 @@ pub(crate) struct Meta {
     pub(crate) mark: Option<[u8; 16]>,
     /// The seq a page disclosed: the field reads once it holds that much.
     pub(crate) due: u64,
-    pub(crate) ready: bool,
     /// The generation of its pages: a snapshot is staged under the next, and its last
     /// answer page switches to it.
     pub(crate) generation: u32,
@@ -189,7 +188,6 @@ impl Meta {
             self.cap = cap.or_else(|| self.cap.filter(|_| seq == self.due));
         }
         self.due = self.due.max(seq);
-        self.ready |= self.seq >= self.due;
     }
 
     /// docs/spec/mutations/admission.yaml, Based
@@ -214,7 +212,6 @@ impl Meta {
             seq: 0,
             mark: None,
             due: 0,
-            ready: false,
             generation: 0,
             version: 0,
             tops: Vec::new(),
@@ -230,9 +227,14 @@ impl Meta {
         }
     }
 
+    /// docs/spec/fields/feeds.yaml, Ahead
+    pub(crate) const fn ready(&self) -> bool {
+        self.seq >= self.due
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag
     pub(crate) fn readable(&self) -> bool {
-        self.ready && self.heads.is_empty()
+        self.ready() && self.heads.is_empty()
     }
 
     /// Whether record `counter` waits in the field for its Head's entry, which it no longer does.
@@ -256,7 +258,6 @@ impl Meta {
         out.u64(self.seq);
         out.option(self.mark.as_ref(), &mut |out, mark| out.raw(mark));
         out.u64(self.due);
-        out.bool(self.ready);
         out.u32(self.generation);
         out.u64(self.version);
         out.bytes(&self.tops);
@@ -295,7 +296,6 @@ impl Meta {
         let seq = reader.u64()?;
         let mark = reader.option(&mut |reader| reader.array::<16>())?;
         let due = reader.u64()?;
-        let ready = reader.bool()?;
         let generation = reader.u32()?;
         let version = reader.u64()?;
         let tops = reader.bytes()?;
@@ -327,7 +327,6 @@ impl Meta {
             seq,
             mark,
             due,
-            ready,
             generation,
             version,
             tops,

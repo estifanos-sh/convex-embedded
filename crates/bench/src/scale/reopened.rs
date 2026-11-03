@@ -240,13 +240,7 @@ impl Played {
                     return Ok(());
                 }
                 let result = match request["kind"].as_str() {
-                    Some("open") => {
-                        let zero = "A".repeat(43);
-                        let seq = self.seq;
-                        format!(
-                            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{zero}="}},"tops":{{"$bytes":""}},"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#
-                        )
-                    }
+                    Some("open") => self.opened(),
                     Some("close") if request.get("holds").is_some() => {
                         r#"{"closed":[null]}"#.to_owned()
                     }
@@ -287,6 +281,25 @@ impl Played {
             _ => {}
         }
         Ok(())
+    }
+
+    /// A snapshot `open` answered with the field at `seq`.
+    fn opened(&self) -> String {
+        let (_, pages, tops, root, _) =
+            crate::fixture::deployment::Deployment::new().snapshot(sequence::Writer([0; 17]));
+        let pages = pages
+            .iter()
+            .map(|page| format!(r#"{{"$bytes":"{}"}}"#, super::driver::base64(page)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let (seq, root, tops) = (
+            self.seq,
+            super::driver::base64(&root),
+            super::driver::base64(&tops),
+        );
+        format!(
+            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{root}"}},"tops":{{"$bytes":"{tops}"}},"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[{pages}],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#
+        )
     }
 
     /// Answers the snapshot opens withheld so far, and every frame that follows.
@@ -520,6 +533,27 @@ fn letgo(dir: &Path) -> Result<(Ended, bool, &'static str), String> {
     Ok((played.ended, asked, read(&reader)))
 }
 
+/// docs/spec/fields/feeds.yaml, Ahead
+fn behind(dir: &Path) -> Result<([&'static str; 3], u64, [bool; 2]), String> {
+    let (mut played, reader) = Played::open(dir, "behind", Setup::default(), &["notes:get"])?;
+    let held = read(&reader);
+    played.seq = 1;
+    played.withholding = true;
+    played.call(3, scope(&["notes:one"], &[]));
+    played.call(4, pull());
+    played.drain()?;
+    let disclosed = read(&reader);
+    let left = played.named();
+    played.release()?;
+    let landed = read(&reader);
+    let reference = storage::reference("notes", ROW, "body");
+    let seq = reader
+        .fields()
+        .seq(&field(&reference))
+        .map_err(|error| error.to_string())?;
+    Ok(([held, disclosed, landed], seq, [left, played.named()]))
+}
+
 /// The store moves to another partition under the session holding the list, its field a
 /// manifest: how the driver ended once its next store job ran, and what the field read before.
 fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
@@ -671,6 +705,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         );
         held &= pass;
     }
+    held &= behinds(dir)?;
     let (ended, manifest) = moved(dir)?;
     let closed = matches!(ended, Some(Ok(())));
     for (name, unit, shown, expected, pass) in [
@@ -699,6 +734,63 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         held &= pass;
     }
     Ok(held && named && resident)
+}
+
+fn behinds(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    let ([before, disclosed, landed], seq, [left, named]) = behind(dir)?;
+    for (name, answer, expected) in [
+        ("field behind its page: held", before, "readable"),
+        (
+            "field behind its page: disclosed past it",
+            disclosed,
+            "pending",
+        ),
+        ("field behind its page: snapshot landed", landed, "readable"),
+    ] {
+        let pass = answer == expected;
+        println!(
+            "{}",
+            super::gate(
+                "H7",
+                name,
+                &format!("store read ({answer})"),
+                (1, 1),
+                (u8::from(pass), u8::from(pass)),
+                &format!("= {expected}"),
+                pass
+            )
+        );
+        held &= pass;
+    }
+    println!(
+        "{}",
+        super::gate(
+            "H7",
+            "field behind its page: disclosure names its row",
+            "turns naming the row",
+            (1, 1),
+            (u8::from(left), u8::from(left)),
+            ">= 1",
+            left
+        )
+    );
+    held &= left;
+    let pass = seq == 1 && named;
+    println!(
+        "{}",
+        super::gate(
+            "H7",
+            "field behind its page: landing names its row",
+            "seq held, turns naming the row",
+            (1, 1),
+            (seq, u64::from(named)),
+            "= 1, >= 1",
+            pass
+        )
+    );
+    held &= pass;
+    Ok(held)
 }
 
 fn starts(dir: &Path, reopened: usize) -> Result<bool, String> {

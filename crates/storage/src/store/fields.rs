@@ -619,9 +619,9 @@ impl Txn<'_> {
             if !txn.store().fields.lock().holds(&key) {
                 if let Some(bytes) = keys.read(&prefix.meta)? {
                     let mut meta = stored(&bytes)?;
-                    let ready = meta.ready;
+                    let ready = meta.ready();
                     meta.disclose(seq, cap);
-                    if !ready && meta.ready {
+                    if !ready && meta.ready() {
                         keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
                     }
                     let encoded = meta.encode();
@@ -630,13 +630,13 @@ impl Txn<'_> {
                         staged.apply(keys);
                     }
                     Self::marked(keys, &identity, field.name, &meta, true)?;
-                    return Ok((meta.seq, meta.ready, meta.mark));
+                    return Ok((meta.seq, meta.ready(), meta.mark));
                 }
             }
-            if txn
+            let created = txn
                 .take(keys, touched, &identity, place, &prefix)?
-                .is_none()
-            {
+                .is_none();
+            if created {
                 let mut meta = Meta::new(field.kind.clone(), field.name.to_vec());
                 let name = String::from_utf8_lossy(field.name);
                 keys.field_name_write(&identity, &name, place)?;
@@ -656,14 +656,17 @@ impl Txn<'_> {
                 .held(&key)
                 .ok_or_else(|| broken("a field just opened"))?;
             let meta = held.meta_mut();
-            let ready = meta.ready;
+            let ready = !created && meta.ready();
             meta.disclose(seq, cap);
-            let at = (meta.seq, meta.ready, meta.mark);
+            let at = (meta.seq, meta.ready(), meta.mark);
             if !ready && at.1 {
                 keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
             }
             Self::marked(keys, &identity, field.name, held.meta(), true)?;
             held.finish((keys, &prefix), &mut staged)?;
+            if created {
+                staged.put(prefix.meta.clone(), held.meta().encode());
+            }
             staged.apply(keys);
             Ok(at)
         })
@@ -683,7 +686,7 @@ impl Txn<'_> {
         self.fields_look(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
             match txn.take(keys, touched, &identity, place, &prefix)? {
-                Some(held) if held.meta().ready && held.meta().seq == seq => {
+                Some(held) if held.meta().ready() && held.meta().seq == seq => {
                     held.canonical((keys, &prefix)).map(Some)
                 }
                 _ => Ok(None),
@@ -1363,7 +1366,7 @@ impl Txn<'_> {
             due: meta.due,
             seq: meta.seq,
             mark: meta.mark,
-            ready: meta.ready,
+            ready: meta.ready(),
             kind: meta.kind,
             name: meta.name,
         }))
@@ -1758,6 +1761,7 @@ impl Txn<'_> {
                 let mut late = Self::late((keys, &prefix), &identity, author, held, &entries)?;
                 let searched = txn.searched((keys, &prefix), held, place.0, place.2)?;
                 let before = held.meta().seq;
+                let ready = held.meta().ready();
                 let waited = !held.meta().heads.is_empty();
                 let mut fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
                 let Fed::Applied { own, moved, .. } = &mut fed else {
@@ -1777,10 +1781,9 @@ impl Txn<'_> {
                 };
                 Self::marked(keys, &identity, field.name, held.meta(), false)?;
                 let meta = held.meta_mut();
-                let readied = !meta.ready && meta.seq >= meta.due;
+                let readied = !ready && meta.ready();
                 // A field becoming ready to read is a change every read of it waits for.
                 *moved |= readied || (waited && meta.heads.is_empty());
-                meta.ready |= meta.seq >= meta.due;
                 if readied {
                     keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
                 }
@@ -2198,6 +2201,7 @@ impl Txn<'_> {
             let held_field = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
+            let ready = held_field.meta().ready();
             let searched = txn.searched((keys, &prefix), held_field, place.0, place.2)?;
             let answered = match held_field {
                 Held::Text(text) => text.stage(
@@ -2245,11 +2249,9 @@ impl Txn<'_> {
                 meta.mark = mark.filter(|_| meta.seq == seq);
             }
             Self::marked(keys, &identity, field.name, held_field.meta(), false)?;
-            let meta = held_field.meta_mut();
-            if !meta.ready && meta.seq >= meta.due {
+            if !ready && held_field.meta().ready() {
                 keys.field_shown_delete(&identity, &String::from_utf8_lossy(field.name))?;
             }
-            meta.ready |= meta.seq >= meta.due;
             held_field.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);
             for counter in left {
