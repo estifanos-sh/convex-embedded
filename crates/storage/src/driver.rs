@@ -471,7 +471,12 @@ impl Driver {
                 "WAL durability fence requires no active transaction".into(),
             ));
         }
-        let ordered = self.outbox.lock().order()? || ordered;
+        let ordered = self
+            .outbox
+            .lock()
+            .order()
+            .map_err(|error| self.outbox_failed(error))?
+            || ordered;
         self.outbox_record()?;
         self.engine
             .flush(ordered)
@@ -583,7 +588,12 @@ impl Driver {
             .phase;
         match phase {
             lsm::Phase::Open => {
-                if self.outbox.lock().order()? {
+                if self
+                    .outbox
+                    .lock()
+                    .order()
+                    .map_err(|error| self.outbox_failed(error))?
+                {
                     self.outbox_record()?;
                     self.engine
                         .flush(true)
@@ -697,17 +707,27 @@ impl Driver {
         }
         // The outbox takes the transaction's calls before the log does, and every fence orders
         // it before the log's sync, so a write the log holds durably the outbox holds too.
+        let mut staged = staged;
         let wrote = staged.staged();
-        if let Err(error) = self.outbox_write(&frames, wrote) {
-            self.names.lock().rollback();
-            self.set_up(false);
-            return Err(error);
+        let at = match self.outbox_write(&frames, wrote) {
+            Ok(at) => at,
+            Err(error) => {
+                self.names.lock().rollback();
+                self.set_up(false);
+                return Err(error);
+            }
+        };
+        if self.writable()
+            && frames
+                .iter()
+                .any(|frame| matches!(frame, Frame::Settled(_)))
+        {
+            self.outbox_settled(&mut staged);
         }
         if let Err(error) = staged.commit(self.durable()) {
             self.names.lock().rollback();
             self.set_up(false);
-            self.outbox_cancel(&frames);
-            return Err(self.failed(error));
+            return Err(self.withdrawn(&frames, at, error));
         }
         self.names.lock().commit();
         self.set_up(true);
@@ -737,7 +757,9 @@ impl Driver {
         let mut open = self.open.lock();
         if open.txn.is_none() {
             drop(open);
-            return self.outbox_write(std::slice::from_ref(&frame), false);
+            return self
+                .outbox_write(std::slice::from_ref(&frame), false)
+                .map(|_| ());
         }
         match (open.frames.last_mut(), frame) {
             (Some(Frame::Settled(ids)), Frame::Settled(more)) => ids.extend(more),
@@ -753,36 +775,65 @@ impl Driver {
     }
 
     /// Appends `frames`, made durable in a FULL store: only ordered when `logged`, a commit
-    /// whose log frame's sync follows and makes them durable with it.
-    fn outbox_write(&self, frames: &[Frame], logged: bool) -> Result<(), StorageError> {
-        if frames.is_empty() {
-            return Ok(());
-        }
+    /// whose log frame's sync follows and makes them durable with it. Answers where they begin.
+    fn outbox_write(&self, frames: &[Frame], logged: bool) -> Result<u64, StorageError> {
         let mut outbox = self.outbox.lock();
-        outbox.append(frames)?;
-        if self.durable() {
-            if logged {
-                outbox.order()?;
-            } else {
-                outbox.sync()?;
-            }
+        let at = outbox
+            .append(frames)
+            .map_err(|error| self.outbox_failed(error))?;
+        if frames.is_empty() || !self.durable() {
+            return Ok(at);
         }
-        Ok(())
+        let durable = if logged {
+            outbox.order().map(|_| ())
+        } else {
+            outbox.sync()
+        };
+        durable
+            .map(|()| at)
+            .map_err(|error| self.outbox_failed(outbox.retract(at).err().unwrap_or(error)))
     }
 
-    /// Settles the calls of a transaction whose commit failed, whose callers are answered that
-    /// failure: no later replay may apply them. A store whose commit failed has ended, so a
-    /// failure here leaves nothing more to answer.
-    fn outbox_cancel(&self, frames: &[Frame]) {
-        let calls: Vec<String> = frames
-            .iter()
-            .filter_map(|frame| match frame {
-                Frame::Call { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
-        if !calls.is_empty() {
-            self.outbox.lock().append(&[Frame::Settled(calls)]).ok();
+    #[cold]
+    #[inline(never)]
+    fn outbox_failed(&self, error: StorageError) -> StorageError {
+        if matches!(error, StorageError::CommitIndeterminate(_)) {
+            self.ended.store(true, Ordering::Release);
+        }
+        error
+    }
+
+    /// docs/spec/storage/outbox.md, Stale.
+    fn outbox_settled(&self, staged: &mut lsm::Transaction) {
+        let (epoch, end) = self.outbox.lock().position();
+        let position = Synced { epoch, end };
+        let spare = std::mem::take(&mut *self.spare.lock());
+        let mut keys = Keys::new(
+            staged,
+            &self.names,
+            &self.pages,
+            self.generation(),
+            self.writable(),
+            spare,
+        );
+        keys.bootstrap_write(OUTBOX_KEY, &position.encode());
+        keys.names_flush();
+        *self.spare.lock() = keys.spare();
+        *self.synced.lock() = position;
+    }
+
+    /// docs/spec/storage/outbox.md, Order: the frames a failed commit wrote from `at` on.
+    #[cold]
+    #[inline(never)]
+    fn withdrawn(&self, frames: &[Frame], at: u64, error: lsm::Error) -> StorageError {
+        if frames.is_empty() {
+            return self.failed(error);
+        }
+        let retracted = self.outbox.lock().retract(at);
+        self.ended.store(true, Ordering::Release);
+        match retracted {
+            Ok(()) => self.failed(error),
+            Err(_) => self.failed(lsm::Error::Indeterminate),
         }
     }
 
@@ -834,7 +885,10 @@ impl Driver {
                 return Err(unset());
             }
             if wrote && self.durable() {
-                self.outbox.lock().order()?;
+                self.outbox
+                    .lock()
+                    .order()
+                    .map_err(|error| self.outbox_failed(error))?;
             }
             Ok(())
         });
@@ -913,4 +967,126 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
             let done = after.since(*before);
             (syncs + done.syncs, orders + done.orders)
         }))
+}
+
+#[cfg(feature = "bench")]
+struct Failing {
+    io: lsm::MemoryIo,
+    failing: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "bench")]
+impl lsm::Io for Failing {
+    fn open(&self, name: &str) -> Result<Arc<dyn lsm::File>, lsm::Error> {
+        Ok(Arc::new(FailingFile {
+            file: lsm::Io::open(&self.io, name)?,
+            failing: Arc::clone(&self.failing),
+        }))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), lsm::Error> {
+        self.io.delete(name)
+    }
+
+    fn has(&self, name: &str) -> Result<bool, lsm::Error> {
+        self.io.has(name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, lsm::Error> {
+        self.io.names()
+    }
+}
+
+#[cfg(feature = "bench")]
+struct FailingFile {
+    file: Arc<dyn lsm::File>,
+    failing: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "bench")]
+impl lsm::File for FailingFile {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
+        if self.failing.load(Ordering::Acquire) {
+            return Err(lsm::Error::Io {
+                file: "log".to_owned(),
+                detail: "an input/output error".to_owned(),
+            });
+        }
+        self.file.write(at, bytes)
+    }
+
+    fn sync(&self) -> Result<(), lsm::Error> {
+        self.file.sync()
+    }
+
+    fn order(&self) -> Result<(), lsm::Error> {
+        self.file.order()
+    }
+
+    fn size(&self) -> Result<u64, lsm::Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
+        self.file.truncate(size)
+    }
+}
+
+/// docs/spec/storage/outbox.md, Order: the calls live at reopen after their settlement's log write
+/// failed, and whether the instance ended.
+#[cfg(feature = "bench")]
+pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let names = crate::outbox::names("withdrawn");
+    let files = || -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+        Ok([
+            lsm::Io::open(&memory, &names[0]).map_err(engine)?,
+            lsm::Io::open(&memory, &names[1]).map_err(engine)?,
+        ])
+    };
+    let failing = Arc::new(AtomicBool::new(false));
+    let io: Arc<dyn lsm::Io> = Arc::new(Failing {
+        io: lsm::MemoryIo::new(),
+        failing: Arc::clone(&failing),
+    });
+    let driver = Driver::named(&io, "withdrawn", Outbox::open(files()?)?)?;
+    let write = |key: &str| {
+        if let Some(txn) = driver.open.lock().txn.as_mut() {
+            txn.write(key.as_bytes().to_vec(), vec![1]);
+        }
+    };
+    driver.begin_setup()?;
+    write("setup");
+    driver.commit()?;
+    let ids: Vec<String> = (0..calls).map(|at| format!("call{at}")).collect();
+    for id in &ids {
+        driver.begin()?;
+        write(id);
+        driver.outbox_stage(Frame::Call {
+            id: id.clone(),
+            identity: "probe".to_owned(),
+            path: "probe:write".to_owned(),
+            args: "{}".to_owned(),
+            inserts: Vec::new(),
+            images: Vec::new(),
+        })?;
+        driver.commit()?;
+    }
+    failing.store(true, Ordering::Release);
+    driver.begin()?;
+    write("settlement");
+    driver.outbox_stage(Frame::Settled(ids.clone()))?;
+    if driver.commit().is_ok() {
+        return Err(StorageError::Invariant(
+            "the probe's failing log took a commit".to_owned(),
+        ));
+    }
+    let ended = driver.ended();
+    drop(driver);
+    let outbox = Outbox::open(files()?)?;
+    Ok((ids.iter().filter(|id| outbox.holds(id)).count(), ended))
 }

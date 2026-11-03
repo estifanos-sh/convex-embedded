@@ -34,7 +34,7 @@ pub use contract::{
     WIRE_RECORD_TAG,
 };
 #[cfg(feature = "bench")]
-pub use driver::fenced;
+pub use driver::{fenced, withdrawn};
 pub use error::{panic_message, StorageError};
 #[cfg(feature = "bench")]
 pub use fields::Parity;

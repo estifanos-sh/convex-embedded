@@ -1433,6 +1433,7 @@ impl Core {
                     }
                     .map(|()| {
                         self.schedule.cleared();
+                        self.carry();
                         CoreAnswer::Done
                     }),
                 ),

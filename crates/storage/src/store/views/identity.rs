@@ -96,8 +96,9 @@ impl Identity<'_> {
         })
     }
 
-    /// Deletes everything under the active identity partition and mints it a new replica. The
-    /// replica it left is kept as retired, so the deployment can be told to remove its pages.
+    /// Deletes everything under the active identity partition and mints it a new replica, but
+    /// for its unsent writes, which its outbox keeps for a carry to replay. The replica it left
+    /// is kept as retired, so the deployment can be told to remove its pages.
     pub fn clear(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
@@ -113,13 +114,6 @@ impl Identity<'_> {
             // The partition keeps its root, so the prefixes its runtime mints under stay its own.
             let root = left.map_or(replica_id, |left| left.root);
             txn.atomic(|| {
-                let unsent = txn
-                    .driver
-                    .outbox_read(&mut |outbox| outbox.ids(&identity_key));
-                if !unsent.is_empty() {
-                    txn.driver
-                        .outbox_stage(crate::outbox::Frame::Settled(unsent))?;
-                }
                 let mut retired = txn
                     .driver
                     .keys(&mut |keys| keys.retired(&identity_key, usize::MAX))?;

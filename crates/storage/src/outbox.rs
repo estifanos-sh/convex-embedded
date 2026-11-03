@@ -48,7 +48,7 @@ fn checksum(bytes: &[u8]) -> u32 {
 #[cold]
 #[inline(never)]
 fn unreadable(detail: &str) -> StorageError {
-    StorageError::IncompatibleStore(format!(
+    StorageError::Outbox(format!(
         "the outbox cannot be read: {detail}; it was preserved"
     ))
 }
@@ -57,6 +57,12 @@ fn unreadable(detail: &str) -> StorageError {
 #[inline(never)]
 fn io(error: lsm::Error) -> StorageError {
     StorageError::Engine(error)
+}
+
+#[cold]
+#[inline(never)]
+fn indeterminate() -> StorageError {
+    crate::keyspace::engine(lsm::Error::Indeterminate)
 }
 
 /// One record the store stages for the outbox.
@@ -617,17 +623,24 @@ impl Outbox {
         }
     }
 
-    /// Appends `frames` in one write at the current file's end, then compacts the file once its
-    /// dead bytes weigh as much as its live ones and a sync has made it the one a power cut keeps.
-    /// A call's image of a row with no base in its partition writes the row's base first; every
-    /// other is written as what it changed against its row's newest base, which the index holds,
-    /// so an append reads nothing back.
-    pub(crate) fn append(&mut self, frames: &[Frame]) -> Result<(), StorageError> {
+    /// Appends `frames` in one write at the current file's end, after compacting the file once its
+    /// dead bytes weigh as much as its live ones and a sync has made it the one a power cut keeps,
+    /// and answers where they begin. A call's image of a row with no base in its partition writes
+    /// the row's base first; every other is written as what it changed against its row's newest
+    /// base, which the index holds, so an append reads nothing back. The write is its last step
+    /// that can fail, so a failed append takes nothing into the index (docs/spec/storage/outbox.md,
+    /// Withdrawn).
+    pub(crate) fn append(&mut self, frames: &[Frame]) -> Result<u64, StorageError> {
         if frames.is_empty() {
-            return Ok(());
+            return Ok(self.end);
         }
         if self.end == 0 {
             self.start()?;
+        } else if self.dead >= self.live.max(RESERVE as u64) {
+            if self.live > 0 && !self.durable {
+                self.sync()?;
+            }
+            self.compact()?;
         }
         let mut staged = Staged {
             text: String::new(),
@@ -681,9 +694,9 @@ impl Outbox {
             ..
         } = staged;
         let bytes = sealed(text, &starts);
-        self.files[self.current]
-            .write(self.end, &bytes)
-            .map_err(io)?;
+        if let Err(error) = self.files[self.current].write(self.end, &bytes) {
+            return Err(self.withdraw(self.end + bytes.len() as u64, error));
+        }
         self.written = true;
         let base = self.end;
         for (index, taken) in taken.into_iter().enumerate() {
@@ -693,15 +706,38 @@ impl Outbox {
         }
         self.end = base + bytes.len() as u64;
         self.held = self.held.max(self.end);
-        if self.dead >= self.live.max(RESERVE as u64) {
-            // A compaction overwrites the file a power cut falls back to, which is safe once the
-            // current one is durable, or when no call is live for either to keep.
-            if self.live > 0 && !self.durable {
-                self.sync()?;
+        Ok(base)
+    }
+
+    /// Cuts what a failed write meant to lay from the current file's end to `to`
+    /// (docs/spec/storage/outbox.md, Withdrawn): answers `error`, or an indeterminate outcome.
+    #[cold]
+    #[inline(never)]
+    fn withdraw(&mut self, to: u64, error: lsm::Error) -> StorageError {
+        let zeros = usize::try_from(to.min(self.held).saturating_sub(self.end)).unwrap_or(0);
+        let file = &self.files[self.current];
+        let cut = file
+            .truncate(self.held)
+            .and_then(|()| file.write(self.end, &vec![0; zeros]))
+            .and_then(|()| file.sync());
+        match cut {
+            Ok(()) => {
+                self.written = false;
+                self.durable = true;
+                io(error)
             }
-            self.compact()?;
+            Err(_) => indeterminate(),
         }
-        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Order: the index keeps the frames, which only an open reads
+    /// again.
+    pub(crate) fn retract(&mut self, from: u64) -> Result<(), StorageError> {
+        let zeros = usize::try_from(self.end.saturating_sub(from)).unwrap_or(0);
+        let file = &self.files[self.current];
+        file.write(from, &vec![0; zeros])
+            .and_then(|()| file.sync())
+            .map_err(|_| indeterminate())
     }
 
     /// Takes a frame an append wrote at `at` into the index.
@@ -851,9 +887,16 @@ impl Outbox {
         };
         region.resize(length + RESERVE, 0);
         let file = &self.files[other];
-        file.truncate(0).map_err(io)?;
-        file.write(HEADER as u64, &region).map_err(io)?;
-        file.write(0, &header.encode()).map_err(io)?;
+        let written = file
+            .truncate(0)
+            .and_then(|()| file.write(HEADER as u64, &region))
+            .and_then(|()| file.write(0, &header.encode()));
+        if let Err(error) = written {
+            return Err(match file.truncate(0).and_then(|()| file.sync()) {
+                Ok(()) => io(error),
+                Err(_) => indeterminate(),
+            });
+        }
         self.current = other;
         self.epoch += 1;
         self.end = (HEADER + length) as u64;
@@ -950,7 +993,9 @@ impl Outbox {
     /// Makes every frame written so far durable.
     pub(crate) fn sync(&mut self) -> Result<(), StorageError> {
         if self.written {
-            self.files[self.current].sync().map_err(io)?;
+            self.files[self.current]
+                .sync()
+                .map_err(|_| indeterminate())?;
             self.written = false;
         }
         self.durable = true;
@@ -964,7 +1009,9 @@ impl Outbox {
     pub(crate) fn order(&mut self) -> Result<bool, StorageError> {
         let written = self.written;
         if written {
-            self.files[self.current].order().map_err(io)?;
+            self.files[self.current]
+                .order()
+                .map_err(|_| indeterminate())?;
             self.written = false;
         }
         self.durable = true;
@@ -1319,7 +1366,7 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
 }
 
 /// A file on a full disk once `full` is set: a write within what it holds lands, one growing it
-/// fails.
+/// lands all but its last byte and fails, as a short write does.
 #[cfg(feature = "bench")]
 struct Full {
     file: Arc<dyn lsm::File>,
@@ -1336,6 +1383,9 @@ impl lsm::File for Full {
         if self.full.load(std::sync::atomic::Ordering::Acquire)
             && at + bytes.len() as u64 > self.file.size()?
         {
+            if let Some((_, landed)) = bytes.split_last() {
+                self.file.write(at, landed)?;
+            }
             return Err(lsm::Error::Io {
                 file: "outbox".to_owned(),
                 detail: "no space left on device".to_owned(),
@@ -1363,11 +1413,11 @@ impl lsm::File for Full {
 
 /// The full-disk probe (docs/spec/storage/outbox.md, Invariant): writes churn until a compaction
 /// is near, the disk fills, and writes go on until `tries` appends answered failure, as the store
-/// answers their commits `EMBEDDED_STORAGE`. Answers the appends that succeeded on the full disk
-/// and how many failed calls a reopen reads live: writes their callers were told failed that a
-/// later open replays.
+/// answers their commits `EMBEDDED_STORAGE`, or with `grow` two calls a write until one fails at
+/// its own write. Answers the appends that landed on the full disk and the failed calls a reopen
+/// reads live.
 #[cfg(feature = "bench")]
-pub fn refused(tries: usize) -> Result<(usize, usize), StorageError> {
+pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError> {
     let memory = lsm::MemoryIo::new();
     let names = names("refused");
     let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1391,13 +1441,16 @@ pub fn refused(tries: usize) -> Result<(usize, usize), StorageError> {
     let mut outbox = Outbox::open(files()?)?;
     let mut previous: Option<String> = None;
     let mut at = 0;
-    while outbox.dead + 4096 < outbox.live.max(RESERVE as u64) {
+    while !grow && outbox.dead + 4096 < outbox.live.max(RESERVE as u64) {
         let id = format!("churn{at:08}");
         let mut frames = vec![call(id.clone())];
         frames.extend(previous.replace(id).map(|id| Frame::Settled(vec![id])));
         outbox.append(&frames)?;
         outbox.reserve()?;
         at += 1;
+    }
+    if grow {
+        outbox.append(&[call("seed".to_owned())])?;
     }
     full.store(true, std::sync::atomic::Ordering::Release);
     let filled = at;
@@ -1408,9 +1461,13 @@ pub fn refused(tries: usize) -> Result<(usize, usize), StorageError> {
         }
         let id = format!("churn{at:08}");
         let mut frames = vec![call(id.clone())];
-        frames.extend(previous.take().map(|id| Frame::Settled(vec![id])));
+        if grow {
+            frames.push(call(format!("{id}b")));
+        } else {
+            frames.extend(previous.take().map(|id| Frame::Settled(vec![id])));
+        }
         match outbox.append(&frames) {
-            Ok(()) => previous = Some(id),
+            Ok(_) => previous = Some(id),
             Err(_) => failed.push(id),
         }
         at += 1;

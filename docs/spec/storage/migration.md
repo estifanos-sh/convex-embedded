@@ -21,8 +21,9 @@ every row against the document validator whole, and cut over in a FULL commit.
 ## Policy
 
 Each identity's queue is cut at the first mutation the schema refuses (by placement, and after-images
-against the validator with collaborative fields optional), with what depends on it; each cut call is
-settled in the outbox, staying a rejected revision, never replayed.
+against the validator with collaborative fields optional), with what depends on it; each cut call
+stays a rejected revision and is settled in the outbox by the first reconcile of its partition after
+the cutover (storage/outbox.md, Reconcile), so a migration that fails leaves every call live.
 
 ## Units
 

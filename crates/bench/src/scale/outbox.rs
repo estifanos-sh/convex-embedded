@@ -14,11 +14,17 @@
 //! - `stale`: `n` and `10n` applied calls an older outbox file still holds live: an open queues
 //!   none again (`Stale`); a copy emptied first queues each, showing the damage left them live.
 //! - `full disk`: writes on a full disk until `n` and `10n` appends answered failure, each at the
-//!   compaction it made due: a reopen reads none of their calls live (`Invariant`).
+//!   compaction it made due or at its own write: a reopen reads none of their calls live
+//!   (`Withdrawn`).
+//! - F6 to F11, `n` and `10n` calls each: `Order`, `Stale`, storage/migration.md Policy,
+//!   sync/auth/partitions.yaml Partition, `Validator`, `Incompatible`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
-use super::store::{stale as probe, Damage};
+use super::store::{
+    cleared as probe_cleared, cut as probe_cut, foreign as probe_foreign, stale as probe,
+    unplaced as probe_unplaced, unsettled as probe_unsettled, Damage,
+};
 
 fn grown(n: usize) -> Result<bool, String> {
     let (small, large) = (
@@ -118,6 +124,151 @@ fn stale(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+fn whole(item: &str, name: &str, unit: &str, n: u64, (small, large): (u64, u64)) -> bool {
+    let pass = (small, large) == (n, 10 * n);
+    println!(
+        "{}",
+        super::gate(item, name, unit, (n, 10 * n), (small, large), "= n", pass)
+    );
+    pass
+}
+
+fn each(item: &str, name: &str, (small, large): (bool, bool)) -> bool {
+    let pass = small && large;
+    println!(
+        "{}",
+        super::gate(item, name, "runs", (1, 10), (small, large), "= true", pass)
+    );
+    pass
+}
+
+fn full(n: usize) -> Result<bool, String> {
+    let mut pass = true;
+    for (grow, name) in [(false, "at its compaction"), (true, "at its write")] {
+        let small = storage::refused(n, grow).map_err(|error| error.to_string())?;
+        let large = storage::refused(10 * n, grow).map_err(|error| error.to_string())?;
+        println!(
+            "{}",
+            super::gate(
+                "F5",
+                &format!("outbox full disk, {name}: appends landed before the first failed"),
+                "calls",
+                (n as u64, 10 * n as u64),
+                (small.0 as u64, large.0 as u64),
+                "printed",
+                true
+            )
+        );
+        pass &= super::none(
+            "F5",
+            &format!("outbox full disk, {name}: failed calls live at reopen"),
+            "calls",
+            n as u64,
+            small.1 as u64,
+            large.1 as u64,
+        );
+    }
+    Ok(pass)
+}
+
+fn withdrawn(n: usize) -> Result<bool, String> {
+    let small = storage::withdrawn(n).map_err(|error| error.to_string())?;
+    let large = storage::withdrawn(10 * n).map_err(|error| error.to_string())?;
+    let kept = whole(
+        "F6",
+        "outbox withdrawn settlement: its calls live at reopen",
+        "calls",
+        n as u64,
+        (small.0 as u64, large.0 as u64),
+    );
+    Ok(kept
+        && each(
+            "F6",
+            "outbox withdrawn settlement: instance ended",
+            (small.1, large.1),
+        ))
+}
+
+fn store(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let twice = (
+        probe_unsettled(&dir, n).map_err(fail)?,
+        probe_unsettled(&dir, 10 * n).map_err(fail)?,
+    );
+    let mut pass = super::none(
+        "F7",
+        "outbox settled frame lost, settlement kept: applied calls queued again",
+        "calls",
+        n as u64,
+        twice.0,
+        twice.1,
+    );
+    let (small, large) = (
+        probe_cut(&dir, n).map_err(fail)?,
+        probe_cut(&dir, 10 * n).map_err(fail)?,
+    );
+    pass &= whole(
+        "F8",
+        "outbox migration failed past its policy, store emptied: cut calls queued again",
+        "calls",
+        n as u64,
+        (small.0, large.0),
+    );
+    pass &= super::none(
+        "F8",
+        "outbox migration cut over: cut calls queued again",
+        "calls",
+        n as u64,
+        small.1,
+        large.1,
+    );
+    pass &= super::none(
+        "F8",
+        "outbox migration cut over, store emptied: cut calls queued again",
+        "calls",
+        n as u64,
+        small.2,
+        large.2,
+    );
+    pass &= whole(
+        "F9",
+        "outbox partition cleared: unsent calls queued again",
+        "calls",
+        n as u64,
+        (
+            probe_cleared(&dir, n).map_err(fail)?,
+            probe_cleared(&dir, 10 * n).map_err(fail)?,
+        ),
+    );
+    pass &= super::none(
+        "F10",
+        "outbox replay into a table no longer replicated: replays refused",
+        "calls",
+        n as u64,
+        probe_unplaced(&dir, n).map_err(fail)?,
+        probe_unplaced(&dir, 10 * n).map_err(fail)?,
+    );
+    let (small, large) = (
+        probe_foreign(&dir, n).map_err(fail)?,
+        probe_foreign(&dir, 10 * n).map_err(fail)?,
+    );
+    pass &= each(
+        "F11",
+        "outbox of a later version: open refused",
+        (small.0, large.0),
+    );
+    pass &= super::none(
+        "F11",
+        "outbox of a later version: calls the refused open emptied from the store",
+        "calls",
+        n as u64,
+        small.1,
+        large.1,
+    );
+    Ok(pass)
+}
+
 pub(crate) fn run() -> ExitCode {
     let n = 1;
     let revived = match (storage::torn(n), storage::torn(10 * n)) {
@@ -135,48 +286,29 @@ pub(crate) fn run() -> ExitCode {
         revived.0,
         revived.1,
     );
-    let refused = match (storage::refused(n), storage::refused(10 * n)) {
-        (Ok(small), Ok(large)) => {
-            println!(
-                "{}",
-                super::gate(
-                    "F5",
-                    "outbox full disk: appends landed before the first failed",
-                    "calls",
-                    (n as u64, 10 * n as u64),
-                    (small.0 as u64, large.0 as u64),
-                    "printed",
-                    true
-                )
-            );
-            super::none(
-                "F5",
-                "outbox full disk: failed calls live at reopen",
-                "calls",
-                n as u64,
-                small.1 as u64,
-                large.1 as u64,
-            )
-        }
-        (Err(error), _) | (_, Err(error)) => {
-            eprintln!("outbox: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
     let corrupt = super::corrupt::run(&std::env::temp_dir().join("device-harness"));
-    match (grown(1_000), fenced(), stale(n), corrupt) {
-        (Ok(grown), Ok(fenced), Ok(stale), Ok(corrupt))
-            if torn && refused && grown && fenced && stale && corrupt =>
-        {
-            ExitCode::SUCCESS
+    let gates = [
+        full(n),
+        withdrawn(n),
+        store(n),
+        grown(1_000),
+        fenced(),
+        stale(n),
+        corrupt,
+    ];
+    let mut pass = torn;
+    for gate in gates {
+        match gate {
+            Ok(held) => pass &= held,
+            Err(error) => {
+                eprintln!("outbox: {error}");
+                return ExitCode::FAILURE;
+            }
         }
-        (Err(error), _, _, _)
-        | (_, Err(error), _, _)
-        | (_, _, Err(error), _)
-        | (_, _, _, Err(error)) => {
-            eprintln!("outbox: {error}");
-            ExitCode::FAILURE
-        }
-        _ => ExitCode::FAILURE,
+    }
+    if pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

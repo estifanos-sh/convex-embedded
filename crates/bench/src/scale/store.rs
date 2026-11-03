@@ -2339,6 +2339,173 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
     Ok((intact, emptied))
 }
 
+fn image(path: &str, copy: &str) -> Result<(), StorageError> {
+    let parent = Path::new(path)
+        .parent()
+        .ok_or_else(|| StorageError::Invariant("the probe's store has no folder".to_owned()))?;
+    for entry in std::fs::read_dir(parent).map_err(|error| io(&error))? {
+        let entry = entry.map_err(|error| io(&error))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(rest) = name.strip_prefix("store") {
+            std::fs::copy(entry.path(), format!("{copy}{rest}")).map_err(|error| io(&error))?;
+        }
+    }
+    Ok(())
+}
+
+fn requeued(store: &EmbeddedStore) -> Result<u64, StorageError> {
+    let carried = store.outbox().carry()?;
+    store.close()?;
+    Ok(carried
+        .iter()
+        .filter(|call| call.id.starts_with("held"))
+        .count() as u64)
+}
+
+fn unanswered(
+    dir: &Path,
+    name: &str,
+    held: usize,
+) -> Result<(String, EmbeddedStore, Vec<i64>), StorageError> {
+    let path = fresh(dir, name);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&notes())?;
+    let seqs = (0..held)
+        .map(|at| put(&store, &format!("held{at}"), at))
+        .collect::<Result<_, _>>()?;
+    Ok((path, store, seqs))
+}
+
+fn reopen(path: &str, emptied: bool) -> Result<EmbeddedStore, StorageError> {
+    let inputs = crate::fixture::inputs::Inputs::open(path)?;
+    if emptied {
+        EmbeddedStore::open_emptied(path, "selector", "identity", inputs.entropy, inputs.now)
+    } else {
+        EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)
+    }
+}
+
+fn local() -> StoreSchema {
+    let mut schema = notes();
+    schema.hash = "1".repeat(64);
+    schema.tables = vec![std::sync::Arc::new(TableDef {
+        name: NOTES.to_owned(),
+        placement: TablePlacement::Device,
+        columns: Vec::new(),
+        merge_fields: Vec::new(),
+        document: None,
+        indexes: Vec::new(),
+        search_indexes: Vec::new(),
+    })];
+    schema
+}
+
+/// docs/spec/storage/outbox.md, Stale: the applied calls a reopen queues again after a power cut
+/// kept their NORMAL settlements and the outbox only as the fence before them left it.
+pub(super) fn unsettled(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (path, store, seqs) = unanswered(dir, &format!("scale-unsettled-{held}"), held)?;
+    store.wal().fence_write()?;
+    let fenced = (0..2)
+        .map(|at| std::fs::read(format!("{path}-outbox-{at}")).map_err(|error| io(&error)))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (at, seq) in seqs.into_iter().enumerate() {
+        applied(&store, &format!("held{at}"), seq)?;
+    }
+    let copy = fresh(dir, &format!("scale-unsettled-{held}-cut"));
+    image(&path, &copy)?;
+    for (at, bytes) in fenced.iter().enumerate() {
+        std::fs::write(format!("{copy}-outbox-{at}"), bytes).map_err(|error| io(&error))?;
+    }
+    store.close()?;
+    requeued(&reopen(&copy, false)?)
+}
+
+/// docs/spec/sync/auth/partitions.yaml, Partition: the unsent writes a carry queues after a clear.
+pub(super) fn cleared(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (_, store, _) = unanswered(dir, &format!("scale-cleared-{held}"), held)?;
+    store.identity().clear()?;
+    requeued(&store)
+}
+
+/// docs/spec/storage/outbox.md, Validator: the replays refused once notes are no longer replicated.
+pub(super) fn unplaced(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-unplaced-{held}"), held)?;
+    store.close()?;
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&local())?;
+    let mut refused = 0;
+    for (at, call) in store.outbox().carry()?.into_iter().enumerate() {
+        let inserts = call
+            .inserts
+            .iter()
+            .map(|(table, _)| crate::fixture::minted(table, held + at))
+            .collect();
+        let replayed = store.outbox().replay(storage::Replayed {
+            id: call.id,
+            id_paths: Vec::new(),
+            inserts,
+            schema_hash: "1".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        });
+        refused += u64::from(replayed.is_err());
+    }
+    store.close()?;
+    Ok(refused)
+}
+
+/// docs/spec/storage/migration.md, Policy: the cut calls queued again by an emptied store after
+/// the migration failed past its policy, after it cut over, and by a copy then emptied.
+pub(super) fn cut(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
+    let target = storage::Target::new(local())?;
+    let policy = |store: &EmbeddedStore| -> Result<i64, StorageError> {
+        let candidate = store.migration().prepare(&local())?;
+        let generation = candidate.candidate_generation;
+        while !store.migration().copy().step(generation)?.done {}
+        while !store.migration().policy().step(&target, generation)?.done {}
+        Ok(generation)
+    };
+    let (path, store, _) = unanswered(dir, &format!("scale-cut-{held}"), held)?;
+    policy(&store)?;
+    store.close()?;
+    let failed = requeued(&reopen(&path, true)?)?;
+    let (path, store, _) = unanswered(dir, &format!("scale-cutover-{held}"), held)?;
+    let generation = policy(&store)?;
+    let migration = store.migration();
+    let schema = local();
+    migration.finalize(&schema, generation)?;
+    migration.bind(&schema, generation)?;
+    while !migration.materialize().step(generation)?.done {}
+    let mut at = storage::Check::default();
+    while !migration.check(&target, generation, &mut at)?.done {}
+    migration.unbind()?;
+    migration.cutover(&schema, generation)?;
+    let replayed = requeued(&store)?;
+    let copy = fresh(dir, &format!("scale-cutover-{held}-emptied"));
+    image(&path, &copy)?;
+    let emptied = requeued(&reopen(&copy, true)?)?;
+    Ok((failed, replayed, emptied))
+}
+
+/// docs/spec/storage/outbox.md, Incompatible: whether a later version's outbox refused the open,
+/// and the writes a carry queues once it is put back, each one the refusal emptied from the store.
+pub(super) fn foreign(dir: &Path, held: usize) -> Result<(bool, u64), StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-foreign-{held}"), held)?;
+    store.close()?;
+    drop(store);
+    let (name, bytes) = newer(&path)?;
+    let mut later = bytes.clone();
+    later[8] = 4;
+    let sum = lsm::checksum(&later[..32]).to_be_bytes();
+    later[32..36].copy_from_slice(&sum);
+    std::fs::write(&name, &later).map_err(|error| io(&error))?;
+    let refused = reopen(&path, false)
+        .err()
+        .is_some_and(|error| error.code() == "EMBEDDED_STORE_INCOMPATIBLE");
+    std::fs::write(&name, &bytes).map_err(|error| io(&error))?;
+    Ok((refused, requeued(&reopen(&path, false)?)?))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Flaw {
     Block,
@@ -2482,6 +2649,12 @@ fn damage(
                 .filter_map(Result::ok)
                 .max_by_key(|(_, bytes)| bytes.len())
                 .ok_or_else(|| StorageError::Invariant("the image holds no log".to_owned()))?;
+            let word = |at: usize| {
+                bytes
+                    .get(at..at + 8)
+                    .and_then(|word| <[u8; 8]>::try_from(word).ok())
+                    .map_or(0, u64::from_le_bytes)
+            };
             let mut frames = Vec::new();
             let mut at = SLOT;
             while let Some(len) = bytes
@@ -2490,14 +2663,18 @@ fn damage(
                 .map(u32::from_le_bytes)
                 .filter(|&len| len > 0)
             {
-                frames.push(at);
+                frames.push((at, word(at + 8), word(at + 16)));
                 at += 24 + len as usize;
             }
+            let vouched: Vec<usize> = frames
+                .windows(2)
+                .filter(|pair| pair[1].2 > pair[0].1)
+                .map(|pair| pair[0].0)
+                .collect();
             let target = match flaw {
-                Flaw::Tail => frames.last(),
-                _ => frames.get(frames.len() / 2),
+                Flaw::Tail => frames.last().map(|frame| frame.0),
+                _ => vouched.get(vouched.len() / 2).copied(),
             }
-            .copied()
             .ok_or_else(|| StorageError::Invariant("the log holds no frame".to_owned()))?;
             flip(&file, &mut bytes, target + 24)?;
         }
@@ -2532,6 +2709,8 @@ pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, Stor
         applied(&store, &mutation, seq)?;
         store.wal().fence_write()?;
     }
+    put(&store, "last", 2 * n)?;
+    store.wal().fence_write()?;
     let path = damage(
         dir,
         &written,

@@ -446,18 +446,7 @@ impl Txn<'_> {
                 };
                 let selected = match Origin::decode(record.kind, &record.payload)? {
                     Origin::PushEnvelope(envelope) => {
-                        let push = push_decode(record_mutation(record)?, &envelope)?;
-                        let cut = push.commit_seq >= threshold;
-                        // The cut push stays on the device as a rejected revision, so its call
-                        // must not be replayed. A migration that fails leaves the push queued
-                        // in the active generation, and `outbox().carry` appends it again.
-                        if cut {
-                            self.driver
-                                .outbox_stage(crate::outbox::Frame::Settled(vec![
-                                    push.mutation_id,
-                                ]))?;
-                        }
-                        cut
+                        push_decode(record_mutation(record)?, &envelope)?.commit_seq >= threshold
                     }
                     Origin::Marker => {
                         self.queue_policy_forget(

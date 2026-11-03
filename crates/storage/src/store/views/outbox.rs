@@ -10,9 +10,9 @@ use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::{
     CommitMutation, CommitOptions, CommitSource, IdMapping, IdMappingContent, StorageError, Txn,
-    WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    WriteBatch, ORIGIN_FLAGS_NONE, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::{CommitChanges, CommitPush};
+use crate::types::{CommitChanges, CommitPush, OriginKind};
 
 scoped! {
     /// The store's side of the unsent-writes outbox (`crates/storage/src/outbox.rs`), not the core's
@@ -31,9 +31,10 @@ pub struct Replayed {
 }
 
 impl Outbox<'_> {
-    /// Makes the outbox hold every push the partition's queue holds, and answers its live calls
-    /// of the partition the queue does not hold, in the order they were written: the calls a
-    /// store that was reset, or a commit that did not reach the store, left to replay.
+    /// Makes the outbox hold every push the partition's queue holds, settles each live call of
+    /// the partition whose push a migration cut, and answers its other live calls of the
+    /// partition the queue does not hold, in the order they were written: the calls a store that
+    /// was reset, or a commit that did not reach the store, left to replay.
     pub fn carry(&self) -> Result<Vec<Carried>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -57,11 +58,30 @@ impl Outbox<'_> {
                     }
                 }
                 let held: FxHashSet<&str> = queued.iter().map(String::as_str).collect();
+                let generation = txn.driver.generation();
+                let (mut cut, mut replays) = (Vec::new(), Vec::new());
+                for id in txn.driver.outbox_read(&mut |outbox| outbox.ids(&identity)) {
+                    if held.contains(id.as_str()) {
+                        continue;
+                    }
+                    let record = txn.origin_record_read(
+                        generation,
+                        &identity,
+                        OriginKind::PushEnvelope as i64,
+                        id.as_bytes(),
+                    )?;
+                    if record.is_some_and(|record| record.flags != ORIGIN_FLAGS_NONE) {
+                        cut.push(id);
+                    } else {
+                        replays.push(id);
+                    }
+                }
+                if !cut.is_empty() {
+                    txn.driver.outbox_stage(Frame::Settled(cut))?;
+                }
                 txn.driver.outbox_read(&mut |outbox| {
-                    outbox
-                        .ids(&identity)
+                    replays
                         .iter()
-                        .filter(|id| !held.contains(id.as_str()))
                         .filter_map(|id| outbox.read(id).transpose())
                         .collect()
                 })
@@ -72,7 +92,8 @@ impl Outbox<'_> {
     /// Queues `replayed` as a push of no device run: the deployment's run decides what it
     /// writes, as it does for a record of no field. Its arguments are the call's as the outbox
     /// holds them, read through every rename an earlier replay made, and its rows' recorded ids
-    /// are renamed to the ones minted now. Its after-images are the plain values the call's run
+    /// are renamed to the ones minted now, an insert into a table the schema no longer replicates
+    /// left to the deployment's run alone. Its after-images are the plain values the call's run
     /// left, which only a refusal reads, to list them as the write's revisions. A call the queue
     /// holds, or the outbox no longer does, is left as it is.
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
@@ -92,18 +113,13 @@ impl Outbox<'_> {
                         "a replay mints one id for each row its call inserts".to_owned(),
                     ));
                 }
-                let inserts: Vec<(String, String)> = call
-                    .inserts
-                    .iter()
-                    .zip(&replayed.inserts)
-                    .map(|((table, _), fresh)| (table.clone(), fresh.clone()))
-                    .collect();
-                let minted: Vec<(String, String)> = call
-                    .inserts
-                    .into_iter()
-                    .zip(replayed.inserts)
-                    .map(|((_, recorded), fresh)| (recorded, fresh))
-                    .collect();
+                let (mut inserts, mut minted) = (Vec::new(), Vec::new());
+                for ((table, recorded), fresh) in call.inserts.into_iter().zip(replayed.inserts) {
+                    if txn.store().replicated_def(&table).is_ok() {
+                        inserts.push((table, fresh.clone()));
+                        minted.push((recorded, fresh));
+                    }
+                }
                 let after_images = txn.replayed_images(call.images, &minted)?;
                 if !minted.is_empty() {
                     txn.driver.outbox_stage(Frame::Bound(minted))?;

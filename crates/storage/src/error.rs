@@ -43,6 +43,11 @@ pub enum StorageError {
     #[error("store written under another layout: {0}")]
     Layout(String),
 
+    /// The outbox holds what this build cannot read: the open is refused and every byte is left,
+    /// the store's own too (docs/spec/storage/outbox.md, Incompatible).
+    #[error("incompatible outbox: {0}")]
+    Outbox(String),
+
     /// Input the store refuses as it stands; an assumption of its own that broke is
     /// [`Self::Invariant`].
     #[error("unsatisfiable: {0}")]
@@ -121,6 +126,7 @@ impl StorageError {
             Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
             Self::IncompatibleStore(_)
             | Self::Layout(_)
+            | Self::Outbox(_)
             | Self::Engine(lsm::Error::Corrupt { .. }) => "EMBEDDED_STORE_INCOMPATIBLE",
             _ => "EMBEDDED_STORAGE",
         }
@@ -171,6 +177,7 @@ impl StorageError {
             | Self::Convex(_)
             | Self::IncompatibleStore(_)
             | Self::Layout(_)
+            | Self::Outbox(_)
             | Self::InvalidIdent(_)
             | Self::FieldPending(_)
             | Self::ReservedColumn(_)
@@ -203,6 +210,7 @@ impl StorageError {
             | Self::Invariant(_)
             | Self::IncompatibleStore(_)
             | Self::Layout(_)
+            | Self::Outbox(_)
             | Self::Clock
             | Self::Owner(_) => false,
         }

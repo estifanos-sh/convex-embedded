@@ -99,7 +99,8 @@ lives while a live call stands on it.
 ## Incompatible
 
 A holding header of another version, or a holding frame of another kind, refuses the open
-`EMBEDDED_STORE_INCOMPATIBLE`, every byte left.
+`EMBEDDED_STORE_INCOMPATIBLE`, every byte left, the store's own too: the store is not emptied
+(Recovery).
 
 ## Append
 
@@ -109,9 +110,18 @@ d-byte row hold k·Δ + d.
 ## Compact
 
 Once dead bytes (settled calls, unused bases, `settled` and `bound` frames) match live ones and a
-reserve's worth, the next append writes the live calls, each after its bases, renames applied, as
-the other file's region under the next epoch, header last: at most about twice the live calls and
-the reserve, each byte copied a constant number of times.
+reserve's worth, the next append first writes the live calls, each after its bases, renames applied,
+as the other file's region under the next epoch, header last, then its own frames after them: at
+most about twice the live calls and the reserve, each byte copied a constant number of times. A
+compaction that fails leaves the other file empty, synced, since a write that failed may have
+landed whole.
+
+## Withdrawn
+
+An append's write is its last step that can fail, so a failed append takes nothing in: what its
+write may have laid is cut (the file back to the bytes it held, zeros past its frames) and synced
+before the failure is answered, as the log cuts a failed frame; a cut that fails answers
+`EMBEDDED_COMMIT_INDETERMINATE` and ends the instance.
 
 ## Synced
 
@@ -123,18 +133,23 @@ overwrites the file a power cut falls back to; the file it leaves keeps everythi
 A transaction's frames are written just before its commit (a call with its push, a `settled` with
 its settlement, a `bound` with the settlement mapping its rows), none on rollback, and every fence (a
 flush, a close, a FULL commit) orders the outbox before the log's sync, which makes both durable;
-an open treats frames already there as unsynced, so the first fence after it syncs them.
+an open treats frames already there as unsynced, so the first fence after it syncs them. A commit
+whose log write fails after its frames were written zeroes them, synced, and ends the instance,
+answered `EMBEDDED_COMMIT_INDETERMINATE`: a reopen reads the outcome the log kept; a failed sync or
+order of the outbox ends it too.
 
 ## Invariant
 
 After any power cut every queued push is live in the outbox, and a live call the store lacks is one
-whose commit never reached the store (its caller answered a failure or nothing) or whose store was
-emptied.
+whose commit never reached the store (its caller answered anything but a failure) or whose store was
+emptied: a caller answered a failure never sees its write replayed.
 
 ## Stale
 
 Each fence records in the store, after ordering the outbox and before the log's sync, the outbox's
-position: its current file's epoch and the end of its frames. An open that reads the outbox behind
+position: its current file's epoch and the end of its frames; so does each commit that writes a
+`settled` frame, in the commit itself, at the end of its frames, since a NORMAL commit's log can
+outlive the outbox frames written before it. An open that reads the outbox behind
 that position (an older file, the newer one's header or region damaged, or frames ending before
 the recorded end, one damaged in the middle) settles each live call whose push the store does not
 hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
@@ -148,9 +163,10 @@ once.
 
 ## Reconcile
 
-With the application's functions and a partition, a queued push the outbox lacks is appended, and each
-live call of the partition the store lacks is queued again in written order as a push of no device
-run.
+With the application's functions and a partition, a queued push the outbox lacks is appended, each
+live call of the partition whose push a migration cut is settled (storage/migration.md, Policy), and
+each other live call of the partition the store lacks is queued again in written order as a push of
+no device run.
 
 ## Replay
 
@@ -161,7 +177,8 @@ recorded as a rename, and each hosted row an image names takes the id this store
 
 Its id paths come from the function's current validator, none when the function is gone; its seed is
 its id; its after-images are its images of tables still replicated, writing no row and read only by a
-refusal.
+refusal; its inserts are those into tables still replicated, one into any other left to the
+deployment's run (Decided).
 
 ## Decided
 
