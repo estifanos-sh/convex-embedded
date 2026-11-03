@@ -57,11 +57,11 @@ Lean:
 
 Projected:
   rule: >-
-    A result object holding a row's `_id` and `_creationTime` and otherwise only values equal to
-    the row's own is spliced in as that row: whole, or, holding fewer of its fields, as its
-    projection onto the keys it holds, in their order, which the device reads from the row it
-    holds. So the result part changes only with what its rows do not carry (its shape, its order,
-    its other values), and a row's change moves the row alone.
+    A result object holding a row's `_id` and otherwise only values equal to the row's own is
+    spliced in as that row: whole, or, holding fewer of its fields, as its projection onto the keys
+    it holds, in their order, which the device reads from the row it holds. So the result part
+    changes only with what its rows do not carry (its shape, its order, its other values), and a
+    row's change moves the row alone.
   from: [Lean, Hash, principles.Cost]
 
 Unchanged:
@@ -81,7 +81,8 @@ Attempt:
 Ack:
   rule: >-
     Once the store holds an answer carrying a body, a dropped row or a result part, the device sends
-    `embedded:page` `ack` naming what changed, and the deployment records it as the page's members.
+    `embedded:page` `ack` naming what changed, and the deployment records it as the page's members;
+    the `ack` carries the first pins the answers' disclosures owe (fields/pins.yaml, Acked).
   from: []
 
 Await:

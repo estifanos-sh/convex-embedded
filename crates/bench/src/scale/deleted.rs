@@ -351,7 +351,11 @@ impl Deployment {
                 held.members = rows;
             }
         }
-        format!(r#"{{"acknowledged":{}}}"#, pages.len())
+        format!(
+            r#"{{"acknowledged":{},"pinned":[{}]}}"#,
+            pages.len(),
+            vec!["null"; request["pins"].as_array().map_or(0, Vec::len)].join(",")
+        )
     }
 
     /// Holds each page a `hold` registers, at the base and with the members its group names.

@@ -323,7 +323,10 @@ counted from the backend's log beside plain Convex's runs of the same queries, a
 those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `gap` (a device beside plain Convex's
 own client, each on the same local backend and each holding a list of 64 notes' plain text; 20
 interleaved rounds, medians, one table of measure, ours, plain Convex and ratio, with no wall-clock
-assertion: it passes when it completes. A round edits one row's plain field from the writer and
+assertion: it fails when a one-row change to the held list of 64 or of 640 costs the deployment more
+than 5 runs (its mutation, the watch's answer, its `ack`, the run the `ack` causes and the open of a
+field the answer disclosed afresh, docs/spec/fields/pins.yaml, Acked) or the holder of 64 receives
+no fewer bytes for it than plain Convex's client does. A round edits one row's plain field from the writer and
 times its show on the writer and on a second device, the mutation call's return, the bytes
 received before the writer shows it, and the backend's runs and documents read (the notes app has
 no optimistic update, so plain Convex's own edit is its mutation's round trip); reopens a store
@@ -334,7 +337,8 @@ text beside 64 held ids (ours, which reads no collaborative field) and, in the s
 plain string field of a row in plain Convex's held list of 64 (a list that reads no `body`), and
 then into a string field on both sides, counting `embedded:pull` runs and documents they read
 against plain Convex's reruns of its list query; the deployment's flush of a commit is taken from the
-log: the window ends once the plain list's rerun of that commit is logged and the typist devices read idle. Last, the writer reads the list offline 20 times, where plain Convex has no answer,
+log: the window ends once the plain list's rerun of that commit is logged, the string typist's
+`ack` of its changed row is answered and the typist devices read idle. Last, the writer reads the list offline 20 times, where plain Convex has no answer,
 docs/spec/queries/watches.yaml, OwnWrites, docs/spec/sync/pages.yaml, Cost,
 docs/spec/fields/disclosure.yaml, Lazy, `bench/gap.ts`), `relaunch` (a device
 holds 64 and then 640 queries of a page each, as plain rows 64 a page and as collaborative titles

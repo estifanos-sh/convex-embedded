@@ -1699,6 +1699,14 @@ impl RemoteDriver {
         let (mut tick, disclosed) = PullLane::complete_write(applied)?;
         if let Some(disclosed) = disclosed {
             tick.merge(self.pulls.feeds.disclose(&mut self.session, disclosed)?);
+            // docs/spec/fields/feeds.yaml, Snapshot
+            if self.pulls.feeds.owed() {
+                tick.merge(
+                    self.pulls
+                        .feeds
+                        .install(&mut self.session, &BTreeSet::new())?,
+                );
+            }
         }
         if let Some(token) = RowsLane::named(&subscription) {
             self.pulls

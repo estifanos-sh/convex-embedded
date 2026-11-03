@@ -16,6 +16,7 @@ import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { Cost } from "../../../docs/spec/sync/pages.yaml";
+import type { Acked } from "../../../docs/spec/fields/pins.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const titled = makeFunctionReference<"query">("notes:titled");
@@ -256,6 +257,9 @@ class Work {
  * plain Convex's own edit is its mutation's round trip.
  */
 export class GapCheck {
+  /** The runs a one-row change may cost ({@link Cost}, {@link Acked}). */
+  static readonly CHANGE_RUNS = 5;
+
   constructor(private readonly setting: Setting) {}
 
   async run(): Promise<void> {
@@ -354,6 +358,7 @@ export class GapCheck {
         stage = `keystroke ${rich ? "rich" : "string"}`;
         const since = await work.mark();
         const targets = rich ? [written.plain] : [written.ours, written.plain];
+        if (!rich) stringTypist.frames.take();
         await hosted.mutation(keyed, {
           ...(rich ? { body: row(typed.ids, SMALL - 1) } : {}),
           strings: targets.map(({ run }) => ({ run, n: SMALL - 1 })),
@@ -363,6 +368,8 @@ export class GapCheck {
           "the plain list's rerun to be logged",
           work.flushed(since, "notes:keyed", "watch:heads"),
         );
+        if (!rich)
+          await bounded("the string typist's ack to be answered", stringTypist.frames.settled());
         await bounded(
           "the typists to settle",
           Promise.all([typist.settle(), stringTypist.settle()]),
@@ -527,6 +534,16 @@ export class GapCheck {
       const plain = samples.median(measure, "plain");
       return { measure, unit, ours, plain, ratio: GapCheck.ratio(ours, plain) };
     });
+    for (const rows of [SMALL, LARGE] as const) {
+      const measure = `one-row change to ${rows} held rows: deployment runs` as const;
+      const runs = samples.median(measure, "ours") ?? 0;
+      if (runs > GapCheck.CHANGE_RUNS)
+        failures.push(`${measure}: ${runs} runs, past the ${GapCheck.CHANGE_RUNS} the rules allow`);
+    }
+    const bytes = `one-row change to ${SMALL} held rows: bytes received` as const;
+    const [ours, plain] = [samples.median(bytes, "ours"), samples.median(bytes, "plain")];
+    if (ours === undefined || plain === undefined || ours >= plain)
+      failures.push(`${bytes}: ${ours} bytes, not below plain Convex's ${plain}`);
     for (const [measure] of MEASURES)
       for (const side of ["ours", "plain"] as const)
         if (

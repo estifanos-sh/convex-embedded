@@ -66,14 +66,24 @@ Joined:
 
 Parked:
   rule: >-
-    A field whose first pin its page's hold took parks behind its page's watch (sync/pages.yaml,
-    Watch), which reads its head and answers its row again once the head moves: until then its feed
-    would answer nothing, since the field's floor never passes its head, and the pin keeps every
-    entry past the seq disclosed for the feed to read once it joins. So a change to one row of a page
+    A field whose first pin its page's hold or `ack` took (fields/pins.yaml, Held, Acked) parks
+    behind its page's watch (sync/pages.yaml, Watch), through its snapshot's install too, which
+    reads its head and answers its row again once the head moves: until then its feed would answer
+    nothing, since the field's floor never passes its head, and the pin keeps every entry past the
+    seq disclosed for the feed to read once it joins. So a change to one row of a page
     has that row's fields alone join, never the page's. A store reopened while it is parked keeps it
     parked so. A page disclosing it at a later seq, a device record written in it, a pin refused or
     left unanswered, or the field let go, has it join at once.
-  from: [Joined, Quiet, fields/pins.Held, sync/pages.Watch, principles.Cost, principles.Events]
+  from:
+    [
+      Joined,
+      Quiet,
+      fields/pins.Held,
+      fields/pins.Acked,
+      sync/pages.Watch,
+      principles.Cost,
+      principles.Events,
+    ]
 
 Quiet:
   rule: >-
@@ -135,8 +145,9 @@ Snapshot:
     Head it names may be placed before the open lands, which only its answer tells. A record a call
     carried that its answer did not admit (rolled back, cut or out of order) is not waited for. A read
     that discloses the field carries its open's answer (Carried), else it is asked for as soon as
-    the read answers, beside the page's hold; either is staged only once the disclosure is held. A
-    disclosure that never lands lets the install go (LetGo).
+    the read answers, beside the page's hold, and a watch's answer's as its page's write lands,
+    ahead of its `ack`; either is staged only once the disclosure is held. A disclosure that
+    never lands lets the install go (LetGo).
   from: [Feed, principles.Cost]
   checked: [open, paged]
 

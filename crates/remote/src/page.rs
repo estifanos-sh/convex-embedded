@@ -104,6 +104,8 @@ pub enum PageRequest {
     Ack {
         /// Each page as [`Taken::page`] names it.
         pages: Vec<Value>,
+        /// docs/spec/fields/pins.yaml, Held
+        pins: Vec<Value>,
     },
     /// docs/spec/sync/pages.yaml, Hold
     Hold {
@@ -222,8 +224,10 @@ impl PageRequest {
                 request = request.text("pageId", page_id);
                 "watch"
             }
-            Self::Ack { pages } => {
-                request = request.value("pages", Value::Array(pages.clone()));
+            Self::Ack { pages, pins } => {
+                request = request
+                    .value("pages", Value::Array(pages.clone()))
+                    .value("pins", Value::Array(pins.clone()));
                 "ack"
             }
             Self::Hold { registration, pins } => {
@@ -925,15 +929,21 @@ impl PageAnswer {
         })
     }
 
-    /// How many of an `ack`'s pages the deployment applied, in order (`{ acknowledged }`).
-    pub fn acknowledged(value: Value) -> RemoteResult<Answered<usize>> {
+    /// How many of an `ack`'s pages the deployment applied, in order, and each first pin it took
+    /// (`{ acknowledged, pinned }`, docs/spec/fields/pins.yaml, Held).
+    pub(crate) fn acknowledged(value: Value) -> RemoteResult<Answered<(usize, Vec<Pinned>)>> {
         let mut fields = Fields::open(value, "embedded:page ack result")?;
         if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
             return Ok(Answered::Rebase(era));
         }
         let acknowledged = fields.index("acknowledged")?;
+        let pinned = fields
+            .array("pinned")?
+            .into_iter()
+            .map(Pinned::decode)
+            .collect::<RemoteResult<Vec<_>>>()?;
         fields.only(&[])?;
-        Ok(Answered::Pages(acknowledged))
+        Ok(Answered::Pages((acknowledged, pinned)))
     }
 
     /// Every page an `embedded:page` result answers, in order.

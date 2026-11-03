@@ -1512,7 +1512,11 @@ impl Deployment {
                                 }
                             }
                         }
-                        format!(r#"{{"acknowledged":{}}}"#, pages.len())
+                        format!(
+                            r#"{{"acknowledged":{},"pinned":[{}]}}"#,
+                            pages.len(),
+                            vec!["null"; request["pins"].as_array().map_or(0, Vec::len)].join(",")
+                        )
                     }
                     _ => "{}".to_owned(),
                 };

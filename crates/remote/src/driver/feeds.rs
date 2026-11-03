@@ -1069,6 +1069,10 @@ impl Feeds {
 
     fn unsubscribe(&mut self, reference: &str) {
         self.unparked(reference);
+        self.unfollow(reference);
+    }
+
+    fn unfollow(&mut self, reference: &str) {
         if let Some(feed) = self.held.get_mut(reference) {
             feed.follows = false;
             if let Some(number) = feed.tails.take() {
@@ -1524,7 +1528,12 @@ impl Feeds {
         tick: &mut RemoteTick,
         reference: &str,
     ) -> RemoteResult<()> {
-        self.unsubscribe(reference);
+        // docs/spec/fields/feeds.yaml, Parked
+        if self.ridden.contains(reference) {
+            self.unfollow(reference);
+        } else {
+            self.unsubscribe(reference);
+        }
         let Some((place, Some(capability))) = self
             .held
             .get(reference)
@@ -1646,6 +1655,54 @@ impl Feeds {
             }
         }
         self.send(session)?;
+        Ok(pins)
+    }
+
+    /// docs/spec/fields/pins.yaml, Acked
+    pub(crate) fn acked(&mut self, session: &Session, token: &str) -> RemoteResult<Vec<Pin>> {
+        if !self.restored() || session.epoch()?.is_none() {
+            return Ok(Vec::new());
+        }
+        let fresh = self
+            .due
+            .iter()
+            .filter(|reference| !self.ridden.contains(*reference))
+            .filter_map(|reference| {
+                let feed = self.held.get(reference.as_str())?;
+                let capability = feed.capability.as_ref().filter(|shown| shown.seq > 0)?;
+                (feed.seq == 0).then(|| (feed.place.clone(), capability.clone()))
+            })
+            .collect::<Vec<_>>();
+        if fresh.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pins = session.store.read(move |store| {
+            let fields = store.fields();
+            let mut pins = Vec::new();
+            for (place, capability) in fresh {
+                let name = place.reference.to_string();
+                if fields.pending(&place.field())?.is_empty()
+                    && fields.pin_of(&name)?.is_none()
+                    && fields
+                        .floors(std::slice::from_ref(&name))?
+                        .first()
+                        .is_none_or(Option::is_none)
+                {
+                    pins.push(Pin {
+                        field: name,
+                        seq: Some(capability.seq),
+                        capability: Some(capability),
+                    });
+                }
+            }
+            Ok(pins)
+        })?;
+        let fields = pins
+            .iter()
+            .map(|pin| pin.field.clone())
+            .collect::<BTreeSet<_>>();
+        self.ride(session, token, pins.clone())?;
+        self.park(token, &fields.iter().map(String::as_str).collect());
         Ok(pins)
     }
 

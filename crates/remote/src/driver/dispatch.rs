@@ -770,8 +770,8 @@ impl PushLane {
                 }
                 continue;
             };
-            // docs/spec/fields/pins.yaml, Disclosed
-            if held.map_or(seq == 0, |held| held >= kept) {
+            // docs/spec/fields/pins.yaml, Disclosed, Up
+            if held.map_or(seq == 0, |held| held >= kept || (held == 0 && kept <= 1)) {
                 continue;
             }
             rising.push((field, held, seq, capability.clone()));

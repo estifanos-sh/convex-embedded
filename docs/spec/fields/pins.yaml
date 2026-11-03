@@ -28,8 +28,10 @@ Bases:
 Up:
   rule: >-
     A pin moves only up, by an event: raised once the `kept` (the oldest seq kept but for pins) a
-    feed answers with the field's entries passes it, released when the field leaves the device.
-  from: [principles.Events]
+    feed answers with the field's entries passes it, but from 0 only past 1, since the floor keeps
+    version 0 and a raise to 1 frees nothing (fields/floor.yaml, Settle); released when the field
+    leaves the device.
+  from: [fields/floor.Settle, principles.Events, principles.Cost]
   checked: [pins]
 
 Retired:
@@ -49,8 +51,9 @@ Retired:
 
 Disclosed:
   rule: >-
-    A first pin shows the capability a page, feed or push handed the device, and goes in a push or
-    in the hold of the page that disclosed it (Held); a field held at seq 0, sealed or not, takes
+    A first pin shows the capability a page, feed or push handed the device, and goes in a push, in
+    the hold of the page that disclosed it (Held) or in the `ack` of its watch's answer (Acked); a
+    field held at seq 0, sealed or not, takes
     none, since a record at base 0 reads the same past any floor (fields/base.yaml, Empty): it is
     pinned by its push's `follow`, or once the device holds it past 0.
   from: [fields/disclosure.Capability, fields/disclosure.Follow, fields/base.Empty]
@@ -67,6 +70,18 @@ Held:
     line at which Convex warns of a limit, which the device takes as a push's answer, none once its replica has left; the push lane
     carries none of those pins while the hold is on the wire, and the rest once it answers.
   from: [Disclosed, Carried, Refused, sync/pages.Hold, principles.NoLoss, principles.Cost]
+
+Acked:
+  rule: >-
+    An `ack` carries alike the first pin of each field a watch's answer it acknowledges disclosed
+    past seq 0 that the device holds nothing of, no record of which is pending and no queued
+    mutation's read folds, at the seq and under the capability disclosed; the deployment takes and
+    answers them as a hold's, in the ack's transaction, and the push lane carries none of them
+    while the ack is on the wire, and the rest once it answers. So a watch's answer that discloses
+    a field afresh costs its snapshot's open alone, never a call of pins or a feed (fields/feeds.yaml,
+    Parked).
+  from: [Held, Disclosed, sync/pages.Ack, principles.Cost]
+  checked: [gap, edited]
 
 Written:
   rule: >-

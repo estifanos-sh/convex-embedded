@@ -1145,7 +1145,7 @@ function matchResult(
     }
     const fields = record(value);
     if (fields === undefined || value instanceof ArrayBuffer) return value;
-    if (typeof fields._id === "string" && typeof fields._creationTime === "number") {
+    if (typeof fields._id === "string") {
       const candidate = byId.get(fields._id);
       const held = record(candidate?.fields);
       if (candidate !== undefined && held !== undefined) {

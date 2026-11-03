@@ -345,8 +345,9 @@ impl Played {
                         format!(r#"{{"pages":[{}]}}"#, closed.join(","))
                     }
                     Some("ack") => format!(
-                        r#"{{"acknowledged":{}}}"#,
-                        request["pages"].as_array().map_or(0, Vec::len)
+                        r#"{{"acknowledged":{},"pinned":[{}]}}"#,
+                        request["pages"].as_array().map_or(0, Vec::len),
+                        vec!["null"; request["pins"].as_array().map_or(0, Vec::len)].join(",")
                     ),
                     Some("batch") => self.batch(request),
                     other => {

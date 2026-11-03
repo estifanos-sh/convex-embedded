@@ -22,7 +22,7 @@ use crate::{
         Answered, Named, Open, PageAnswer, PageRead, PageRequest, Taken, Watch, WatchFrame, Watched,
     },
     protocol, pull,
-    push::{Pin, ReplicaId},
+    push::{Pin, Pinned, ReplicaId},
     sync::{ConvexError, FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
     QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
@@ -466,6 +466,10 @@ enum Then {
     Ack {
         pages: Vec<(String, Taken)>,
         acknowledged: usize,
+        /// docs/spec/fields/pins.yaml, Acked
+        token: String,
+        replica: ReplicaId,
+        pinned: Vec<Pinned>,
     },
 }
 
@@ -2557,11 +2561,26 @@ impl RowsLane {
         // Every page owed goes in one request, as many as Convex takes as one function's
         // arguments; the rest stay owed for the next.
         let replica = session.replica()?;
-        let frame = PageRequest::Ack { pages: Vec::new() }.args(
-            &session.config.runtime,
-            replica.as_str(),
-            self.era,
-        )?;
+        let token = value::Hex::encode(&session.entropy.read()[..16]);
+        let pins = if self
+            .acks
+            .keys()
+            .any(|page_id| self.pages.contains_key(page_id.as_str()))
+        {
+            pulls
+                .feeds
+                .acked(session, &token)?
+                .iter()
+                .map(Pin::value)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let frame = PageRequest::Ack {
+            pages: Vec::new(),
+            pins: pins.clone(),
+        }
+        .args(&session.config.runtime, replica.as_str(), self.era)?;
         let room = Limits::FUNCTION_ARGUMENT_BYTES
             .saturating_sub(Value::Array(vec![Value::Object(frame)]).size());
         let mut used = 0;
@@ -2588,8 +2607,11 @@ impl RowsLane {
             let then = Then::Ack {
                 pages,
                 acknowledged: 0,
+                token,
+                replica,
+                pinned: Vec::new(),
             };
-            self.request(session, &PageRequest::Ack { pages: named }, then)?;
+            self.request(session, &PageRequest::Ack { pages: named, pins }, then)?;
             return Ok(None);
         }
         let mut rerun = None;
@@ -2782,6 +2804,11 @@ impl RowsLane {
         }
         // The other slot's answer moved the lane to another era since this request went: what it
         // answers holds nothing there (docs/spec/sync/pages.yaml, Order).
+        if let Then::Ack { token, .. } = &then {
+            if era != self.era || !matches!(result, FunctionResult::Value(_)) {
+                pulls.feeds.named_hold(session, &mut tick, token)?;
+            }
+        }
         if era != self.era && !matches!(then, Then::Remove { .. }) {
             self.left(pulls, then, ahead);
             return Ok(tick);
@@ -2864,9 +2891,17 @@ impl RowsLane {
                 Answered::Pages((answers, _)) => Answered::Pages(answers),
                 Answered::Rebase(era) => Answered::Rebase(era),
             },
-            (None, Then::Ack { acknowledged, .. }) => match PageAnswer::acknowledged(value)? {
-                Answered::Pages(count) => {
+            (
+                None,
+                Then::Ack {
+                    acknowledged,
+                    pinned,
+                    ..
+                },
+            ) => match PageAnswer::acknowledged(value)? {
+                Answered::Pages((count, taken)) => {
                     *acknowledged = count;
+                    *pinned = taken;
                     Answered::Pages(Vec::new())
                 }
                 Answered::Rebase(era) => Answered::Rebase(era),
@@ -3245,7 +3280,13 @@ impl RowsLane {
             Then::Ack {
                 pages,
                 acknowledged,
+                token,
+                replica,
+                pinned,
             } => {
+                let mut tick = RemoteTick::default();
+                pulls.feeds.hold_answered(&token, &replica, pinned);
+                pulls.feeds.named_hold(session, &mut tick, &token)?;
                 let at = session.base.max_observed_timestamp();
                 for (index, (page_id, taken)) in pages.into_iter().enumerate() {
                     if index < acknowledged {
@@ -3258,7 +3299,7 @@ impl RowsLane {
                     }
                     self.acks.insert(page_id, owed);
                 }
-                Ok(RemoteTick::default())
+                Ok(tick)
             }
         }
     }
