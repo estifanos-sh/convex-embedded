@@ -177,7 +177,7 @@ pub(crate) struct HeldPage {
     answered: bool,
     end: Option<End>,
     /// docs/spec/sync/pages.yaml, Fingerprint: each row the store holds of the page, or will once
-    /// the writes staged for it land, in its order; and the digest of its part.
+    /// the writes staged for it land, by fingerprint; and the digest of its part.
     prints: Arc<[storage::RemotePrint]>,
     part: Option<String>,
     /// docs/spec/sync/pages.yaml, Owed
@@ -324,7 +324,7 @@ impl HeldPage {
         if let Some(seam) = page.seam.take() {
             self.seam = Some(seam);
         }
-        let prints = if let Some(prints) = &page.prints {
+        let mut prints: Vec<_> = if let Some(prints) = &page.prints {
             prints
                 .as_chunks::<8>()
                 .0
@@ -364,7 +364,8 @@ impl HeldPage {
                 })
                 .collect()
         };
-        self.prints = prints;
+        prints.sort_unstable_by_key(|print| print.print);
+        self.prints = prints.into();
         self.owed = false;
         self.stale.clear();
         match page.result.take() {
@@ -377,22 +378,19 @@ impl HeldPage {
     /// docs/spec/sync/pages.yaml, Fingerprint: the rows the store holds of the page, sorted,
     /// but those a capability refused.
     fn known(&self) -> Vec<u8> {
-        let mut known = self
-            .prints
+        self.prints
             .iter()
-            .map(|print| print.print)
-            .filter(|print| !self.stale.contains(print))
-            .collect::<Vec<_>>();
-        known.sort_unstable();
-        known.into_flattened()
+            .filter(|print| !self.stale.contains(&print.print))
+            .flat_map(|print| print.print)
+            .collect()
     }
 
-    /// The page's fingerprints, in its order.
+    /// The page's fingerprints, sorted.
     fn printed(&self) -> Vec<u8> {
         self.prints.iter().flat_map(|print| print.print).collect()
     }
 
-    /// Whether `prints`, a span's, are the page's, in its order.
+    /// Whether `prints`, a span's sorted, are the page's.
     fn prints(&self, prints: &[u8]) -> bool {
         prints.len() == self.prints.len() * 8
             && prints
@@ -406,18 +404,16 @@ impl HeldPage {
     /// Whether `answer` carries nothing and names the rows the page holds, its part standing.
     fn holds(&self, answer: &PageAnswer) -> bool {
         matches!(answer, PageAnswer::Rows { page, .. }
-            if answer.stands()
-                && page.changes.is_empty()
-                && page.prints.as_deref().is_some_and(|prints| self.prints(prints)))
-    }
-
-    /// The page's positions in `prints`, ordered by fingerprint.
-    fn order(&self) -> Vec<u32> {
-        let mut order = (0..self.prints.len())
-            .filter_map(|at| u32::try_from(at).ok())
-            .collect::<Vec<_>>();
-        order.sort_unstable_by_key(|at| self.prints.get(*at as usize).map(|print| print.print));
-        order
+        if answer.stands()
+            && page.changes.is_empty()
+            && page.prints.as_deref().is_some_and(|prints| {
+                prints.len() == self.prints.len() * 8
+                    && prints.as_chunks::<8>().0.iter().all(|print| {
+                        self.prints
+                            .binary_search_by(|held| held.print.cmp(print))
+                            .is_ok()
+                    })
+            }))
     }
 
     /// docs/spec/sync/pages.yaml, Order: what a later page opened after this one names of it.
@@ -3917,7 +3913,7 @@ impl RowsLane {
         if !known {
             return self.fetch(session, page_id);
         }
-        let answer = match Span::fetched(value, page_id, &held.prints, &held.order())? {
+        let answer = match Span::fetched(value, page_id, &held.prints)? {
             Spanned::Rows(answer) if held.holds(&answer) => None,
             Spanned::Rows(answer) | Spanned::Refused(answer) => Some(answer),
             Spanned::Split => {

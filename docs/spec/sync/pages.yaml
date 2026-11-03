@@ -90,6 +90,9 @@ Unchanged:
   rule: >-
     A span answer whose fingerprints and result hash are the store's writes nothing, so a reopened
     store's first run costs the pages that changed while it was closed, never every page it holds.
+    The store holds a page's fingerprints as a set, one key a row, and the result hash names their
+    order: an answer is matched to them in any order, and a page's write puts and deletes only the
+    fingerprints it changes, never the page's.
   from: [Watch, principles.Cost]
 
 Attempt:

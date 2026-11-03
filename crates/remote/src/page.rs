@@ -531,25 +531,26 @@ impl Span {
         .request()
     }
 
-    /// A span's answer for `page_id`.
+    /// A span's answer for `page_id`, its fingerprints sorted
+    /// (docs/spec/sync/pages.yaml, Unchanged).
     pub fn decode(value: Value, page_id: &str) -> RemoteResult<Spanned> {
         let mut fields = match Self::other(value, page_id, "embedded:pull span")? {
             Ok(spanned) => return Ok(spanned),
             Err(fields) => fields,
         };
-        let prints = Self::prints(&mut fields)?;
+        let mut prints = Self::prints(&mut fields)?;
+        prints.as_chunks_mut::<8>().0.sort_unstable();
         let result = fields.string("resultHash")?;
         fields.only(&[])?;
         Ok(Spanned::Prints { prints, result })
     }
 
     /// A `rows` answer for `page_id`, its rows named by fingerprint: each one it carries or one
-    /// of `held`.
+    /// of `held`, which is sorted by fingerprint.
     pub(crate) fn fetched(
         value: Value,
         page_id: &str,
         held: &[storage::RemotePrint],
-        order: &[u32],
     ) -> RemoteResult<Spanned> {
         let mut fields = match Self::other(value, page_id, "embedded:pull rows")? {
             Ok(spanned) => return Ok(spanned),
@@ -561,7 +562,7 @@ impl Span {
             Some(Value::Bytes(packed)) => Some(packed),
             Some(_) => return Err(fields.invalid("opened", "bytes")),
         };
-        let mut page = PullPage::fields(fields, Listed::Prints(prints, held, order))?;
+        let mut page = PullPage::fields(fields, Listed::Prints(prints, held))?;
         if let Some(packed) = packed {
             page.opened = carried(&page.merge, &packed)?;
         }

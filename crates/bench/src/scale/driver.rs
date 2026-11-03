@@ -31,9 +31,10 @@
 //! - `rows`, `span` and `answer`: one spanned page of `n` rows with one row changed: the `rows`
 //!   read and the span's answer each grow by the 8 bytes of one row's fingerprint a row (in
 //!   base64); the turns that take the span's answer and the read up and write the page allocate
-//!   within 1.2x as often as they did at `n`, and their bytes allocated and written, and the
-//!   decoding of the span's answer within them, grow with the page's fingerprints, never faster
-//!   (docs/spec/sync/pages.yaml, Watch).
+//!   within 1.2x as often as they did at `n`, and their bytes allocated, and the decoding of the
+//!   span's answer within them, grow with the page's fingerprints, never faster
+//!   (docs/spec/sync/pages.yaml, Watch); the bytes the store writes for them stay within 2x, the
+//!   changed row's alone (docs/spec/sync/pages.yaml, Unchanged).
 //! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
 //!   and while each queued mutation wrote a row of `d` bytes: the bytes allocated grow with what
 //!   the call carries (Convex's argument bound cuts it), never with what else is queued, and not
@@ -2631,15 +2632,17 @@ fn watched(dir: &Path) -> Result<bool, String> {
             small.decode.1,
             large.decode.1,
         ),
-        (
-            "answer: store",
-            "bytes written",
-            small.written,
-            large.written,
-        ),
     ] {
         held &= super::linear("L2", gate, unit, 100, at, at_m);
     }
+    held &= super::flat(
+        "L2",
+        "answer: store",
+        "bytes written",
+        100,
+        small.written,
+        large.written,
+    );
     let limit = value::Limits::ARRAY_ITEMS;
     let (most, pins) = capped(dir, limit + 8)?;
     held &= report(

@@ -220,10 +220,7 @@ impl HeldPage<'_> {
                 let identity = txn.identity_key.read();
                 txn.driver.keys(&mut |keys| {
                     for subscription in subscriptions {
-                        if let Some(mut held) = keys.held_page_read(&identity, subscription)? {
-                            held.closing = true;
-                            keys.held_page_write(&identity, &held)?;
-                        }
+                        keys.held_page_close(&identity, subscription)?;
                     }
                     Ok(())
                 })?;

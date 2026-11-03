@@ -404,8 +404,8 @@ fn result_fields(value: Value) -> RemoteResult<Vec<storage::ResultField>> {
 /// rows the device holds (docs/spec/sync/pages.yaml, Fingerprint).
 pub(crate) enum Listed<'a> {
     Members(Option<Vec<PullMember>>),
-    /// The answer's fingerprints, and the rows the device holds with their order by fingerprint.
-    Prints(Vec<u8>, &'a [storage::RemotePrint], &'a [u32]),
+    /// The answer's fingerprints, and the rows the device holds, by fingerprint.
+    Prints(Vec<u8>, &'a [storage::RemotePrint]),
 }
 
 /// One complete authorized result from the app-defined retained pull query.
@@ -435,13 +435,11 @@ pub struct PullPage {
 
 impl PullPage {
     /// The rows a `rows` answer's `prints` name in order, each a change it carries or one of
-    /// `held` (found through `order`, `held`'s positions by fingerprint), and the rows of `held`
-    /// it names no longer.
+    /// `held` (sorted by fingerprint), and the rows of `held` it names no longer.
     fn listed(
         changes: &[PullChange],
         prints: &[u8],
         held: &[storage::RemotePrint],
-        order: &[u32],
     ) -> RemoteResult<(Vec<PullMember>, Vec<PullMember>)> {
         let carried = changes
             .iter()
@@ -462,15 +460,9 @@ impl PullPage {
                 });
                 continue;
             }
-            let at = order
-                .binary_search_by(|at| {
-                    held.get(*at as usize)
-                        .map_or(std::cmp::Ordering::Greater, |row| row.print.cmp(print))
-                })
-                .ok()
-                .and_then(|at| order.get(at))
-                .map(|at| *at as usize)
-                .ok_or_else(|| {
+            let at = held
+                .binary_search_by(|row| row.print.cmp(print))
+                .map_err(|_| {
                     RemoteError::protocol("a rows answer names a row it does not carry")
                 })?;
             let row = held
@@ -529,8 +521,8 @@ impl PullPage {
         let (members, removed, prints) = match listed {
             Listed::Members(Some(members)) => (members, None, None),
             Listed::Members(None) => (changes.iter().map(carried).collect(), None, None),
-            Listed::Prints(prints, held, order) => {
-                let (members, removed) = Self::listed(&changes, &prints, held, order)?;
+            Listed::Prints(prints, held) => {
+                let (members, removed) = Self::listed(&changes, &prints, held)?;
                 (members, Some(removed), Some(prints))
             }
         };

@@ -477,7 +477,7 @@ pub struct RemoteHeldPage {
     /// The retained result the page's query answers into, which leaves with the query's last
     /// page when the query leaves the scope, even one it left while no driver ran.
     pub result_key: String,
-    /// docs/spec/sync/pages.yaml, Fingerprint: each row the page holds, in its order.
+    /// docs/spec/sync/pages.yaml, Fingerprint: each row the page holds, by fingerprint.
     pub prints: std::sync::Arc<[RemotePrint]>,
     /// The digest of the page's part as the store holds it; None while another page's write
     /// lands it.

@@ -105,6 +105,7 @@ pub(crate) enum Table {
     FieldMarks = 100,
     FieldLazy = 101,
     FieldShown = 102,
+    RemoteHeldPrints = 103,
 }
 
 impl Table {
@@ -118,7 +119,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 61] = [
+    pub(crate) const GENERATION: [Self; 62] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -145,6 +146,7 @@ impl Table {
         Self::UploadsByCreated,
         Self::Counts,
         Self::RemoteHeldPages,
+        Self::RemoteHeldPrints,
         Self::RemoteHolds,
         Self::ResultsByMember,
         Self::RemoteRetiredReplicas,

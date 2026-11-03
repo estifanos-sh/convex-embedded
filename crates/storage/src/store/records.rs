@@ -1051,6 +1051,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldDisclosers
         | Table::FieldLazy
         | Table::RemoteSettledRows
+        | Table::RemoteHeldPrints
         | Table::Subscriptions
         | Table::IdMappingsDeletedByConvex
         | Table::UploadsByCreated
