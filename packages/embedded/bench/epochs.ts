@@ -67,7 +67,7 @@ export class EpochsCheck {
   constructor(private readonly setting: Setting) {}
 
   async run(): Promise<void> {
-    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    const { url, scale, out, stores, guardMs } = this.setting;
     let stage = "open";
     const guard = setTimeout(() => {
       console.error(
@@ -92,23 +92,9 @@ export class EpochsCheck {
       error instanceof EmbeddedError
         ? error.code
         : (text(record(record(error)?.data)?.code) ?? String(error));
-    const bounded = async <T>(what: string, waited: Promise<T>): Promise<T | undefined> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), settleMs);
-      });
-      const landed = await Promise.race([waited, late]);
-      clearTimeout(timer);
-      if (landed === undefined) failures.push(`${stage}: ${what} within ${settleMs} ms`);
-      return landed;
-    };
-
     let a = device("a");
     await a.open(true);
-    await bounded(
-      "device A to come online",
-      a.idle().then(() => true),
-    );
+    await a.idle();
 
     stage = "rotated";
     const [kept] = (await a.mutation(insertIssues, {
@@ -129,10 +115,7 @@ export class EpochsCheck {
     })) as string[];
     await a.mutation(seed, { run, n: 0, text: "kept" });
     const paper = String(await hosted.mutation(create, { run }));
-    await bounded(
-      "device A to settle its writes",
-      a.idle().then(() => true),
-    );
+    await a.idle();
     // A running session reads its identity once: the store opens again to read the rotated answer.
     await a.close();
     a = device("a", "rotated");
@@ -158,20 +141,14 @@ export class EpochsCheck {
       },
       (error) => errors.page.push(code(error)),
     );
-    await bounded(
-      "replication to read error",
-      a.replication((state) => state.status === "error").then(() => true),
-    );
+    await a.replication((state) => state.status === "error");
     const replicationCode = text(record(record(record(a.state())?.replication)?.error)?.code);
-    await bounded(
-      "each watch to answer the store",
-      new Promise<true>((resolve) => {
-        watched = () => {
-          if (answered.rows >= 0 && answered.page) resolve(true);
-        };
-        watched();
-      }),
-    );
+    await new Promise<void>((resolve) => {
+      watched = () => {
+        if (answered.rows >= 0 && answered.page) resolve();
+      };
+      watched();
+    });
     const mismatched = await a.query(issue, { id: kept }).then(
       () => "answered",
       (error: unknown) => code(error),
@@ -187,10 +164,7 @@ export class EpochsCheck {
     await a.speaks(null);
     await a.online(false);
     await a.online(true);
-    await bounded(
-      "device A to come online again",
-      a.idle().then(() => true),
-    );
+    await a.idle();
     rotated.local = (await a.query(issue, { id: kept })) !== null;
     rotated.replicated = ((await a.query(rows, { run })) as Kinds[]).length;
     if (replicationCode !== MISMATCH)
@@ -209,10 +183,7 @@ export class EpochsCheck {
     let reset = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     await b.open(true);
-    await bounded(
-      "the reset to end",
-      reset.then(() => true),
-    );
+    await reset;
     const carriedRun = `${run}:carried`;
     const slept = a.action(sleeper, { ms: SLEEP_MS });
     let asleep = true;
@@ -232,10 +203,7 @@ export class EpochsCheck {
         if (answer.status === "rejected") refused.push(code(answer.reason));
     }
     await slept;
-    await bounded(
-      "device A to settle after the reopen",
-      a.idle().then(() => true),
-    );
+    await a.idle();
     const landed = (await hosted.query(rows, { run: carriedRun })) as Kinds[];
     const carried = { written, refused, landed: landed.length };
     if (refused.length > 0) failures.push(`${stage}: calls answered ${JSON.stringify(refused)}`);
@@ -246,36 +214,18 @@ export class EpochsCheck {
     const pushedSince = Date.now() / 1000;
     const c = device("c");
     await c.open(true);
-    await bounded(
-      "device C to come online",
-      c.idle().then(() => true),
-    );
+    await c.idle();
     await c.tamper("pushes");
     const pushedRun = `${run}:pushed`;
     await c.mutation(seed, { run: pushedRun, n: 0, text: "once" });
-    await bounded(
-      "device C to send its push",
-      new Promise<true>((resolve) => {
-        const check = async () => {
-          if ((await c.tamper("pushes")) > 0) resolve(true);
-          else setTimeout(() => void check(), 10);
-        };
-        void check();
-      }),
-    );
+    await c.tampered(1);
     await c.online(false);
     const named = await c.tamper("unnamed");
     reset = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
-    await bounded(
-      "the second reset to end",
-      reset.then(() => true),
-    );
+    await reset;
     await c.online(true);
-    await bounded(
-      "device C to settle after the reopen",
-      c.idle().then(() => true),
-    );
+    await c.idle();
     const landedPushed = ((await hosted.query(rows, { run: pushedRun })) as Kinds[]).length;
     const unnamed = (await c.tamper(null)) - named;
     const pushed = {
@@ -294,17 +244,11 @@ export class EpochsCheck {
     stage = "closed";
     const d = new Replica(join(stores, `epochs-${run}`, "d.db"), url);
     await d.open(true);
-    await bounded(
-      "device D to come online",
-      d.idle().then(() => true),
-    );
+    await d.idle();
     await d.online(false);
     reset = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
-    await bounded(
-      "the third reset to end",
-      reset.then(() => true),
-    );
+    await reset;
     // The deployment's mutation goes on the session's first socket, which drops it, so the epoch
     // reopen finds it unanswered and carries it.
     await d.tamper({ mutation: "sequencer:mark" });
@@ -319,26 +263,9 @@ export class EpochsCheck {
     await d.online(true);
     // The close reaches the core behind the identity answer naming the moved epoch, while the
     // reopen waits on the action.
-    let taking = true;
-    await bounded(
-      "device D to send the deployment's mutation and take in the moved epoch",
-      new Promise<true>((resolve) => {
-        const check = async () => {
-          if ((await d.tamper({ mutation: "sequencer:mark" })) > 1) resolve(true);
-          else if (taking) setTimeout(() => void check(), 10);
-        };
-        void check();
-      }),
-    );
-    taking = false;
-    const closedD = await bounded(
-      "device D to close while its reopen waits on the action",
-      d.close().then(() => true),
-    );
-    const closed = {
-      closed: closedD === true,
-      mutation: await bounded("the deployment's mutation to settle", marked),
-    };
+    await d.tampered(2);
+    await d.close();
+    const closed = { closed: true, mutation: await marked };
     await Promise.all([sleeping, seeded]);
     if (closed.mutation === "answered")
       failures.push(`${stage}: the deployment's mutation answered after the store closed`);
@@ -347,17 +274,11 @@ export class EpochsCheck {
     const directory = join(stores, `epochs-${run}-failed`);
     const f = new Replica(join(directory, "f.db"), url);
     await f.open(true);
-    await bounded(
-      "device F to come online",
-      f.idle().then(() => true),
-    );
+    await f.idle();
     await f.online(false);
     reset = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
-    await bounded(
-      "the fourth reset to end",
-      reset.then(() => true),
-    );
+    await reset;
     // A directory the store cannot remove its files from fails the reopen's emptying.
     await chmod(directory, 0o555);
     await f.online(true);
@@ -365,14 +286,10 @@ export class EpochsCheck {
     const answers: string[] = [];
     let ended = 0;
     for (let n = 0; ended < 2 && n < 200; n += 1) {
-      const answer = await bounded(
-        `call ${n} to settle`,
-        f.mutation(seed, { run: failedRun, n, text: `failed ${n}` }).then(
-          () => "answered",
-          (error: unknown) => code(error),
-        ),
+      const answer = await f.mutation(seed, { run: failedRun, n, text: `failed ${n}` }).then(
+        () => "answered",
+        (error: unknown) => code(error),
       );
-      if (answer === undefined) break;
       answers.push(answer);
       if (answer === ENDED) ended += 1;
     }
@@ -380,11 +297,7 @@ export class EpochsCheck {
     const failed = { calls: answers.length, ended, answers: [...new Set(answers)] };
     if (ended < 2)
       failures.push(`${stage}: ${ended} calls answered ${ENDED} after the reopen failed`);
-    if (ended === 2)
-      await bounded(
-        "device F to close",
-        f.close().then(() => true),
-      );
+    if (ended === 2) await f.close();
 
     clearTimeout(guard);
     await Promise.all([a.destroy(), b.destroy(), c.destroy()]);

@@ -94,14 +94,17 @@ export class BlocksCheck {
     let watched: { order: string[]; blocks: Block[] } = { order: [], blocks: [] };
     const answers: string[] = [];
     const minted: string[] = [];
+    let changed = (): void => {};
     b.watch(outline, { paper }, (order: string[]) => {
       if (order.some((id) => Minted.owner(id) !== undefined)) minted.push(stage);
       watched = { ...watched, order };
       answers.push(JSON.stringify(shown(watched.order, watched.blocks)));
+      changed();
     });
     b.watch(page, { paper, paginationOpts: { numItems: 100, cursor: null } }, (answer: Page) => {
       watched = { ...watched, blocks: answer.page };
       answers.push(JSON.stringify(shown(watched.order, watched.blocks)));
+      changed();
     });
 
     stage = "type";
@@ -158,11 +161,10 @@ export class BlocksCheck {
       await bounded(
         `device B's watch to answer ${want}`,
         new Promise<true>((resolve) => {
-          const check = () => {
+          changed = () => {
             if (JSON.stringify(shown(watched.order, watched.blocks)) === want) resolve(true);
-            else setTimeout(check, 10);
           };
-          check();
+          changed();
         }),
       );
       const deviceB = shown(watched.order, watched.blocks);

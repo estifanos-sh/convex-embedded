@@ -196,6 +196,9 @@ class DeviceHost implements ThreadHost {
       case "tamper":
         this.tamper.breaks = asked.breaks;
         return this.reply(asked.id, this.tamper.tampered);
+      case "tampered":
+        await this.tamper.reaches(asked.count);
+        return this.reply(asked.id, this.tamper.tampered);
       case "speaks":
         this.tamper.speaks = asked.speaks;
         return this.reply(asked.id, this.tamper.tampered);

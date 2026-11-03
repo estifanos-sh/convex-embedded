@@ -279,6 +279,10 @@ export class Replica implements ReplicaPort {
     return this.opened.tamper(breaks);
   }
 
+  tampered(count: number): Promise<void> {
+    return this.opened.tampered(count);
+  }
+
   /** Builds `speaks` against another wire contract, or neither on `null` (`tamper.ts`). */
   speaks(speaks: Speaks | null): Promise<void> {
     return this.opened.speaks(speaks);

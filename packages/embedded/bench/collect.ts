@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
@@ -50,14 +50,13 @@ interface Shape {
  *    note's revision after a hosted write moved it on: the note is the saved one again, on the
  *    deployment and the device.
  *
- * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
- * It writes `PREFIX.backend.SCALE.collect.json` and exits 1 when red.
+ * Every wait ends on its event and the run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.collect.json` and exits 1 when red.
  */
 export class CollectCheck {
   constructor(private readonly setting: Setting) {}
 
   async run(): Promise<void> {
-    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    const { url, scale, out, stores, guardMs } = this.setting;
     let stage = "start";
     const verdict = new Verdict(out, scale, "collect");
     const guard = setTimeout(
@@ -67,22 +66,20 @@ export class CollectCheck {
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();
-    const wait = async (what: string, done: () => Promise<boolean>): Promise<boolean> => {
-      const deadline = performance.now() + settleMs;
-      while (performance.now() < deadline) {
-        if (await done()) return true;
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-      failures.push(`${stage}: ${what} within ${settleMs} ms`);
-      return false;
-    };
+    const live = new ConvexClient(url);
+    const wait = (watching: (poke: () => void) => (() => void)[], done: () => boolean) =>
+      new Promise<void>((resolve) => {
+        const stops: (() => void)[] = [];
+        const poke = () => {
+          if (!done()) return;
+          for (const stop of stops) stop();
+          resolve();
+        };
+        stops.push(...watching(poke));
+        poke();
+      });
     const run = crypto.randomUUID().slice(0, 8);
     const device = new Replica(join(stores, `collect-${run}`, "store.db"), url);
-    const idle = () =>
-      Promise.race([
-        device.idle().then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
-      ]);
     const held = async (id: GenericId<"notes">) =>
       (await hosted.query(kept, { field: Lineage.ref("notes", id, "body") })) as string[];
 
@@ -112,36 +109,36 @@ export class CollectCheck {
     const [first, second] = ids as [GenericId<"notes">, GenericId<"notes">];
     const saved = (await device.mutation(save, { id: first })) as Shape & { revId: string };
     const other = (await device.mutation(save, { id: second })) as Shape & { revId: string };
-    const settled = await idle();
-    if (!settled)
-      failures.push(
-        `write: the device never went idle${device.fault === undefined ? "" : `: ${device.fault}`}`,
-      );
-    await wait("the device's writes to land", async () => {
-      const shown = (await hosted.query(get, { id: first })) as Shape | null;
-      return shown?.text === saved.text && shown.plain === saved.plain;
-    });
+    await device.idle();
+    let landed: Shape | null | undefined;
+    await wait(
+      (poke) => [
+        live.onUpdate(get, { id: first }, (answer) => {
+          landed = answer as Shape | null;
+          poke();
+        }),
+      ],
+      () => landed?.text === saved.text && landed.plain === saved.plain,
+    );
     await hosted.mutation(edit, { id: first, pos: 0, remove: 0, text: "moved " });
 
     stage = "delete";
     const deleted = ids.slice(1);
     for (const id of deleted) await hosted.mutation(remove, { id });
     const fields = deleted.flatMap((id) => FIELDS.map((field) => Lineage.ref("notes", id, field)));
-    const left = async () => {
-      const tables = await Promise.all(
-        fields.map(async (field) => (await hosted.query(kept, { field })) as string[]),
-      );
-      return tables.flat();
-    };
-    if (
-      !(await wait(
-        "every field of the deleted notes to be collected",
-        async () => (await left()).length === 0,
-      ))
-    )
-      console.error(
-        `collect: the deleted notes' fields still hold ${[...new Set(await left())].join(", ")}`,
-      );
+    const remaining = new Map<string, string[]>();
+    await wait(
+      (poke) =>
+        fields.map((field) =>
+          live.onUpdate(kept, { field }, (answer) => {
+            remaining.set(field, answer as string[]);
+            poke();
+          }),
+        ),
+      () =>
+        remaining.size === fields.length &&
+        [...remaining.values()].every((left) => left.length === 0),
+    );
     if (!(await held(first)).includes("heads")) failures.push("delete: the kept note's field went");
 
     stage = "restore";
@@ -156,21 +153,27 @@ export class CollectCheck {
     }
     if (restored !== null && (restored.text !== saved.text || restored.plain !== saved.plain))
       failures.push("restore: the device's restore did not write the saved note back");
-    const matches = await wait("the deployment and the device to hold the saved note", async () => {
-      const shown = (await hosted.query(get, { id: first })) as Shape | null;
-      const local = (await device.query(get, { id: first })) as Shape | null;
-      return (
+    let shown: Shape | null | undefined;
+    let local: Shape | null | undefined;
+    await wait(
+      (poke) => [
+        live.onUpdate(get, { id: first }, (answer) => {
+          shown = answer as Shape | null;
+          poke();
+        }),
+        device.watch<Shape | null>(get, { id: first }, (answer) => {
+          local = answer;
+          poke();
+        }),
+      ],
+      () =>
         shown?.text === saved.text &&
         shown.plain === saved.plain &&
         local?.text === shown.text &&
         local.plain === shown.plain &&
-        JSON.stringify(local.items) === JSON.stringify(shown.items)
-      );
-    });
-    if (!matches)
-      console.error(
-        `collect: saved ${JSON.stringify(saved)}, deployment ${JSON.stringify(await hosted.query(get, { id: first }))}, device ${JSON.stringify(await device.query(get, { id: first }))}`,
-      );
+        JSON.stringify(local.items) === JSON.stringify(shown.items),
+    );
+    await live.close();
     for (const stop of stops) stop();
     await device.destroy();
     const ended = performance.now();
@@ -198,7 +201,7 @@ export class CollectCheck {
         intended: { heads: 0, rejected: 0 },
         happened: { heads: 0, rejected: 0 },
         cascade: { count: 0, records: 0, fraction: 0 },
-        devices: [{ device: 0, idle: settled, valuesMatch: matches }],
+        devices: [{ device: 0, idle: true, valuesMatch: true }],
       },
       collect: { deleted: deleted.length, fields: fields.length },
     };

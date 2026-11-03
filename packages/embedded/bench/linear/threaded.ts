@@ -17,6 +17,7 @@ export type Asked =
   | { readonly op: "unland"; readonly id: number; readonly count: number }
   /** Arms or disarms the frames' tamper (`tamper.ts`), answered with the frames it altered. */
   | { readonly op: "tamper"; readonly id: number; readonly breaks: Breaks | null }
+  | { readonly op: "tampered"; readonly id: number; readonly count: number }
   /** Builds a side against another wire contract, or neither on `null` (`tamper.ts`). */
   | { readonly op: "speaks"; readonly id: number; readonly speaks: Speaks | null }
   /** Asks the queries a deploy runs again for the device (`Tamper.rerun`). */
@@ -244,6 +245,10 @@ export class Threaded {
   async tamper(breaks: Breaks | null): Promise<number> {
     const tampered = await this.ask((id) => ({ breaks, id, op: "tamper" }));
     return typeof tampered === "number" ? tampered : 0;
+  }
+
+  async tampered(count: number): Promise<void> {
+    await this.ask((id) => ({ count, id, op: "tampered" }));
   }
 
   /** Builds `speaks` against another wire contract, or neither on `null`. */

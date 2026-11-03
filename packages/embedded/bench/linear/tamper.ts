@@ -101,8 +101,8 @@ export class Tamper {
    * limit or throw to the push, which refuses that record typed.
    */
   poison: string | null = null;
-  /** The frames altered or held back. */
-  tampered = 0;
+  #tampered = 0;
+  readonly #reaching: { count: number; resolve: () => void }[] = [];
   /** `answer` lost its one answer. */
   private lostOne = false;
   /** `binds` refused its one binding. */
@@ -125,6 +125,25 @@ export class Tamper {
   deploy(answer: unknown, reruns: { queryId: number; value: unknown }[]): void {
     this.speaks = null;
     this.deployed = { answer, reruns };
+  }
+
+  /** The frames altered or held back. */
+  get tampered(): number {
+    return this.#tampered;
+  }
+
+  set tampered(count: number) {
+    this.#tampered = count;
+    for (const waiting of this.#reaching.splice(0)) {
+      if (count >= waiting.count) waiting.resolve();
+      else this.#reaching.push(waiting);
+    }
+  }
+
+  /** Resolves once `count` frames have been altered or held back. */
+  reaches(count: number): Promise<void> {
+    if (this.#tampered >= count) return Promise.resolve();
+    return new Promise((resolve) => this.#reaching.push({ count, resolve }));
   }
 
   /** The queries a deploy runs again for the device. */
