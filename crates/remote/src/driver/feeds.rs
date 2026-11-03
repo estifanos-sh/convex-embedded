@@ -1666,7 +1666,9 @@ impl Feeds {
         let fresh = self
             .due
             .iter()
-            .filter(|reference| !self.ridden.contains(*reference))
+            .filter(|reference| {
+                !self.ridden.contains(*reference) && !self.redisclosing.contains_key(*reference)
+            })
             .filter_map(|reference| {
                 let feed = self.held.get(reference.as_str())?;
                 let capability = feed.capability.as_ref().filter(|shown| shown.seq > 0)?;

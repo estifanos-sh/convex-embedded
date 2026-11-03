@@ -787,7 +787,7 @@ impl PushLane {
             let ceiling = feeds.ceiling(session, &field)?;
             let want = floor.into_iter().chain(ceiling).min().unwrap_or(seq);
             match held {
-                Some(held) if want <= held => {
+                Some(held) if want <= held.max(1) => {
                     self.blocked.insert(field);
                 }
                 _ => pins.push(Pin {
