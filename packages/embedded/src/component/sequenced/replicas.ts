@@ -31,6 +31,7 @@ import type {
   Writer as WriterLaw,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted } from "../../../../../docs/spec/mutations/replay.yaml";
+import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /** One record a push carries: its bytes, and what its claim names of the mutation that ran it. */
@@ -156,14 +157,11 @@ export class Replicas {
     row: Doc<"admissions"> | null,
     root: string,
     identity: string | undefined,
+    ancestry = new Ancestry(db),
   ): Promise<boolean> {
     if (row !== null) {
       if (row.identity !== identity) return false;
-      const filed = await db
-        .query("ancestry")
-        .withIndex("by_hex", (q) => q.eq("hex", row.writer))
-        .unique();
-      return filed?.root === root;
+      return (await ancestry.filed(row.writer))?.root === root;
     }
     const last = await db
       .query("ancestry")
@@ -261,7 +259,7 @@ export class Replicas {
   }
 
   /**
-   * The admission of one replica's push of a record, read in its settle's transaction past the
+   * The admission of one replica's push of a record, read in its settle's transaction beside the
    * push's epoch and the oldest version each `B` its read-ahead read stands on ({@link Admitted}).
    */
   static async open(
@@ -276,16 +274,17 @@ export class Replicas {
     },
   ): Promise<Replicas> {
     const db = ctx.db;
-    await Stamp.pushed(db, push.epoch);
-    await Stamp.admit(ctx);
-    await Tops.stood(db, push.stood);
-    const claimed = Replicas.claim(push.writer, push);
     const writer = new Writer(Bytes.of(push.writer));
-    const [key, row] = await Promise.all([Secret.open(db), Replicas.row(db, writer.hex)]);
-    const [receipt, bound] = await Promise.all([
-      Replicas.#resent(db, row, claimed.record),
-      Replicas.binds(db, row, push.root, push.identity),
+    const [stamped, stood, admission] = await Promise.allSettled([
+      Replicas.#stamped(ctx, push.epoch),
+      Tops.stood(db, push.stood),
+      Replicas.#admission(db, writer, push),
     ]);
+    if (stamped.status === "rejected") throw stamped.reason;
+    if (stood.status === "rejected") throw stood.reason;
+    if (admission.status === "rejected") throw admission.reason;
+    const key = stamped.value;
+    const { claimed, row, receipt, bound } = admission.value;
     const capabilities = new Capabilities(key);
     const handle = (counter: number) => capabilities.handle(push.push.replicaId, counter);
     return new Replicas(
@@ -301,6 +300,59 @@ export class Replicas {
       handle,
       key,
     );
+  }
+
+  /** The state's epoch and stamp ({@link PushedLaw}), and then the secret, which a first push makes. */
+  static async #stamped(ctx: MutationCtx, epoch: string | null): Promise<Uint8Array> {
+    await Stamp.pushed(ctx.db, epoch);
+    await Stamp.admit(ctx);
+    return await Secret.open(ctx.db);
+  }
+
+  static async #admission(
+    db: MutationCtx["db"],
+    writer: Writer,
+    push: Pushed & {
+      readonly writer: ArrayBuffer;
+      readonly root: string;
+      readonly identity?: string | undefined;
+    },
+  ): Promise<{
+    claimed: Claimed;
+    row: Doc<"admissions"> | null;
+    receipt: Receipt | null;
+    bound: boolean;
+  }> {
+    const claimed = Replicas.claim(push.writer, push);
+    const row = await Replicas.row(db, writer.hex);
+    const [receipt, bound] = await Promise.all([
+      Replicas.#resent(db, row, claimed.record),
+      Replicas.binds(db, row, push.root, push.identity),
+    ]);
+    return { claimed, row, receipt, bound };
+  }
+
+  /** A read-ahead's secret, none before any field or receipt exists, admission row and binding. */
+  static async ahead(
+    this: void,
+    db: QueryCtx["db"],
+    hex: string,
+    root: string,
+    identity: string | undefined,
+    ancestry: Ancestry,
+  ): Promise<{
+    secret: Uint8Array | undefined;
+    row: Doc<"admissions"> | null;
+    bound: boolean;
+  }> {
+    const [secret, { row, bound }] = await Promise.all([
+      Secret.find(db),
+      Replicas.row(db, hex).then(async (row) => ({
+        row,
+        bound: await Replicas.binds(db, row, root, identity, ancestry),
+      })),
+    ]);
+    return { secret, row, bound };
   }
 
   /**

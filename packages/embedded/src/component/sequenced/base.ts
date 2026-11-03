@@ -59,7 +59,6 @@ export class Base {
   readonly #composites = new Map<string, Composite>();
   /** Each field's versions and every writer's ancestry, each row read once a `Base`. */
   readonly #tops = new Map<string, Tops>();
-  readonly #ancestry: Ancestry;
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -67,9 +66,8 @@ export class Base {
     private readonly secret: Uint8Array | undefined,
     /** {@link Chained} */
     private readonly chained = false,
-  ) {
-    this.#ancestry = new Ancestry(db);
-  }
+    private readonly ancestry = new Ancestry(db),
+  ) {}
 
   /** `field`'s versions as this base reads them. */
   tops(field: string): Tops {
@@ -80,7 +78,7 @@ export class Base {
 
   #folds(field: string): Folds {
     const held =
-      this.#cursors.get(field) ?? new Folds(this.db, field, this.tops(field), this.#ancestry);
+      this.#cursors.get(field) ?? new Folds(this.db, field, this.tops(field), this.ancestry);
     this.#cursors.set(field, held);
     return held;
   }
@@ -179,7 +177,7 @@ export class Base {
     const author = new Writer(writer);
     const composite =
       this.#composites.get(field) ??
-      new Composite(this.db, field, kind, this.tops(field), this.#ancestry);
+      new Composite(this.db, field, kind, this.tops(field), this.ancestry);
     this.#composites.set(field, composite);
     const cursors = this.#folds(field);
     const {
@@ -234,7 +232,7 @@ export class Base {
     const author = new Writer(writer);
     const branch =
       this.#branches.get(field) ??
-      new Branch(this.db, field, undefined, this.tops(field), this.#ancestry);
+      new Branch(this.db, field, undefined, this.tops(field), this.ancestry);
     this.#branches.set(field, branch);
     const cursors = this.#folds(field);
     // A record below the floor stands on the floor's state: the oldest

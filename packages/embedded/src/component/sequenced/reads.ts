@@ -8,7 +8,6 @@ import { Base } from "./base";
 import type { Folded } from "./branch";
 import { Fields } from "./fields";
 import { Lineage } from "./lineage";
-import { Tops } from "./tops";
 import type { Seqs } from "../../../../../docs/spec/storage/component/rendered.md";
 
 /**
@@ -83,7 +82,7 @@ export class Reads {
       }
       if (head === null) return Base.empty(kind);
       base = head;
-    } else if (base === 0 && !(await new Tops(this.db, ref).held())) return Base.empty(kind);
+    } else if (base === 0 && !(await this.base.tops(ref).held())) return Base.empty(kind);
     return this.base.seal(
       this.writer.bytes,
       ref,

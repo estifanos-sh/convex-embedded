@@ -29,6 +29,7 @@ import {
   rowsValidator,
   stoodValidator,
 } from "./sequenced/answers";
+import { Ancestry } from "./sequenced/ancestry";
 import { Base } from "./sequenced/base";
 import type { Folded } from "./sequenced/branch";
 import { Batch } from "./sequenced/batch";
@@ -150,20 +151,22 @@ export const prepare = query({
     refused: v.array(v.object({ at: v.number(), error: errorValidator })),
   }),
   handler: async (ctx, { writer, identity, root, records }) => {
-    await new Stamp(ctx.db).ensure();
+    const ancestry = new Ancestry(ctx.db);
+    const [stamped, opened] = await Promise.allSettled([
+      new Stamp(ctx.db).ensure(),
+      Replicas.ahead(ctx.db, new Writer(Bytes.of(writer)).hex, root, identity, ancestry),
+    ]);
+    if (stamped.status === "rejected") throw stamped.reason;
+    if (opened.status === "rejected") throw opened.reason;
+    const { secret, row, bound } = opened.value;
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
     const replicaId = records[0]?.push.replicaId ?? "";
-    // Before any field or receipt exists there is no secret, and nothing to seal or hand out.
-    const [secret, row] = await Promise.all([
-      Secret.find(ctx.db),
-      Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex),
-    ]);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const answers = (
       await Replicas.admit(
         ctx.db,
         row,
-        await Replicas.binds(ctx.db, row, root, identity),
+        bound,
         (counter) => capabilities?.handle(replicaId, counter) ?? "",
         claimed,
       )
@@ -174,7 +177,7 @@ export const prepare = query({
         ? answered
         : Replicas.follow(capabilities, identity, record, answered, started);
     });
-    const base = new Base(ctx.db, secret, true);
+    const base = new Base(ctx.db, secret, true, ancestry);
     const refused: { at: number; error: Refused }[] = [];
     if (capabilities !== undefined)
       for (const [at, { bases }] of records.entries()) {
@@ -429,17 +432,20 @@ export const enqueue = mutation({
             .filter(({ field }) => !carried.has(field) && !started.has(field))
             .map(({ field, base }) => ({ field, seq: base }))
         : [];
-    if (merged || compiled.outcome === "head")
-      await Pins.follow(ctx.db, hex, [
-        ...Replicas.followed(replicas.record, [...started.keys()]),
-        ...heads,
-      ]);
+    const pinned =
+      merged || compiled.outcome === "head"
+        ? Pins.follow(ctx.db, hex, [
+            ...Replicas.followed(replicas.record, [...started.keys()]),
+            ...heads,
+          ])
+        : Promise.resolve();
     // A moved release point rides the first queue row the sequencer places: the batch that places
     // it collects below it. A call that queues nothing for it leaves the point unmoved, for the
     // next that does to carry.
     const carrier = compiled.queued.findIndex((queued) => !started.has(queued.field));
     const released = carrier >= 0 && replicas.releases(args.released) ? args.released : undefined;
-    // The writes are independent: each field's record and queue row, and the wake after them.
+    // The writes are independent: each field's record and queue row, the replica's pins, and the
+    // wake after them.
     const queue = compiled.queued.map(async (queued, at) => {
       const placing = {
         field: queued.field,
@@ -478,7 +484,7 @@ export const enqueue = mutation({
             ),
           ]
         : [];
-    const [placings] = await Promise.all([Promise.all(queue), ...jobs]);
+    const [placings] = await Promise.all([Promise.all(queue), pinned, ...jobs]);
     const batch = new Batch(ctx, args.handles);
     for (const placing of placings) {
       const write = placing === undefined ? undefined : started.get(placing.field);

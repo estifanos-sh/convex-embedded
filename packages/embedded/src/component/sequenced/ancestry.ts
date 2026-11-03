@@ -1,5 +1,5 @@
 import { Writer } from "../../sequence/id";
-import type { MutationCtx, QueryCtx } from "../server";
+import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
 
@@ -13,8 +13,21 @@ import type { Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
 export class Ancestry {
   /** Each writer's ancestors read so far, nearest first. */
   readonly #chains = new Map<string, Writer[]>();
+  readonly #filed = new Map<string, Promise<Doc<"ancestry"> | null>>();
 
   constructor(private readonly db: QueryCtx["db"]) {}
+
+  /** The row `hex` is filed under, read once an `Ancestry`. */
+  filed(hex: string): Promise<Doc<"ancestry"> | null> {
+    const held =
+      this.#filed.get(hex) ??
+      this.db
+        .query("ancestry")
+        .withIndex("by_hex", (q) => q.eq("hex", hex))
+        .unique();
+    this.#filed.set(hex, held);
+    return held;
+  }
 
   /** The writers `writer`'s root pushed as before it, nearest first. */
   async of(writer: Writer): Promise<Writer[]> {
@@ -24,10 +37,7 @@ export class Ancestry {
     const seen = new Set([writer.hex]);
     let hex = writer.hex;
     for (;;) {
-      const row = await this.db
-        .query("ancestry")
-        .withIndex("by_hex", (q) => q.eq("hex", hex))
-        .unique();
+      const row = await this.filed(hex);
       if (row?.prior === undefined) break;
       const prior = new Writer(Bytes.of(row.prior));
       if (seen.has(prior.hex)) break;

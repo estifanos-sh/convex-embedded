@@ -69,11 +69,7 @@ export class Tops {
    * placed it. Read by the oldest, which a batch's newer versions never move.
    */
   async held(): Promise<boolean> {
-    this.#oldest ??= this.db
-      .query("versions")
-      .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
-      .first();
-    return (await this.#oldest) !== null;
+    return (await this.#first()) !== null;
   }
 
   /** The newest version at or below `seq`, or the floor's for a seq below it. */
@@ -93,13 +89,22 @@ export class Tops {
     if (below?.seq === 0 && seq > 0 && (await this.#floors.above(this.field, seq)))
       return await this.#below(await this.#floors.of(this.field));
     if (below !== null) return below;
-    this.#oldest ??= this.db
+    return await this.#first();
+  }
+
+  /** The oldest version, which is also the newest at or below its own seq. */
+  #first(): Promise<Doc<"versions"> | null> {
+    if (this.#oldest !== undefined) return this.#oldest;
+    const read = this.db
       .query("versions")
       .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
-      .first();
-    const row = await this.#oldest;
-    if (row !== null && !this.#newest.has(row.seq)) this.#newest.set(row.seq, this.#oldest);
-    return row;
+      .first()
+      .then((row) => {
+        if (row !== null && !this.#newest.has(row.seq)) this.#newest.set(row.seq, read);
+        return row;
+      });
+    this.#oldest = read;
+    return read;
   }
 
   #below(seq: number): Promise<Doc<"versions"> | null> {
