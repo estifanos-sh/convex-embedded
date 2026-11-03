@@ -1,25 +1,31 @@
 //! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → the
 //! `fieldRef` of each collaborative field the page discloses of the row (docs/spec/fields/feeds.yaml,
-//! Durable), then of each it discloses lazily (docs/spec/fields/disclosure.yaml, Absent), and
+//! Durable), then of each it discloses lazily (docs/spec/fields/disclosure.yaml, Absent), then the
+//! row's fingerprint where the page discloses a field of it (docs/spec/sync/pages.yaml, Moved), and
 //! `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
 //! subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
 //! subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the ordinal
 //! assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` → the next
-//! ordinal: a subscription is a 32-byte digest, which every membership would otherwise repeat. A
-//! page's part of its query's result holds no copy of these: its members are its page's membership.
+//! ordinal, and `[Subscriptions][identity][ORDINALS][page]` → the subscription names back: a
+//! subscription is a 32-byte digest, which every membership would otherwise repeat. A page's part
+//! of its query's result holds no copy of these: its members are its page's membership.
 
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::RemoteMember;
+use crate::types::{Fingerprint, RemoteMember, Reprint};
 
 /// docs/spec/fields/disclosure.yaml, Absent
 type Disclosing = (RemoteMember, Vec<String>, Vec<String>);
 
+/// docs/spec/fields/disclosure.yaml, Absent; docs/spec/sync/pages.yaml, Moved
+pub(crate) type Listed = (Vec<String>, Vec<String>, Option<Fingerprint>);
+
 pub(crate) const NAMES: u8 = 0;
 const NEXT: u8 = 1;
+const ORDINALS: u8 = 2;
 
 #[cold]
 #[inline(never)]
@@ -41,6 +47,27 @@ impl Keys<'_> {
 
     fn subscription_next_key(&self, identity: &str) -> Result<Key, StorageError> {
         Ok(self.scoped(Table::Subscriptions, identity)?.tag(NEXT))
+    }
+
+    fn subscription_ordinal_key(&self, identity: &str, page: u64) -> Result<Key, StorageError> {
+        Ok(self
+            .scoped(Table::Subscriptions, identity)?
+            .tag(ORDINALS)
+            .ordinal(page))
+    }
+
+    /// The subscription that holds its rows under `page`.
+    fn membership_subscription(
+        &self,
+        identity: &str,
+        page: u64,
+    ) -> Result<Option<String>, StorageError> {
+        let key = self.subscription_ordinal_key(identity, page)?;
+        let mut subscription = None;
+        self.read_with(key, &mut |bytes| {
+            subscription = Some(Values::new(bytes).text());
+        })?;
+        subscription.transpose()
     }
 
     /// The ordinal `subscription` holds its rows under, if it holds any.
@@ -77,7 +104,10 @@ impl Keys<'_> {
         self.write(next, Record::default().int(page + 1).into_bytes());
         let key = self.subscription_key(identity, subscription)?.into_bytes();
         self.write(key, Record::default().int(page).into_bytes());
-        u64::try_from(page).map_err(|_| unnumbered())
+        let page = u64::try_from(page).map_err(|_| unnumbered())?;
+        let back = self.subscription_ordinal_key(identity, page)?.into_bytes();
+        self.write(back, Record::default().text(subscription).into_bytes());
+        Ok(page)
     }
 
     /// Frees the ordinal of `subscription`, whose rows are under `page`, once it holds none.
@@ -93,6 +123,8 @@ impl Keys<'_> {
         }
         let key = self.subscription_key(identity, subscription)?.into_bytes();
         self.delete(key);
+        let back = self.subscription_ordinal_key(identity, page)?.into_bytes();
+        self.delete(back);
         Ok(())
     }
 
@@ -126,19 +158,13 @@ impl Keys<'_> {
         member: &RemoteMember,
         fields: &[String],
         lazy: &[String],
+        fingerprint: Option<&Fingerprint>,
     ) -> Result<(), StorageError> {
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
-        let (old, was) = self.membership_listed(&key)?;
-        let mut record = Record::default();
-        for list in [fields, lazy] {
-            record = record.count(list.len());
-            for field in list {
-                record = record.text(field);
-            }
-        }
-        self.write(key, record.into_bytes());
+        let (old, was, _) = self.membership_listed(&key)?;
+        self.write(key, Self::membership_record(fields, lazy, fingerprint));
         self.field_disclosers_moved(identity, page, &old, fields)?;
         self.field_lazy_moved(identity, page, &was, lazy)?;
         let row = self
@@ -157,7 +183,7 @@ impl Keys<'_> {
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
-        let (old, was) = self.membership_listed(&key)?;
+        let (old, was, _) = self.membership_listed(&key)?;
         self.delete(key);
         self.field_disclosers_moved(identity, page, &old, &[])?;
         self.field_lazy_moved(identity, page, &was, &[])?;
@@ -168,15 +194,39 @@ impl Keys<'_> {
         Ok(())
     }
 
-    fn membership_listed(&self, key: &[u8]) -> Result<(Vec<String>, Vec<String>), StorageError> {
+    fn membership_record(
+        fields: &[String],
+        lazy: &[String],
+        fingerprint: Option<&Fingerprint>,
+    ) -> Vec<u8> {
+        let mut record = Record::default();
+        for list in [fields, lazy] {
+            record = record.count(list.len());
+            for field in list {
+                record = record.text(field);
+            }
+        }
+        match fingerprint {
+            Some(fingerprint) => fingerprint.record(record),
+            None => record.opt_bytes(None),
+        }
+        .into_bytes()
+    }
+
+    fn membership_listed(&self, key: &[u8]) -> Result<Listed, StorageError> {
         let Some(bytes) = self.read(key)? else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), None));
         };
-        let mut values = Values::new(&bytes);
+        Self::membership_decode(&bytes)
+    }
+
+    fn membership_decode(bytes: &[u8]) -> Result<Listed, StorageError> {
+        let mut values = Values::new(bytes);
         let refs = Self::membership_refs(&mut values)?;
         let lazy = Self::membership_refs(&mut values)?;
+        let fingerprint = Fingerprint::decode(&mut values)?;
         values.end()?;
-        Ok((refs, lazy))
+        Ok((refs, lazy, fingerprint))
     }
 
     fn membership_refs(values: &mut Values<'_>) -> Result<Vec<String>, StorageError> {
@@ -184,15 +234,15 @@ impl Keys<'_> {
         (0..count).map(|_| values.text()).collect()
     }
 
-    /// The `fieldRef`s `subscription` discloses of `member`: none when it holds no such row.
+    /// What `subscription` holds of `member`: nothing when it holds no such row.
     pub(crate) fn membership_disclosed(
         &self,
         identity: &str,
         subscription: &str,
         member: &RemoteMember,
-    ) -> Result<(Vec<String>, Vec<String>), StorageError> {
+    ) -> Result<Listed, StorageError> {
         let Some(page) = self.membership_page(identity, subscription)? else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), None));
         };
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
@@ -262,10 +312,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                let mut values = Values::new(value);
-                let refs = Self::membership_refs(&mut values)?;
-                let lazy = Self::membership_refs(&mut values)?;
-                values.end()?;
+                let (refs, lazy, _) = Self::membership_decode(value)?;
                 if refs.is_empty() && lazy.is_empty() {
                     return Ok(true);
                 }
@@ -313,6 +360,65 @@ impl Keys<'_> {
             },
         )?;
         Ok(out)
+    }
+
+    /// docs/spec/sync/pages.yaml, Moved
+    pub(crate) fn membership_reprint(
+        &mut self,
+        identity: &str,
+        (table, hosted): (&str, &str),
+        (reference, field): (&str, &str),
+        seqs: (u64, u64),
+        pages: crate::types::Movable<'_>,
+    ) -> Result<Vec<Reprint>, StorageError> {
+        let mut holding = Vec::new();
+        self.range(
+            self.tabled(Table::MembershipsByRow, identity, table)?
+                .packed(hosted),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                holding.push(fields.ordinal()?);
+                Ok(true)
+            },
+        )?;
+        let mut moved = Vec::new();
+        for page in holding {
+            let key = self
+                .membership_row(identity, page, table, hosted)?
+                .into_bytes();
+            let (refs, lazy, Some(held)) = self.membership_listed(&key)? else {
+                continue;
+            };
+            if !refs.iter().any(|held| held == reference) {
+                continue;
+            }
+            let Some(to) = held.moved(table, hosted, field, seqs) else {
+                continue;
+            };
+            let Some(subscription) = self.membership_subscription(identity, page)? else {
+                continue;
+            };
+            if !pages(&subscription, held.print)
+                || !self.held_print_move(
+                    identity,
+                    &subscription,
+                    held.print,
+                    to.print,
+                    (table, hosted),
+                )?
+            {
+                continue;
+            }
+            self.write(key, Self::membership_record(&refs, &lazy, Some(&to)));
+            moved.push(Reprint {
+                subscription,
+                from: held.print,
+                to: to.print,
+            });
+        }
+        Ok(moved)
     }
 
     /// Whether any subscription holds `table`'s row `server_document_id`.

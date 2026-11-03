@@ -103,12 +103,26 @@ pub enum Fed {
         own: Vec<u64>,
         archived: crate::types::AuthoritativeApplyResult,
         moved: bool,
+        /// docs/spec/sync/pages.yaml, Moved
+        reprinted: Vec<crate::types::Reprint>,
     },
     /// The page does not continue the seq the device holds: it installs a snapshot.
     Gap { holds: u64, answer: u64 },
     /// An op's expected id, or the root after the page, is not what the device holds: it
     /// installs a snapshot. Nothing of the page was written.
     Mismatch(String),
+}
+
+impl Fed {
+    fn applied(seq: u64, own: Vec<u64>, moved: bool) -> Self {
+        Self::Applied {
+            seq,
+            own,
+            archived: crate::types::AuthoritativeApplyResult::default(),
+            moved,
+            reprinted: Vec::new(),
+        }
+    }
 }
 
 /// Whether a field's overlay stands as its records fold, waits to be read from the pages the

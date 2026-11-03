@@ -179,29 +179,6 @@ impl PullLane {
                 .or_default()
                 .push(merge);
         }
-        let mut holdings = Vec::with_capacity(page.changes.len());
-        for change in &page.changes {
-            let row = (change.row.table.clone(), change.row.id.clone());
-            let merges = manifests.remove(&row).unwrap_or_default();
-            holdings.push(storage::Holding {
-                member: storage::RemoteMember {
-                    table: row.0.clone(),
-                    server_document_id: row.1.clone(),
-                },
-                fields: merges
-                    .iter()
-                    .filter(|merge| !matches!(merge.disclosed, pull::Disclosed::Lazy))
-                    .map(|merge| merge.reference.clone())
-                    .collect(),
-                lazy: merges
-                    .iter()
-                    .filter(|merge| matches!(merge.disclosed, pull::Disclosed::Lazy))
-                    .map(|merge| merge.reference.clone())
-                    .collect(),
-                files: change.files.clone(),
-            });
-            disclosure.rows.push((row, merges));
-        }
         let pulled_at = session.clock.now_ms();
         // Every row in this result is authoritative as of the snapshot it was read at; a
         // settlement that committed later carries a later clock and wins in the store.
@@ -209,10 +186,32 @@ impl PullLane {
         // Every delivered row is carried to the write: the page's transaction skips a row the store
         // holds then. Judged here, a row a write staged ahead of this one releases would be
         // dropped from the page that discloses it.
-        let projections = page
-            .changes
-            .into_iter()
-            .map(|change| AuthoritativeRow {
+        let mut holdings = Vec::with_capacity(page.changes.len());
+        let mut projections = Vec::with_capacity(page.changes.len());
+        for change in page.changes {
+            let row = (change.row.table.clone(), change.row.id.clone());
+            let merges = manifests.remove(&row).unwrap_or_default();
+            let fields = merges
+                .iter()
+                .filter(|merge| !matches!(merge.disclosed, pull::Disclosed::Lazy))
+                .map(|merge| merge.reference.clone())
+                .collect::<Vec<_>>();
+            holdings.push(storage::Holding {
+                member: storage::RemoteMember {
+                    table: row.0.clone(),
+                    server_document_id: row.1.clone(),
+                },
+                fingerprint: (!fields.is_empty()).then_some(change.fingerprint),
+                fields,
+                lazy: merges
+                    .iter()
+                    .filter(|merge| matches!(merge.disclosed, pull::Disclosed::Lazy))
+                    .map(|merge| merge.reference.clone())
+                    .collect(),
+                files: change.files,
+            });
+            disclosure.rows.push((row, merges));
+            projections.push(AuthoritativeRow {
                 table: change.row.table,
                 server_document_id: change.row.id,
                 plain_hash: change.plain_hash,
@@ -220,8 +219,8 @@ impl PullLane {
                 local_document_id: change.lineage,
                 logical_clock: authoritative_at.map(i64::from),
                 received_time: pulled_at,
-            })
-            .collect::<Vec<_>>();
+            });
+        }
         let pull_changes = projections.len();
         let write = storage::RemotePageWrite {
             subscription: subscription.to_owned(),

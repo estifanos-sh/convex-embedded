@@ -1016,12 +1016,7 @@ impl Composite {
             root = Some(entry.root);
         }
         let seq = self.meta.seq;
-        let applied = |own, moved| Fed::Applied {
-            seq,
-            own,
-            archived: crate::types::AuthoritativeApplyResult::default(),
-            moved,
-        };
+        let applied = |own, moved| Fed::applied(seq, own, moved);
         // An answer page ends at a batch's last entry, the one that carries the root.
         let Some(root) = root else {
             return Ok(applied(own, false));

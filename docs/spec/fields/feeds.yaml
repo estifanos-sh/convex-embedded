@@ -251,7 +251,8 @@ Durable:
     follows every disclosed field again once a subscribed page discloses it (Joined) and releases
     the rest. The capability a feed answer or an
     installed snapshot hands is stored with what it applies, in its transaction, so a reopened store
-    follows each field under the newest it held, never one its pins let the log collect past. The
+    follows each field under the newest it held, never one its pins let the log collect past; the
+    fingerprints a feed's install moves are stored in its transaction too (sync/pages.yaml, Moved). The
     page's write also keeps which held pages disclose each field, and marks each field a reopen owes
     work (one no page discloses any more, one draining, one followed past seq 0, one whose pin is
     to be taken or released), so a reopen reads the marked fields alone, never every field held.

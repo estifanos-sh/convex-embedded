@@ -1164,12 +1164,7 @@ impl Shared {
         let seq = self.meta.seq;
         // An answer page ends at a batch's last entry, the one that carries the root.
         let Some(root) = root else {
-            return Ok(Fed::Applied {
-                seq,
-                own,
-                archived: crate::types::AuthoritativeApplyResult::default(),
-                moved: false,
-            });
+            return Ok(Fed::applied(seq, own, false));
         };
         let Some(root) = root else {
             return Ok(Fed::Mismatch(
@@ -1204,12 +1199,7 @@ impl Shared {
             }
             None => true,
         };
-        Ok(Fed::Applied {
-            seq,
-            own,
-            archived: crate::types::AuthoritativeApplyResult::default(),
-            moved,
-        })
+        Ok(Fed::applied(seq, own, moved))
     }
 
     /// Purge every dropped run no pending or later record of this replica can read: its

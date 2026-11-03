@@ -316,7 +316,7 @@ impl HeldPage {
                 .map(|change| {
                     (
                         (change.row.table.as_str(), change.row.id.as_str()),
-                        change.print,
+                        change.fingerprint.print,
                     )
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -1632,6 +1632,44 @@ impl RowsLane {
         {
             self.opening.insert(scope);
             self.reopening = true;
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Moved
+    pub(crate) fn reprints(&self, key: &str, from: [u8; 8]) -> bool {
+        let Some(page_id) = Self::page_id(key) else {
+            return false;
+        };
+        self.pages.get(page_id).is_some_and(|held| {
+            held.fresh.is_none()
+                && held.stale.is_empty()
+                && self.landed.contains(page_id)
+                && !self.refusing.contains_key(page_id)
+                && self
+                    .watches
+                    .get(page_id)
+                    .is_none_or(|watch| watch.fetch.is_none())
+                && held
+                    .prints
+                    .binary_search_by(|print| print.print.cmp(&from))
+                    .is_ok()
+        })
+    }
+
+    /// docs/spec/sync/pages.yaml, Moved
+    pub(crate) fn reprinted(&mut self, reprinted: &[storage::Reprint]) {
+        for moved in reprinted {
+            let Some(held) =
+                Self::page_id(&moved.subscription).and_then(|id| self.pages.get_mut(id))
+            else {
+                continue;
+            };
+            let mut prints = held.prints.to_vec();
+            if let Ok(at) = prints.binary_search_by(|print| print.print.cmp(&moved.from)) {
+                prints[at].print = moved.to;
+                prints.sort_unstable_by_key(|print| print.print);
+                held.prints = prints.into();
+            }
         }
     }
 

@@ -407,6 +407,34 @@ impl Keys<'_> {
         Ok(prints)
     }
 
+    fn held_print(table: &str, id: &str) -> Vec<u8> {
+        let size = |text: &str| value::Writer::width(text.len() as u64) + text.len();
+        Record::with_capacity(size(table) + size(id))
+            .text(table)
+            .text(id)
+            .into_bytes()
+    }
+
+    /// docs/spec/sync/pages.yaml, Moved: whether `subscription` held `from`, now moved to `to`.
+    pub(crate) fn held_print_move(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+        from: [u8; 8],
+        to: [u8; 8],
+        (table, id): (&str, &str),
+    ) -> Result<bool, StorageError> {
+        let prefix = self.prints_key(identity, subscription)?.into_bytes();
+        let key = |print: &[u8; 8]| [prefix.as_slice(), print].concat();
+        let from = key(&from);
+        if self.read(&from)?.is_none() {
+            return Ok(false);
+        }
+        self.delete(from);
+        self.write(key(&to), Self::held_print(table, id));
+        Ok(true)
+    }
+
     /// `before` and `after` sorted by fingerprint.
     fn held_prints_write(
         &mut self,
@@ -422,11 +450,7 @@ impl Keys<'_> {
         };
         let mut after = after.iter().peekable();
         let put = |keys: &mut Self, print: &RemotePrint| {
-            let size = |text: &str| value::Writer::width(text.len() as u64) + text.len();
-            let record = Record::with_capacity(size(&print.table) + size(&print.id))
-                .text(&print.table)
-                .text(&print.id);
-            keys.write(key(&print.print), record.into_bytes());
+            keys.write(key(&print.print), Self::held_print(&print.table, &print.id));
         };
         for held in before {
             while let Some(print) = after.next_if(|print| print.print < held) {

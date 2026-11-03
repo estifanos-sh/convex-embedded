@@ -44,17 +44,7 @@ fn held(
         .page()
         .attempt()
         .write(subscription, page_id)?;
-    let holdings = (0..=n)
-        .map(|at| storage::Holding {
-            member: storage::RemoteMember {
-                table: "notes".to_owned(),
-                server_document_id: super::store::convex_id(at),
-            },
-            fields: vec![String::from_utf8_lossy(field_at(at).name).into_owned()],
-            lazy: Vec::new(),
-            files: Vec::new(),
-        })
-        .collect::<Vec<_>>();
+    let holdings = (0..=n).map(super::store::held_row).collect::<Vec<_>>();
     store.remote().held().write(
         RemotePageWrite {
             subscription: subscription.to_owned(),

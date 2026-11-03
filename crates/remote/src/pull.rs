@@ -15,7 +15,7 @@ pub struct PullChange {
     pub row: RowChange,
     pub plain_hash: String,
     /// docs/spec/sync/pages.yaml, Fingerprint
-    pub print: [u8; 8],
+    pub fingerprint: storage::Fingerprint,
     /// The hosted files the row names.
     pub files: Vec<String>,
     /// The id the replica that inserted the row minted for it: the local id a pulling replica
@@ -28,7 +28,7 @@ impl PullChange {
     fn decode(
         value: Value,
         plain_hash: String,
-        print: [u8; 8],
+        fingerprint: storage::Fingerprint,
     ) -> RemoteResult<(Self, Vec<PullMerge>)> {
         let mut wire = Fields::open(value, "pull change")?;
         let table = wire.string("table")?;
@@ -53,7 +53,7 @@ impl PullChange {
                 row: Some(Value::Object(fields)),
             },
             plain_hash,
-            print,
+            fingerprint,
             files: match wire.optional("files") {
                 None => Vec::new(),
                 Some(Value::Array(files)) => each(files, |file| match file {
@@ -93,7 +93,10 @@ impl PullChange {
 
 /// docs/spec/sync/pages.yaml, Lean: each change's plain hash and its fingerprint
 /// (docs/spec/sync/pages.yaml, Fingerprint).
-pub fn hashes(changes: &[Value], files: Option<&Value>) -> RemoteResult<Vec<(String, [u8; 8])>> {
+pub fn hashes(
+    changes: &[Value],
+    files: Option<&Value>,
+) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
     let mut held = BTreeMap::new();
     if let Some(Value::Array(files)) = files {
         for file in files {
@@ -155,17 +158,19 @@ pub fn hashes(changes: &[Value], files: Option<&Value>) -> RemoteResult<Vec<(Str
                     .collect::<RemoteResult<Vec<_>>>()?,
                 _ => Vec::new(),
             };
-            let mut member = Hasher::new(Domain::MEMBER);
-            member.value(&Value::Object(::value::Object::from([
-                ("table", table.clone()),
-                ("rowId", row_id.clone()),
-                ("plainHash", Value::String(plain.clone())),
-                ("merge", Value::Array(merge)),
-                ("files", Value::Array(named)),
-            ])));
-            let mut print = [0; 8];
-            print.copy_from_slice(&member.finish()[..8]);
-            Ok((plain, print))
+            let (Value::String(table), Value::String(row_id)) = (table, row_id) else {
+                return Err(RemoteError::protocol("a page change names no row"));
+            };
+            let fingerprint = storage::Fingerprint::new(
+                table,
+                row_id,
+                ::value::Object::from([
+                    ("files", Value::Array(named)),
+                    ("merge", Value::Array(merge)),
+                    ("plainHash", Value::String(plain.clone())),
+                ]),
+            );
+            Ok((plain, fingerprint))
         })
         .collect()
 }
@@ -444,7 +449,7 @@ impl PullPage {
     ) -> RemoteResult<(Vec<PullMember>, Vec<PullMember>)> {
         let carried = changes
             .iter()
-            .map(|change| (change.print, change))
+            .map(|change| (change.fingerprint.print, change))
             .collect::<BTreeMap<_, _>>();
         let rows = changes
             .iter()
@@ -506,8 +511,8 @@ impl PullPage {
         let changes = changes
             .into_iter()
             .zip(hashes)
-            .map(|(change, (plain, print))| {
-                let (change, manifests) = PullChange::decode(change, plain, print)?;
+            .map(|(change, (plain, fingerprint))| {
+                let (change, manifests) = PullChange::decode(change, plain, fingerprint)?;
                 merge.extend(manifests);
                 Ok(change)
             })

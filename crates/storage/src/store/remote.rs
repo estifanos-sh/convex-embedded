@@ -1300,6 +1300,7 @@ impl Txn<'_> {
                     &holding.member,
                     &holding.fields,
                     &holding.lazy,
+                    holding.fingerprint.as_ref(),
                 )?;
             }
             let carried = held
@@ -1308,7 +1309,7 @@ impl Txn<'_> {
                 .collect::<FxHashSet<_>>();
             for member in entered {
                 if !carried.contains(member) {
-                    keys.membership_write(identity, page, member, &[], &[])?;
+                    keys.membership_write(identity, page, member, &[], &[], None)?;
                 }
             }
             Ok(())

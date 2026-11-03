@@ -57,7 +57,7 @@ fn rows(path: Option<&String>) -> ExitCode {
     };
     match remote::pull::hashes(std::slice::from_ref(change), fixture.get("files")).as_deref() {
         Ok([(plain, print)]) => {
-            println!("ROW {plain} {}", Hex::encode(print));
+            println!("ROW {plain} {}", Hex::encode(&print.print));
             ExitCode::SUCCESS
         }
         Ok(_) => ExitCode::FAILURE,

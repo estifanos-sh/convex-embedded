@@ -171,7 +171,7 @@ impl HeldPage<'_> {
             txn.driver.keys(&mut |keys| {
                 let mut took = Vec::new();
                 for member in members {
-                    let (fields, lazy) =
+                    let (fields, lazy, fingerprint) =
                         keys.membership_disclosed(&identity, subscription, member)?;
                     let files = keys.file_row_holdings(&identity, subscription, member)?;
                     if !fields.is_empty() || !lazy.is_empty() || !files.is_empty() {
@@ -180,6 +180,7 @@ impl HeldPage<'_> {
                             fields,
                             lazy,
                             files,
+                            fingerprint,
                         });
                     }
                 }

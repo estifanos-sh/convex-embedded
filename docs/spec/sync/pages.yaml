@@ -99,6 +99,20 @@ Unchanged:
     holds. A write landing another page's part leaves that page's fingerprints to its own write.
   from: [Watch, principles.Cost]
 
+Moved:
+  rule: >-
+    A held row's fingerprint is stored with the row's membership of each page disclosing a field
+    of it, beside what it digests but the row's table and id. A feed answer that installs a field
+    from the seq a row's manifest names moves the row's fingerprint, in the install's transaction,
+    to the one its manifest at the installed seq digests (the seq kept as the wire typed it), in
+    each page whose fingerprints are the store's and that has no `rows` read to take up: no write
+    staged for it, no refused rows, no refused answer. The span the same commit re-runs then names
+    the moved fingerprint, which the device holds, and the page stands with no `rows` read; one
+    naming anything else fetches as Watch says. A snapshot install, and a page that is not the
+    store's, moves nothing.
+  from: [Fingerprint, Unchanged, Untaken, fields/feeds.Feed, principles.Cost]
+  checked: [gap]
+
 Untaken:
   rule: >-
     A page write the store takes nothing of, its answer read before a delete this replica has
@@ -284,7 +298,8 @@ Cost:
     `rows` fetch costs the page's run and what it changed. A change costs a watched page one span
     run and one `rows` run per identity and held state (fingerprints and part digest) of the
     devices holding it, and K changes send K bodies, never K², since the answer is absolute: the
-    device diffs fingerprints, the deployment holds nothing of it. So a one-row change to a held page costs the deployment its
+    device diffs fingerprints, the deployment holds nothing of it. A change that only moves a field the
+    device follows costs the span's run and the feed's, and no `rows` run (Moved). So a one-row change to a held page costs the deployment its
     mutation, the span's run, the rows run, which carries the snapshot of a field the change
     starts (fields/feeds.yaml, Carried), and, for each device holding the page, that field's first
     pin (fields/pins.yaml, Carried, Opened): one run each, and nothing that grows with the rows the
@@ -299,4 +314,5 @@ Cost:
       fields/pins.Opened,
       fields/feeds.Carried,
       fields/feeds.Snapshot,
+      Moved,
     ]

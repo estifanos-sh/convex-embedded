@@ -14,6 +14,7 @@ use super::{
     dispatch::{local_id_of, PushLane},
     ops::Waiter,
     receipts::Heads,
+    rows::RowsLane,
     session::{capability_refusal, capability_refused, function_result_error, Session},
     subscription::Disclosure,
 };
@@ -1192,6 +1193,7 @@ impl Feeds {
         &mut self,
         session: &mut Session,
         settled: &BTreeSet<String>,
+        rows: &mut RowsLane,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let results = session.base.latest_results();
@@ -1219,7 +1221,7 @@ impl Feeds {
             }
         }
         for (number, only) in looked {
-            self.look(session, &mut tick, number, only.as_ref())?;
+            self.look(session, &mut tick, rows, number, only.as_ref())?;
         }
         Ok(tick)
     }
@@ -1228,6 +1230,7 @@ impl Feeds {
         &mut self,
         session: &mut Session,
         tick: &mut RemoteTick,
+        rows: &mut RowsLane,
         number: u64,
         only: Option<&BTreeSet<String>>,
     ) -> RemoteResult<()> {
@@ -1269,7 +1272,7 @@ impl Feeds {
                     return Err(RemoteError::Epoch);
                 }
                 FunctionResult::Value(page) => {
-                    self.answer(session, tick, reference, FeedPage::decode(page)?)?;
+                    self.answer(session, tick, rows, reference, FeedPage::decode(page)?)?;
                     self.raised(reference);
                     // docs/spec/fields/feeds.yaml, Split
                     if !self.waiting.contains(reference) && self.rides(reference, number) {
@@ -1309,6 +1312,7 @@ impl Feeds {
         &mut self,
         session: &mut Session,
         tick: &mut RemoteTick,
+        rows: &mut RowsLane,
         reference: &str,
         mut page: FeedPage,
     ) -> RemoteResult<()> {
@@ -1361,10 +1365,15 @@ impl Feeds {
             ..
         } = page;
         let marked = mark.map(|mark| (answered, mark));
-        let applied = session.store.write(move |store| {
-            Ok(store
-                .fields()
-                .answer(&place.field(), &entries, &heads, capability, marked)?)
+        let applied = session.store.write(|store| {
+            Ok(store.fields().answer(
+                &place.field(),
+                &entries,
+                &heads,
+                capability,
+                marked,
+                Some(&|key, from| rows.reprints(key, from)),
+            )?)
         })?;
         match applied {
             Fed::Applied {
@@ -1372,7 +1381,9 @@ impl Feeds {
                 own,
                 archived,
                 moved,
+                reprinted,
             } => {
+                rows.reprinted(&reprinted);
                 // A record its push answered merged that the deployment wrote a Head for
                 // archived its write as its device showed it, in the page's transaction.
                 tick.rows_applied += archived.committed.len();

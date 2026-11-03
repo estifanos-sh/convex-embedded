@@ -167,7 +167,7 @@ fn page(dir: &Path, n: usize) -> Result<u64, StorageError> {
         device
             .store
             .fields()
-            .answer(&device.field, entries, &heads, None, None)
+            .answer(&device.field, entries, &heads, None, None, None)
     });
     fed?;
     Ok(usage.blocks)
@@ -235,7 +235,7 @@ fn remote(dir: &Path, chars: usize, n: usize, own: bool) -> Result<Remote, Stora
     let maintenance = device.store.maintenance();
     let before = maintenance.pages();
     let (answer, answered) =
-        HEAP.measure(|| fields.answer(&device.field, entries, &heads, None, None));
+        HEAP.measure(|| fields.answer(&device.field, entries, &heads, None, None, None));
     answered?;
     let between = maintenance.pages();
     let (read, value) = HEAP.measure(|| fields.read(&device.field));
@@ -1162,7 +1162,7 @@ fn late(dir: &Path, n: usize, merged: bool) -> Result<u64, StorageError> {
         device
             .store
             .fields()
-            .answer(&device.field, entries, &heads, None, None)
+            .answer(&device.field, entries, &heads, None, None, None)
     });
     let fed = fed?;
     if let storage::Fed::Applied { archived, .. } = &fed {
@@ -1448,6 +1448,41 @@ pub(super) fn convex_id(at: usize) -> String {
         out.push(digit(held << (5 - bits)));
     }
     out
+}
+
+/// docs/spec/sync/pages.yaml, Moved
+pub(super) fn held_row(at: usize) -> storage::Holding {
+    storage::Holding {
+        member: storage::RemoteMember {
+            table: TABLE.to_owned(),
+            server_document_id: convex_id(at),
+        },
+        fields: vec![
+            String::from_utf8_lossy(crate::fixture::device::field_at(at).name).into_owned(),
+        ],
+        lazy: Vec::new(),
+        files: Vec::new(),
+        fingerprint: Some(fingerprint(at)),
+    }
+}
+
+fn fingerprint(at: usize) -> storage::Fingerprint {
+    let manifest = Object::from([
+        ("field", value::Value::String(FIELD.to_owned())),
+        ("seq", value::Value::Float64(5.0)),
+    ]);
+    storage::Fingerprint::new(
+        TABLE,
+        &convex_id(at),
+        Object::from([
+            ("files", value::Value::Array(Vec::new())),
+            (
+                "merge",
+                value::Value::Array(vec![value::Value::Object(manifest)]),
+            ),
+            ("plainHash", value::Value::String("0".repeat(64))),
+        ]),
+    )
 }
 
 /// The bytes the store holds for each of `n` rows one offline mutation inserted, its push queued:

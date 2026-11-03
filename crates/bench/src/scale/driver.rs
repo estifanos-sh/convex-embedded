@@ -453,17 +453,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
             .page()
             .attempt()
             .write("page:s", &"0".repeat(64))?;
-        let holdings = (0..n)
-            .map(|at| storage::Holding {
-                member: storage::RemoteMember {
-                    table: "notes".to_owned(),
-                    server_document_id: super::store::convex_id(at),
-                },
-                fields: vec![String::from_utf8_lossy(field_at(at).name).into_owned()],
-                lazy: Vec::new(),
-                files: Vec::new(),
-            })
-            .collect::<Vec<_>>();
+        let holdings = (0..n).map(super::store::held_row).collect::<Vec<_>>();
         store.remote().held().write(
             RemotePageWrite {
                 subscription: "page:s".to_owned(),
@@ -1122,7 +1112,12 @@ fn printed(page: &serde_json::Value) -> Result<Vec<[u8; 8]>, String> {
     };
     let (changes, files) = (read("changes")?, read("files")?);
     remote::pull::hashes(changes.as_array().unwrap_or_default(), Some(&files))
-        .map(|hashes| hashes.into_iter().map(|(_, print)| print).collect())
+        .map(|hashes| {
+            hashes
+                .into_iter()
+                .map(|(_, fingerprint)| fingerprint.print)
+                .collect()
+        })
         .map_err(|error| error.to_string())
 }
 
