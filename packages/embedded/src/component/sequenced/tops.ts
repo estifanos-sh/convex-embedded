@@ -2,6 +2,7 @@ import type { Infer } from "convex/values";
 
 import { decodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
+import type { Kind } from "../../sequence/schema";
 import type { Roots as Tops2 } from "../../sequence/v2/text";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../server";
@@ -74,6 +75,12 @@ export class Tops<Db extends QueryCtx["db"] = QueryCtx["db"]> {
    */
   async held(this: Tops<Snapshot>): Promise<boolean> {
     return (await this.#first()) !== null;
+  }
+
+  /** The kind of a field of any kind but text, which its version 0 holds ({@link First}). */
+  async kind(): Promise<Kind | undefined> {
+    const first = await this.#first();
+    return first?.seq === 0 ? first.kind : undefined;
   }
 
   /** The newest version at or below `seq`, or the floor's for a seq below it. */

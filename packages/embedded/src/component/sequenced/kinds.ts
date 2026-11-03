@@ -183,6 +183,7 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     reach: Reach<MutationCtx["db"]>,
     seq: number,
     pages: number,
+    kind?: Kind,
   ): Promise<{
     readonly version: Version;
     readonly root: Uint8Array;
@@ -212,6 +213,7 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       lists: Bytes.buffer(lists),
       root: Bytes.buffer(root),
       pages: version.pages,
+      ...(kind === undefined ? {} : { kind }),
     });
     return { version, root, carried };
   }

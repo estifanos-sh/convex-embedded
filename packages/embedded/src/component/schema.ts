@@ -228,6 +228,8 @@ export default defineSchema({
     pages: v.number(),
     /** A rich text's: its roots name a mark view too. */
     rich: v.optional(v.boolean()),
+    /** Any other kind's version 0 alone: the field's kind. */
+    kind: v.optional(v.any()),
   }).index("by_field_and_seq", ["field", "seq"]),
   /**
    * A record a push compiled and the sequencer has yet to place, or has placed: immutable, so a

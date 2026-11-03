@@ -50,7 +50,7 @@ export class Writes extends Fields {
       await Writes.zero(this.db, field, kind);
     } else {
       const empty = Kinds.empty(this.db, field, kind);
-      const { version, root, carried } = await Kinds.write(this.db, field, empty, 0, 0);
+      const { version, root, carried } = await Kinds.write(this.db, field, empty, 0, 0, kind);
       const { count: shown, root: rendered } = await new Rendered(this.db).start(
         place,
         field,
@@ -83,7 +83,7 @@ export class Writes extends Fields {
   ): Promise<void> {
     if (kind === undefined || Texts.of(kind) !== undefined)
       await Tops.write(db, field, 0, Writes.#roots, 0, Texts.of(kind) === "rich");
-    else await Kinds.write(db, field, Kinds.empty(db, field, kind), 0, 0);
+    else await Kinds.write(db, field, Kinds.empty(db, field, kind), 0, 0, kind);
   }
 
   /** Make sure of the secret every field shares, once a call. */

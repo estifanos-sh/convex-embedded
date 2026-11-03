@@ -96,8 +96,9 @@ Meets:
   rule: >-
     A batch meets a push only by moving a floor past the oldest version a record's `B` stands on or
     an open holds: a push reads every head a batch moves on its snapshot (fields/merge.yaml, Reads;
-    fields/feeds.yaml, Install), and a later read-ahead segment or `ahead` reads in its transaction
-    only the call's own writes and documents a batch never rewrites.
+    fields/feeds.yaml, Install), and a later read-ahead segment, `ahead` or the call's fold reads in
+    its transaction only the call's own writes and documents a batch never rewrites: a field's kind
+    off its version 0 (storage/component/versions.md, First), never its head.
   from: [fields/floor.Append, fields/pins.Carried]
 
 Rest:

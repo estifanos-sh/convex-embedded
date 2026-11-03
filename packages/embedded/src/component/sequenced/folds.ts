@@ -8,7 +8,6 @@ import { Branch, type Cursor, type Folded } from "./branch";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Composite } from "./composite";
-import { Fields } from "./fields";
 import { Floors } from "./floors";
 import { Log } from "./log";
 import { Rows } from "./rows";
@@ -18,6 +17,7 @@ import { Tracks } from "./tracks";
 import type { Deployment } from "../../../../../docs/spec/fields/base.yaml";
 import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.yaml";
 import type { Floored, RecordFloor } from "../../../../../docs/spec/fields/pins.yaml";
+import type { Meets } from "../../../../../docs/spec/fields/sequencer.yaml";
 
 /**
  * A record's place among its writer's: the oldest it may fold (`since`) and its own counter; `head`
@@ -441,7 +441,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * (`foldSpaces`), so a replacement writes one row whatever the old cursor holds. Only the pages
    * the fold changed are written: a text's roots and tracks, or any other kind's tops and lists.
    * Nothing is written for a field that holds no version, whose deleted row's pass collected it
-   * under a record its device has yet to release (a resent receipt).
+   * under a record its device has yet to release (a resent receipt). It reads no head ({@link Meets}).
    */
   static async write(
     this: void,
@@ -460,10 +460,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     if (version === null) return;
     const fold = new Folds(db, field, tops, ancestry);
     const old = await fold.#row(writer);
-    const kind =
-      version.roots === undefined
-        ? (old?.kind ?? (await new Fields(db).row(field))?.kind)
-        : undefined;
+    const kind = version.roots === undefined ? (old?.kind ?? (await tops.kind())) : undefined;
     if (version.roots === undefined && kind === undefined) return;
     const {
       base: standing,
