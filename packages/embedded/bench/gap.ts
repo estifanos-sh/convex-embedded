@@ -15,7 +15,7 @@ import type { Setting } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
-import type { Cost } from "../../../docs/spec/sync/pages.yaml";
+import type { CatchUp, Cost } from "../../../docs/spec/sync/pages.yaml";
 import type { Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 import type { Acked } from "../../../docs/spec/fields/pins.yaml";
 
@@ -42,9 +42,16 @@ const MEASURES = [
   ["edit shown on a second device", "ms"],
   ["edit: deployment runs (two devices hold the list)", "runs"],
   ["edit: documents the deployment reads", "documents"],
-  [`reopen: cold start to ${SMALL} rows shown`, "ms"],
-  [`reopen: bytes received before ${SMALL} rows show`, "bytes"],
-  [`reopen: deployment runs until idle`, "runs"],
+  [`reopen of ${SMALL} rows: cold start to the rows shown`, "ms"],
+  [`reopen of ${SMALL} rows: cold start to the changed row shown`, "ms"],
+  [`reopen of ${SMALL} rows: bytes received before the rows show`, "bytes"],
+  [`reopen of ${SMALL} rows: deployment runs until idle`, "runs"],
+  [`reopen of ${SMALL} rows: documents read until idle`, "documents"],
+  [`reopen of ${LARGE} rows: cold start to the rows shown`, "ms"],
+  [`reopen of ${LARGE} rows: cold start to the changed row shown`, "ms"],
+  [`reopen of ${LARGE} rows: bytes received before the rows show`, "bytes"],
+  [`reopen of ${LARGE} rows: deployment runs until idle`, "runs"],
+  [`reopen of ${LARGE} rows: documents read until idle`, "documents"],
   [`read while offline: ${SMALL} rows`, "ms"],
   [`one-row change to ${SMALL} held rows: bytes received`, "bytes"],
   [`one-row change to ${LARGE} held rows: bytes received`, "bytes"],
@@ -284,6 +291,9 @@ export class GapCheck {
   static readonly CHANGE_RUNS =
     GapCheck.MUTATION + GapCheck.PAGE_RUNS + GapCheck.ACK + GapCheck.OPEN;
 
+  /** {@link CatchUp}: what a change made while the store was closed costs, its mutation aside. */
+  static readonly REOPEN_RUNS = GapCheck.PAGE_RUNS + GapCheck.ACK + GapCheck.OPEN;
+
   constructor(private readonly setting: Setting) {}
 
   async run(): Promise<void> {
@@ -346,6 +356,7 @@ export class GapCheck {
     const narrow = new Device(path("narrow"), url, solo.ours.args);
     const wide = new Device(path("wide"), url, large.ours.args);
     const reopened = new Device(path("reopen"), url, small.ours.args);
+    const reopenedWide = new Device(path("reopen-wide"), url, large.ours.args);
     const plainWriter = new Client(url, small.plain.args);
     const plainObserver = new Client(url, small.plain.args);
     const plainNarrow = new Client(url, solo.plain.args);
@@ -370,6 +381,7 @@ export class GapCheck {
           stringTypist.hold(SMALL),
           wide.hold(LARGE),
           reopened.hold(SMALL).then(() => reopened.replica.close()),
+          reopenedWide.hold(LARGE).then(() => reopenedWide.replica.close()),
           plainWriter.hold(SMALL),
           plainObserver.hold(SMALL),
           plainNarrow.hold(SMALL),
@@ -440,52 +452,91 @@ export class GapCheck {
           samples.add("edit: documents the deployment reads", side, cost.documents);
         }
 
-        stage = `reopen ${round}`;
-        const reopenSince = await work.mark();
-        const reopen = new Device(path("reopen"), url, small.ours.args);
-        const cold = performance.now();
-        await bounded(
-          "the store to open and show",
-          reopen.replica.open(true).then(() => {
-            reopen.replica.watch(titled, small.ours.args, () => {});
-            return reopen.replica.until<Page>(
-              titled,
-              small.ours.args,
-              (page) => page.page.length === SMALL,
-            );
-          }),
-        );
-        samples.add(`reopen: cold start to ${SMALL} rows shown`, "ours", performance.now() - cold);
-        samples.add(
-          `reopen: bytes received before ${SMALL} rows show`,
-          "ours",
-          reopen.wire.received,
-        );
-        await bounded("the reopened device to settle", reopen.settle());
-        await reopen.replica.close();
-        const reopenCost = await work.since(reopenSince);
-        samples.add("reopen: deployment runs until idle", "ours", reopenCost.runs);
-        samples.tally("reopen: deployment runs until idle", "ours", reopenCost.by);
-        const plainSince = await work.mark();
-        const fresh = new Client(url, small.plain.args);
-        const plainCold = performance.now();
-        await bounded("plain Convex to answer", fresh.hold(SMALL));
-        samples.add(
-          `reopen: cold start to ${SMALL} rows shown`,
-          "plain",
-          performance.now() - plainCold,
-        );
-        samples.add(
-          `reopen: bytes received before ${SMALL} rows show`,
-          "plain",
-          fresh.wire.received,
-        );
-        await fresh.close();
-        samples.add(
-          "reopen: deployment runs until idle",
-          "plain",
-          (await work.since(plainSince)).runs,
-        );
+        for (const [rows, lists, store, changed] of [
+          [
+            SMALL,
+            small,
+            "reopen",
+            (side: Side) => [row(small[side].ids, round), `${side} ${round}`],
+          ],
+          [
+            LARGE,
+            large,
+            "reopen-wide",
+            (side: Side) =>
+              round === 0
+                ? undefined
+                : [row(large[side].ids, round), `hosted ${side} ${round - 1}`],
+          ],
+        ] as const) {
+          stage = `reopen ${rows} ${round}`;
+          const measure = (
+            what:
+              | "cold start to the rows shown"
+              | "cold start to the changed row shown"
+              | "bytes received before the rows show"
+              | "deployment runs until idle"
+              | "documents read until idle",
+          ) => `reopen of ${rows} rows: ${what}` as const;
+          const shows = (side: Side) => {
+            const last = changed(side);
+            return (page: Page) =>
+              last === undefined ||
+              page.page.some((held) => held._id === last[0] && held.plain === last[1]);
+          };
+          const reopenSince = await work.mark();
+          const reopen = new Device(path(store), url, lists.ours.args);
+          const cold = performance.now();
+          await bounded(
+            "the store to open and show",
+            reopen.replica.open(true).then(() => {
+              reopen.replica.watch(titled, lists.ours.args, () => {});
+              return reopen.replica.until<Page>(
+                titled,
+                lists.ours.args,
+                (page) => page.page.length === rows,
+              );
+            }),
+          );
+          samples.add(measure("cold start to the rows shown"), "ours", performance.now() - cold);
+          samples.add(measure("bytes received before the rows show"), "ours", reopen.wire.received);
+          await bounded(
+            "the changed row to show",
+            reopen.replica.until<Page>(titled, lists.ours.args, shows("ours")),
+          );
+          samples.add(
+            measure("cold start to the changed row shown"),
+            "ours",
+            performance.now() - cold,
+          );
+          await bounded("the reopened device to settle", reopen.settle());
+          await reopen.replica.close();
+          const reopenCost = await work.since(reopenSince);
+          samples.add(measure("deployment runs until idle"), "ours", reopenCost.runs);
+          samples.tally(measure("deployment runs until idle"), "ours", reopenCost.by);
+          samples.add(measure("documents read until idle"), "ours", reopenCost.documents);
+          const plainSince = await work.mark();
+          const fresh = new Client(url, lists.plain.args);
+          const plainCold = performance.now();
+          await bounded("plain Convex to answer", fresh.hold(rows));
+          samples.add(
+            measure("cold start to the rows shown"),
+            "plain",
+            performance.now() - plainCold,
+          );
+          samples.add(measure("bytes received before the rows show"), "plain", fresh.wire.received);
+          await bounded("plain Convex to show the changed row", fresh.until(shows("plain")));
+          samples.add(
+            measure("cold start to the changed row shown"),
+            "plain",
+            performance.now() - plainCold,
+          );
+          await fresh.close();
+          const plainCost = await work.since(plainSince);
+          samples.add(measure("deployment runs until idle"), "plain", plainCost.runs);
+          samples.tally(measure("deployment runs until idle"), "plain", plainCost.by);
+          samples.add(measure("documents read until idle"), "plain", plainCost.documents);
+        }
 
         for (const [rows, lists, viewers] of [
           [SMALL, solo, { ours: narrow, plain: plainNarrow }],
@@ -563,6 +614,16 @@ export class GapCheck {
       const runs = samples.median(measure, "ours") ?? 0;
       if (runs > GapCheck.CHANGE_RUNS)
         failures.push(`${measure}: ${runs} runs, past the ${GapCheck.CHANGE_RUNS} the rules allow`);
+    }
+    for (const rows of [SMALL, LARGE] as const) {
+      const measure = `reopen of ${rows} rows: deployment runs until idle` as const;
+      const runs = samples.median(measure, "ours") ?? 0;
+      if (runs > GapCheck.REOPEN_RUNS)
+        failures.push(`${measure}: ${runs} runs, past the ${GapCheck.REOPEN_RUNS} the rules allow`);
+      const received = `reopen of ${rows} rows: bytes received before the rows show` as const;
+      const [ours, plain] = [samples.median(received, "ours"), samples.median(received, "plain")];
+      if (ours === undefined || plain === undefined || ours >= plain)
+        failures.push(`${received}: ${ours} bytes, not below plain Convex's ${plain}`);
     }
     const bytes = `one-row change to ${SMALL} held rows: bytes received` as const;
     const [ours, plain] = [samples.median(bytes, "ours"), samples.median(bytes, "plain")];

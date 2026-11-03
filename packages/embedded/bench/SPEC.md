@@ -326,12 +326,17 @@ interleaved rounds, medians, one table of measure, ours, plain Convex and ratio,
 assertion: it fails when a one-row change to the held list of 64 or of 640 costs the deployment more
 than 5 runs (its mutation, the watch's answer, its `ack`, the run the `ack` causes and the open of a
 field the answer disclosed afresh, docs/spec/fields/pins.yaml, Acked) or the holder of 64 receives
-no fewer bytes for it than plain Convex's client does. A round edits one row's plain field from the writer and
+no fewer bytes for it than plain Convex's client does, or when a store reopened over either list,
+a row of it changed while it was closed, costs more than those runs but the mutation (4) or receives
+no fewer bytes before its rows show than plain Convex's client does (docs/spec/sync/pages.yaml,
+CatchUp, Cost). A round edits one row's plain field from the writer and
 times its show on the writer and on a second device, the mutation call's return, the bytes
 received before the writer shows it, and the backend's runs and documents read (the notes app has
 no optimistic update, so plain Convex's own edit is its mutation's round trip); reopens a store
-holding the list, or builds a new client, and times the first 64 rows shown, the bytes received by
-then and the runs until idle; has a hosted writer change one row of a held list of 64 and of 640
+holding the list of 64 and one holding a list of 640, or builds a new client, the row changed
+since it last closed (none in the first round of 640) included, and times the rows shown and that
+row's value shown, and counts the bytes received before the rows show and the runs and documents
+read until idle; has a hosted writer change one row of a held list of 64 and of 640
 and counts the bytes the holder receives and the runs and documents read; and types into a note's rich
 text beside 64 held ids (ours, which reads no collaborative field) and, in the same transaction, into a
 plain string field of a row in plain Convex's held list of 64 (a list that reads no `body`), and
@@ -557,9 +562,11 @@ the device ahead). A measure plain Convex cannot answer prints `not available`.
 | edit shown on a second device                                           | ms              | ms              |       |
 | edit: deployment runs (two devices hold the list)                       | runs            | runs            |       |
 | edit: documents the deployment reads                                    | documents       | documents       |       |
-| reopen: cold start to 64 rows shown                                     | ms              | ms              |       |
-| reopen: bytes received before 64 rows show                              | bytes           | bytes           |       |
-| reopen: deployment runs until idle                                      | runs            | runs            |       |
+| reopen of 64 and of 640 rows: cold start to the rows shown              | ms              | ms              |       |
+| reopen of 64 and of 640 rows: cold start to the changed row shown       | ms              | ms              |       |
+| reopen of 64 and of 640 rows: bytes received before the rows show       | bytes           | bytes           |       |
+| reopen of 64 and of 640 rows: deployment runs until idle                | runs            | runs            |       |
+| reopen of 64 and of 640 rows: documents read until idle                 | documents       | documents       |       |
 | read while offline: 64 rows                                             | ms              | not available   |       |
 | one-row change to 64 and to 640 held rows: bytes received               | bytes           | bytes           |       |
 | one-row change to 64 and to 640 held rows: deployment runs              | runs            | runs            |       |
