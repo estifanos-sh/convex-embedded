@@ -11,6 +11,7 @@ import { Pins } from "./pins";
 import { Retired } from "./retired";
 import { Sweeps } from "./sweeps";
 import type { Stands } from "../../../../../docs/spec/fields/floor.yaml";
+import type { Instead } from "../../../../../docs/spec/fields/detached.yaml";
 import type { Retired as RetiredLaw } from "../../../../../docs/spec/fields/pins.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
@@ -44,7 +45,8 @@ export class Retention {
 
   /**
    * The floor pass: move `doc`'s floor to where its pins, holds and queued records let it, unless a
-   * record is queued, whose batch moves it, and have it swept below it, settling as `meter` allows.
+   * record is queued, whose batch moves it, and have it swept below it, settling as `meter` allows;
+   * a detached field's floor stays ({@link Instead}).
    */
   async pass(doc: Head, meter: Meter): Promise<void> {
     const db = this.ctx.db;
@@ -62,7 +64,7 @@ export class Retention {
       kept,
       meter,
     );
-    if (floor <= kept) return;
+    if (floor <= kept || (await Detached.marked(db, doc.field))) return;
     await Floors.move(db, doc.field, floor, row);
     await this.sweeps.owe(doc.field, floor);
   }

@@ -32,8 +32,11 @@ Slices:
 Instead:
   rule: >-
     A pin or hold released of a detached field wakes its pass and no floor pass: the pass deletes all
-    the floor pass would collect, and both would read and contend on the same log. A floor or
-    collect pass scheduled before the field detached finds its marker, one read a field, and skips it.
+    the floor pass would collect, and both would read and contend on the same log. A floor pass
+    that would move a detached field's floor reads its marker, one read where it would write, and
+    writes nothing. The first slice that deletes takes the field's head and sweep among its first
+    documents, so a floor pass finds no head and a sweep no row and goes on to the next field; a
+    sweep owed once the pass ended finds no version and ends, holding nothing.
   from: [Order, principles.Cost]
   checked: [reap]
 

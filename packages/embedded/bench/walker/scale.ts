@@ -17,6 +17,7 @@ import { NamesCost } from "./names";
 import { OverlapCost } from "./overlaps";
 import { type Largest, type Placed, PlannedCost } from "./planned";
 import { QueueCost } from "./queue";
+import { ReapedSweep } from "./reaped";
 import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
 import { StaleWriter } from "./stale";
@@ -154,6 +155,25 @@ export class Scale {
         n: 100,
         small: faults[0]?.[at] ?? 0,
         large: faults[1]?.[at] ?? 0,
+        bound: 0,
+      });
+    const reaped = await Promise.all(
+      [20, 200].map(async (count) => [
+        await ReapedSweep.run(count, true),
+        await ReapedSweep.run(count, false),
+      ]),
+    );
+    for (const [name, unit, key] of [
+      ["reaped left", "documents a detached field holds once its owed sweep ran", "left"],
+      ["reaped failed", "sweep jobs failing on a detached field", "failed"],
+    ] as const)
+      gates.push({
+        item: "reap",
+        name,
+        unit,
+        n: 20,
+        small: (reaped[0] ?? []).reduce((sum, each) => sum + each[key], 0),
+        large: (reaped[1] ?? []).reduce((sum, each) => sum + each[key], 0),
         bound: 0,
       });
     gates.push({

@@ -2,10 +2,10 @@ import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import { Slice } from "../slice";
 import type { Id, MutationCtx } from "../server";
-import { Detached } from "./detached";
 import { Floors } from "./floors";
 import { Tops } from "./tops";
 import type { Settle, Swept } from "../../../../../docs/spec/fields/floor.yaml";
+import type { Instead } from "../../../../../docs/spec/fields/detached.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
 
 type Ranged = "versions" | "logPages" | "placements";
@@ -50,7 +50,6 @@ export class Sweeps {
     const ctx = this.ctx;
     const meter = new Meter(ctx, Meter.LINE);
     for (const [at, field] of fields.entries()) {
-      if (await Detached.marked(ctx.db, field)) continue;
       const row = await this.#row(field);
       if (row === null) continue;
       let floor = row.floor;
@@ -91,11 +90,14 @@ export class Sweeps {
    * Collect what falls below the version `floor` stands on, as much as `meter` and work allow:
    * the page rows retired at or below it, named by their retirement entries, then the versions
    * and log pages below it, then the fold cursors standing below the floor. It reads no head, pin
-   * or queue, so no placement or push meets it. Answers whether any remains, for the next slice.
+   * or queue, so no placement or push meets it. Answers whether any remains, for the next slice:
+   * none of a field holding no version ({@link Instead}).
    */
   async collect(field: string, floor: number, meter: Meter): Promise<boolean> {
     const db = this.ctx.db;
-    const kept = await new Tops(db, field).seq(floor);
+    const version = await new Tops(db, field).version(floor);
+    if (version === null) return false;
+    const kept = version.seq;
     for (;;) {
       const entry = await db
         .query("pageRetirements")

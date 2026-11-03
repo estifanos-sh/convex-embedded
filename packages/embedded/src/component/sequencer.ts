@@ -580,7 +580,6 @@ export const floor = internalMutation({
         await Retention.wake(ctx, fields.slice(at));
         break;
       }
-      if (await Detached.marked(ctx.db, field)) continue;
       const doc = await new Fields(ctx.db).row(field);
       if (doc !== null) await retention.pass(doc, at === 0 ? new Meter(ctx) : lined);
     }
@@ -595,7 +594,6 @@ export const owe = internalMutation({
   returns: v.null(),
   handler: async (ctx, { field, floor }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    if (await Detached.marked(ctx.db, field)) return null;
     const sweeps = new Sweeps(ctx);
     await sweeps.owe(field, floor);
     await sweeps.hand();
