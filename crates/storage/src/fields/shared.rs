@@ -1251,7 +1251,7 @@ impl Shared {
                 };
                 let (edits, clock) = (held.resolved()?, held.clock);
                 self.own(pages.0, &edits, &placing, entry)?;
-                self.promote(pages.1, entry, author);
+                self.promote(pages.1, entry, author)?;
                 items.push(Item::Place {
                     placing,
                     minter: writer,
@@ -1357,22 +1357,25 @@ impl Shared {
 
     /// This replica's own record `entry` placed: the overlay lands it where its fold stands,
     /// and folds again when it does not hold it, a record whose fold stayed out.
-    fn promote(&mut self, nodes: &dyn Nodes, entry: &Entry, author: Option<Writer>) {
+    fn promote(
+        &mut self,
+        nodes: &dyn Nodes,
+        entry: &Entry,
+        author: Option<Writer>,
+    ) -> Result<(), sequence::Error> {
         if !matches!(self.folding, Folding::Folded) {
-            return;
+            return Ok(());
         }
         let ops: Vec<(u32, &OpForm)> = (0u32..)
             .zip(entry.resolved.iter().map(|op| &op.form))
             .collect();
-        if self
-            .overlay
-            .reach(nodes, |text| {
-                text.promote(&ops, entry.writer, FOLD + entry.counter, entry.seq)
-            })
-            .is_err()
-        {
+        let promoted = self.overlay.reach(nodes, |text| {
+            text.promote(&ops, entry.writer, FOLD + entry.counter, entry.seq)
+        });
+        if super::refold(promoted)? {
             self.fold(author);
         }
+        Ok(())
     }
 
     /// Another writer's entry by its ids: inserts right after their left, deletes as intervals,

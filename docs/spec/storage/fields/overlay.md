@@ -37,4 +37,5 @@ fold cannot take (another writer moving an item a pending record placed, another
 after an item a pending record took out, between an overridden run and the item its override names
 (docs/spec/fields/conflicts.yaml, Commutes), a
 count past 2^53, an own entry whose tags the fold lacks), refolds the pending records once in counter
-order, at what their writes cost; the next step writes the changed pages. With none pending the overlay is the canonical version, its pages cleared.
+order, at what their writes cost (a failure of the page store is no entry the fold cannot take: it
+refuses the step as itself); the next step writes the changed pages. With none pending the overlay is the canonical version, its pages cleared.

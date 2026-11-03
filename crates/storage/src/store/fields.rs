@@ -1460,6 +1460,11 @@ impl Txn<'_> {
         self.fields_run(&mut |_, keys, _| keys.field_disclosed(&identity, name))
     }
 
+    pub(crate) fn fields_lazy(&self, name: &str) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        self.fields_look(&mut |_, keys, _| keys.field_started(&identity, name))
+    }
+
     pub(crate) fn fields_discloser(&self, name: &str) -> Result<Option<u64>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| keys.field_discloser(&identity, name))

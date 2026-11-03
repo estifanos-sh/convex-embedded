@@ -56,6 +56,16 @@ pub(crate) fn engine(error: sequence::Error) -> crate::error::StorageError {
     }
 }
 
+/// Whether an overlay step the fold could not take means the pending records fold again, a store
+/// failure passing through as itself (docs/spec/storage/fields/overlay.md, Refold).
+pub(crate) fn refold<T>(step: Result<T, sequence::Error>) -> Result<bool, sequence::Error> {
+    match step {
+        Ok(_) => Ok(false),
+        Err(error @ sequence::Error::Store(_)) => Err(error),
+        Err(_) => Ok(true),
+    }
+}
+
 /// One collaborative field as the device addresses it: where the store files it, its name on the
 /// wire (a record's and the feed's field), and its declared kind.
 #[derive(Clone, Copy, Debug)]

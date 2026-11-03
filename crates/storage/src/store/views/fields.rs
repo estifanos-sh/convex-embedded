@@ -290,6 +290,12 @@ impl Fields<'_> {
         self.store.lock().fields_disclosed(name)
     }
 
+    /// Whether a page disclosed the field named `name` lazily, the reference its merge carries
+    /// (docs/spec/fields/disclosure.yaml, Absent).
+    pub fn started(&self, name: &str) -> Result<bool, StorageError> {
+        self.store.lock().fields_lazy(name)
+    }
+
     /// The first page, by the order pages were first held, that discloses the field
     /// (docs/spec/fields/feeds.yaml, Joined).
     pub fn discloser(&self, name: &str) -> Result<Option<u64>, StorageError> {

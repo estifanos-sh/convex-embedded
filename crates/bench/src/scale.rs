@@ -151,6 +151,7 @@ pub(crate) fn flat(
     pass
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A gate held to none at either size: a path that must not touch what it counts. Prints its
 /// line.
 pub(crate) fn none(
@@ -169,6 +170,7 @@ pub(crate) fn none(
     pass
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A gate linear when its count at `10n` is at most twenty times its count at `n`, for a path its
 /// law costs by the value it is handed: a quadratic takes a hundred times. Prints its line.
 pub(crate) fn linear(
@@ -214,6 +216,7 @@ fn stores(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Whether `args` asks a harness to run its gate groups last to first (`--reverse`), which shows
 /// each group's lines independent of what ran before it.
 fn reverse(args: &[String]) -> bool {

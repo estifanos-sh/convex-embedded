@@ -621,13 +621,14 @@ impl Feeds {
                 continue;
             }
             let row = local_id_of(store, table, id)?;
-            let fields = optional
-                .iter()
-                .map(|merge| merge.field.clone())
-                .collect::<Vec<_>>();
-            let held = store.doc().held(table, &[row], &fields)?;
-            for (merge, held) in optional.into_iter().zip(held) {
-                if !held {
+            for merge in optional {
+                let kind = store.fields().kind(table, &merge.field)?;
+                let field = Field::new(
+                    FieldAt::new(table, &row, &merge.field),
+                    merge.reference.as_bytes(),
+                    &kind,
+                );
+                if !store.fields().held(&field)? && !store.fields().started(&merge.reference)? {
                     absent.insert(merge.reference.clone());
                 }
             }

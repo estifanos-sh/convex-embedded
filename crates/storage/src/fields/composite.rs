@@ -1089,7 +1089,7 @@ impl Composite {
                 };
                 let (edits, clock) = (held.resolved()?, held.clock);
                 self.own(pages.0, &edits, &placing, (writer, clock), entry)?;
-                self.promote(pages.1, entry, author);
+                self.promote(pages.1, entry, author)?;
                 items.push(Item::Place {
                     placing,
                     minter: writer,
@@ -1205,24 +1205,27 @@ impl Composite {
 
     /// This replica's own record `entry` placed: the overlay promotes what its fold placed, and
     /// folds again when the fold stands apart from the entry (`Field::promote`).
-    fn promote(&mut self, nodes: &dyn Nodes, entry: &Entry, author: Option<Writer>) {
+    fn promote(
+        &mut self,
+        nodes: &dyn Nodes,
+        entry: &Entry,
+        author: Option<Writer>,
+    ) -> Result<(), sequence::Error> {
         if !matches!(self.folding, Folding::Folded) {
-            return;
+            return Ok(());
         }
-        if self
-            .overlay
-            .reach(nodes, |field| {
-                field.promote(
-                    &entry.resolved,
-                    entry.writer,
-                    FOLD + entry.counter,
-                    entry.seq,
-                )
-            })
-            .is_err()
-        {
+        let promoted = self.overlay.reach(nodes, |field| {
+            field.promote(
+                &entry.resolved,
+                entry.writer,
+                FOLD + entry.counter,
+                entry.seq,
+            )
+        });
+        if super::refold(promoted)? {
             self.fold(author);
         }
+        Ok(())
     }
 
     /// Another writer's entry by its ids, on the overlay as well while it stands folded, which
@@ -1241,7 +1244,7 @@ impl Composite {
             self.canonical.reach(pages, apply)?;
             if kept
                 && (self.overlay.reach(reader, |field| field.splits(op))?
-                    || self.overlay.reach(reader, apply).is_err())
+                    || super::refold(self.overlay.reach(reader, apply))?)
             {
                 self.fold(author);
                 kept = false;
