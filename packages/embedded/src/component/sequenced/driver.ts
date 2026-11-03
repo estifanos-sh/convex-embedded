@@ -11,6 +11,7 @@ import type { Handles } from "./handles";
 import { Search } from "./search";
 import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
+  Idle,
   Overload,
   Reject,
   Row,
@@ -38,9 +39,9 @@ export interface Listed {
  * at most `sequencerRunning` of them ({@link Window}). A list of the queues, read in a query (a
  * snapshot, conflicting with nothing), names each batch's records, which the batch reads by id: a
  * record a push commits after the list joins a later batch, so no wait decides which. Once no
- * batch runs and the list is empty, the driver stops and lists once more: a record a push queued
- * before the stop is in that list, and the driver resumes unless a wake already started another;
- * one queued after it wakes a fresh driver. Each list carries the driver's current term, and a
+ * batch runs and the list is empty, the driver stops in a transaction that lists once more
+ * ({@link Idle}): a record a push queued before that commits is in the list, or retries it, and
+ * the driver goes on; one queued after it wakes a fresh driver. Each list carries the driver's current term, and a
  * term a wake has superseded starts nothing more: it ends once its running batches do, so at most
  * one term starts batches. Its
  * batches call the search handles the wake that started it was handed; a batch refused
@@ -372,19 +373,8 @@ export class Driver {
       }
       if (this.#running.size > 0) continue;
       try {
-        await ctx.runMutation(internal.jobs.stop, { term });
-        // A record queued before the stop is in this list; one queued after it wakes a driver. A
-        // list that failed may have missed one, so the driver resumes.
-        const left = await ctx
-          .runQuery(internal.jobs.queued, {
-            limit: 1,
-            fields: 1,
-            running: [],
-            resting: [...this.#resting],
-          })
-          .catch(() => undefined);
-        if (left?.listing.length === 0 || (left !== undefined && left.term !== term)) return;
-        if (!(await ctx.runMutation(internal.jobs.resume, { term }))) return;
+        if (await ctx.runMutation(internal.jobs.idle, { term, resting: [...this.#resting] }))
+          return;
       } catch (error) {
         console.error("sequencer: stopping the driver failed", error);
       }

@@ -54,6 +54,7 @@ import { Owns } from "./sequenced/owns";
 import { Pins } from "./sequenced/pins";
 import type { Shown } from "./sequenced/rendered";
 import { Reads } from "./sequenced/reads";
+import { Release } from "./sequenced/release";
 import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
 import { handlesValidator, searchValidator } from "./sequenced/handles";
@@ -444,7 +445,7 @@ export const enqueue = mutation({
     // it collects below it. A call that queues nothing for it leaves the point unmoved, for the
     // next that does to carry.
     const carrier = compiled.queued.findIndex((queued) => !started.has(queued.field));
-    const released = carrier >= 0 && replicas.releases(args.released) ? args.released : undefined;
+    const released = carrier >= 0 ? replicas.releases(args.released) : undefined;
     // The writes are independent: each field's record and queue row, the replica's pins, and the
     // wake after them.
     const queue = compiled.queued.map(async (queued, at) => {
@@ -575,6 +576,18 @@ export const floor = internalMutation({
       if (doc !== null) await retention.pass(doc, at === 0 ? new Meter(ctx) : lined);
     }
     await sweeps.hand();
+    return null;
+  },
+});
+
+/** The rest of a replica's record rows a release point's move crossed (`Release`). */
+export const release = internalMutation({
+  args: { hex: v.string(), from: v.number(), to: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { hex, from, to }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
+    const rest = await new Release(ctx.db).run(hex, { from, to }, new Meter(ctx, Meter.LINE));
+    if (rest !== undefined) await Release.hand(ctx, hex, { from: rest, to });
     return null;
   },
 });

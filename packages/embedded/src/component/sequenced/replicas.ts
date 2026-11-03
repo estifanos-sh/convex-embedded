@@ -16,6 +16,7 @@ import type {
   Settled,
   stoodValidator,
 } from "./answers";
+import type { Released } from "./release";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Capabilities, type CapabilityRefusal } from "./capabilities";
@@ -440,14 +441,15 @@ export class Replicas {
   }
 
   /**
-   * Whether `released`, the lowest of the counters the replica's device still names pending and
-   * its batch's first, moved past the point a push of the replica last released its record rows
-   * to: then the rows below it are this replica's to collect (`Release`), and settling records it.
+   * The counters `released`, the lowest of the counters the replica's device still names pending
+   * and its batch's first, moved past the point a push of the replica last released its record
+   * rows to: the rows there are this replica's to collect (`Release`), and settling records it.
    */
-  releases(released: number): boolean {
-    if (released <= (this.row?.released ?? 0)) return false;
+  releases(released: number): Released | undefined {
+    const from = this.row?.released ?? 0;
+    if (released <= from) return undefined;
     this.#released = released;
-    return true;
+    return { from, to: released };
   }
 
   /**

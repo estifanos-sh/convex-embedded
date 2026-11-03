@@ -3,7 +3,6 @@ import { Meter } from "../meter";
 import { Slice } from "../slice";
 import type { Id, MutationCtx } from "../server";
 import { Floors } from "./floors";
-import { Tops } from "./tops";
 import type { Settle, Swept } from "../../../../../docs/spec/fields/floor.yaml";
 import type { Instead } from "../../../../../docs/spec/fields/detached.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
@@ -17,9 +16,11 @@ type Ranged = "versions" | "logPages";
  * `sweeps` row, standing from its scheduling through its last slice), which, once it has
  * collected below the floor it was handed, reads the floor again and carries on below one moved
  * since. So no two slices of a field run at once, and a floor move writes nothing a slice reads
- * but the floor its last slice reads. A batch or a push hands the floor it moved over in a job of
- * its own (`wake`), so neither reads the `sweeps` row a slice deletes. Every field one
- * transaction owes goes to one chain ({@link Swept}).
+ * but the floor its last slice reads: a slice reads version 0 and the floor's value, never the
+ * versions a move deletes. A batch or a push hands the floor it moved over in a job of its own
+ * (`wake`), so neither reads the `sweeps` row a slice deletes; a floor pass reads it in its own
+ * transaction and so meets a slice that ends its chain. Every field one transaction owes goes to
+ * one chain ({@link Swept}).
  */
 export class Sweeps {
   readonly #owed: string[] = [];
@@ -94,17 +95,19 @@ export class Sweeps {
    * ({@link Placed}), then the fold cursors standing below the floor. It reads no head, pin or
    * queue, so no placement meets it, and a push only by reading a placement it takes. Answers
    * whether any remains, for the next slice:
-   * none of a field holding no version ({@link Instead}).
+   * none of a field holding no version 0 ({@link Instead}).
    */
   async collect(field: string, floor: number, meter: Meter): Promise<boolean> {
     const db = this.ctx.db;
-    const version = await new Tops(db, field).version(floor);
-    if (version === null) return false;
-    const kept = version.seq;
+    const first = await db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field).eq("seq", 0))
+      .first();
+    if (first === null) return false;
     for (;;) {
       const entry = await db
         .query("pageRetirements")
-        .withIndex("by_field_and_retiredAt", (q) => q.eq("field", field).lte("retiredAt", kept))
+        .withIndex("by_field_and_retiredAt", (q) => q.eq("field", field).lte("retiredAt", floor))
         .first();
       if (entry === null) break;
       let taken = 0;
@@ -123,7 +126,7 @@ export class Sweeps {
       await db.delete(entry._id);
       this.#spent(1);
     }
-    for (const range of this.#swept(field, kept))
+    for (const range of this.#swept(field, floor))
       for (;;) {
         const room = await this.#room(meter);
         if (room === 0) return true;
@@ -137,7 +140,7 @@ export class Sweeps {
       if (room === 0) return true;
       const placed = await db
         .query("placements")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
+        .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", floor))
         .take(room);
       const newest = new Map<string, number>();
       for (const row of placed) {

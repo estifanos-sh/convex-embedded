@@ -53,7 +53,7 @@ const COUNTED = [
   "sequencer:reject",
   "jobs:relay",
   "jobs:stop",
-  "jobs:resume",
+  "jobs:idle",
 ];
 
 type Titled = { id: string; title: string };

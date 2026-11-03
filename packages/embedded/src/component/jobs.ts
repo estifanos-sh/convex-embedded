@@ -10,6 +10,7 @@ import { internalAction, internalMutation, internalQuery } from "./server";
 import type { Component } from "../../../../docs/engineering/size.yaml";
 import type {
   Driver as DriverLaw,
+  Idle as IdleLaw,
   Seeded as SeededLaw,
   Wake as WakeLaw,
   Window as WindowLaw,
@@ -17,7 +18,7 @@ import type {
 
 /**
  * The sequencer's jobs that place no record: the driver's term, which one action runs to place
- * every field's queue in batches, started by a push's wake and stopped, resumed and relayed, and
+ * every field's queue in batches, started by a push's wake and stopped and relayed, and
  * the detached pass's slices. They live apart from the merge engine, so each call evaluates only
  * what it runs ({@link Component}).
  */
@@ -27,7 +28,7 @@ import type {
  * own snapshot shows them ({@link WakeLaw}); the driver reads every queue before it stops, so a
  * record queued while it ran is placed by it. A driver running with other handles, a deploy's
  * before it, may name functions the app no longer has: the wake starts the next term with its
- * own, and the older term starts no batch past its next list, its stop, resume and relay void. A
+ * own, and the older term starts no batch past its next list, its stop and relay void. A
  * wake reads no queue in its own transaction (`Driver.wake`). See {@link DriverLaw}.
  */
 export const wake = internalMutation({
@@ -138,16 +139,17 @@ export const stop = internalMutation({
 });
 
 /**
- * Mark the stopped driver of `term` running again, for records queued before its stop; answers
- * false when a wake has started another term meanwhile, which places them instead.
+ * Stop the driver of `term` unless it would list a record past `resting` ({@link IdleLaw}), read
+ * in this transaction; answers whether the term ends: stopped, or superseded by a wake.
  */
-export const resume = internalMutation({
-  args: { term: v.number() },
+export const idle = internalMutation({
+  args: { term: v.number(), resting: v.array(v.id("queue")) },
   returns: v.boolean(),
-  handler: async (ctx, { term }) => {
+  handler: async (ctx, { term, resting }) => {
     const driver = await ctx.db.query("sequencers").first();
-    if (driver === null || driver.term !== term || driver.running) return false;
-    await ctx.db.patch(driver._id, { running: true });
+    if (driver === null || driver.term !== term) return true;
+    if ((await Driver.list(ctx.db, 1, 1, [], resting, undefined)).length > 0) return false;
+    await ctx.db.patch(driver._id, { running: false });
     return true;
   },
 });

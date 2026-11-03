@@ -4,10 +4,18 @@ Driver:
   rule: >-
     One driver term at a time starts a batch for each field with queued records and none running,
     each field apart and in turn (Window), so a hot backlog hides no other field; it stops only by
-    clearing its row under its term and listing once more, and a record queued after wakes a fresh
-    driver, so no queued record waits on a wake that never comes; a push that queues no record
-    wakes none.
+    clearing its row under its term in the transaction that lists once more (Idle), and a record
+    queued after wakes a fresh driver, so no queued record waits on a wake that never comes; a push
+    that queues no record wakes none.
   from: [principles.Events, principles.NoLoss]
+
+Idle:
+  rule: >-
+    A term with no batch running stops in one transaction that reads its row and lists the queues
+    past its resting records, and clears the row only when that lists nothing: a record a push
+    queues before the stop commits is listed or retries the stop, which then goes on placing it, and
+    one queued after wakes a fresh term. No stop is undone, so no wake meets one for the row.
+  from: [Driver, Row, principles.NoLoss]
 
 Window:
   rule: >-
@@ -30,7 +38,7 @@ Overload:
 Row:
   rule: >-
     Only the driver's own mutations read its row, the first wake inserting it: no push, seed or batch
-    reads it, so a wake, stop, resume or relay never meets a push, which would lose its retries to
+    reads it, so a wake, stop or relay never meets a push, which would lose its retries to
     the driver's churn and refuse a valid record as its own untyped failure (sync/push.yaml, Untyped).
   from: [Driver, principles.NoLoss]
 

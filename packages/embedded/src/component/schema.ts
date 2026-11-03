@@ -270,7 +270,7 @@ export default defineSchema({
    */
   sequencers: defineTable({
     running: v.boolean(),
-    /** Each driver a wake starts takes the next term; a stop or resume of an older one is void. */
+    /** Each driver a wake starts takes the next term; a stop of an older one is void. */
     term: v.number(),
     /** The job driving now, whose state tells a wake whether the driver still runs. */
     job: v.optional(v.id("_scheduled_functions")),
@@ -289,8 +289,11 @@ export default defineSchema({
     counter: v.number(),
     /** The oldest seq its placement reads the log from: the log is kept down to it. */
     needs: v.number(),
-    /** The release point its push moved its replica's to, which the batch placing it collects below. */
-    released: v.optional(v.number()),
+    /**
+     * The counters its push moved its replica's release point across, from the point before to the
+     * one it moved to, whose record rows the batch placing it collects.
+     */
+    released: v.optional(v.object({ from: v.number(), to: v.number() })),
   })
     .index("by_field", ["field"])
     .index("by_field_and_needs", ["field", "needs"])
