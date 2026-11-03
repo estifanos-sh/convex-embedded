@@ -254,6 +254,7 @@
     "prepack": "node ../../tools/build.ts all"
   },
   "dependencies": {
+    "cjs-module-lexer": "catalog:",
     "esbuild": "catalog:",
     "object-inspect": "catalog:",
     "oxc-parser": "catalog:",

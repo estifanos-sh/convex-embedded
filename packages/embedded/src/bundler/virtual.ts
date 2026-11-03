@@ -91,7 +91,11 @@ const embeddedLocalModule = (moduleId, load) => {
     if (moduleId === undefined) return undefined;
     const source = JSON.stringify(Virtual.source.encode(file));
     const named = (this.bundle.localExports[moduleId] ?? [])
-      .map((name) => `export const ${name} = embeddedLocal[${JSON.stringify(name)}];`)
+      .map((name) =>
+        name === "default"
+          ? `const embeddedDefault = embeddedLocal["default"];\nexport { embeddedDefault as default };`
+          : `export const ${name} = embeddedLocal[${JSON.stringify(name)}];`,
+      )
       .join("\n");
     return `import * as source from ${source};
 import { localFacade } from "@estifanos-sh/convex-embedded/internal/local";

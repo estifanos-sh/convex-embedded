@@ -60,6 +60,7 @@ catalog:
   "@codemirror/lint": ^6.9.7
   solid-js: ^1.9.17
   fallow: ^3.33.1
+  cjs-module-lexer: ^2.3.0
   oxc-parser: ^0.154.0
   oxc-resolver: ^11.24.2
   # The bundler's device output: an application's device functions and the shim bundled as

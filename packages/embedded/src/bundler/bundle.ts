@@ -12,6 +12,7 @@ import type { Named } from "../../../../docs/spec/mutations/scheduler.yaml";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
+import { parse } from "cjs-module-lexer";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -127,7 +128,10 @@ export class Bundle {
     for (const moduleId of Object.keys(this.localModules).sort()) {
       const module = this.localModules[moduleId];
       if (module === undefined) continue;
-      this.localExports[moduleId] = [...graph.source(module.file).exports];
+      const source = graph.source(module.file);
+      this.localExports[moduleId] = [
+        ...new Set(source.default ? [...source.exports, "default"] : source.exports),
+      ];
     }
     // Convex writes `_generated/` from the modules this hashes, after the bundler writes its own
     // (the transports), so hashing it too would take a second pass to settle.
@@ -289,20 +293,24 @@ export class Bundle {
 
 /**
  * What a `"use node"` module exports, read unevaluated: its top level may need its deployment.
- * An `export *` is followed into packages too, which Convex bundles into the module.
+ * An `export *` is followed into packages too, which Convex bundles into the module, and a
+ * CommonJS package's names are the ones Node's own interop reads (`cjs-module-lexer`).
  */
 async function exported(resolver: Resolver, graph: ModuleGraph, file: string): Promise<string[]> {
   const source = graph.source(file);
   const names = new Set(source.default ? [...source.exports, "default"] : source.exports);
   const reached = new Set([file]);
-  for (const at of reached)
-    for (const specifier of (await graph.read(at)).stars) {
+  for (const at of reached) {
+    const read = await graph.read(at);
+    const cjs = at !== file && !read.esm ? parse(read.source) : undefined;
+    const exports = cjs?.exports ?? read.exports;
+    const specifiers = cjs?.reexports ?? read.stars;
+    if (at !== file) for (const name of exports) if (name !== "default") names.add(name);
+    for (const specifier of specifiers) {
       const target = resolver.file(at, specifier);
-      if (target === undefined || reached.has(target)) continue;
-      reached.add(target);
-      for (const name of (await graph.read(target)).exports)
-        if (name !== "default") names.add(name);
+      if (target !== undefined) reached.add(target);
     }
+  }
   return [...names].sort();
 }
 

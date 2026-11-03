@@ -75,6 +75,9 @@ catalogs:
     binaryen:
       specifier: ^132.0.0
       version: 132.0.0
+    cjs-module-lexer:
+      specifier: ^2.3.0
+      version: 2.3.0
     codemirror:
       specifier: ^6.0.2
       version: 6.0.2
@@ -326,6 +329,9 @@ importers:
       '@opentelemetry/api':
         specifier: '>=1.9.0'
         version: 1.9.1
+      cjs-module-lexer:
+        specifier: 'catalog:'
+        version: 2.3.0
       esbuild:
         specifier: 'catalog:'
         version: 0.27.0
@@ -3463,6 +3469,9 @@ packages:
   ci-info@3.9.0:
     resolution: {integrity: sha512-NIxF55hv4nSqQswkAeiOi1r83xy8JldOFDTWiug55KBu9Jnblncd2U6ViHmYgHf01TPZS77NJBhBMKdWj9HQMQ==}
     engines: {node: '>=8'}
+
+  cjs-module-lexer@2.3.0:
+    resolution: {integrity: sha512-lmNyBzi6iYiqyrExTctfmjd8tInx+dHu9PBomTfH5RXS53c27JMFJgzNv5TyAnm3PgGf+MLy0+Ws41/HlVxdKQ==}
 
   cli-cursor@2.1.0:
     resolution: {integrity: sha512-8lgKz8LmCRYZZQDpRyT2m5rKJ08TnU4tR9FFFW2rxpxR1FzWi4PQ/NfyODchAatHaUgnSPVcx/R5w6NuTBzFiw==}
@@ -8327,6 +8336,8 @@ snapshots:
   chrome-trace-event@1.0.4: {}
 
   ci-info@3.9.0: {}
+
+  cjs-module-lexer@2.3.0: {}
 
   cli-cursor@2.1.0:
     dependencies:

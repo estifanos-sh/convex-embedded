@@ -7,6 +7,8 @@ import { parseSync, type ExportExportName, type ParseResult } from "oxc-parser";
  * never run at build time, so their exports are read here.
  */
 export class Lexical {
+  /** Whether the module is ESM, by an `import`, an `export` or `import.meta`; else CommonJS. */
+  readonly esm: boolean;
   /** Whether the module opens with a `"use node"` directive. */
   readonly node: boolean;
   /** Every static or dynamic import specifier, in source order. */
@@ -34,6 +36,7 @@ export class Lexical {
     readonly source: string,
     { module, program }: ParseResult,
   ) {
+    this.esm = module.hasModuleSyntax;
     this.node = program.body.some(
       (statement) => statement.type === "ExpressionStatement" && statement.directive === "use node",
     );
