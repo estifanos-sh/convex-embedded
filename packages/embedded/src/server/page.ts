@@ -168,7 +168,7 @@ const pageRequestValidator = v.union(
    * members and part its answer was made against, at the `base` it named: each row whose body it
    * carried, with that body's hash, each row it no longer returns, and the digest of the part it
    * carried. It costs what the answers changed, never the pages, and is answered how many of
-   * them, in order, the deployment applied, holding the first pins of the answers' fresh fields.
+   * them, in order, the deployment applied.
    */
   v.object({
     kind: v.literal("ack"),
@@ -183,7 +183,6 @@ const pageRequestValidator = v.union(
         result: v.optional(v.string()),
       }),
     ),
-    pins: v.array(pinValidator),
   }),
   /** Releases every page of the replica named, as a cleared store's leftover. */
   v.object({ kind: v.literal("remove"), ...scope }),
@@ -309,7 +308,7 @@ type Snapshot = Infer<typeof readValidator> | Infer<typeof eraValidator>;
 type Answered =
   | { pages: PageResult[] }
   | { held: Held[]; pinned: PinAnswer[] }
-  | { acknowledged: number; pinned: PinAnswer[] }
+  | { acknowledged: number }
   | Infer<typeof eraValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -440,7 +439,7 @@ export class Page {
       returns: v.union(
         v.object({ pages: v.array(pageResultValidator) }),
         v.object({ held: v.array(heldValidator), pinned: v.array(pinAnswerValidator) }),
-        v.object({ acknowledged: v.number(), pinned: v.array(pinAnswerValidator) }),
+        v.object({ acknowledged: v.number() }),
         eraValidator,
       ),
       handler: async (ctx, { request }) => await this.serve(ctx, request),
@@ -492,13 +491,7 @@ export class Page {
         pages: request.pages,
       });
       if (era !== request.era) return { kind: "era", era };
-      if (request.pins.length === 0) return { acknowledged, pinned: [] };
-      const { pinned } = await ctx.runMutation(rows.hold, {
-        ...scope,
-        groups: [],
-        pins: request.pins,
-      });
-      return { acknowledged, pinned };
+      return { acknowledged };
     }
     return await this.hold(ctx, scope, request.registration, request.pins);
   }

@@ -22,7 +22,7 @@ use crate::{
         Answered, Named, Open, PageAnswer, PageRead, PageRequest, Taken, Watch, WatchFrame, Watched,
     },
     protocol, pull,
-    push::{Pin, Pinned, ReplicaId},
+    push::{Pin, ReplicaId},
     sync::{ConvexError, FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
     QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
@@ -466,10 +466,6 @@ enum Then {
     Ack {
         pages: Vec<(String, Taken)>,
         acknowledged: usize,
-        /// docs/spec/fields/pins.yaml, Acked
-        token: String,
-        replica: ReplicaId,
-        pinned: Vec<Pinned>,
     },
 }
 
@@ -2561,18 +2557,16 @@ impl RowsLane {
         // Every page owed goes in one request, as many as Convex takes as one function's
         // arguments; the rest stay owed for the next.
         let replica = session.replica()?;
-        let token = value::Hex::encode(&session.entropy.read()[..16]);
-        let frame = PageRequest::Ack {
-            pages: Vec::new(),
-            pins: Vec::new(),
-        }
-        .args(&session.config.runtime, replica.as_str(), self.era)?;
+        let frame = PageRequest::Ack { pages: Vec::new() }.args(
+            &session.config.runtime,
+            replica.as_str(),
+            self.era,
+        )?;
         let room = Limits::FUNCTION_ARGUMENT_BYTES
             .saturating_sub(Value::Array(vec![Value::Object(frame)]).size());
         let mut used = 0;
         let mut pages = Vec::new();
         let mut named = Vec::new();
-        let mut owing = BTreeMap::new();
         let mut owed = std::mem::take(&mut self.acks).into_iter();
         while let Some((page_id, taken)) = owed.next() {
             if !self.pages.contains_key(page_id.as_str()) {
@@ -2580,46 +2574,22 @@ impl RowsLane {
                 continue;
             }
             let page = taken.page(&page_id);
-            let mut pins = pulls.feeds.acking(&taken.disclosed, &owing);
-            if named.is_empty() {
-                let mut left = room.saturating_sub(page.size());
-                let fits = pins
-                    .iter()
-                    .take(Limits::ARRAY_ITEMS)
-                    .take_while(|pin| {
-                        let size = pin.value().size();
-                        let fit = size <= left;
-                        left = left.saturating_sub(size);
-                        fit
-                    })
-                    .count();
-                pins.truncate(fits);
-            }
-            used += page.size() + pins.iter().map(|pin| pin.value().size()).sum::<usize>();
-            let full = named.len() == Limits::ARRAY_ITEMS
-                || owing.len() + pins.len() > Limits::ARRAY_ITEMS
-                || used > room;
-            if !named.is_empty() && full {
+            used += page.size();
+            if !named.is_empty() && (named.len() == Limits::ARRAY_ITEMS || used > room) {
                 self.acks.insert(page_id, taken);
                 self.acks.extend(owed);
                 break;
             }
             self.unpark(&page_id);
-            owing.extend(pins.into_iter().map(|pin| (pin.field.clone(), pin)));
             named.push(page);
             pages.push((page_id, taken));
         }
         if !pages.is_empty() {
-            let pins = pulls.feeds.acked(session, &token, owing)?;
             let then = Then::Ack {
                 pages,
                 acknowledged: 0,
-                token,
-                replica,
-                pinned: Vec::new(),
             };
-            let pins = pins.iter().map(Pin::value).collect();
-            self.request(session, &PageRequest::Ack { pages: named, pins }, then)?;
+            self.request(session, &PageRequest::Ack { pages: named }, then)?;
             return Ok(None);
         }
         let mut rerun = None;
@@ -2812,11 +2782,6 @@ impl RowsLane {
         }
         // The other slot's answer moved the lane to another era since this request went: what it
         // answers holds nothing there (docs/spec/sync/pages.yaml, Order).
-        if let Then::Ack { token, .. } = &then {
-            if era != self.era || !matches!(result, FunctionResult::Value(_)) {
-                pulls.feeds.named_hold(session, &mut tick, token)?;
-            }
-        }
         if era != self.era && !matches!(then, Then::Remove { .. }) {
             self.left(pulls, then, ahead);
             return Ok(tick);
@@ -2899,17 +2864,9 @@ impl RowsLane {
                 Answered::Pages((answers, _)) => Answered::Pages(answers),
                 Answered::Rebase(era) => Answered::Rebase(era),
             },
-            (
-                None,
-                Then::Ack {
-                    acknowledged,
-                    pinned,
-                    ..
-                },
-            ) => match PageAnswer::acknowledged(value)? {
-                Answered::Pages((count, taken)) => {
+            (None, Then::Ack { acknowledged, .. }) => match PageAnswer::acknowledged(value)? {
+                Answered::Pages(count) => {
                     *acknowledged = count;
-                    *pinned = taken;
                     Answered::Pages(Vec::new())
                 }
                 Answered::Rebase(era) => Answered::Rebase(era),
@@ -3288,13 +3245,7 @@ impl RowsLane {
             Then::Ack {
                 pages,
                 acknowledged,
-                token,
-                replica,
-                pinned,
             } => {
-                let mut tick = RemoteTick::default();
-                pulls.feeds.hold_answered(&token, &replica, pinned);
-                pulls.feeds.named_hold(session, &mut tick, &token)?;
                 let at = session.base.max_observed_timestamp();
                 for (index, (page_id, taken)) in pages.into_iter().enumerate() {
                     if index < acknowledged {
@@ -3307,7 +3258,7 @@ impl RowsLane {
                     }
                     self.acks.insert(page_id, owed);
                 }
-                Ok(tick)
+                Ok(RemoteTick::default())
             }
         }
     }
@@ -3799,14 +3750,6 @@ impl RowsLane {
                     removed: removed
                         .iter()
                         .map(|row| (row.table.clone(), row.id.clone()))
-                        .collect(),
-                    disclosed: page
-                        .merge
-                        .iter()
-                        .filter(|merge| {
-                            matches!(&merge.disclosed, pull::Disclosed::Sealed(shown) if shown.seq > 0)
-                        })
-                        .map(|merge| merge.reference.clone())
                         .collect(),
                 };
                 Some((page_id.clone(), taken))

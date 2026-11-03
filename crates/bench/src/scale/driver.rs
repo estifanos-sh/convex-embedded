@@ -1137,8 +1137,8 @@ pub(super) struct Deployment {
     /// The session's `embedded:pull identity` read, once it asks.
     identity: Option<u64>,
     pub(super) acks: usize,
-    /// The pins the last `ack` carried.
-    acked_pins: usize,
+    /// The first pins each snapshot `open` asked for (docs/spec/fields/pins.yaml, Opened).
+    opened_pins: Vec<usize>,
     /// The re-runs the driver asked for.
     pub(super) reruns: usize,
     /// Whether a re-run is answered with its page whole, as an open's is.
@@ -1183,7 +1183,7 @@ impl Deployment {
             latest: BTreeMap::new(),
             identity: None,
             acks: 0,
-            acked_pins: 0,
+            opened_pins: Vec::new(),
             reruns: 0,
             rerunning: false,
             pieced: 0..0,
@@ -1473,9 +1473,13 @@ impl Deployment {
                 self.transition(new, &updates);
             }
             Some("Mutation") if frame["udfPath"] == "embedded:push" => {
-                let pins = frame["args"][0]["request"]["pins"]
-                    .as_array()
-                    .map_or(0, Vec::len);
+                let request = &frame["args"][0]["request"];
+                if request["kind"] == "open" {
+                    let fields = request["fields"].as_array().map_or(&[][..], Vec::as_slice);
+                    self.opened_pins
+                        .push(fields.iter().filter(|field| field["pin"] == true).count());
+                }
+                let pins = request["pins"].as_array().map_or(0, Vec::len);
                 self.pushes
                     .push((frame["requestId"].as_u64().unwrap_or(0), pins));
             }
@@ -1498,7 +1502,6 @@ impl Deployment {
                         let pages = request["pages"].as_array().map_or(&[][..], Vec::as_slice);
                         self.acks += pages.len();
                         self.acked = frame.to_string().len();
-                        self.acked_pins = request["pins"].as_array().map_or(0, Vec::len);
                         for page in pages {
                             let id = page["pageId"].as_str().unwrap_or("").to_owned();
                             let hash = page["changed"][0]["hash"].as_str().unwrap_or("");
@@ -1516,11 +1519,7 @@ impl Deployment {
                                 }
                             }
                         }
-                        format!(
-                            r#"{{"acknowledged":{},"pinned":[{}]}}"#,
-                            pages.len(),
-                            vec!["null"; request["pins"].as_array().map_or(0, Vec::len)].join(",")
-                        )
+                        format!(r#"{{"acknowledged":{}}}"#, pages.len())
                     }
                     _ => "{}".to_owned(),
                 };
@@ -1725,8 +1724,9 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
     })
 }
 
-/// The pins the first ack of a watched page carries when its answer discloses `n` fields.
-fn capped(dir: &Path, n: usize) -> Result<usize, String> {
+/// The first pins the snapshot opens of a watched page's fields ask for when its answer discloses
+/// `n` fields: the most one open asks, and how many all of them ask.
+fn capped(dir: &Path, n: usize) -> Result<(usize, usize), String> {
     let mut deployment = watching(dir, &format!("capped-{n}"), 1, None)?;
     let (query, id) = deployment
         .watching
@@ -1751,7 +1751,8 @@ fn capped(dir: &Path, n: usize) -> Result<usize, String> {
             deployment.acks
         ));
     }
-    Ok(deployment.acked_pins)
+    let most = deployment.opened_pins.iter().copied().max().unwrap_or(0);
+    Ok((most, deployment.opened_pins.iter().sum()))
 }
 
 /// The changed pages taken up while `n` held pages all change during an in-place authentication:
@@ -2454,15 +2455,15 @@ fn watched(dir: &Path) -> Result<bool, String> {
         );
     }
     let limit = value::Limits::ARRAY_ITEMS;
-    let pins = capped(dir, limit + 8)?;
+    let (most, pins) = capped(dir, limit + 8)?;
     held &= report(
-        "ack: a page disclosing past the array limit",
+        "open: a page disclosing past the array limit",
         "pins",
-        limit,
-        as_i64(limit),
+        limit + 8,
+        as_i64(limit + 8),
         as_i64(pins),
-        "<= array limit",
-        pins <= limit,
+        "each field once, <= array limit an open",
+        pins == limit + 8 && most <= limit,
     );
     Ok(held)
 }

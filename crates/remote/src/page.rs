@@ -104,8 +104,6 @@ pub enum PageRequest {
     Ack {
         /// Each page as [`Taken::page`] names it.
         pages: Vec<Value>,
-        /// docs/spec/fields/pins.yaml, Held
-        pins: Vec<Value>,
     },
     /// docs/spec/sync/pages.yaml, Hold
     Hold {
@@ -126,7 +124,6 @@ pub struct Taken {
     pub changed: BTreeMap<(String, String), String>,
     pub removed: BTreeSet<(String, String)>,
     pub result: Option<String>,
-    pub disclosed: BTreeSet<String>,
 }
 
 impl Taken {
@@ -135,7 +132,6 @@ impl Taken {
         if later.result.is_some() {
             self.result = later.result;
         }
-        self.disclosed.extend(later.disclosed);
         for key in later.removed {
             self.changed.remove(&key);
             self.removed.insert(key);
@@ -226,10 +222,8 @@ impl PageRequest {
                 request = request.text("pageId", page_id);
                 "watch"
             }
-            Self::Ack { pages, pins } => {
-                request = request
-                    .value("pages", Value::Array(pages.clone()))
-                    .value("pins", Value::Array(pins.clone()));
+            Self::Ack { pages } => {
+                request = request.value("pages", Value::Array(pages.clone()));
                 "ack"
             }
             Self::Hold { registration, pins } => {
@@ -931,21 +925,15 @@ impl PageAnswer {
         })
     }
 
-    /// How many of an `ack`'s pages the deployment applied, in order, and each first pin it took
-    /// (`{ acknowledged, pinned }`, docs/spec/fields/pins.yaml, Held).
-    pub(crate) fn acknowledged(value: Value) -> RemoteResult<Answered<(usize, Vec<Pinned>)>> {
+    /// How many of an `ack`'s pages the deployment applied, in order (`{ acknowledged }`).
+    pub(crate) fn acknowledged(value: Value) -> RemoteResult<Answered<usize>> {
         let mut fields = Fields::open(value, "embedded:page ack result")?;
         if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
             return Ok(Answered::Rebase(era));
         }
         let acknowledged = fields.index("acknowledged")?;
-        let pinned = fields
-            .array("pinned")?
-            .into_iter()
-            .map(Pinned::decode)
-            .collect::<RemoteResult<Vec<_>>>()?;
         fields.only(&[])?;
-        Ok(Answered::Pages((acknowledged, pinned)))
+        Ok(Answered::Pages(acknowledged))
     }
 
     /// Every page an `embedded:page` result answers, in order.

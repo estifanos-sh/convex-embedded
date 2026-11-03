@@ -81,8 +81,7 @@ Attempt:
 Ack:
   rule: >-
     Once the store holds an answer carrying a body, a dropped row or a result part, the device sends
-    `embedded:page` `ack` naming what changed, and the deployment records it as the page's members;
-    the `ack` carries the first pins the answers' disclosures owe (fields/pins.yaml, Acked).
+    `embedded:page` `ack` naming what changed, and the deployment records it as the page's members.
   from: []
 
 Await:
@@ -292,7 +291,7 @@ Cost:
     a watch's arguments are fixed, so the device's holding reaches a run only through a write; an
     answer against the hold's members alone would resend every row changed since, K(K+1)/2 bodies. So
     a one-row change to a held page costs the deployment its mutation, the page's two runs, the
-    `ack`, and the open of the snapshot of the field the answer discloses afresh
-    (fields/pins.yaml, Acked; fields/feeds.yaml, Snapshot): one run each, and nothing that grows
+    `ack`, and the open of the snapshot of the field the answer discloses afresh, which takes its
+    first pin (fields/pins.yaml, Opened; fields/feeds.yaml, Snapshot): one run each, and nothing that grows
     with the rows the page holds.
-  from: [principles.Cost, principles.Events, fields/pins.Acked, fields/feeds.Snapshot]
+  from: [principles.Cost, principles.Events, fields/pins.Opened, fields/feeds.Snapshot]

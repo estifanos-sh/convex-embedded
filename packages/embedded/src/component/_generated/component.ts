@@ -1540,6 +1540,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             cap?: string;
             field: string;
             pending: Array<{ high: number; low: number }>;
+            pin?: true;
             seq: number;
           }>;
           handles?: {
@@ -1577,6 +1578,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 next: ArrayBuffer;
                 pages: Array<ArrayBuffer>;
               };
+              pinned?: number;
               root: ArrayBuffer;
               seq: number;
               tops: ArrayBuffer;

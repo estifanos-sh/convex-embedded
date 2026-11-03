@@ -77,11 +77,12 @@ Joined:
 
 Parked:
   rule: >-
-    A field whose first pin its page's hold or `ack` took (fields/pins.yaml, Held, Acked) parks
+    A field whose first pin its page's hold or its snapshot's open took (fields/pins.yaml, Held,
+    Opened) parks
     behind its page's watch (sync/pages.yaml, Watch), through its snapshot's install too, which
     reads its head and answers its row again once the head moves: until then its feed would answer
     nothing, since the field's floor never passes its head, and the pin keeps every entry past the
-    seq disclosed for the feed to read once it joins. So a change to one row of a page
+    seq it was taken at for the feed to read once it joins. So a change to one row of a page
     has that row's fields alone join, never the page's. A store reopened while it is parked keeps it
     parked so. A page disclosing it at a later seq, a device record written in it, a pin refused or
     left unanswered, or the field let go, has it join at once.
@@ -90,7 +91,7 @@ Parked:
       Joined,
       Quiet,
       fields/pins.Held,
-      fields/pins.Acked,
+      fields/pins.Opened,
       sync/pages.Watch,
       principles.Cost,
       principles.Events,
@@ -157,7 +158,8 @@ Snapshot:
     carried that its answer did not admit (rolled back, cut or out of order) is not waited for. A read
     that discloses the field carries its open's answer (Carried), else it is asked for as soon as
     the read answers, beside the page's hold, and a watch's answer's as its page's write lands,
-    ahead of its `ack`; either is staged only once the disclosure is held. A disclosure that
+    ahead of its `ack`, carrying the field's first pin (fields/pins.yaml, Opened); either is staged
+    only once the disclosure is held. A disclosure that
     never lands lets the install go (LetGo).
   from: [Feed, principles.Cost]
   checked: [open, paged]

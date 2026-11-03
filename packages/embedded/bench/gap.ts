@@ -15,9 +15,8 @@ import type { Setting } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Holds, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
-import type { CatchUp, Cost } from "../../../docs/spec/sync/pages.yaml";
+import type { Ack, CatchUp, Cost } from "../../../docs/spec/sync/pages.yaml";
 import type { Ahead, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
-import type { Acked } from "../../../docs/spec/fields/pins.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const titled = makeFunctionReference<"query">("notes:titled");
@@ -299,7 +298,7 @@ export class GapCheck {
   /** {@link Cost}: the runs of the one page a viewer holds. */
   private static readonly PAGE_RUNS = 2;
 
-  /** {@link Acked} */
+  /** {@link Ack} */
   private static readonly ACK = 1;
 
   /** {@link Snapshot} */

@@ -179,6 +179,8 @@ struct Install {
     place: Place,
     pending: Vec<u64>,
     disclosing: Disclosing,
+    /// docs/spec/fields/pins.yaml, Opened
+    pin: bool,
 }
 
 /// Where the disclosure an install opened under stands (docs/spec/fields/feeds.yaml, Snapshot).
@@ -1547,24 +1549,76 @@ impl Feeds {
             return self.installed(session, tick, reference);
         };
         let held = place.clone();
-        let pending = session.store.read(move |store| {
+        let name = reference.to_owned();
+        let (pending, unpinned) = session.store.read(move |store| {
             let fields = store.fields();
             let base = fields.replica()?.base;
-            Ok(fields
-                .pending(&held.field())?
+            let pending = fields.pending(&held.field())?;
+            let unpinned = pending.is_empty()
+                && fields.pin_of(&name)?.is_none()
+                && fields
+                    .floors(std::slice::from_ref(&name))?
+                    .first()
+                    .is_none_or(Option::is_none);
+            let pending = pending
                 .into_iter()
                 .map(|counter| counter.saturating_sub(base))
-                .collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            Ok((pending, unpinned))
         })?;
+        // docs/spec/fields/pins.yaml, Opened
+        let pin = unpinned
+            && capability.seq > 0
+            && self.restored()
+            && !self.ridden.contains(reference)
+            && !self.redisclosing.contains_key(reference)
+            && self.held.get(reference).is_some_and(|feed| feed.seq == 0);
+        if pin {
+            let token = Self::opening(reference);
+            let first = Pin {
+                field: reference.to_owned(),
+                seq: Some(capability.seq),
+                capability: Some(capability.clone()),
+            };
+            self.ride(session, &token, vec![first])?;
+            self.park(&token, &BTreeSet::from([reference]));
+        }
         let install = Install {
             reference: reference.to_owned(),
             capability,
             place,
             pending,
             disclosing: Disclosing::Held,
+            pin,
         };
         self.asked(install, Step::Opening);
         Ok(())
+    }
+
+    fn opening(reference: &str) -> String {
+        format!("open {reference}")
+    }
+
+    /// docs/spec/fields/pins.yaml, Opened
+    fn opened_pin(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        install: &Install,
+        version: Option<u64>,
+    ) -> RemoteResult<()> {
+        if !install.pin {
+            return Ok(());
+        }
+        let token = Self::opening(&install.reference);
+        if let (Some(seq), Some(pins)) = (version, self.riding.get_mut(&token)) {
+            for pin in pins {
+                pin.seq = Some(seq);
+            }
+        }
+        let answers = version.map_or_else(Vec::new, |_| vec![Pinned::Taken]);
+        self.hold_answered(&token, &session.replica()?, answers);
+        self.named_hold(session, tick, &token)
     }
 
     /// Opens the snapshot of each field `merges` discloses that the device holds nothing of, as
@@ -1648,6 +1702,7 @@ impl Feeds {
                 place,
                 pending,
                 disclosing: Disclosing::Read(read),
+                pin: false,
             };
             match carried.remove(&install.reference) {
                 Some(opened) if install.pending.is_empty() => {
@@ -1660,75 +1715,6 @@ impl Feeds {
             }
         }
         self.send(session)?;
-        Ok(pins)
-    }
-
-    /// docs/spec/fields/pins.yaml, Acked
-    pub(crate) fn acking(
-        &self,
-        disclosed: &BTreeSet<String>,
-        owing: &BTreeMap<String, Pin>,
-    ) -> Vec<Pin> {
-        if !self.restored() {
-            return Vec::new();
-        }
-        disclosed
-            .iter()
-            .filter(|reference| {
-                !owing.contains_key(*reference)
-                    && self.due.contains(*reference)
-                    && !self.ridden.contains(*reference)
-                    && !self.redisclosing.contains_key(*reference)
-            })
-            .filter_map(|reference| {
-                let feed = self.held.get(reference.as_str())?;
-                let capability = feed.capability.as_ref().filter(|shown| shown.seq > 0)?;
-                (feed.seq == 0).then(|| Pin {
-                    field: reference.clone(),
-                    seq: Some(capability.seq),
-                    capability: Some(capability.clone()),
-                })
-            })
-            .collect()
-    }
-
-    /// docs/spec/fields/pins.yaml, Acked
-    pub(crate) fn acked(
-        &mut self,
-        session: &Session,
-        token: &str,
-        owing: BTreeMap<String, Pin>,
-    ) -> RemoteResult<Vec<Pin>> {
-        let fresh = owing
-            .into_values()
-            .filter_map(|pin| Some((self.held.get(pin.field.as_str())?.place.clone(), pin)))
-            .collect::<Vec<_>>();
-        if fresh.is_empty() || session.epoch()?.is_none() {
-            return Ok(Vec::new());
-        }
-        let pins = session.store.read(move |store| {
-            let fields = store.fields();
-            let mut pins = Vec::new();
-            for (place, pin) in fresh {
-                let name = &pin.field;
-                if fields.pending(&place.field())?.is_empty()
-                    && fields.pin_of(name)?.is_none()
-                    && fields
-                        .floors(std::slice::from_ref(name))?
-                        .first()
-                        .is_none_or(Option::is_none)
-                {
-                    pins.push(pin);
-                }
-            }
-            Ok(pins)
-        })?;
-        let fields = pins
-            .iter()
-            .map(|pin| pin.field.clone())
-            .collect::<BTreeSet<_>>();
-        self.ride(session, token, pins.clone())?;
-        self.park(token, &fields.iter().map(String::as_str).collect());
         Ok(pins)
     }
 
@@ -1965,7 +1951,12 @@ impl Feeds {
             };
             match step {
                 Step::Opening => opens.push((
-                    Snapshot::opens(&reference, &install.pending, &install.capability),
+                    Snapshot::opens(
+                        &reference,
+                        &install.pending,
+                        &install.capability,
+                        install.pin,
+                    ),
                     reference,
                 )),
                 Step::Reading {
@@ -2150,11 +2141,13 @@ impl Feeds {
                 if capability_refused(&refused)
                     .is_some_and(|(refusal, _)| refusal == "capabilityStale") =>
             {
+                self.opened_pin(session, &mut tick, &install, None)?;
                 self.gone(session, &mut tick, &install.reference)?;
                 return Ok(tick);
             }
             refused @ FunctionResult::ConvexError(_) => {
                 Self::report(&mut tick, WIRE_ENDPOINT_PUSH, &refused);
+                self.opened_pin(session, &mut tick, &install, None)?;
                 self.refuse(session, &install.reference, install.capability)?;
                 return Ok(tick);
             }
@@ -2188,6 +2181,7 @@ impl Feeds {
             }
         }
         let (mut opened, page, named) = Opened::decode(opened, &install.pending)?;
+        self.opened_pin(session, &mut tick, &install, opened.pinned)?;
         tick.named.extend(
             session
                 .store

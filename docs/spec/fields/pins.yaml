@@ -52,7 +52,7 @@ Retired:
 Disclosed:
   rule: >-
     A first pin shows the capability a page, feed or push handed the device, and goes in a push, in
-    the hold of the page that disclosed it (Held) or in the `ack` of its watch's answer (Acked); a
+    the hold of the page that disclosed it (Held) or in the open of its snapshot (Opened); a
     field held at seq 0, sealed or not, takes
     none, since a record at base 0 reads the same past any floor (fields/base.yaml, Empty): it is
     pinned by its push's `follow`, or once the device holds it past 0.
@@ -71,18 +71,19 @@ Held:
     carries none of those pins while the hold is on the wire, and the rest once it answers.
   from: [Disclosed, Carried, Refused, sync/pages.Hold, principles.NoLoss, principles.Cost]
 
-Acked:
+Opened:
   rule: >-
-    An `ack` carries alike the first pin of each field a watch's answer it acknowledges disclosed
-    past seq 0 that the device holds nothing of, no record of which is pending and no queued
-    mutation's read folds, at the seq and under the capability disclosed; the deployment takes and
-    answers them as a hold's, in the ack's transaction, and the push lane carries none of them
-    while the ack is on the wire, and the rest once it answers. The device looks only at the fields
-    the acknowledged answers disclosed, each once, in that ack. So a watch's answer that discloses
-    a field afresh costs its snapshot's open alone, never a call of pins or a feed (fields/feeds.yaml,
-    Parked). The first page's pins that pass the array limit or the argument bytes ride no ack and
-    the push lane carries them, as it does a field whose page closed before its ack.
-  from: [Held, Disclosed, sync/pages.Ack, principles.Cost]
+    A snapshot's open carries the first pin of each field it opens that the device holds nothing
+    of, no record of which is pending and no queued mutation's read folds, and the deployment takes
+    it in the open's transaction, as many as the transaction holds, at the version the open reads
+    or the field's floor where one has passed it since, under the capability the open shows, and
+    answers the seq of each it took beside the field's open, none once its replica is retired
+    (Retired); the push lane carries none of those pins while the open is on the wire, and the
+    rest once it answers. The device opens such a field's snapshot whenever a page's
+    answer discloses it afresh (fields/feeds.yaml, Snapshot), so a watch's answer that discloses a
+    field afresh costs its snapshot's open alone, never a call of pins or a feed (fields/feeds.yaml,
+    Parked), and the `ack` carries no pin.
+  from: [Held, Disclosed, Retired, fields/feeds.Snapshot, principles.Cost]
   checked: [gap, edited]
 
 Written:

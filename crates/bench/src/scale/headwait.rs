@@ -443,9 +443,7 @@ impl Played {
                     Some("remove") => r#"{"pages":[]}"#.to_owned(),
                     Some("ack") => {
                         let pages = request["pages"].as_array().map_or(0, Vec::len);
-                        let pinned =
-                            vec!["null"; request["pins"].as_array().map_or(0, Vec::len)].join(",");
-                        format!(r#"{{"acknowledged":{pages},"pinned":[{pinned}]}}"#)
+                        format!(r#"{{"acknowledged":{pages}}}"#)
                     }
                     Some("close") => {
                         let closed = request["pageIds"]

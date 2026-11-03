@@ -8,6 +8,7 @@ import { Retired } from "./retired";
 import type {
   Carried,
   Held,
+  Opened,
   Retired as RetiredLaw,
   Written,
 } from "../../../../../docs/spec/fields/pins.yaml";
@@ -99,6 +100,28 @@ export class Pins {
           return { code: "EMBEDDED_INVALID_ARGUMENT", refusal: refusal ?? "capabilityMissing" };
         await db.insert("pins", { field, writer, seq });
         return null;
+      }),
+    );
+  }
+
+  /** {@link Opened}, {@link RetiredLaw}: each answered with the seq the writer's pin stands at. */
+  static async opened(
+    this: void,
+    ctx: MutationCtx,
+    writer: string,
+    fields: readonly { field: string; seq: number }[],
+  ): Promise<number[]> {
+    if (fields.length === 0 || (await new Retired(ctx.db).has(writer))) return [];
+    const taking = await Pins.room(ctx, fields, PIN);
+    const floors = new Floors(ctx.db);
+    const held = await Pins.rows(ctx.db, writer, taking);
+    return await Promise.all(
+      taking.map(async ({ field, seq }, at) => {
+        const own = held[at];
+        if (own !== null && own !== undefined) return own.seq;
+        const pinned = (await floors.above(field, seq)) ? await floors.of(field) : seq;
+        await ctx.db.insert("pins", { field, writer, seq: pinned });
+        return pinned;
       }),
     );
   }

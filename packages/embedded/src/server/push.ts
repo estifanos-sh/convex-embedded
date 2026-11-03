@@ -52,6 +52,7 @@ import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Transport } from "./transport";
 import type { Install } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Opened } from "../../../../docs/spec/fields/pins.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
@@ -99,6 +100,7 @@ const pushRequestValidator = v.union(
         pending: v.array(runValidator),
         seq: v.number(),
         cap: v.optional(v.string()),
+        pin: v.optional(v.literal(true)),
       }),
     ),
   }),
@@ -126,7 +128,11 @@ const uploadAnswerValidator = v.union(
 );
 type UploadAnswer = Infer<typeof uploadAnswerValidator>;
 
-const openedValidator = v.object({ hold: v.optional(v.string()), ...shownValidator.fields });
+const openedValidator = v.object({
+  hold: v.optional(v.string()),
+  pinned: v.optional(v.number()),
+  ...shownValidator.fields,
+});
 
 const openedAnswerValidator = v.object({
   opened: v.array(v.union(openedValidator, Fieldwise.refusedValidator)),
@@ -895,7 +901,10 @@ export class Push {
     };
   }
 
-  /** Open a snapshot of a field the caller's page disclosed, under its capability. */
+  /**
+   * Open a snapshot of a field the caller's page disclosed, under its capability, taking its first
+   * pin where `pin` asks ({@link Opened}).
+   */
   private async open(
     ctx: Ctx,
     request: Extract<Request, { kind: "open" }>,

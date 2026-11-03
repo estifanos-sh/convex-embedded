@@ -325,7 +325,7 @@ own client, each on the same local backend and each holding a list of 64 notes' 
 interleaved rounds, medians, one table of measure, ours, plain Convex and ratio, with no wall-clock
 assertion: it fails when a one-row change to the held list of 64 or of 640 costs the deployment more
 than 5 runs (its mutation, the watch's answer, its `ack`, the run the `ack` causes and the open of a
-field the answer disclosed afresh, docs/spec/fields/pins.yaml, Acked) or the holder of 64 receives
+field the answer disclosed afresh, which takes its first pin, docs/spec/fields/pins.yaml, Opened) or the holder of 64 receives
 no fewer bytes for it than plain Convex's client does, or when a store reopened over either list,
 a row of it changed while it was closed, costs more than those runs but the mutation (4) or receives
 no fewer bytes before its rows show than plain Convex's client does (docs/spec/sync/pages.yaml,

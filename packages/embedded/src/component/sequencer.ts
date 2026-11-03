@@ -86,6 +86,7 @@ import {
 } from "./server";
 import type { Feed, Install, Quiet } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
+import type { Opened } from "../../../../docs/spec/fields/pins.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Pass as PassLaw, Settle, Swept } from "../../../../docs/spec/fields/floor.yaml";
 import type { Lookup } from "../../../../docs/spec/fields/lineage.yaml";
@@ -957,7 +958,12 @@ async function opening(
   };
 }
 
-const openedValidator = v.object({ hold: v.optional(v.string()), ...shownValidator.fields });
+/** A field's open, and the seq of the first pin it took ({@link Opened}). */
+const openedValidator = v.object({
+  hold: v.optional(v.string()),
+  pinned: v.optional(v.number()),
+  ...shownValidator.fields,
+});
 
 const openingValidator = v.array(
   v.union(
@@ -977,6 +983,7 @@ const openArgs = {
       pending: v.array(runValidator),
       seq: v.number(),
       cap: v.optional(v.string()),
+      pin: v.optional(v.literal(true)),
     }),
   ),
   ids: idFieldsValidator,
@@ -1038,7 +1045,8 @@ export const open = mutation({
     const detached = new Detached(ctx, handles);
     const woken: string[] = [];
     const opened: Infer<typeof openReturns> = [];
-    for (const each of read) {
+    const pinning: { at: number; field: string; seq: number }[] = [];
+    for (const [at, each] of read.entries()) {
       if ("refused" in each) {
         opened.push(each);
         continue;
@@ -1049,6 +1057,16 @@ export const open = mutation({
       const { hold, released } = await Snapshots.open(ctx.db, version, more);
       if (released && !(await detached.wake(version.field))) woken.push(version.field);
       opened.push(hold === undefined ? answer : { ...answer, hold });
+      const asked = args.fields[at];
+      if (asked?.pin === true && asked.pending.length === 0)
+        pinning.push({ at, field: version.field, seq: version.seq });
+    }
+    const pinned = await Pins.opened(ctx, new Writer(Bytes.of(args.writer)).hex, pinning);
+    for (const [index, seq] of pinned.entries()) {
+      const at = pinning[index]?.at;
+      const answer = at === undefined ? undefined : opened[at];
+      if (at !== undefined && answer !== undefined && !("refused" in answer))
+        opened[at] = { ...answer, pinned: seq };
     }
     await Retention.wake(ctx, woken);
     return opened;

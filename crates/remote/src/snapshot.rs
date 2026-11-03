@@ -20,6 +20,8 @@ pub(crate) struct Opened {
     pub tops: Vec<u8>,
     pub held: Vec<u64>,
     pub capability: Capability,
+    /// docs/spec/fields/pins.yaml, Opened
+    pub pinned: Option<u64>,
 }
 
 /// One answer page of a held snapshot, and where the next read goes on from.
@@ -42,13 +44,19 @@ impl Snapshot<'_> {
     /// deployment answers each its batch placed at or below the pinned seq. It is exact because
     /// each pending record's push went before it on the replica's one session, which runs them in
     /// order.
-    pub(crate) fn opens(field: &str, pending: &[u64], capability: &Capability) -> Value {
-        Object::default()
+    /// docs/spec/fields/pins.yaml, Opened: `pin` asks the field's first pin at the version opened.
+    pub(crate) fn opens(field: &str, pending: &[u64], capability: &Capability, pin: bool) -> Value {
+        let open = Object::default()
             .text("field", field)
             .value("pending", Self::runs(pending))
             .value("seq", count(capability.seq))
-            .text("cap", &capability.cap)
-            .finish()
+            .text("cap", &capability.cap);
+        if pin {
+            open.value("pin", Value::Boolean(true))
+        } else {
+            open
+        }
+        .finish()
     }
 
     pub(crate) fn open(
@@ -170,6 +178,7 @@ impl Opened {
                 "capability",
                 "page",
                 "named",
+                "pinned",
             ],
         )?;
         let page = fields.required("page")?;
@@ -191,6 +200,7 @@ impl Opened {
             tops: fields.bytes("tops")?,
             held,
             capability: Capability::decode(fields.required("capability")?)?,
+            pinned: fields.optional_count("pinned")?,
         };
         let named = crate::pull::named(fields.array("named")?)?;
         Ok((opened, page, named))
