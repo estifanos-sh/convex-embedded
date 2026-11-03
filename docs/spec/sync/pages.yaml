@@ -202,7 +202,8 @@ Held:
   rule: >-
     A query's pages leave the device only when the app drops it: a scope written this session names
     it and a later full scope does not; the partial scopes written while subscribing again drop
-    nothing.
+    nothing. A drop survives the store's close: a page the app dropped whose close has not been
+    answered is closed by the next session that connects, never held unwatched.
   from: []
   checked: [paged]
 

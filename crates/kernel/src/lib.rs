@@ -1043,9 +1043,7 @@ impl Core {
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;
                     self.end_firsts();
-                    if let ClientState::Active(client) = &mut self.client {
-                        client.close();
-                    }
+                    self.close_client();
                 }
             }
             input => self.give(input),
@@ -1678,7 +1676,15 @@ impl Core {
         self.phase = Phase::Stopping;
         self.end_firsts();
         self.hosted.stir();
+        self.close_client();
+    }
+
+    /// Stops the client behind the scope write the watches still owe it, so a page the app dropped
+    /// is closed by the next session (docs/spec/sync/pages.yaml, Held).
+    fn close_client(&mut self) {
         if let ClientState::Active(client) = &mut self.client {
+            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls);
+            self.watches.write(&lens, client);
             client.close();
         }
     }
