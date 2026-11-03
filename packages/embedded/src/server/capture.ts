@@ -35,6 +35,7 @@ import { Value } from "../client/value";
 import type { Versioned as VersionedRule } from "../../../../docs/spec/search/hosted.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 import type { Again } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Collected } from "../../../../docs/spec/mutations/delete.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -583,10 +584,6 @@ export class Capture implements HostedWriter, Reader {
   }
 
   /**
-   * Each row of a table with collaborative fields that this mutation deleted and that stood
-   * before it, with those fields: the component collects them once nothing needs them.
-   */
-  /**
    * The rows that stand with search filters other than the transaction found them in: each writes
    * a version of its searched texts ({@link Filter}).
    */
@@ -618,11 +615,12 @@ export class Capture implements HostedWriter, Reader {
     );
   }
 
+  /** Each row of a table with collaborative fields this mutation deleted ({@link Collected}). */
   async deleted(): Promise<{ table: string; rowId: string }[]> {
     const rows = [];
     for (const touched of this.ledger.rows()) {
       const fields = this.installation.mergeFields.get(touched.table);
-      if (!touched.plain || touched.inserted || fields === undefined) continue;
+      if (!touched.plain || fields === undefined) continue;
       if ((await this.known(touched.table, touched.id)) === null)
         rows.push({ table: touched.table, rowId: touched.id });
     }

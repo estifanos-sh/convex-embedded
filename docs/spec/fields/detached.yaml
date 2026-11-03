@@ -19,9 +19,11 @@ Waits:
 
 Slices:
   rule: >-
-    A step reads the field's ranges together, as many as its room holds were each document as large
-    as one may be, read and then deleted, each an equal share, head first, and reads again only a
-    range that filled its share, while its counted work, each range read and document deleted, stays
+    A step reads the field's ranges together, head first, giving its room, were each document as
+    large as one may be, read and then deleted, to each range in turn as its share: one document,
+    or as many as the range has given the step so far, so a long range soon takes the room alone
+    and costs a read per room's worth, not per document. It reads again only a range that filled
+    its share, ahead of the rest, while its counted work, each range read and document deleted, stays
     below the line on the 1 s execution limit over six (sync/reset.md, Work); a step its room or work
     ends schedules the next, so a pass costs the documents it deletes and a step per room's worth.
   from: [Order, principles.Cost]

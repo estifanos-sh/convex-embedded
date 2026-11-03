@@ -39,6 +39,20 @@ export const insert = replicated.mutation({
   },
 });
 
+/** A block inserted and deleted by one mutation, whose fields are collected as any deleted row's. */
+export const fleeting = replicated.mutation({
+  args: { paper: v.id("papers"), text: v.string() },
+  handler: async (ctx, { paper, text }) => {
+    const id = await ctx.db.insert("paragraphs", {
+      paper,
+      content: { text, marks: [] },
+      children: {},
+    });
+    await ctx.db.delete(id);
+    return id;
+  },
+});
+
 /** A keystroke: the block's input changed from `base` to `text`. */
 export const type = replicated.mutation({
   args: { id: v.id("paragraphs"), text: v.string(), base: v.optional(v.string()) },

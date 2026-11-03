@@ -12,6 +12,7 @@ import type {
   Driver as DriverLaw,
   Seeded as SeededLaw,
   Wake as WakeLaw,
+  Window as WindowLaw,
 } from "../../../../docs/spec/fields/sequencer.yaml";
 
 /**
@@ -82,24 +83,26 @@ export const drive = internalAction({
     term: v.number(),
     handles: v.optional(handlesValidator),
     listing: v.optional(listingValidator),
+    from: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { term, handles, listing }) => {
-    await new Driver(ctx, term, handles, listing).run();
+  handler: async (ctx, { term, handles, listing, from }) => {
+    await new Driver(ctx, term, handles, listing, from).run();
     return null;
   },
 });
 
-/** Hand the driver's term to a fresh `drive`, recording its job so a wake can tell it lives. */
+/** Hand the term and its cursor ({@link WindowLaw}) to a fresh `drive`, its job kept for a wake. */
 export const relay = internalMutation({
-  args: { term: v.number(), handles: v.optional(handlesValidator) },
+  args: { term: v.number(), handles: v.optional(handlesValidator), from: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { term, handles }) => {
+  handler: async (ctx, { term, handles, from }) => {
     const driver = await ctx.db.query("sequencers").first();
     if (driver === null || driver.term !== term) return null;
     const job = await ctx.scheduler.runAfter(0, internal.jobs.drive, {
       term,
       ...(handles === undefined ? {} : { handles }),
+      ...(from === undefined ? {} : { from }),
     });
     await ctx.db.patch(driver._id, { job });
     return null;

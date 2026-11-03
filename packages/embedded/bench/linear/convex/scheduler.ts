@@ -1,10 +1,8 @@
 import { actionGeneric, makeFunctionReference, mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 
-// The `reap` check's hold of the deployment's scheduler: Convex runs at most
-// `SCHEDULED_JOB_EXECUTION_PARALLELISM` (8) scheduled jobs at once, and a scheduled action holds its
-// slot until it returns (convex-backend `crates/application/src/scheduled_jobs/mod.rs`), so actions
-// waiting for the release keep every job scheduled meanwhile, the component's among them, waiting.
+// Convex runs at most `SCHEDULED_JOB_EXECUTION_PARALLELISM` (8) scheduled jobs at once, and an action
+// holds its slot until it returns (convex-backend `crates/application/src/scheduled_jobs/mod.rs`).
 
 const waiting = makeFunctionReference<"action">("scheduler:wait");
 const starting = makeFunctionReference<"mutation">("scheduler:begun");

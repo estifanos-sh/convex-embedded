@@ -19,6 +19,7 @@ import type { Window } from "../../../docs/spec/fields/sequencer.yaml";
 const create = makeFunctionReference<"mutation">("papers:create");
 const seed = makeFunctionReference<"mutation">("papers:seed");
 const insert = makeFunctionReference<"mutation">("papers:insert");
+const fleeting = makeFunctionReference<"mutation">("papers:fleeting");
 const type = makeFunctionReference<"mutation">("papers:type");
 const bold = makeFunctionReference<"mutation">("papers:bold");
 const clear = makeFunctionReference<"mutation">("papers:clear");
@@ -56,14 +57,7 @@ interface Counted {
   readonly ms: number;
 }
 
-/**
- * The `reap` product check ({@link Waits}, {@link Slices}, {@link Window}). `held`: a device deletes
- * `BLOCKS` blocks of a page it holds, then ten times as many; no reap run deletes nothing, and runs
- * per field and documents per run at 10N stay within 1.5x of N's. `deep`: `TYPED` hosted keystrokes
- * past an offline device's pin, then a hosted delete, collected past what one read takes. `queue`:
- * `QUEUED` fields queued while the scheduler is held, all placed (the run's guard bounds the wait)
- * and none refused.
- */
+/** The `reap` product check (`bench/SPEC.md`; {@link Waits}, {@link Slices}, {@link Window}). */
 export class ReapCheck {
   constructor(private readonly setting: Setting) {}
 
@@ -217,6 +211,18 @@ export class ReapCheck {
         `deep: the largest reap run wrote ${deep.mostWritten} documents, no range past one read's ${TAKE}`,
       );
     rows.push(ReapCheck.#row(scale, "deep", fields.length, ended - begun));
+
+    stage = "fleeting";
+    const fleeted = String(await hosted.mutation(create, { run: `${run}:fleeting` }));
+    const ids = [
+      String(await hosted.mutation(fleeting, { paper: fleeted, text: "h" })),
+      String(await device.mutation(fleeting, { paper: fleeted, text: "d" })),
+    ];
+    await device.idle();
+    const fleet = ids.flatMap((id) => FIELDS.map((field) => Lineage.ref("paragraphs", id, field)));
+    const stayed = await gone(fleet);
+    if (stayed.length > 0)
+      failures.push(`fleeting: ${stayed.length} tables still hold a field: ${stayed.join(", ")}`);
 
     stage = "queue";
     const devices = await Promise.all(

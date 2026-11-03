@@ -3,18 +3,19 @@
 Driver:
   rule: >-
     One driver term at a time starts a batch for each field with queued records and none running,
-    each field apart and in turn (Window), so a hot backlog hides no other field; it stops only by clearing its row under
-    its term and listing once more, and a record queued after wakes a fresh driver, so no queued
-    record waits on a wake that never comes; a push that queues no record wakes none.
+    each field apart and in turn (Window), so a hot backlog hides no other field; it stops only by
+    clearing its row under its term and listing once more, and a record queued after wakes a fresh
+    driver, so no queued record waits on a wake that never comes; a push that queues no record
+    wakes none.
   from: [principles.Events, principles.NoLoss]
 
 Window:
   rule: >-
     A term runs at most `sequencerRunning` batches at once, Convex's own count of scheduled jobs run
     at once; it lists that many fields past those running, from the field after the last it started,
-    wrapping to the first, starts each as a batch ends, and lists again once all have started: a
-    listing reads what it hands out whatever the queues hold, and an empty one means no field but
-    those running and resting has a record.
+    a relay's included, wrapping to the first, starts each as a batch ends, and lists again once all
+    have started: a listing reads what it hands out whatever the queues hold, and an empty one means
+    no field but those running and resting has a record.
   from: [Driver, principles.Cost]
   checked: [reap]
 
@@ -47,8 +48,8 @@ Seeded:
     query that found no term live, and the term starts its first batches from that listing: it is
     the listing a term reads, taken earlier, and a record queued after it has a wake of its own,
     which finds the term live, and is in the term's next listing. A listing that does not fit what
-    the wake may still schedule is not handed: the term lists for itself. Batches place by queue entry, so a record an older term placed since is skipped, never
-    placed twice.
+    the wake may still schedule is not handed: the term lists for itself. Batches place by queue
+    entry, so a record an older term placed since is skipped, never placed twice.
   from: [Wake, Driver]
   checked: [pushes]
 

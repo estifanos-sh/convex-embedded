@@ -37,14 +37,12 @@ export interface Listed {
  * another, each its own transaction; different fields' batches touch disjoint rows and run at once,
  * at most `sequencerRunning` of them ({@link Window}). A list of the queues, read in a query (a
  * snapshot, conflicting with nothing), names each batch's records, which the batch reads by id: a
- * record a push commits after the list joins a later batch, so no wait decides which. As each
- * batch ends the next listed field starts, and once every listed field has started the queues are
- * listed again past the fields still running, so records pushed during a batch join a later one.
- * Once no batch runs and the list is
- * empty, the driver stops and lists once more: a record a push queued before the stop is in that
- * list, and the driver resumes unless a wake already started another; one queued after it wakes a
- * fresh driver. Each list carries the driver's current term, and a term a wake has superseded starts
- * nothing more: it ends once its running batches do, so at most one term starts batches. Its
+ * record a push commits after the list joins a later batch, so no wait decides which. Once no
+ * batch runs and the list is empty, the driver stops and lists once more: a record a push queued
+ * before the stop is in that list, and the driver resumes unless a wake already started another;
+ * one queued after it wakes a fresh driver. Each list carries the driver's current term, and a
+ * term a wake has superseded starts nothing more: it ends once its running batches do, so at most
+ * one term starts batches. Its
  * batches call the search handles the wake that started it was handed; a batch refused
  * `EMBEDDED_DEFINITION` met one the app no longer has (a deploy moved it), so the driver stops at
  * once rather than run it again, and the next push's wake, or the next device call that hands the
@@ -79,8 +77,10 @@ export class Driver {
     private readonly term: number,
     private readonly handles: Handles | undefined,
     seeded?: Listing,
+    from?: string,
   ) {
     this.#seeded = seeded;
+    this.#from = from;
   }
 
   /**
@@ -157,13 +157,8 @@ export class Driver {
   }
 
   /**
-   * The oldest `limit` queued records of each of the first `fields` fields with any, past those
-   * `running`, in field order from the one after `from` and on from the first once the last is
-   * passed, so every field takes its turn ({@link Window}): empty only when no field but those has a
-   * record to list. A `resting` record (one whose batch of one lost to contention, or whose refusal
-   * failed) holds its field: nothing at or after it is listed, so no later record of the field is
-   * placed ahead of it. The `by_field` index is skipped from field to field, so a listing reads the
-   * records it hands out and the first of each field it passes.
+   * The oldest `limit` queued records of each of the next `fields` fields after `from`, wrapping
+   * ({@link Window}): none of a field `running`, nor at or after a `resting` record of its field.
    */
   static async list(
     this: void,
@@ -265,11 +260,8 @@ export class Driver {
         this.#limits.set(field, Math.min(LIMITS.sequencerBatch, limit * 2));
         break;
       } catch (error) {
-        if (Driver.#overloaded(error)) {
-          if (this.#started < LIMITS.sequencerRelay) continue;
-          break;
-        }
-        await this.#fail(field, batch, limit, error);
+        if (!Driver.#overloaded(error)) await this.#fail(field, batch, limit, error);
+        else if (this.#started < LIMITS.sequencerRelay && !this.#refused) continue;
         break;
       }
     }
@@ -405,6 +397,7 @@ export class Driver {
     await ctx.runMutation(internal.jobs.relay, {
       term,
       ...(this.handles === undefined ? {} : { handles: this.handles }),
+      ...(this.#from === undefined ? {} : { from: this.#from }),
     });
   }
 }

@@ -95,10 +95,7 @@ export class Detached {
     }
   }
 
-  /**
-   * Schedule a step of `field`'s pass once nothing needs the field ({@link Waits}); whether it is
-   * detached, so no floor pass collects it too ({@link Instead}).
-   */
+  /** Schedule a step of `field`'s pass ({@link Waits}); whether it is detached ({@link Instead}). */
   async wake(field: string): Promise<boolean> {
     const marker = await this.#marker(field);
     if (marker === null) return false;
@@ -146,7 +143,7 @@ export class Detached {
       await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
       return;
     }
-    let open = Detached.#held(this.ctx.db, field).map(([, range]) => range);
+    let open = Detached.#held(this.ctx.db, field).map(([, range]) => ({ range, given: 0 }));
     let work = 0;
     while (open.length > 0) {
       const room = await meter.count(
@@ -157,10 +154,16 @@ export class Detached {
         await this.ctx.db.patch(marker._id, { job: await this.#schedule(field) });
         return;
       }
-      const reading = open.slice(0, room);
-      const take = Math.floor(room / reading.length);
+      let left = room;
+      const reading = [];
+      for (const each of open) {
+        if (left === 0) break;
+        const take = Math.min(Math.max(1, each.given), left);
+        reading.push({ ...each, take });
+        left -= take;
+      }
       const taken = await Promise.all(
-        reading.map(async (range) => ({ range, held: await range(take) })),
+        reading.map(async (each) => ({ ...each, held: await each.range(each.take) })),
       );
       await Promise.all(
         taken.flatMap(({ held }) => held.map((doc) => this.ctx.db.delete(doc._id))),
@@ -168,7 +171,9 @@ export class Detached {
       const deleted = taken.reduce((sum, { held }) => sum + held.length, 0);
       work += Slice.ROW * (reading.length + deleted);
       open = [
-        ...taken.filter(({ held }) => held.length === take).map(({ range }) => range),
+        ...taken
+          .filter(({ held, take }) => held.length === take)
+          .map(({ range, given, take }) => ({ range, given: given + take })),
         ...open.slice(reading.length),
       ];
     }
