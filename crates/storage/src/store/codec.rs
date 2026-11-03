@@ -11,7 +11,7 @@ pub(super) fn resolve_pending_commit_ts(
 ) -> Result<(), StorageError> {
     for index in std::mem::take(&mut batch.commit_ts_doc_writes) {
         let write = batch.doc_writes.get_mut(index).ok_or_else(|| {
-            StorageError::Unsatisfiable(format!(
+            StorageError::Invariant(format!(
                 "commit timestamp document payload index {index} is out of range"
             ))
         })?;
@@ -25,7 +25,7 @@ pub(super) fn resolve_pending_commit_ts(
                 crate::data::Data::resolve_commit_ts(result, timestamp);
             }
             CommitMutation::None => {
-                return Err(StorageError::Unsatisfiable(
+                return Err(StorageError::Invariant(
                     "commit timestamp result flag requires an encoded mutation result".to_owned(),
                 ));
             }

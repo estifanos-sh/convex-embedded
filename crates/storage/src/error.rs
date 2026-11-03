@@ -42,6 +42,8 @@ pub enum StorageError {
     #[error("store written under another layout: {0}")]
     Layout(String),
 
+    /// Input the store refuses as it stands; an assumption of its own that broke is
+    /// [`Self::Invariant`].
     #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
@@ -177,8 +179,8 @@ impl StorageError {
     }
 
     /// Whether the store refused what it was handed, rather than failing itself: its engine,
-    /// instance, files, lease or clock, bytes of its own it cannot decode, or a commit whose
-    /// outcome it cannot tell.
+    /// instance, files, lease or clock, bytes of its own it cannot decode, an assumption of its
+    /// own that broke, or a commit whose outcome it cannot tell.
     #[must_use]
     pub const fn refuses(&self) -> bool {
         match self {

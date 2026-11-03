@@ -157,7 +157,7 @@ impl Txn<'_> {
                         )?
                         .is_none()
                     {
-                        return Err(StorageError::Unsatisfiable(
+                        return Err(StorageError::Invariant(
                             "remote schedule state changed during completion".to_owned(),
                         ));
                     }
@@ -185,7 +185,7 @@ impl Txn<'_> {
                 self.id_write(&mapping)?;
             }
             let job = self.schedule_read(job_id)?.ok_or_else(|| {
-                StorageError::Unsatisfiable("completed remote schedule disappeared".to_owned())
+                StorageError::Invariant("completed remote schedule disappeared".to_owned())
             })?;
             completed.push(job);
         }

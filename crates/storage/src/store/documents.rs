@@ -449,7 +449,7 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        out.ok_or_else(|| StorageError::Unsatisfiable("document work did not run".to_owned()))
+        out.ok_or_else(|| StorageError::Invariant("document work did not run".to_owned()))
     }
 
     pub(super) fn documents_run(
@@ -585,9 +585,9 @@ impl Txn<'_> {
 
     pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {
         let next = self.store().clock.lock().reading.wall_ns().max(
-            self.commit_ts_floor()?.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("commit timestamp overflow".to_owned())
-            })?,
+            self.commit_ts_floor()?
+                .checked_add(1)
+                .ok_or_else(|| StorageError::Invariant("commit timestamp overflow".to_owned()))?,
         );
         self.commit_ts_write(next)?;
         Ok(next)
@@ -819,7 +819,7 @@ impl Txn<'_> {
             if !self.texts_documents(table, &mut |documents, texts| {
                 documents.update_data(&doc_write.id, doc.data(), texts)
             })? {
-                return Err(StorageError::Unsatisfiable(format!(
+                return Err(StorageError::Invariant(format!(
                     "data-only update target was missing: {} {}",
                     doc_write.table, doc_write.id
                 )));

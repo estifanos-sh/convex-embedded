@@ -757,7 +757,7 @@ impl Outbox {
                     ..
                 } => (table, row_id, whole, *creation_time),
                 Image::Value { .. } => {
-                    return Err(StorageError::Unsatisfiable(
+                    return Err(StorageError::Invariant(
                         "an image's value is not an object".to_owned(),
                     ));
                 }

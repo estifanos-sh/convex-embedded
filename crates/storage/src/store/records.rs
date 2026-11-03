@@ -1076,7 +1076,7 @@ impl Samples {
             .filter(|table| !entries.iter().any(|(label, _, _)| label == table))
             .collect();
         if !missing.is_empty() {
-            return Err(StorageError::Unsatisfiable(format!(
+            return Err(StorageError::Invariant(format!(
                 "no layout sample reaches {}",
                 missing.join(", ")
             )));

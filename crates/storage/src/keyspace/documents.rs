@@ -1733,7 +1733,7 @@ impl Documents<'_, '_> {
         visit: &mut Bodies<'_>,
     ) -> Result<Found, StorageError> {
         let Some(prefix) = self.partition(false)? else {
-            return Err(StorageError::Unsatisfiable(
+            return Err(StorageError::Invariant(
                 "a search result names a missing partition".to_owned(),
             ));
         };
@@ -1817,7 +1817,7 @@ impl Documents<'_, '_> {
 #[cold]
 #[inline(never)]
 fn missing(id: &str) -> StorageError {
-    StorageError::Unsatisfiable(format!("an index entry names a missing document {id}"))
+    StorageError::Invariant(format!("an index entry names a missing document {id}"))
 }
 
 /// The keys a range reads from and to.

@@ -13,7 +13,7 @@ use crate::types::OriginKind;
 #[cold]
 #[inline(never)]
 fn not_run() -> StorageError {
-    StorageError::Unsatisfiable("keyspace work did not run".to_owned())
+    StorageError::Invariant("keyspace work did not run".to_owned())
 }
 
 #[cold]
@@ -467,7 +467,7 @@ impl Driver {
     pub(crate) fn fence(&self, ordered: bool) -> Result<(), StorageError> {
         self.live()?;
         if self.transaction_active() {
-            return Err(StorageError::Unsatisfiable(
+            return Err(StorageError::Invariant(
                 "WAL durability fence requires no active transaction".into(),
             ));
         }
@@ -669,7 +669,7 @@ impl Driver {
         self.live()?;
         let mut open = self.open.lock();
         if open.txn.is_some() {
-            return Err(StorageError::Unsatisfiable(
+            return Err(StorageError::Invariant(
                 "cannot start a transaction within a transaction".into(),
             ));
         }
@@ -688,7 +688,7 @@ impl Driver {
         self.live()?;
         let mut open = self.open.lock();
         let staged = open.txn.take().ok_or_else(|| {
-            StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
+            StorageError::Invariant("cannot commit - no transaction is active".into())
         })?;
         let frames = std::mem::take(&mut open.frames);
         if !self.writable() && staged.staged() {
@@ -722,7 +722,7 @@ impl Driver {
         let mut open = self.open.lock();
         open.frames.clear();
         if open.txn.take().is_none() {
-            return Err(StorageError::Unsatisfiable(
+            return Err(StorageError::Invariant(
                 "cannot rollback - no transaction is active".into(),
             ));
         }

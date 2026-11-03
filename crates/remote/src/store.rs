@@ -25,7 +25,7 @@ pub(crate) struct Store {
 #[cold]
 #[inline(never)]
 fn terminated() -> StorageError {
-    StorageError::Unsatisfiable("store job did not run: the store ended".to_owned())
+    StorageError::Invariant("store job did not run: the store ended".to_owned())
 }
 
 #[cold]

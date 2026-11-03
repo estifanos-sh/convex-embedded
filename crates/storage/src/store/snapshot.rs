@@ -117,7 +117,7 @@ fn rev_snapshot(state: &RevState) -> Result<Fields, StorageError> {
     }
     match Value::decode(&state.snapshot) {
         Ok(Value::Object(root)) => Ok(root),
-        Ok(_) => Err(StorageError::Unsatisfiable(
+        Ok(_) => Err(StorageError::Invariant(
             "a rev snapshot must be an object".to_owned(),
         )),
         Err(refusal) => Err(StorageError::Decode {

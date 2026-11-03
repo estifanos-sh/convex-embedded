@@ -79,11 +79,9 @@ impl Txn<'_> {
         } = disposition;
         let record = self
             .origin_record_read(generation, identity_key, kind, record_key)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("originated record is missing".to_owned())
-            })?;
+            .ok_or_else(|| StorageError::Invariant("originated record is missing".to_owned()))?;
         if record.flags != ORIGIN_FLAGS_NONE {
-            return Err(StorageError::Unsatisfiable(
+            return Err(StorageError::Invariant(
                 "originated record already has a disposition".to_owned(),
             ));
         }

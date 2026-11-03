@@ -179,7 +179,7 @@ impl Txn<'_> {
         }
         self.driver.keys(&mut |keys| {
             let mut content = keys.content_read(sha256)?.ok_or_else(|| {
-                StorageError::Unsatisfiable("a file holds bytes the store does not".to_owned())
+                StorageError::Invariant("a file holds bytes the store does not".to_owned())
             })?;
             content.holders += 1;
             keys.content_write(sha256, content);

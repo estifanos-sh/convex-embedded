@@ -21,6 +21,9 @@
 //! `unread`: a retained result whose last page left while its entry still read it is deleted
 //! once the entry is released or reads another key, as one a page left is.
 //!
+//! `piece`: a split's later piece the store refuses is read again whole, once
+//! (docs/spec/queries/watches.yaml, `StoreRefused`).
+//!
 //! `untaken`: a `rows` answer the store takes nothing of, then the next; the page lands whole,
 //! held once, in the session and reopened (docs/spec/sync/pages.yaml, Untaken).
 //!
@@ -412,6 +415,58 @@ fn unread(dir: &Path) -> Result<usize, String> {
     )
 }
 
+/// The whole re-runs asked before the socket was lost, the piece's answers, and its query's rows
+/// while the re-read was on the wire and once it landed.
+fn piece(dir: &Path) -> Result<(usize, usize, Vec<String>, Vec<String>), String> {
+    let (store, entropy) = super::driver::store(dir, "piece")?;
+    super::driver::prepare(&store, &crate::fixture::device::schema())
+        .map_err(|error| error.to_string())?;
+    let mut deployment = super::driver::entered(store, entropy, 3)?;
+    deployment.pieced = 1..2;
+    deployment.pieces = 2;
+    deployment.tampered = Some(10_001);
+    deployment.rerunning = true;
+    deployment.stall = Some(0);
+    deployment.drain()?;
+    let asked = deployment.whole;
+    let meanwhile = rows(&deployment.store, "notes:list:1")?;
+    deployment.stall = None;
+    deployment.reconnect()?;
+    let landed = rows(&deployment.store, "notes:list:1")?;
+    let answers = deployment
+        .answered
+        .iter()
+        .filter(|id| *id == "pg10001")
+        .count();
+    Ok((asked, answers, meanwhile, landed))
+}
+
+fn piece_gate(dir: &Path) -> Result<bool, String> {
+    let (asked, answers, meanwhile, landed) = piece(dir)?;
+    let chain = ["r1", "r10001", "r20001"].map(str::to_owned);
+    let prefix = meanwhile.len() < chain.len() && meanwhile[..] == chain[..meanwhile.len()];
+    let whole = landed == chain;
+    println!(
+        "piece: {asked} whole re-runs asked, {answers} answers; result {} meanwhile, {} landed",
+        meanwhile.join(","),
+        landed.join(",")
+    );
+    let held = asked == 1 && answers == 2 && prefix && whole;
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "piece: a refused piece is read again whole once",
+            "answers of the piece, results whole after it",
+            (2, 1),
+            (small(answers), small(usize::from(prefix && whole))),
+            "= 2, 1",
+            held
+        )
+    );
+    Ok(held)
+}
+
 /// The rows the page of `notes:list:0` fingerprints, its result names, and of `rows` the store
 /// holds.
 fn holding(store: &EmbeddedStore, rows: &[&str]) -> Result<[Vec<String>; 3], String> {
@@ -576,6 +631,7 @@ fn untaken_gate(dir: &Path) -> Result<bool, String> {
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let mut held = untaken_gate(dir)?;
+    held &= piece_gate(dir)?;
     let (left, answered, ordered) = rekeyed(dir)?;
     let distinct = answered
         .iter()

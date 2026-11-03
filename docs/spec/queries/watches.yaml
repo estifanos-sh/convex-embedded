@@ -173,8 +173,10 @@ StoreRefused:
   rule: >-
     A page answer the store refuses (a table or shape its bundle does not place, a payload the
     protocol does not allow, a row it names that the device does not hold), an open's, a re-run's
-    or a `rows` answer's alike, drops the page, and its entry reads it whole once; an answer of any
-    kind not in the wire's shape is a protocol error (sync/replication.yaml, Terminal). A page the store
+    or a `rows` answer's alike, drops the page, and its entry reads it whole once: an entry's only
+    page opens again, and a page beside others (a piece of a split) is held pending, its part
+    cleared so its query loads, and re-run naming no row it holds; an answer of any kind not in the
+    wire's shape is a protocol error (sync/replication.yaml, Terminal). A page the store
     refuses after that whole re-read stays held with its part cleared, so its query loads, keeping
     its rows, files and fields, and its watch reports the refusal once, since no change of the store
     can make it holdable; it asks no `rows` read. It is read whole again, by a re-run, only when its
@@ -184,7 +186,8 @@ StoreRefused:
     the write answers over), the session reconnects, which runs every query again as Convex's client
     does, or the store reopens, holding none of its fingerprints. A write of it carrying no row
     failing, or the store failing in itself (its engine, instance, files, lease or clock, bytes of
-    its own it cannot decode, a rollback it could not finish, or a commit of unknown outcome) rather
+    its own it cannot decode, an assumption of its own that broke (errors/codes.yaml, Invariant),
+    a rollback it could not finish, or a commit of unknown outcome) rather
     than refusing what it was handed, is the store's own failure, which ends the driver, as it does
     for every write the driver stages.
   from: [Refused, sync/pages.Applied, sync/replication.Terminal, principles.Events]

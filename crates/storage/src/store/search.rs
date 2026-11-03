@@ -62,6 +62,12 @@ fn unsatisfiable(what: &str, name: &str) -> StorageError {
     StorageError::Unsatisfiable(format!("{what} {name}"))
 }
 
+#[cold]
+#[inline(never)]
+fn broken(what: &str, name: &str) -> StorageError {
+    StorageError::Invariant(format!("{what} {name}"))
+}
+
 impl Txn<'_> {
     /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
     /// index's rows with the mutation's staged rows laid over them, the first [`value::Limits::SEARCH_RESULTS`] of that
@@ -103,7 +109,7 @@ impl Txn<'_> {
         let mut entries = Vec::with_capacity(spec.staged.len());
         for row in &spec.staged {
             let Ok(mut fields) = value::Entries::new(row.fields) else {
-                return Err(unsatisfiable("a staged document is not an object", &row.id));
+                return Err(broken("a staged document is not an object", &row.id));
             };
             entries.push(layout.entry(&mut fields, row.creation_time, None));
         }
@@ -362,7 +368,7 @@ fn merged(
         }
         let (head, id) = search
             .named(number)?
-            .ok_or_else(|| unsatisfiable("a posting has no head", &number.to_string()))?;
+            .ok_or_else(|| broken("a posting has no head", &number.to_string()))?;
         if !head.admits(wanted) {
             continue;
         }

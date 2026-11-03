@@ -104,7 +104,7 @@ pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
         slots.push(Arc::new(Handle(handle)));
     }
     if slots.is_empty() {
-        return Err(StorageError::Unsatisfiable(format!(
+        return Err(StorageError::Invariant(format!(
             "the worker registered no OPFS file for {path}"
         )));
     }
@@ -120,7 +120,7 @@ pub(crate) fn file(name: &str) -> Result<Arc<dyn lsm::File>, StorageError> {
     // SAFETY: the name is valid for its length for this call; the import copies it.
     let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
     if handle < 0 {
-        return Err(StorageError::Unsatisfiable(format!(
+        return Err(StorageError::Invariant(format!(
             "the worker registered no OPFS file {name}"
         )));
     }

@@ -1332,8 +1332,9 @@ pub(super) struct Deployment {
     pub(super) fetches: usize,
     /// The first pins each snapshot `open` asked for (docs/spec/fields/pins.yaml, Opened).
     opened_pins: Vec<usize>,
-    /// The re-runs the driver asked for.
+    /// The re-runs the driver asked for, and those naming no row the device holds.
     pub(super) reruns: usize,
+    pub(super) whole: usize,
     /// Whether a re-run is answered with its page whole, as an open's is.
     pub(super) rerunning: bool,
     /// Whether a re-run serves the page as the deployment holds it, rather than a fresh one.
@@ -1350,6 +1351,9 @@ pub(super) struct Deployment {
     pub(super) withhold: Option<String>,
     /// The entry (by `n`) whose pages name a table the device's schema does not hold.
     pub(super) foreign: Option<usize>,
+    /// The page (by its number) whose next open answer names a table the device's schema does
+    /// not hold.
+    pub(super) tampered: Option<usize>,
     /// The pushes on the wire and their pins, answered only by `commit`.
     pub(super) pushes: Vec<(u64, usize)>,
     /// The driver's last pending counts.
@@ -1379,6 +1383,7 @@ impl Deployment {
             fetches: 0,
             opened_pins: Vec::new(),
             reruns: 0,
+            whole: 0,
             rerunning: false,
             serving: false,
             pieced: 0..0,
@@ -1387,6 +1392,7 @@ impl Deployment {
             stall: None,
             withhold: None,
             foreign: None,
+            tampered: None,
             pushes: Vec::new(),
             pending: None,
             answered: Vec::new(),
@@ -1596,6 +1602,12 @@ impl Deployment {
         let pages = ats
             .iter()
             .map(|at| {
+                let table = if self.tampered == Some(*at) {
+                    self.tampered = None;
+                    r#""table":"foreign""#
+                } else {
+                    table
+                };
                 let page = Self::page(None, *at, hash, "x").replace(r#""table":"notes""#, table);
                 self.keep(*at, &page);
                 self.answered.push(format!("pg{at}"));
@@ -1632,6 +1644,9 @@ impl Deployment {
     /// A re-run counted, and its page whole when re-runs are answered.
     fn rerun(&mut self, request: &serde_json::Value) -> Option<String> {
         self.reruns += 1;
+        if request["known"]["$bytes"] == "" {
+            self.whole += 1;
+        }
         if !self.rerunning {
             return None;
         }

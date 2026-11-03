@@ -723,8 +723,9 @@ pub(crate) struct RowsLane {
     last: BTreeMap<String, Value>,
     /// Held pages whose newest result the store's record does not hold yet.
     fresh: BTreeSet<Arc<str>>,
-    /// Entries whose page the store refused, read whole again since and not yet landed.
-    rereading: BTreeSet<Arc<str>>,
+    /// Each page the store refused, by entry and position, read whole again since and not yet
+    /// landed.
+    rereading: BTreeSet<(Arc<str>, String)>,
     /// How many held pages file their result under each key, and the keys a page or a scope
     /// entry left or went from since a sweep: a retained result nothing reads is deleted (`sweep`).
     filed: BTreeMap<ResultKey, usize>,
@@ -1136,7 +1137,15 @@ impl RowsLane {
             self.opening.remove(key);
             self.front.remove(key);
             self.orphans.remove(key);
-            self.rereading.remove(key);
+            let reread = self
+                .rereading
+                .range((Arc::clone(key), String::new())..)
+                .take_while(|(entry, _)| entry == key)
+                .cloned()
+                .collect::<Vec<_>>();
+            for page in reread {
+                self.rereading.remove(&page);
+            }
             self.pins.remove(key);
             self.repinning.remove(key);
             // The key stays named: pages of it that restore finds later are let go of there.
@@ -1487,16 +1496,53 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Drops a page whose rows the store may not hold as its answers say: its rows leave, and its
-    /// scope entry opens a fresh one.
-    pub(crate) fn discard(&mut self, pulls: &mut PullLane, page_id: &str) {
-        let scope = self.pages.get(page_id).map(|held| Arc::clone(&held.scope));
-        self.forget(page_id);
-        Self::release(pulls, Self::key(page_id));
-        // A take opens nothing: only a reconcile opens the entry.
-        if let Some(scope) = scope {
+    /// Reads again whole a page whose rows the store may not hold as its answers say
+    /// (docs/spec/queries/watches.yaml, `StoreRefused`).
+    pub(crate) fn discard(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        page_id: &str,
+    ) -> RemoteResult<()> {
+        let page_id = &self.page_key(page_id);
+        let Some(held) = self.pages.get(page_id) else {
+            return Ok(());
+        };
+        let scope = Arc::clone(&held.scope);
+        if self.entry_pages(&scope).nth(1).is_none() {
+            self.forget(page_id);
+            Self::release(pulls, Self::key(page_id));
+            // A take opens nothing: only a reconcile opens the entry.
             self.reopen(scope);
+            return Ok(());
         }
+        let mut held = held.asked();
+        held.prints = Arc::from([]);
+        held.answer(None);
+        let part = Part {
+            id: page_id.to_string(),
+            position: held.position.clone(),
+            result: None,
+            page: None,
+        };
+        self.unask(session, page_id);
+        self.hold(Arc::clone(page_id), held);
+        let generation = self.stage(
+            session,
+            pulls,
+            page_id,
+            Self::empty(),
+            vec![part],
+            (true, None),
+        )?;
+        if let Some(fresh) = self
+            .pages
+            .get_mut(page_id)
+            .and_then(|page| page.fresh.as_mut())
+        {
+            fresh.generation = Some(generation);
+        }
+        Ok(())
     }
 
     /// docs/spec/queries/watches.yaml, `StoreRefused`
@@ -1512,9 +1558,12 @@ impl RowsLane {
             return Ok(());
         };
         let scope = Arc::clone(&held.scope);
-        if !self.refusing.contains_key(page_id) && self.rereading.insert(Arc::clone(&scope)) {
-            self.discard(pulls, page_id);
-            return Ok(());
+        if !self.refusing.contains_key(page_id)
+            && self
+                .rereading
+                .insert((Arc::clone(&scope), held.position.clone()))
+        {
+            return self.discard(session, pulls, page_id);
         }
         self.refusing
             .entry(page_id.to_owned())
@@ -1620,7 +1669,10 @@ impl RowsLane {
         let scope = page.primary().then(|| Arc::clone(&page.scope));
         // A refused page's cleared part landing is not its rows landing.
         if !self.refusing.contains_key(page_id) {
-            self.rereading.remove(&entry);
+            if page.answered {
+                self.rereading
+                    .remove(&(Arc::clone(&entry), page.position.clone()));
+            }
             if self.failed(&entry)
                 && !self
                     .entry_pages(&entry)
