@@ -262,6 +262,12 @@ impl Field {
 
     /// The container at `path`: a step at a time, a map's key or a list's item.
     fn handle(&self, path: &[Step]) -> Result<u32, Error> {
+        self.container(path)?
+            .ok_or_else(|| Error::mismatch("a container the field does not hold"))
+    }
+
+    /// The container at `path`, none when the field does not hold it.
+    fn container(&self, path: &[Step]) -> Result<Option<u32>, Error> {
         let mut at = 0;
         for step in path {
             let next = match step {
@@ -275,9 +281,12 @@ impl Field {
                 }
                 Step::Item(item) => self.item(at, item)?,
             };
-            at = next.ok_or_else(|| Error::mismatch("a container the field does not hold"))?;
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            at = next;
         }
-        Ok(at)
+        Ok(Some(at))
     }
 
     /// The container of list `handle`'s item `item`, none for an item that has none.
@@ -588,7 +597,10 @@ impl Field {
 
     /// docs/spec/fields/conflicts.yaml, Commutes
     pub fn splits(&self, op: &Op) -> Result<bool, Error> {
-        match (&self.held(self.handle(&op.path)?).body, &op.form) {
+        let Some(handle) = self.container(&op.path)? else {
+            return Ok(false);
+        };
+        match (&self.held(handle).body, &op.form) {
             (Container::Text(text), form) => text.splits(form),
             (Container::List(list), OpForm::List(form)) => list.splits(form),
             _ => Ok(false),

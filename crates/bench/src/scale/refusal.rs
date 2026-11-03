@@ -1,6 +1,7 @@
 //! `refusal`: `n` held pages, the store refusing the first's rows, and a write applied after they
-//! answered: every watch answering unchanged past its commit releases the write, the refused one's
-//! among them (docs/spec/sync/pages.yaml, Applied; docs/spec/queries/watches.yaml, `StoreRefused`).
+//! answered: every watch answering unchanged at its commit's time releases the write, the refused
+//! one's among them (docs/spec/sync/pages.yaml, Applied; docs/spec/queries/watches.yaml,
+//! `StoreRefused`).
 
 use std::path::Path;
 
@@ -57,7 +58,6 @@ fn released(dir: &Path, n: usize) -> Result<(bool, usize), String> {
             )
         })
         .collect::<Vec<_>>();
-    deployment.transition(deployment.version.0, &[]);
     deployment.transition(deployment.version.0, &unchanged);
     deployment.drain()?;
     let refused = deployment
@@ -81,7 +81,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         refused == 1 && refused_m == 1,
     );
     held &= report(
-        "refusal: an applied write released once every page answered past it",
+        "refusal: an applied write released once every page answered at its commit",
         "writes released",
         n,
         i64::from(small),

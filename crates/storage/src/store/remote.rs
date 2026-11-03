@@ -1392,8 +1392,8 @@ impl Txn<'_> {
         at.is_finite().then(|| at.max(0.0).to_bits().cast_signed())
     }
 
-    /// Releases the settled rows written before `through`, the deployment time every held page
-    /// has answered at or after: one a held query lists, or the device's own pending write
+    /// Releases the settled rows written at or before `through`, the deployment time every held
+    /// page has answered at or after: one a held query lists, or the device's own pending write
     /// still holds, stays; every other leaves the device. A release reads at most `limit` of
     /// them; whether any wait still is returned beside what it changed.
     pub(super) fn remote_settled_release(

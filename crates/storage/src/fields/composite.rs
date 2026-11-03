@@ -1240,10 +1240,7 @@ impl Composite {
             let apply = |field: &mut Field| field.apply(op, tag, owner);
             self.canonical.reach(pages, apply)?;
             if kept
-                && (self
-                    .overlay
-                    .reach(reader, |field| field.splits(op))
-                    .unwrap_or(true)
+                && (self.overlay.reach(reader, |field| field.splits(op))?
                     || self.overlay.reach(reader, apply).is_err())
             {
                 self.fold(author);
