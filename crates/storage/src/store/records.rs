@@ -789,7 +789,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     op,
                     7,
                     3,
-                    5,
+                    full.then_some(5),
                     full.then(|| Base {
                         server_document_id: Some("hosted".to_owned()),
                         projection_hash: Some("projection".to_owned()),

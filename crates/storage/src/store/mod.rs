@@ -90,7 +90,7 @@ struct DirtyHead {
     change: RowChange,
     updated_commit_seq: i64,
     updated_time: i64,
-    committed_at: i64,
+    committed_at: Option<i64>,
 }
 
 impl DirtyHead {

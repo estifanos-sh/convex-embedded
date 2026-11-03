@@ -113,7 +113,7 @@ impl Txn<'_> {
             })
         };
         self.driver.keys(&mut |keys| {
-            keys.dirty_write(&identity, row, op, commit_seq, now_ms, 0, base.take())
+            keys.dirty_write(&identity, row, op, commit_seq, now_ms, None, base.take())
         })
     }
 

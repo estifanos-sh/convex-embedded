@@ -23,8 +23,8 @@ pub(crate) struct Dirty {
     pub(crate) updated_time: i64,
     pub(crate) server_document_id: Option<String>,
     pub(crate) base_projection_hash: Option<String>,
-    /// The deployment time a settled write waits for a page to answer at, zero until it settles.
-    pub(crate) committed_at: i64,
+    /// The deployment time a settled write waits for a page to answer at.
+    pub(crate) committed_at: Option<i64>,
 }
 
 /// The server base a dirty head records, when a write takes it from the row's projection.
@@ -43,7 +43,7 @@ impl Dirty {
             .int(self.updated_time)
             .opt_packed(self.server_document_id.as_deref())
             .opt_packed(self.base_projection_hash.as_deref())
-            .int(self.committed_at)
+            .opt_int(self.committed_at)
             .into_bytes()
     }
 
@@ -63,7 +63,7 @@ impl Dirty {
             updated_time: values.int()?,
             server_document_id: values.opt_packed()?,
             base_projection_hash: values.opt_packed()?,
-            committed_at: values.int()?,
+            committed_at: values.opt_int()?,
         })
     }
 }
@@ -158,7 +158,7 @@ impl Keys<'_> {
         op: RowChangeOp,
         commit_seq: i64,
         now_ms: i64,
-        committed_at: i64,
+        committed_at: Option<i64>,
         base: Option<Base>,
     ) -> Result<(), StorageError> {
         let held = self.dirty_read(identity, row)?;

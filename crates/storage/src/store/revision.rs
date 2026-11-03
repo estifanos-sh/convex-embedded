@@ -359,7 +359,15 @@ impl Txn<'_> {
             let Some(held) = keys.dirty_read(&identity, row)? else {
                 return Ok(());
             };
-            keys.dirty_write(&identity, row, held.op, SETTLED, now_ms, committed_at, None)
+            keys.dirty_write(
+                &identity,
+                row,
+                held.op,
+                SETTLED,
+                now_ms,
+                Some(committed_at),
+                None,
+            )
         })
     }
 
@@ -375,10 +383,10 @@ impl Txn<'_> {
         let Some(dirty) = self.read_dirty_head(REVISIONS, local_id)? else {
             return Ok(false);
         };
-        if dirty.updated_commit_seq == SETTLED
-            && record
-                .logical_clock
-                .is_some_and(|at| at >= dirty.committed_at)
+        if dirty
+            .committed_at
+            .zip(record.logical_clock)
+            .is_some_and(|(committed, at)| at >= committed)
         {
             self.clear_pending_row(REVISIONS, local_id)?;
             return Ok(false);

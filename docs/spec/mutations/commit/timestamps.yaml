@@ -8,6 +8,17 @@ Allocate:
     or mutation response's), so every held row is at or below the floor.
   from: [principles.Convex, principles.Deterministic]
 
+Creation:
+  rule: >-
+    A device-created row's `_creationTime` is Convex's `f64` milliseconds from a clock that only
+    rises: a reading takes the wall clock when it is past `last`, else `last + 1/64`, and every
+    deployment timestamp a landed page's or a settlement's rows carry raises `last` to that
+    timestamp's milliseconds rounded up, as Convex's
+    `CreationTime::for_transaction` does to its snapshot, so `floor(_creationTime) * 1_000_000` is
+    at or above every deployment timestamp the device has seen. The rounding is the one conversion
+    of a deployment timestamp out of nanoseconds, and is exact.
+  from: [Allocate, principles.Convex]
+
 Snapshot:
   rule: >-
     `getSnapshotTs()` is the floor, read at a run's first call and shared with every run it nests; a
