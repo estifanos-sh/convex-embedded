@@ -1000,7 +1000,7 @@ impl Played {
             }
         }
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),
@@ -1060,10 +1060,11 @@ impl Played {
                             groups.join(",")
                         ));
                     }
-                    if add["type"] == "Add" && request["kind"] == "watch" {
-                        let id = request["pageId"].as_str().unwrap_or("");
+                    if add["type"] == "Add" && request["kind"] == "span" {
+                        let page = serde_json::from_str(&self.page()).map_err(|e| e.to_string())?;
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                            super::driver::spanned(&page)?
                         ));
                     }
                 }

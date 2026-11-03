@@ -1693,6 +1693,16 @@ impl Core {
         }
     }
 
+    /// Stops the client for `call` behind the scope write the watches still owe it
+    /// (docs/spec/sync/pages.yaml, Held).
+    pub(crate) fn stop_client(&mut self, call: u64) {
+        if let ClientState::Active(client) = &mut self.client {
+            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls);
+            self.watches.write(&lens, client);
+            client.stop(call);
+        }
+    }
+
     /// The deployment's state was reset under the store: the instance ends as one whose store
     /// ended does, and the reopen empties the path first, its outbox carrying every write it had not
     /// sent, as a release's store opens (docs/spec/sync/reset.md, Epoch). An instance already

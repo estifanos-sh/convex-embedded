@@ -88,4 +88,4 @@ its head.
 A page whose run read a row reruns whenever a collaborative field of the row that it shows (built,
 returned or outlined) moves, or any field of the row starts or goes; a field it neither read nor
 returned moves under it rerunning nothing (fields/disclosure.yaml, Lazy), its manifest the same at
-every seq (sync/pages.yaml, Hash).
+every seq (sync/pages.yaml, Fingerprint).

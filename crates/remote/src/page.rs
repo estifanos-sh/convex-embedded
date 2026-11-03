@@ -1,9 +1,8 @@
-//! The row-sync wire: the `embedded:pull` reads that open and re-run the pages a replica holds and
-//! the watches that keep them current, and the `embedded:page` requests that hold, acknowledge and
-//! close them.
+//! The row-sync wire: the `embedded:pull` reads that open and re-run the pages a replica holds,
+//! the spans that watch them and the rows a span's change fetches, and the `embedded:page`
+//! requests that hold and close them.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
 /// What a staged page's id begins with until its hold names it: no id the deployment issues does.
 const STAGED: &str = "~";
@@ -11,11 +10,9 @@ const STAGED: &str = "~";
 use crate::{
     codec::{Number, Object},
     fields::Fields,
-    pull::{
-        Capability, Disclosed, PullChange, PullMember, PullMembers, PullMerge, PullPage, PullPart,
-    },
+    pull::{Capability, Disclosed, Listed, PullChange, PullMember, PullMerge, PullPage, PullPart},
     push::{count, Pinned, RuntimeWireIdentity},
-    sync::{SerializedArgs, SyncClient, Timestamp, Value},
+    sync::{Timestamp, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
 
@@ -89,22 +86,15 @@ pub enum PageRequest {
     Open { opens: Vec<Value> },
     Rerun {
         page_id: String,
-        /// The base the store holds the page at: a page held at another base than the
-        /// deployment's is answered every body.
-        base: Option<i64>,
+        /// docs/spec/sync/pages.yaml, Watch: the page's span as its registration named it.
+        span: ::value::Object,
+        /// docs/spec/sync/pages.yaml, Fingerprint: the rows the store holds of the page, whose
+        /// bodies the answer leaves out.
+        known: Vec<u8>,
     },
     /// Closes `page_ids` in order; the deployment answers each it closed, as many as its
     /// transaction holds room for.
     Close { page_ids: Vec<String> },
-    /// A watching replica's subscription to one page it holds, read through `embedded:pull`.
-    Watch { page_id: String },
-    /// What a watching replica took up from its pages' answers, which the deployment answers
-    /// later reads of each page against. It applies them in order while its transaction holds
-    /// back as much as the largest one spent, and answers how many it applied.
-    Ack {
-        /// Each page as [`Taken::page`] names it.
-        pages: Vec<Value>,
-    },
     /// docs/spec/sync/pages.yaml, Hold
     Hold {
         registration: Value,
@@ -112,75 +102,6 @@ pub enum PageRequest {
     },
     /// Every page of a replica this store left, which the deployment removes in slices.
     Remove { replica_id: String },
-}
-
-/// What the store took up of one page's answer, against the members and the result part the
-/// deployment answered it against, which stand at `base`: each row the answer carried, by table
-/// and id, with its member hash, each row the answer no longer returns, and the digest
-/// of the part it carried whole. It costs what the answer changed, never the page.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Taken {
-    pub base: i64,
-    pub changed: BTreeMap<(String, String), String>,
-    pub removed: BTreeSet<(String, String)>,
-    pub result: Option<String>,
-}
-
-impl Taken {
-    /// `later`, taken after this, applied over it.
-    pub fn then(&mut self, later: Self) {
-        if later.result.is_some() {
-            self.result = later.result;
-        }
-        for key in later.removed {
-            self.changed.remove(&key);
-            self.removed.insert(key);
-        }
-        for (key, hash) in later.changed {
-            self.removed.remove(&key);
-            self.changed.insert(key, hash);
-        }
-    }
-
-    /// The page `page_id` as an `ack` names it: what its answer changed, at the base it was made
-    /// against.
-    #[must_use]
-    pub fn page(&self, page_id: &str) -> Value {
-        let page = Object::default()
-            .text("pageId", page_id)
-            .number("base", self.base)
-            .value(
-                "changed",
-                Self::rows(
-                    self.changed
-                        .iter()
-                        .map(|(key, hash)| (key, Some(hash.as_str()))),
-                ),
-            )
-            .value(
-                "removed",
-                Self::rows(self.removed.iter().map(|key| (key, None))),
-            );
-        match &self.result {
-            Some(result) => page.text("result", result),
-            None => page,
-        }
-        .finish()
-    }
-
-    fn rows<'a>(rows: impl Iterator<Item = (&'a (String, String), Option<&'a str>)>) -> Value {
-        Value::Array(
-            rows.map(|((table, row_id), hash)| {
-                let row = Object::default().text("table", table).text("rowId", row_id);
-                match hash {
-                    Some(hash) => row.text("hash", hash),
-                    None => row,
-                }
-                .finish()
-            })
-            .collect(),
-        )
-    }
 }
 
 impl PageRequest {
@@ -197,18 +118,20 @@ impl PageRequest {
         replica_id: &str,
         era: i64,
     ) -> RemoteResult<ConvexArgs> {
-        let mut request = Object::default();
+        let mut request = match self {
+            Self::Rerun { span, .. } => Object::of(span.clone()),
+            _ => Object::default(),
+        };
         let mut replica_id = replica_id;
         let kind = match self {
             Self::Open { opens } => {
                 request = request.value("opens", Value::Array(opens.clone()));
                 "open"
             }
-            Self::Rerun { page_id, base } => {
-                request = request.text("pageId", page_id).value(
-                    "base",
-                    base.map_or(Value::Null, |base| Value::Float64(Number::encode(base))),
-                );
+            Self::Rerun { page_id, known, .. } => {
+                request = request
+                    .text("pageId", page_id)
+                    .value("known", Value::Bytes(known.clone()));
                 "rerun"
             }
             Self::Close { page_ids } => {
@@ -217,14 +140,6 @@ impl PageRequest {
                     Value::Array(page_ids.iter().cloned().map(Value::String).collect()),
                 );
                 "close"
-            }
-            Self::Watch { page_id } => {
-                request = request.text("pageId", page_id);
-                "watch"
-            }
-            Self::Ack { pages } => {
-                request = request.value("pages", Value::Array(pages.clone()));
-                "ack"
             }
             Self::Hold { registration, pins } => {
                 request = request
@@ -404,7 +319,7 @@ impl PageRead {
         pins: Vec<Value>,
     ) -> RemoteResult<ConvexArgs> {
         PageRequest::Hold {
-            registration: self.registered()?,
+            registration: self.registration.clone(),
             pins,
         }
         .args(runtime, replica_id, era)
@@ -448,7 +363,7 @@ impl PageRead {
     /// Each page this read answered, named by its slot under `token`, and the registration its
     /// hold sends; a group the read itself refused answers its refusal.
     pub fn stage(self, token: &str) -> RemoteResult<(Vec<PageAnswer>, Value)> {
-        let registration = self.registered()?;
+        let registration = self.registration.clone();
         let Some(Value::Array(groups)) = self.registration.get("groups") else {
             return Err(RemoteError::protocol(
                 "embedded:pull registration names no groups",
@@ -479,48 +394,10 @@ impl PageRead {
                 };
                 answer.insert("pageId".to_owned(), Value::String(Self::slot(token, index)));
                 seam(&mut answer, registered);
-                answers.push(PageAnswer::decode_one(Value::Object(answer), false)?);
+                answers.push(PageAnswer::decode_one(Value::Object(answer))?);
             }
         }
         Ok((answers, registration))
-    }
-
-    /// The registration with each page's members, which the read leaves out: rebuilt from the
-    /// page's answer, each member with the hash of the body the answer carried for it, if any. The registration names a closed or refused group's one answer and
-    /// each other group's pages in the order the read answered them.
-    fn registered(&self) -> RemoteResult<Value> {
-        let mut registration = self.registration.clone();
-        let Some(Value::Array(groups)) = registration_groups(&mut registration) else {
-            return Err(RemoteError::protocol(
-                "embedded:pull registration names no groups",
-            ));
-        };
-        let mut answers = self.pages.iter();
-        for group in groups {
-            let Value::Object(group) = group else {
-                return Err(RemoteError::protocol(
-                    "embedded:pull registration group is not an object",
-                ));
-            };
-            if group.contains_key("closed") || group.contains_key("refused") {
-                answers.next();
-                continue;
-            }
-            let Some(Value::Array(pages)) = group.get_mut("pages") else {
-                return Err(RemoteError::protocol(
-                    "embedded:pull registration group names no pages",
-                ));
-            };
-            for page in pages {
-                let (Value::Object(page), Some(answer)) = (page, answers.next()) else {
-                    return Err(RemoteError::protocol(
-                        "embedded:pull registration does not name the pages read",
-                    ));
-                };
-                page.insert("members", members(answer)?);
-            }
-        }
-        Ok(registration)
     }
 
     fn registered_pages(registration: &Value) -> Vec<Option<&Value>> {
@@ -576,9 +453,9 @@ impl PageRead {
                     if let Some(registered) = registered {
                         seam(&mut answer, registered);
                     }
-                    PageAnswer::decode_one(Value::Object(answer), false)
+                    PageAnswer::decode_one(Value::Object(answer))
                 }
-                (_, slot) => PageAnswer::decode_one(slot, false),
+                (_, slot) => PageAnswer::decode_one(slot),
             })
             .collect::<RemoteResult<_>>()
             .map(|answers| Answered::Pages((answers, pinned)))
@@ -653,180 +530,159 @@ impl Named {
     }
 }
 
+/// docs/spec/sync/pages.yaml, Watch: what the registration names of a page's span, which the
+/// device keeps with the page and its span, `rows` and re-run send.
 fn seam(answer: &mut ::value::Object, registered: &Value) {
     let Value::Object(page) = registered else {
         return;
     };
-    if !answer.contains_key("base") {
-        return;
-    }
-    let seam: ::value::Object = ["edge", "order", "built", "returned", "outlined"]
-        .into_iter()
-        .filter_map(|name| Some((name.to_owned(), page.get(name)?.clone())))
-        .collect();
-    if !seam.is_empty() {
-        answer.insert("seam".to_owned(), Value::Object(seam));
-    }
-}
-
-fn registration_groups(registration: &mut Value) -> Option<&mut Value> {
-    match registration {
-        Value::Object(fields) => fields.get_mut("groups"),
-        _ => None,
-    }
-}
-
-/// A registered page's members as its answer names them: each row of its `members`, or of its
-/// changes in order where it names none, with the member hash of a row a change carried
-/// (docs/spec/sync/pages.yaml, Lean); none for an answer holding no rows.
-fn members(answer: &Value) -> RemoteResult<Value> {
-    let Some(Value::Array(changes)) = answer.get("changes") else {
-        return Ok(Value::Array(Vec::new()));
-    };
-    let hashes = crate::pull::hashes(changes, answer.get("files"))?;
-    let mut carried = BTreeMap::new();
-    for (change, (plain, hash)) in changes.iter().zip(hashes) {
-        let (table, row_id) = named_row(change)?;
-        carried.insert((table.as_str(), row_id.as_str()), hash.unwrap_or(plain));
-    }
-    let listed = match answer.get("members") {
-        Some(Value::Array(rows)) => rows,
-        _ => changes,
-    };
-    listed
+    let seam: ::value::Object = page
         .iter()
-        .map(|listed| {
-            let (table, row_id) = named_row(listed)?;
-            let member = Object::default().text("table", table).text("id", row_id);
-            Ok(match carried.get(&(table.as_str(), row_id.as_str())) {
-                Some(hash) => member.text("hash", hash),
-                None => member,
-            }
-            .finish())
-        })
-        .collect::<RemoteResult<Vec<_>>>()
-        .map(Value::Array)
+        .filter(|(name, _)| *name != "dirty")
+        .map(|(name, value)| (name.to_owned(), value.clone()))
+        .collect();
+    answer.insert("seam".to_owned(), Value::Object(seam));
 }
 
-fn named_row(row: &Value) -> RemoteResult<(&String, &String)> {
-    match (row.get("table"), row.get("rowId")) {
-        (Some(Value::String(table)), Some(Value::String(row_id))) => Ok((table, row_id)),
-        _ => Err(RemoteError::protocol(
-            "embedded:pull page member names no row",
-        )),
-    }
-}
+/// A held page's span: the shared `embedded:pull` subscription that answers its rows'
+/// fingerprints as they read now, and the `rows` read of what of it the device does not hold
+/// (docs/spec/sync/pages.yaml, Watch).
+pub struct Span;
 
-/// A replica's watch of one page it holds: an `embedded:pull` subscription the deployment keeps
-/// current.
-pub struct Watch;
-
-pub(crate) struct WatchFrame {
-    replica_id: String,
-    era: i64,
-    head: Arc<str>,
-    tail: Arc<str>,
-}
-
-impl WatchFrame {
-    pub(crate) fn holds(&self, replica_id: &str, era: i64) -> bool {
-        self.era == era && self.replica_id == replica_id
-    }
-
-    pub(crate) fn args(&self, page_id: &Arc<str>) -> SerializedArgs {
-        let plain = page_id
-            .bytes()
-            .all(|byte| byte >= 0x20 && byte != b'"' && byte != b'\\');
-        let middle = if plain {
-            Arc::clone(page_id)
-        } else {
-            let mut json = String::new();
-            storage::json::write(&Value::String(page_id.to_string()), &mut json);
-            Arc::from(
-                json.strip_prefix('"')
-                    .and_then(|json| json.strip_suffix('"'))
-                    .unwrap_or_default(),
-            )
-        };
-        SerializedArgs::spliced(&self.head, &middle, &self.tail)
-    }
-}
-
-/// What a watch answered: the page as it reads now, that it no longer fits one page and is to be
-/// re-run, or the era the deployment holds pages at.
+/// What a span or a `rows` read answered: the span's fingerprints and its part's digest, the
+/// rows the device does not hold, that the span no longer fits one page and is to be re-run, its
+/// refusal, or the era the deployment holds pages at.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Watched {
-    Page(Box<PageAnswer>),
+pub enum Spanned {
+    Prints { prints: Vec<u8>, result: String },
+    Rows(Box<PageAnswer>),
     Split,
+    Refused(Box<PageAnswer>),
     Rebase(i64),
 }
 
-impl Watch {
-    /// The watch subscription's arguments for `page_id`.
+impl Span {
+    /// The span's arguments: what `seam` names of it, the runtime and the era, and no replica or
+    /// page, so every device holding the same span holds one subscription.
+    #[must_use]
     pub fn args(
         runtime: &RuntimeWireIdentity,
-        replica_id: &str,
         era: i64,
-        page_id: &str,
-    ) -> RemoteResult<ConvexArgs> {
-        PageRequest::Watch {
-            page_id: page_id.to_owned(),
+        seam: &::value::Object,
+        owed: bool,
+    ) -> ConvexArgs {
+        let span = Object::of(seam.clone())
+            .text("kind", "span")
+            .number("era", era)
+            .value("runtime", runtime.value());
+        if owed {
+            span.value("owed", Value::Boolean(true))
+        } else {
+            span
         }
-        .args(runtime, replica_id, era)
+        .request()
     }
 
-    pub(crate) fn frame(
+    /// The `rows` read of the span: the rows `known` does not name and its part unless it is
+    /// `result`.
+    #[must_use]
+    pub fn rows(
         runtime: &RuntimeWireIdentity,
-        replica_id: &str,
         era: i64,
-    ) -> RemoteResult<WatchFrame> {
-        const PAGE: &str = r#""pageId":""#;
-        let json = SyncClient::json(Self::args(runtime, replica_id, era, "")?);
-        let at = json
-            .find(PAGE)
-            .map(|at| at + PAGE.len())
-            .ok_or_else(|| RemoteError::protocol("a watch's arguments name its page"))?;
-        let (head, tail) = json.split_at(at);
-        Ok(WatchFrame {
-            replica_id: replica_id.to_owned(),
-            era,
-            head: head.into(),
-            tail: tail.into(),
-        })
-    }
-
-    /// Whether the watch's answer changes nothing of its page.
-    pub(crate) fn stands(value: &Value) -> bool {
-        matches!(value.get("changes"), Some(Value::Array(changes)) if changes.is_empty())
-            && value.get("removed").is_none_or(
-                |removed| matches!(removed, Value::Array(removed) if removed.is_empty()),
-            )
-            && value.get("result").is_none()
-    }
-
-    /// The watch's answer, read from the result the subscription held.
-    pub fn decode(value: Value) -> RemoteResult<Watched> {
-        let rebase = matches!(value.get("kind"), Some(Value::String(kind)) if kind == "era");
-        if rebase || matches!(value.get("split"), Some(Value::Boolean(true))) {
-            let fields = Fields::open(value, "embedded:pull watch")?;
-            if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
-                return Ok(Watched::Rebase(era));
-            }
-            fields.only(&["split", "pageId", "base"])?;
-            return Ok(Watched::Split);
+        seam: &::value::Object,
+        known: Vec<u8>,
+        result: Option<&str>,
+    ) -> ConvexArgs {
+        let rows = Object::of(seam.clone())
+            .text("kind", "rows")
+            .number("era", era)
+            .value("runtime", runtime.value())
+            .value("known", Value::Bytes(known));
+        match result {
+            Some(result) => rows.text("result", result),
+            None => rows,
         }
-        PageAnswer::decode_one(value, true).map(|answer| Watched::Page(Box::new(answer)))
+        .request()
+    }
+
+    /// A span's answer for `page_id`.
+    pub fn decode(value: Value, page_id: &str) -> RemoteResult<Spanned> {
+        let mut fields = match Self::other(value, page_id, "embedded:pull span")? {
+            Ok(spanned) => return Ok(spanned),
+            Err(fields) => fields,
+        };
+        let prints = Self::prints(&mut fields)?;
+        let result = fields.string("resultHash")?;
+        fields.only(&[])?;
+        Ok(Spanned::Prints { prints, result })
+    }
+
+    /// A `rows` answer for `page_id`, its rows named by fingerprint: each one it carries or one
+    /// of `held`.
+    pub(crate) fn fetched(
+        value: Value,
+        page_id: &str,
+        held: &[storage::RemotePrint],
+        order: &[u32],
+    ) -> RemoteResult<Spanned> {
+        let mut fields = match Self::other(value, page_id, "embedded:pull rows")? {
+            Ok(spanned) => return Ok(spanned),
+            Err(fields) => fields,
+        };
+        let prints = Self::prints(&mut fields)?;
+        let page = PullPage::fields(fields, Listed::Prints(prints, held, order))?;
+        Ok(Spanned::Rows(Box::new(PageAnswer::Rows {
+            page_id: page_id.to_owned(),
+            page,
+        })))
+    }
+
+    fn prints(fields: &mut Fields) -> RemoteResult<Vec<u8>> {
+        let prints = fields.bytes("fingerprints")?;
+        if prints.len() % 8 != 0 {
+            return Err(fields.invalid("fingerprints", "8 bytes a row"));
+        }
+        Ok(prints)
+    }
+
+    /// The era, split or refusal `value` answers, or its fields when it answers none.
+    fn other(
+        value: Value,
+        page_id: &str,
+        what: &'static str,
+    ) -> RemoteResult<Result<Spanned, Fields>> {
+        let value = match value {
+            Value::Object(mut refused) if refused.contains_key("refused") => {
+                refused.insert("pageId".to_owned(), Value::String(page_id.to_owned()));
+                return PageAnswer::decode_one(Value::Object(refused))
+                    .map(|answer| Ok(Spanned::Refused(Box::new(answer))));
+            }
+            value => value,
+        };
+        let mut fields = Fields::open(value, what)?;
+        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Ok(Spanned::Rebase(era)));
+        }
+        if fields.optional_boolean("split")? == Some(true) {
+            fields.only(&[])?;
+            return Ok(Ok(Spanned::Split));
+        }
+        Ok(Err(fields))
     }
 }
 
 /// What the deployment answered for one page of an `embedded:page` request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageAnswer {
-    /// Its rows: its members (every one, or what a watch changed of them), full documents only
-    /// for the rows whose hash changed.
+    /// Its rows: every one it holds, full documents only for the rows the device does not hold
+    /// (docs/spec/sync/pages.yaml, Fingerprint).
     Rows { page_id: String, page: PullPage },
-    /// A split's remainder, held dirty with nothing read yet; its watch answers it split.
-    Pending { page_id: String },
+    /// A split's remainder, held dirty with nothing read yet, which the device re-runs over its
+    /// span.
+    Pending {
+        page_id: String,
+        seam: Option<Value>,
+    },
     /// The replica no longer holds the page.
     Closed { page_id: String },
     /// The read refused the page's registration group, which the hold answers: the group
@@ -846,6 +702,7 @@ pub enum PageAnswer {
         refusal: Option<String>,
         /// The `ConvexError` data an application's handler threw, read from its Convex JSON.
         data: Option<Value>,
+        seam: Option<Value>,
     },
 }
 
@@ -857,30 +714,6 @@ impl PageAnswer {
             page.read_at = snapshot;
         }
         self
-    }
-
-    /// The base a watch's rows were answered against, when they were.
-    #[must_use]
-    pub const fn base(&self) -> Option<i64> {
-        match self {
-            Self::Rows {
-                page:
-                    PullPage {
-                        base,
-                        members: PullMembers::Changed { .. },
-                        ..
-                    },
-                ..
-            } => Some(*base),
-            _ => None,
-        }
-    }
-
-    /// Whether the answer's rows changed what the deployment answered against: a body carried, a
-    /// row dropped or a part carried.
-    #[must_use]
-    pub(crate) fn owed(&self) -> bool {
-        matches!(self, Self::Rows { page, .. } if page.owed())
     }
 
     /// Whether the answer leaves its part standing, carrying none.
@@ -902,7 +735,7 @@ impl PageAnswer {
     pub fn page_id(&self) -> &str {
         match self {
             Self::Rows { page_id, .. }
-            | Self::Pending { page_id }
+            | Self::Pending { page_id, .. }
             | Self::Closed { page_id }
             | Self::Refused { page_id, .. }
             | Self::Withheld { page_id, .. } => page_id,
@@ -925,17 +758,6 @@ impl PageAnswer {
         })
     }
 
-    /// How many of an `ack`'s pages the deployment applied, in order (`{ acknowledged }`).
-    pub(crate) fn acknowledged(value: Value) -> RemoteResult<Answered<usize>> {
-        let mut fields = Fields::open(value, "embedded:page ack result")?;
-        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
-            return Ok(Answered::Rebase(era));
-        }
-        let acknowledged = fields.index("acknowledged")?;
-        fields.only(&[])?;
-        Ok(Answered::Pages(acknowledged))
-    }
-
     /// Every page an `embedded:page` result answers, in order.
     pub fn decode(value: Value) -> RemoteResult<Answered<Vec<Self>>> {
         let mut fields = Fields::open(value, "embedded:page result")?;
@@ -946,28 +768,27 @@ impl PageAnswer {
         fields.only(&[])?;
         pages
             .into_iter()
-            .map(|page| Self::decode_one(page, false))
+            .map(Self::decode_one)
             .collect::<RemoteResult<_>>()
             .map(Answered::Pages)
     }
 
-    /// One page's answer: a `watch`'s names the rows it changed and `removed` against the members
-    /// the device last acknowledged, an open's or a re-run's every member. The device reads a
-    /// page's rows from its members and its own cursor.
-    fn decode_one(value: Value, watch: bool) -> RemoteResult<Self> {
+    /// One page's answer: an open's or a re-run's every member. The device reads a page's rows
+    /// from its members and its own cursor.
+    fn decode_one(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "embedded:page answer")?;
         let page_id = fields.string("pageId")?;
         let flag =
             |fields: &Fields, name: &str| matches!(fields.peek(name), Some(Value::Boolean(true)));
         if flag(&fields, "pending") {
+            let seam = fields.optional("seam");
             fields.only(&["pending"])?;
-            return Ok(Self::Pending { page_id });
+            return Ok(Self::Pending { page_id, seam });
         }
         if flag(&fields, "closed") {
             fields.only(&["closed"])?;
             return Ok(Self::Closed { page_id });
         }
-        let removed = fields.present("removed");
         if let Some(refused) = fields.optional("refused") {
             let Value::String(refused) = refused else {
                 return Err(RemoteError::protocol("embedded:page refusal must be text"));
@@ -981,6 +802,7 @@ impl PageAnswer {
                         .map_err(|error| RemoteError::protocol(&error.to_string()))
                 })
                 .transpose()?;
+            let seam = fields.optional("seam");
             fields.only(&[])?;
             return Ok(Self::Refused {
                 page_id,
@@ -988,20 +810,14 @@ impl PageAnswer {
                 code,
                 refusal,
                 data,
+                seam,
             });
         }
-        let members = if watch {
-            Some(PullMembers::Changed {
-                removed: removed.map_or_else(|| Ok(Vec::new()), PullMember::decode_all)?,
-            })
-        } else {
-            fields
-                .present("members")
-                .map(PullMember::decode_all)
-                .transpose()?
-                .map(PullMembers::Whole)
-        };
-        let page = PullPage::fields(fields, members)?;
+        let members = fields
+            .present("members")
+            .map(PullMember::decode_all)
+            .transpose()?;
+        let page = PullPage::fields(fields, Listed::Members(members))?;
         Ok(Self::Rows { page_id, page })
     }
 }

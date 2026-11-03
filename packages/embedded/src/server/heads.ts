@@ -140,6 +140,7 @@ export class Heads implements Source {
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery" | "meta" | "auth">,
     private readonly installation: Installation,
     private readonly carry?: ArrayBuffer,
+    private readonly unsealed = false,
   ) {
     this.#meter = new Meter(ctx);
   }
@@ -303,7 +304,7 @@ export class Heads implements Source {
         ...(lineage === undefined ? {} : { lineage }),
       };
     });
-    this.#identity ??= Identities.of(this.ctx);
+    this.#identity ??= this.unsealed ? Promise.resolve(undefined) : Identities.of(this.ctx);
     const identity = await this.#identity;
     let before: Usage | undefined;
     while (rows.length > 0) {
@@ -315,6 +316,7 @@ export class Heads implements Source {
         ...(outlined.length === 0 ? {} : { outlined: [...outlined] }),
         ...(returned.length === 0 ? {} : { returned: [...returned] }),
         ...(identity === undefined ? {} : { identity }),
+        ...(this.unsealed ? { unsealed: true as const } : {}),
         ...(this.carry === undefined
           ? {}
           : { carry: { writer: this.carry, ids: this.installation.idFields } }),

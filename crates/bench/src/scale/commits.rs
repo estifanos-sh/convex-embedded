@@ -7,7 +7,7 @@ use std::path::Path;
 
 use remote::{Command, Input};
 
-use super::driver::{entered, prepare, queue, report, store, Deployment, BASE};
+use super::driver::{entered, prepare, queue, report, store, Deployment};
 use crate::fixture::device::schema;
 
 const HOSTED: usize = 900_001;
@@ -27,9 +27,7 @@ fn released(dir: &Path, n: usize) -> Result<(bool, bool), String> {
         .map(|(query, id)| {
             (
                 *query,
-                format!(
-                    r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[],"files":[]}}"#
-                ),
+                format!(r#"{{"pageId":"{id}","removed":[],"changes":[],"files":[]}}"#),
             )
         })
         .collect::<Vec<_>>();

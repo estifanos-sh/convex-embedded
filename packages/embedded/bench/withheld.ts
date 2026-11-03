@@ -40,8 +40,10 @@ type Counts = { connects: number; reads: number; holds: number };
  *    next read, which gives it the whole budget ({@link Cut}).
  * 6. `alone`: the device opens a query whose run alone reads past the 16 MiB a Convex query may,
  *    first, beside two small ones: the first is refused `limitExceeded`, typed, once and with no
- *    rows, and the other two answer every row and no error, from a second read and hold, the
- *    refused run having spent the first's budget ({@link Alone}, {@link Cut}).
+ *    rows, and the other two answer every row and no error ({@link Alone}). Each read answers the
+ *    opens before the heavy one and cuts the rest, and the read it leads refuses it, having spent
+ *    the budget ({@link Cut}): two reads and holds, three where the read's order puts it between
+ *    the small ones.
  */
 export class WithheldCheck {
   constructor(private readonly setting: Setting) {}
@@ -59,6 +61,7 @@ export class WithheldCheck {
       guardMs,
     );
     let phase = "seed";
+    let aloneOrder: unknown[] | undefined;
     const codes: (string | undefined)[] = [];
     const errors: string[] = [];
     const answers: Row[][] = [];
@@ -80,6 +83,10 @@ export class WithheldCheck {
             const [first] = (change.args as Json[] | undefined) ?? [];
             const request = first?.request as Json | undefined;
             if (request?.kind === "open" || request?.kind === "rerun") counts.reads += 1;
+            if (request?.kind === "open" && phase === "alone")
+              aloneOrder ??= ((request.opens as Json[] | undefined) ?? []).map(
+                (open) => (open.args as Json | undefined)?.run,
+              );
           }
         },
       },
@@ -239,6 +246,8 @@ export class WithheldCheck {
     await aloneDone;
     await device.idle();
     const atAlone = taken();
+    const at = aloneOrder?.indexOf(over) ?? -1;
+    const aloneReads = at > 0 && at < (aloneOrder?.length ?? 0) - 1 ? 3 : 2;
     for (const halt of aloneStops) halt();
     stop();
     await device.close();
@@ -295,9 +304,11 @@ export class WithheldCheck {
       !aloneRows.has(over)
         ? []
         : [`the batch reported ${JSON.stringify(aloneErrors)}, not the first open's refusal once`]),
-      ...(atAlone.reads === 2 && atAlone.holds === 2
+      ...(atAlone.reads === aloneReads && atAlone.holds === aloneReads
         ? []
-        : [`the alone batch took ${JSON.stringify(atAlone)}, not two reads and two holds`]),
+        : [
+            `the alone batch took ${JSON.stringify(atAlone)}, not ${aloneReads} reads and holds for its first open's order ${JSON.stringify(aloneOrder)}`,
+          ]),
     ];
     const report = {
       browser: "node",

@@ -135,7 +135,7 @@ export class LazyCheck {
         await Promise.all(
           devices.map(async ({ device, frames }) => {
             if (answered) {
-              await bounded("the page's answer to be acknowledged", frames.settled());
+              await bounded("the page's answer to land", frames.settled());
               await bounded(
                 "the device to read idle",
                 device.idle().then(() => true),

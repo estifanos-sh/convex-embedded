@@ -84,6 +84,7 @@ struct Deployment {
     socket: u32,
     version: u64,
     holds: u32,
+    served: super::driver::Served,
 }
 
 impl Deployment {
@@ -133,7 +134,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),
@@ -161,18 +162,27 @@ impl Deployment {
                             let opens = request["opens"].as_array().map_or(&[][..], Vec::as_slice);
                             let pages =
                                 opens.iter().map(|open| self.page(open)).collect::<Vec<_>>();
-                            let groups = vec![r#"{"pages":[{"at":0}]}"#; opens.len()];
-                            format!(
+                            let groups = opens
+                                .iter()
+                                .map(|open| {
+                                    format!(
+                                        r#"{{"pages":[{{"at":0,"cursor":{}}}]}}"#,
+                                        open["args"]["paginationOpts"]["cursor"]
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            let value = format!(
                                 r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
                                 pages.join(","),
                                 groups.join(",")
-                            )
+                            );
+                            self.served.keep(&value);
+                            value
                         }
-                        Some("watch") => format!(
-                            r#"{{"pageId":"{}","removed":[],"base":0,"changes":[],"files":[]}}"#,
-                            request["pageId"].as_str().unwrap_or("")
-                        ),
-                        _ => continue,
+                        _ => match self.served.answer(query, request) {
+                            Some(answer) => answer?,
+                            None => continue,
+                        },
                     };
                     updates.push(format!(
                         r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
@@ -211,12 +221,6 @@ impl Deployment {
                             r#"{{"answers":[],"pinned":[{}]}}"#,
                             vec!["null"; pins].join(",")
                         )
-                    }
-                    Some("ack") => {
-                        let pages = request["pages"].as_array().map_or(0, Vec::len);
-                        let pinned =
-                            vec!["null"; request["pins"].as_array().map_or(0, Vec::len)].join(",");
-                        format!(r#"{{"acknowledged":{pages},"pinned":[{pinned}]}}"#)
                     }
                     _ => return Ok(None),
                 };
@@ -295,6 +299,7 @@ fn typed(
         socket: 0,
         version: 0,
         holds: 0,
+        served: super::driver::Served::default(),
     };
     if pinned {
         deployment.answer(&mut driven)?;

@@ -1237,7 +1237,7 @@ impl Txn<'_> {
         })
     }
 
-    /// The rows a watch's answer carries that `subscription` does not hold yet, and those of
+    /// The rows a `rows` answer carries that `subscription` does not hold yet, and those of
     /// `removed` it does: only what the answer changed is read, and the members it leaves alone
     /// stay.
     fn membership_changed(
@@ -1475,7 +1475,7 @@ impl Txn<'_> {
             }
         }
         if let Membership::Changed { .. } = &pull.members {
-            // A watch's answer names as members exactly the rows it carries, and none it removes.
+            // A `rows` answer names as members exactly the rows it carries, and none it removes.
             let removed = std::mem::take(&mut members);
             for projection in &pull.projections {
                 let row = (

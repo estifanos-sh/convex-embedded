@@ -35,10 +35,10 @@ use crate::types::{
     ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
     MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginDisposition,
     OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteHold,
-    RemoteMember, RemotePageAttempt, ResultEntry, ResultField, ResultRow, RevKey, RevLifecycle,
-    RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadReceipt, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED,
+    RemoteMember, RemotePageAttempt, RemotePrint, ResultEntry, ResultField, ResultRow, RevKey,
+    RevLifecycle, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob,
+    ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadReceipt,
+    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 const IDENTITY: &str = "identity";
@@ -950,8 +950,20 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         last: text(full, "last"),
                         era: 3,
                         result_key: "result".to_owned(),
-                        base: full.then_some(3),
+                        prints: if full {
+                            vec![RemotePrint {
+                                print: [7; 8],
+                                table: "issues".into(),
+                                id: "row".into(),
+                            }]
+                            .into()
+                        } else {
+                            Vec::new().into()
+                        },
+                        part: text(full, "part"),
+                        owed: full,
                         seam: full.then(value),
+                        closing: full,
                     },
                 )?;
             }

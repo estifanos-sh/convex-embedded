@@ -56,11 +56,10 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
     let name = format!("rewatch-{n}-{changed}");
     let path = dir.join(&name).join("store").to_string_lossy().into_owned();
     let seeded = watching(dir, &name, n, None)?;
-    let store = Arc::clone(&seeded.store);
-    drop(seeded);
+    let (store, pages) = seeded.close();
     let (driver, socket) = relaunch(&store, n)?;
     let before = (commits(&store)?, super::store::files(&path));
-    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket);
+    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
     deployment.input(Input::Connected {
         socket,
         result: Ok(()),
@@ -81,10 +80,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
             let answer = if index < changed {
                 Deployment::page(Some(id), at, "c", "changed")
             } else {
-                format!(
-                    r#"{{"pageId":"{id}","removed":[],"base":{},"changes":[],"files":[]}}"#,
-                    super::driver::BASE
-                )
+                format!(r#"{{"pageId":"{id}","removed":[],"changes":[],"files":[]}}"#)
             };
             (*query, answer)
         })
@@ -92,10 +88,10 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
     let query_set = deployment.version.0;
     deployment.transition(query_set, &updates);
     deployment.drain()?;
-    if deployment.acks != changed {
+    if deployment.fetches != changed {
         return Err(format!(
-            "{} of {changed} changed pages were acknowledged",
-            deployment.acks
+            "{} of {changed} changed spans were read",
+            deployment.fetches
         ));
     }
     Ok(Rewatched {
@@ -155,10 +151,9 @@ fn relaunch(
 
 fn relaunched(dir: &Path, n: usize) -> Result<usize, String> {
     let seeded = watching(dir, &format!("relaunch-{n}"), n, None)?;
-    let store = Arc::clone(&seeded.store);
-    drop(seeded);
+    let (store, pages) = seeded.close();
     let (driver, socket) = relaunch(&store, 1)?;
-    let mut deployment = Deployment::new(driver, store, socket);
+    let mut deployment = Deployment::new(driver, store, socket).holding(pages);
     deployment.input(Input::Connected {
         socket,
         result: Ok(()),
@@ -174,8 +169,7 @@ fn relaunched(dir: &Path, n: usize) -> Result<usize, String> {
 /// watch reads landed, and the re-runs it took.
 fn repacked(dir: &Path) -> Result<(bool, usize), String> {
     let seeded = watching(dir, "repacked", 1, None)?;
-    let store = Arc::clone(&seeded.store);
-    drop(seeded);
+    let (store, pages) = seeded.close();
     let moved = "notes:list:0:repacked";
     let mut entropy = value::Entropy::new([9; 32]);
     let mut driver = open(
@@ -208,7 +202,7 @@ fn repacked(dir: &Path) -> Result<(bool, usize), String> {
         driver.input(value::Time::ZERO, Input::Call { call, command });
     }
     let socket = connected(&driver.effects()).ok_or("the reopened driver asked for no socket")?;
-    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket);
+    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
     deployment.rerunning = true;
     deployment.input(Input::Connected {
         socket,
@@ -221,10 +215,7 @@ fn repacked(dir: &Path) -> Result<(bool, usize), String> {
         .map(|(query, id)| {
             (
                 *query,
-                format!(
-                    r#"{{"pageId":"{id}","removed":[],"base":{},"changes":[],"files":[]}}"#,
-                    super::driver::BASE
-                ),
+                format!(r#"{{"pageId":"{id}","removed":[],"changes":[],"files":[]}}"#),
             )
         })
         .collect::<Vec<_>>();
@@ -259,8 +250,7 @@ fn leading(store: &EmbeddedStore, key: &str, expected: &[String]) -> Result<bool
 /// every step.
 fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
     let seeded = split(dir, "rekeyed", 10, None, 5..7, 2)?;
-    let store = Arc::clone(&seeded.store);
-    drop(seeded);
+    let (store, pages) = seeded.close();
     let mut entropy = value::Entropy::new([11; 32]);
     let mut driver = open(
         Arc::clone(&store),
@@ -302,7 +292,7 @@ fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
         driver.input(value::Time::ZERO, Input::Call { call, command });
     }
     let socket = connected(&driver.effects()).ok_or("the reopened driver asked for no socket")?;
-    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket);
+    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
     deployment.rerunning = true;
     deployment.offset = 50_000;
     deployment.withhold = Some("pg3".to_owned());

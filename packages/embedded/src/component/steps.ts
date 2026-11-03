@@ -3,7 +3,6 @@ import { v } from "convex/values";
 import { Collection } from "./collection";
 import { Joins } from "./joins";
 import { Meter } from "./meter";
-import { Pages } from "./pages";
 import { Pass } from "./pass";
 import { handedValidator, Reset } from "./reset";
 import { Audit } from "./sequenced/audit";
@@ -19,8 +18,6 @@ export const pass = internalMutation({
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Pass(ctx).run(key, async (work) => {
       switch (work.pass) {
-        case "prune":
-          return (await new Pages(ctx).forget(new Meter(ctx), work.pageId)) ? work : null;
         case "release":
           return (await new Collection(ctx).run(work.selection)) ? work : null;
         case "sweep":

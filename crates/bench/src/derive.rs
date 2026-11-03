@@ -5,7 +5,7 @@
 //!   (`storage::Samples`), which the layout identity digests;
 //! - `digests`: every registered domain's digest over fixed parts, `name hex` a line
 //!   (`tools/contract/digests.ts`);
-//! - `rows`: a page change's plain and member hashes as the device names them, over the
+//! - `rows`: a page change's plain hash and fingerprint as the device names them, over the
 //!   fixture `tools/contract/row.json` (`tools/contract/fixtures.ts` names them as the deployment
 //!   does);
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
@@ -56,8 +56,8 @@ fn rows(path: Option<&String>) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match remote::pull::hashes(std::slice::from_ref(change), fixture.get("files")).as_deref() {
-        Ok([(plain, member)]) => {
-            println!("ROW {plain} {}", member.as_ref().unwrap_or(plain));
+        Ok([(plain, print)]) => {
+            println!("ROW {plain} {}", Hex::encode(print));
             ExitCode::SUCCESS
         }
         Ok(_) => ExitCode::FAILURE,

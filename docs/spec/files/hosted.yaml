@@ -7,7 +7,7 @@ Rows:
     rows type `v.id("_storage")` at any validator depth (`v.object`, `v.record`, `v.array`,
     `v.union`, `v.optional`), and the deployment answers its metadata and a URL, which authorizes
     nothing more.
-  from: [principles.Authorization, sync/pages.Hash]
+  from: [principles.Authorization, sync/pages.Fingerprint]
   checked: [files, stored]
 
 Union:

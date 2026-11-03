@@ -144,8 +144,8 @@ impl Core {
     pub(crate) fn stop(&mut self, call: u32) {
         self.replication.options = None;
         self.hosted.stir();
-        match &mut self.client {
-            ClientState::Active(client) => client.stop(u64::from(call)),
+        match &self.client {
+            ClientState::Active(_) => self.stop_client(u64::from(call)),
             ClientState::Idle(_) => self.outbox.settle(call, done(Ok(()))),
         }
     }
@@ -202,10 +202,8 @@ impl Core {
 
     /// Ends the running client, which the next turn lets go of and starts again.
     fn restart(&mut self) {
-        if let ClientState::Active(client) = &mut self.client {
-            if client.running() {
-                client.stop(NOBODY);
-            }
+        if matches!(&self.client, ClientState::Active(client) if client.running()) {
+            self.stop_client(NOBODY);
         }
     }
 

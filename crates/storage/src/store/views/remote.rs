@@ -212,6 +212,26 @@ impl HeldPage<'_> {
         })
     }
 
+    /// Marks the record of each page of `subscriptions` the store still holds as one its device
+    /// closes (docs/spec/sync/pages.yaml, Held).
+    pub fn close(&self, subscriptions: &[String]) -> Result<RemotePageWriteResult, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let identity = txn.identity_key.read();
+                txn.driver.keys(&mut |keys| {
+                    for subscription in subscriptions {
+                        if let Some(mut held) = keys.held_page_read(&identity, subscription)? {
+                            held.closing = true;
+                            keys.held_page_write(&identity, &held)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                Ok(unwritten())
+            })
+        })
+    }
+
     /// Forgets the record of a page another takes the place of, keeping its rows until its
     /// subscription is deleted: a reopened store restores only the pages that are live. Its part of
     /// its query's result is marked left here, before the pages replacing it write theirs, so the

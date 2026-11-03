@@ -806,24 +806,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     rows: {
-      acknowledge: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          era: number;
-          identity?: string;
-          pages: Array<{
-            base: number;
-            changed: Array<{ hash: string; rowId: string; table: string }>;
-            pageId: string;
-            removed: Array<{ rowId: string; table: string }>;
-            result?: string;
-          }>;
-          replicaId: string;
-        },
-        { acknowledged: number; era: number },
-        Name
-      >;
       close: FunctionReference<
         "mutation",
         "internal",
@@ -846,7 +828,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             digest: string;
             pages: Array<{
               args: any;
-              base: number;
               boundary?: {
                 rowId: string;
                 values: Array<
@@ -861,7 +842,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               endCursor: string | null;
               hi?: ArrayBuffer;
               lo?: ArrayBuffer;
-              members?: Array<{ hash?: string; id: string; table: string }>;
               order?: "asc" | "desc";
               outlined?: Array<string>;
               pin?: {
@@ -872,7 +852,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 >;
               };
               query: string;
-              result?: string;
               returned?: Array<string>;
               rows?: number;
             }>;
@@ -912,14 +891,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             _creationTime: number;
             _id: string;
             args: any;
-            base: number;
             boundary?: {
               rowId: string;
               values: Array<
                 { field: string; value: any } | { field: string; missing: true }
               >;
             };
-            buckets: number;
             built?: Array<string>;
             cursor: string | null;
             dirty: boolean;
@@ -929,7 +906,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             hi?: ArrayBuffer;
             identity?: string;
             lo?: ArrayBuffer;
-            members: Array<{ hash: string; id: string; table: string }>;
             order?: "asc" | "desc";
             outlined?: Array<string>;
             pin?: {
@@ -941,7 +917,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             query: string;
             redeemed?: { grant: string; pages: Array<string> };
             replicaId: string;
-            result?: string;
             returned?: Array<string>;
             rows?: number;
           } | null>;
@@ -995,6 +970,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rowId: string;
             table: string;
           }>;
+          unsealed?: true;
         },
         {
           rows: Array<{

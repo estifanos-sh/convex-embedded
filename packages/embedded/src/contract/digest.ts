@@ -82,6 +82,11 @@ export const DIGEST_DECLARATION = {
     about: "A hosted query subscription's function, arguments and cursor.",
   },
   pageId: { path: "remote/page-id", hash: "sha256", about: "A device-minted page id." },
+  member: {
+    path: "remote/member",
+    hash: "sha256",
+    about: "A page row's fingerprint: its table, id, body, manifests and files.",
+  },
   fingerprint: {
     path: "remote/fingerprint",
     hash: "sha256",

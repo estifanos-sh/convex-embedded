@@ -62,11 +62,11 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Coarser).
 
 ## The endpoints
 
-| Endpoint        | Kind            | What the driver asks                                                                                |
-| --------------- | --------------- | --------------------------------------------------------------------------------------------------- |
-| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation and binding; a snapshot's open and close    |
-| `embedded:pull` | public query    | `identity` (the contract check), `open` and `rerun` of a page, `watch`, a `feed`, a `snapshot` read |
-| `embedded:page` | public mutation | `hold`, `close`, `ack` and `remove` of a held page                                                  |
+| Endpoint        | Kind            | What the driver asks                                                                                              |
+| --------------- | --------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation and binding; a snapshot's open and close                  |
+| `embedded:pull` | public query    | `identity` (the contract check), `open` and `rerun` of a page, its `span` and `rows`, a `feed`, a `snapshot` read |
+| `embedded:page` | public mutation | `hold`, `close` and `remove` of a held page                                                                       |
 
 They are built in `packages/embedded/src/server` (`push.ts`, `pull.ts`, `page.ts`) and exported by
 the application. A page open is first a `pull` query (the answer), then a `page` mutation that

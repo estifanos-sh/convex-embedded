@@ -81,9 +81,9 @@ Idle:
 
 Scope:
   rule: >-
-    A page request on the wire, an owed `ack`, a page to close or re-run, and an `ack`, re-run or push
-    until results reach its commit each read `queued`.
-  from: [Idle, sync/pages.Ack]
+    A page request on the wire, a `rows` fetch on the wire, a page to close or re-run, and a re-run
+    or push until results reach its commit each read `queued`.
+  from: [Idle, sync/pages.Watch]
   checked: [reread]
 
 Spans:

@@ -14,9 +14,8 @@ use crate::{
 pub struct PullChange {
     pub row: RowChange,
     pub plain_hash: String,
-    /// The row's member hash (docs/spec/sync/pages.yaml, Hash), which the `ack` names it by; None
-    /// for a row with neither manifest nor files, whose member hash is `plain_hash`.
-    pub hash: Option<String>,
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    pub print: [u8; 8],
     /// The hosted files the row names.
     pub files: Vec<String>,
     /// The id the replica that inserted the row minted for it: the local id a pulling replica
@@ -29,7 +28,7 @@ impl PullChange {
     fn decode(
         value: Value,
         plain_hash: String,
-        hash: Option<String>,
+        print: [u8; 8],
     ) -> RemoteResult<(Self, Vec<PullMerge>)> {
         let mut wire = Fields::open(value, "pull change")?;
         let table = wire.string("table")?;
@@ -38,7 +37,6 @@ impl PullChange {
             return Err(wire.invalid("fields", "an object"));
         };
         fields.insert("_id".to_owned(), Value::String(row_id.clone()));
-        let hash = hash.filter(|hash| *hash != plain_hash);
         let lineage = wire.optional_string("lineage")?;
         let merge = match wire.optional("merge") {
             None => Vec::new(),
@@ -55,7 +53,7 @@ impl PullChange {
                 row: Some(Value::Object(fields)),
             },
             plain_hash,
-            hash,
+            print,
             files: match wire.optional("files") {
                 None => Vec::new(),
                 Some(Value::Array(files)) => each(files, |file| match file {
@@ -93,11 +91,9 @@ impl PullChange {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Lean
-pub fn hashes(
-    changes: &[Value],
-    files: Option<&Value>,
-) -> RemoteResult<Vec<(String, Option<String>)>> {
+/// docs/spec/sync/pages.yaml, Lean: each change's plain hash and its fingerprint
+/// (docs/spec/sync/pages.yaml, Fingerprint).
+pub fn hashes(changes: &[Value], files: Option<&Value>) -> RemoteResult<Vec<(String, [u8; 8])>> {
     let mut held = BTreeMap::new();
     if let Some(Value::Array(files)) = files {
         for file in files {
@@ -127,7 +123,25 @@ pub fn hashes(
             let mut plain = Hasher::new(Domain::PLAIN);
             plain.value(&Value::Object(body));
             let plain = Hex::encode(&plain.finish());
-            let merge = change.get("merge").cloned();
+            let merge = match change.get("merge") {
+                Some(Value::Array(merge)) => merge
+                    .iter()
+                    .map(|manifest| match manifest {
+                        Value::Object(manifest) => Value::Object(
+                            manifest
+                                .iter()
+                                .filter(|(name, _)| *name != "cap")
+                                .map(|(name, value)| (name, value.clone()))
+                                .collect(),
+                        ),
+                        manifest => manifest.clone(),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let (Some(table), Some(row_id)) = (change.get("table"), change.get("rowId")) else {
+                return Err(RemoteError::protocol("a page change names no row"));
+            };
             let named = match change.get("files") {
                 Some(Value::Array(named)) => named
                     .iter()
@@ -141,16 +155,17 @@ pub fn hashes(
                     .collect::<RemoteResult<Vec<_>>>()?,
                 _ => Vec::new(),
             };
-            if merge.is_none() && named.is_empty() {
-                return Ok((plain, None));
-            }
-            let mut member = Hasher::new(Domain::VALUE);
+            let mut member = Hasher::new(Domain::MEMBER);
             member.value(&Value::Object(::value::Object::from([
+                ("table", table.clone()),
+                ("rowId", row_id.clone()),
                 ("plainHash", Value::String(plain.clone())),
-                ("merge", merge.unwrap_or_else(|| Value::Array(Vec::new()))),
+                ("merge", Value::Array(merge)),
                 ("files", Value::Array(named)),
             ])));
-            Ok((plain, Some(Hex::encode(&member.finish()))))
+            let mut print = [0; 8];
+            print.copy_from_slice(&member.finish()[..8]);
+            Ok((plain, print))
         })
         .collect()
 }
@@ -262,8 +277,8 @@ impl PullMerge {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullMember {
-    pub table: String,
-    pub id: String,
+    pub table: std::sync::Arc<str>,
+    pub id: std::sync::Arc<str>,
 }
 
 impl PullMember {
@@ -275,8 +290,8 @@ impl PullMember {
         each(items, |value| {
             let mut fields = Fields::open(value, "page member")?;
             Ok(Self {
-                table: fields.string("table")?,
-                id: fields.string("rowId")?,
+                table: fields.string("table")?.into(),
+                id: fields.string("rowId")?.into(),
             })
         })
     }
@@ -301,7 +316,7 @@ pub struct PullResult {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PullPart {
     Whole(PullResult),
-    /// A watch's answer that left the part the device last acknowledged as it is.
+    /// A `rows` answer that left the part the device holds as it is.
     Stands,
 }
 
@@ -324,8 +339,8 @@ impl PullResultRow {
             .enumerate()
             .map(|(at, member)| Self {
                 path: format!("/page/{at}"),
-                table: member.table.clone(),
-                row_id: member.id.clone(),
+                table: member.table.to_string(),
+                row_id: member.id.to_string(),
                 keys: keys.to_vec(),
             })
             .collect()
@@ -384,21 +399,25 @@ fn result_fields(value: Value) -> RemoteResult<Vec<storage::ResultField>> {
     })
 }
 
-/// The rows a page's answer names as the page's members.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PullMembers {
-    /// An open or a re-run reads the page whole: every row it holds.
-    Whole(Vec<PullMember>),
-    /// A watch's answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer.
-    Changed { removed: Vec<PullMember> },
+/// Where an answer names its page's rows: an open's or a re-run's `members`, or its changes in
+/// order where it names none, or a `rows` answer's fingerprints, each a change's or one of the
+/// rows the device holds (docs/spec/sync/pages.yaml, Fingerprint).
+pub(crate) enum Listed<'a> {
+    Members(Option<Vec<PullMember>>),
+    /// The answer's fingerprints, and the rows the device holds with their order by fingerprint.
+    Prints(Vec<u8>, &'a [storage::RemotePrint], &'a [u32]),
 }
 
 /// One complete authorized result from the app-defined retained pull query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
-    /// The page record's base (docs/spec/sync/pages.yaml, Base).
-    pub base: i64,
-    pub members: PullMembers,
+    /// Every row the page holds, in its order.
+    pub members: Vec<PullMember>,
+    /// A `rows` answer's rows the device held that the page holds no longer; None for an open's
+    /// or a re-run's page, which names its rows whole.
+    pub removed: Option<Vec<PullMember>>,
+    /// A `rows` answer's fingerprints, one a member in its order.
+    pub prints: Option<Vec<u8>>,
     pub changes: Vec<PullChange>,
     /// The merge manifests of the rows `changes` carries, and of no other row.
     pub merge: Vec<PullMerge>,
@@ -413,31 +432,71 @@ pub struct PullPage {
 }
 
 impl PullPage {
-    /// Whether the deployment is told what the store took up of this answer: a watch's answer
-    /// that carried a body, dropped a row or carried its part.
-    pub(crate) fn owed(&self) -> bool {
-        match &self.members {
-            PullMembers::Whole(_) => false,
-            PullMembers::Changed { removed } => {
-                !self.changes.is_empty()
-                    || !removed.is_empty()
-                    || matches!(self.result, Some(PullPart::Whole(_)))
+    /// The rows a `rows` answer's `prints` name in order, each a change it carries or one of
+    /// `held` (found through `order`, `held`'s positions by fingerprint), and the rows of `held`
+    /// it names no longer.
+    fn listed(
+        changes: &[PullChange],
+        prints: &[u8],
+        held: &[storage::RemotePrint],
+        order: &[u32],
+    ) -> RemoteResult<(Vec<PullMember>, Vec<PullMember>)> {
+        let carried = changes
+            .iter()
+            .map(|change| (change.print, change))
+            .collect::<BTreeMap<_, _>>();
+        let rows = changes
+            .iter()
+            .map(|change| (change.row.table.as_str(), change.row.id.as_str()))
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut kept = vec![false; held.len()];
+        let mut members = Vec::with_capacity(prints.len() / 8);
+        for print in prints.as_chunks::<8>().0 {
+            let found = carried.get(print);
+            if let Some(change) = found {
+                members.push(PullMember {
+                    table: change.row.table.as_str().into(),
+                    id: change.row.id.as_str().into(),
+                });
+                continue;
             }
+            let at = order
+                .binary_search_by(|at| {
+                    held.get(*at as usize)
+                        .map_or(std::cmp::Ordering::Greater, |row| row.print.cmp(print))
+                })
+                .ok()
+                .and_then(|at| order.get(at))
+                .map(|at| *at as usize)
+                .ok_or_else(|| {
+                    RemoteError::protocol("a rows answer names a row it does not carry")
+                })?;
+            let row = held
+                .get(at)
+                .ok_or_else(|| RemoteError::protocol("a held row out of range"))?;
+            if let Some(kept) = kept.get_mut(at) {
+                *kept = true;
+            }
+            members.push(PullMember {
+                table: std::sync::Arc::clone(&row.table),
+                id: std::sync::Arc::clone(&row.id),
+            });
         }
+        let removed = held
+            .iter()
+            .zip(kept)
+            .filter(|(row, kept)| !kept && !rows.contains(&(&*row.table, &*row.id)))
+            .map(|(row, _)| PullMember {
+                table: std::sync::Arc::clone(&row.table),
+                id: std::sync::Arc::clone(&row.id),
+            })
+            .collect();
+        Ok((members, removed))
     }
 
-    /// The base the deployment holds the page at once the store holds this answer and the `ack`
-    /// it owes is answered: each `ack` moves it on by one from the base its answer was made
-    /// against.
-    pub(crate) fn acknowledged(&self) -> i64 {
-        self.base.saturating_add(i64::from(self.owed()))
-    }
-
-    /// The page the result fields `fields` hold beside its `members`, none of them past a page's
-    /// own; `None` for an open's or re-run's members its changes name, in order. Only a watch's
-    /// answer (`members` changed) may leave its part standing (docs/spec/sync/pages.yaml, Lean).
-    pub(crate) fn fields(mut fields: Fields, members: Option<PullMembers>) -> RemoteResult<Self> {
-        let base = fields.integer("base")?;
+    /// The page the result fields `fields` hold beside the rows `listed` names. Only a `rows`
+    /// answer may leave its part standing (docs/spec/sync/pages.yaml, Lean).
+    pub(crate) fn fields(mut fields: Fields, listed: Listed<'_>) -> RemoteResult<Self> {
         let seam = fields.optional("seam");
         fields.only(&[
             "changes",
@@ -454,42 +513,37 @@ impl PullPage {
         let changes = changes
             .into_iter()
             .zip(hashes)
-            .map(|(change, (plain, hash))| {
-                let (change, manifests) = PullChange::decode(change, plain, hash)?;
+            .map(|(change, (plain, print))| {
+                let (change, manifests) = PullChange::decode(change, plain, print)?;
                 merge.extend(manifests);
                 Ok(change)
             })
             .collect::<RemoteResult<Vec<_>>>()?;
-        let members = members.unwrap_or_else(|| {
-            PullMembers::Whole(
-                changes
-                    .iter()
-                    .map(|change| PullMember {
-                        table: change.row.table.clone(),
-                        id: change.row.id.clone(),
-                    })
-                    .collect(),
-            )
-        });
+        let carried = |change: &PullChange| PullMember {
+            table: change.row.table.as_str().into(),
+            id: change.row.id.as_str().into(),
+        };
+        let stands = matches!(listed, Listed::Prints(..));
+        let (members, removed, prints) = match listed {
+            Listed::Members(Some(members)) => (members, None, None),
+            Listed::Members(None) => (changes.iter().map(carried).collect(), None, None),
+            Listed::Prints(prints, held, order) => {
+                let (members, removed) = Self::listed(&changes, &prints, held, order)?;
+                (members, Some(removed), Some(prints))
+            }
+        };
         let files = each(fields.array("files")?, PullFile::decode)?;
         let result = match fields.present("result") {
             Some(skeleton) => PullPart::Whole(PullResult {
                 skeleton,
-                rows: match (fields.present("resultRows"), &members) {
-                    (Some(rows), _) => PullResultRow::decode_all(rows)?,
-                    (None, PullMembers::Whole(members)) => {
-                        PullResultRow::paged(members, &keys(fields.present("resultKeys"))?)
-                    }
-                    (None, PullMembers::Changed { .. }) => {
-                        return Err(RemoteError::protocol(
-                            "a watch's result part names no result rows",
-                        ))
-                    }
+                rows: match fields.present("resultRows") {
+                    Some(rows) => PullResultRow::decode_all(rows)?,
+                    None => PullResultRow::paged(&members, &keys(fields.present("resultKeys"))?),
                 },
                 fields: result_fields(fields.required("resultFields")?)?,
                 hash: Some(fields.string("resultHash")?),
             }),
-            None if matches!(members, PullMembers::Changed { .. }) => PullPart::Stands,
+            None if stands => PullPart::Stands,
             None => {
                 return Err(RemoteError::protocol(
                     "an open's or re-run's page carries no result",
@@ -497,8 +551,9 @@ impl PullPage {
             }
         };
         Ok(Self {
-            base,
             members,
+            removed,
+            prints,
             changes,
             merge,
             files,

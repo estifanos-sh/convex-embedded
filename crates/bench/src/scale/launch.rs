@@ -33,8 +33,11 @@ fn held(
         last: None,
         era: 0,
         result_key: "notes:list".to_owned(),
-        base: None,
-        seam: None,
+        prints: Vec::new().into(),
+        part: None,
+        owed: false,
+        seam: Some(Value::Object(Object::new())),
+        closing: false,
     };
     store
         .remote()

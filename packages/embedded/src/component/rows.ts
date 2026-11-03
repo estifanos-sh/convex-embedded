@@ -8,7 +8,13 @@ import { Writer as Codec } from "../lib/writer";
 import { Writer } from "../sequence/id";
 import { api } from "./_generated/api";
 import { Meter } from "./meter";
-import { type PageInput, Pages, pageValidator, registeredValidator, scopeValidator } from "./pages";
+import {
+  type PageInput,
+  Pages,
+  pageInputValidator,
+  storedPageValidator,
+  scopeValidator,
+} from "./pages";
 import { Pass } from "./pass";
 import { pinAnswerValidator, pinValidator, renderedRowsValidator } from "./sequenced/answers";
 import { Bytes } from "./sequenced/bytes";
@@ -37,7 +43,7 @@ import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Ranged, Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md";
-import type { Hold, Redeemed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Caller, Hold, Redeemed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Bound } from "../../../../docs/spec/mutations/admission.yaml";
 
 /** A re-run mutation reads and writes at most this many pages. */
@@ -46,7 +52,7 @@ const MAX_PAGES = 6;
 const pageDocument = v.object({
   _id: v.id("pages"),
   _creationTime: v.number(),
-  ...pageValidator.fields,
+  ...storedPageValidator.fields,
 });
 
 /**
@@ -73,7 +79,7 @@ export const hold = mutation({
       v.object({
         digest: v.string(),
         replaces: v.optional(v.id("pages")),
-        pages: v.array(registeredValidator),
+        pages: v.array(pageInputValidator),
       }),
     ),
     pins: v.array(pinValidator),
@@ -100,15 +106,14 @@ export const hold = mutation({
         held.push(replayed);
         continue;
       }
-      const inputs = await pages.registered(scope, replaces, registered);
-      if (inputs === undefined) {
+      if (replaces !== undefined && !(await pages.holds(scope, replaces))) {
         held.push("closed");
         continue;
       }
       writes.push({
         at: held.length,
         ...(replaces === undefined ? {} : { replaces }),
-        pages: inputs,
+        pages: registered,
         digest,
       });
       held.push([]);
@@ -131,45 +136,6 @@ export const era = query({
   args: {},
   returns: v.number(),
   handler: async (ctx) => await new Pages(ctx).era(),
-});
-
-/**
- * Applies what a replica took up of its pages' answers, in order, while the transaction holds back
- * as much as the largest one applied spent past a step's reserve, as a read tiles a page: the
- * first always, so each call moves on. How many it applied, the replica sending the rest again,
- * beside the deployment's era: none under a scope of another.
- */
-export const acknowledge = mutation({
-  args: {
-    ...scopeValidator,
-    pages: v.array(
-      v.object({
-        pageId: v.id("pages"),
-        base: v.number(),
-        changed: v.array(v.object({ table: v.string(), rowId: v.string(), hash: v.string() })),
-        removed: v.array(v.object({ table: v.string(), rowId: v.string() })),
-        result: v.optional(v.string()),
-      }),
-    ),
-  },
-  returns: v.object({ era: v.number(), acknowledged: v.number() }),
-  handler: async (ctx, { pages, ...scope }) => {
-    await Stamp.admit(ctx);
-    const held = new Pages(ctx);
-    const era = await held.era();
-    if (era !== scope.era) return { era, acknowledged: 0 };
-    const meter = new Meter(ctx);
-    let most: Partial<Usage> = {};
-    let acknowledged = 0;
-    for (const { pageId, base, changed, removed, result } of pages) {
-      if (acknowledged > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, most)))) break;
-      const before = await meter.used();
-      await held.acknowledge(scope, pageId, base, changed, removed, result);
-      most = Meter.most(most, before, await meter.used());
-      acknowledged += 1;
-    }
-    return { era, acknowledged };
-  },
 });
 
 /**
@@ -259,7 +225,8 @@ export const remove = mutation({
  * answers the prefix it took: past the first, it stops once the transaction cannot hold back its
  * costliest row so far (`short`, Convex's text for the limit that row would cross), or before the row
  * that would carry its result past Convex's limit on a function's result ({@link Whole}), where
- * its caller asks again from there.
+ * its caller asks again from there. An `unsealed` render, a span's, seals no field
+ * ({@link Caller}).
  */
 export const render = query({
   args: {
@@ -268,6 +235,7 @@ export const render = query({
     outlined: v.optional(v.array(v.string())),
     returned: v.optional(v.array(v.string())),
     identity: v.optional(v.string()),
+    unsealed: v.optional(v.literal(true)),
     carry: v.optional(v.object({ writer: v.bytes(), ids: idFieldsValidator })),
   },
   returns: v.object({
@@ -291,7 +259,7 @@ export const render = query({
     short: v.optional(v.string()),
     used: v.record(v.string(), v.number()),
   }),
-  handler: async (ctx, { rows, built, outlined, returned, identity, carry }) => {
+  handler: async (ctx, { rows, built, outlined, returned, identity, unsealed, carry }) => {
     const meter = new Meter(ctx);
     const [, secret, first] = await Promise.all([
       new Stamp(ctx.db).ensure(),
@@ -301,7 +269,8 @@ export const render = query({
     const rendered = new Rendered(ctx.db);
     const heads = new Fields(ctx.db);
     const lineages = new Lineage(ctx.db);
-    const capabilities = secret === undefined ? undefined : new Capabilities(secret);
+    const capabilities =
+      secret === undefined || unsealed === true ? undefined : new Capabilities(secret);
     const builds = new Set(built);
     const outlines = new Set(outlined);
     const shows = new Set([...built, ...(returned ?? [])]);

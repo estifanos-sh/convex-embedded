@@ -17,28 +17,37 @@ Nested:
 
 Watch:
   rule: >-
-    An open is let go of once it answers, and each page it held is watched (`embedded:pull` `watch`)
-    once its hold names it (Staged). A watch answers whole the rows whose member hash differs from
-    what the page's hold recorded and the rows it no longer returns, or `split`, so a change reruns
-    only the watches of the pages whose reads it wrote, and the first change after an open costs what
-    any later one does (Cost). An open costs its pages' watches' first runs, each reading only its
-    own page.
+    An open is let go of once it answers, and each page it held is watched once its hold names it
+    (Staged) by its span (`embedded:pull` `span`): the query, arguments, cursor, pinned end, bounds,
+    fields and owed count its registration names, no replica and no page id, so devices holding the
+    same span hold one subscription key and Convex runs it once for all of them (Caller). A span
+    answers each row's fingerprint in page order and its result's hash, or `split`; the device
+    fetches the rows whose fingerprint it does not hold (`embedded:pull` `rows`, the span run again
+    under the caller, naming the fingerprints the device holds and answering only the rows it still
+    returns that are not among them, with the part when its hash differs from the one the device
+    holds) and lands the page only when every fingerprint of the latest span answer has its row,
+    once the transition carrying both answers is past its own pushes' fence and the re-run's; else
+    it asks the rest. A field capability the store refuses is fetched again with its row's
+    fingerprint left out of those the fetch names. So a change reruns only the spans whose reads it
+    wrote, once for every device holding them, and costs the rows it changed.
   from: [principles.Deterministic, principles.Cost]
-  checked: [touched, listed, edited]
+  checked: [touched, listed, edited, gap]
 
 Caller:
   rule: >-
     A page's run reads the caller's identity only where its handler does or it renders a field,
     whose capability seals the identity (fields/disclosure.yaml, Capability), so a run that does
-    neither answers every caller Convex would answer alike, and Convex caches it so.
+    neither answers every caller Convex would answer alike, and Convex caches it so. A span renders
+    every field unsealed, so only its handler's own read of identity keys it per caller; `rows`
+    seals.
   from: [principles.Cost, principles.Authorization]
 
-Hash:
+Fingerprint:
   rule: >-
-    A row's member hash covers its body's plain hash, its fields' manifests as its change names
-    them and its files' digests, `null` for one the deployment holds no longer, and an answer
-    carries manifests and files exactly with their row, each file once, whole, or `null` once the
-    deployment holds none.
+    A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
+    hash, its fields' manifests without their capability and its files' digests (`null` for one the
+    deployment holds no longer); an answer carries manifests and files exactly with their row, each
+    file once, whole, or `null` once the deployment holds none.
   from: [Watch, principles.Deterministic]
 
 Lean:
@@ -46,14 +55,14 @@ Lean:
     A page's answer carries only what the device reads and cannot name itself: a change is a row's
     table, id, body without `_id` (which its id names), lineage, files and its fields' manifests,
     each naming its `fieldRef` only where the row's table, lineage and field do not; the device names
-    each change's plain hash (its body but `_creationTime`, under the `plain` domain) and member
-    hash from what the change and its files carry, so no hash goes down
+    each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
+    fingerprint from what the change and its files carry, so no hash goes down
     (sync/contracts.yaml, Hasher); an open's or re-run's answer names its members only where its
     changes are not all of them in order, and its result's rows only where they are not its
     `page`'s items, each its member in order, naming once (`resultKeys`) the keys of each where
     every item is the same projection (Projected). So each fact goes down once, and an open's
     answer costs its rows' bodies.
-  from: [Hash, principles.Cost]
+  from: [Fingerprint, principles.Cost]
 
 Projected:
   rule: >-
@@ -62,14 +71,13 @@ Projected:
     it holds, in their order, which the device reads from the row it holds. So the result part
     changes only with what its rows do not carry (its shape, its order, its other values), and a
     row's change moves the row alone.
-  from: [Lean, Hash, principles.Cost]
+  from: [Lean, Fingerprint, principles.Cost]
 
 Unchanged:
   rule: >-
-    An answer against the base the store holds its page at that carries no row, drops none and leaves
-    its part standing writes nothing, so a reopened store's first run costs the pages that changed
-    while it was closed, never every page it holds.
-  from: [Base, principles.Cost]
+    A span answer whose fingerprints and result hash are the store's writes nothing, so a reopened
+    store's first run costs the pages that changed while it was closed, never every page it holds.
+  from: [Watch, principles.Cost]
 
 Attempt:
   rule: >-
@@ -77,25 +85,6 @@ Attempt:
     an attempt, which the write deletes in its own commit; a reopened store resolves only the
     attempts no write applied, so its first run never costs the pages the last session wrote.
   from: [Unchanged, principles.Cost, principles.NoLoss]
-
-Ack:
-  rule: >-
-    Once the store holds an answer carrying a body, a dropped row or a result part, the device sends
-    `embedded:page` `ack` naming what changed, and the deployment records it as the page's members.
-  from: []
-
-Await:
-  rule: >-
-    The device takes up no later answer of a page until its `ack` is answered and the watch ran
-    again, or an answer against older members could omit a row that changed back.
-  from: [Ack, principles.Deterministic]
-
-Base:
-  rule: >-
-    A page stands at a base its record keeps, held in the write that lands it; every answer names its
-    base, and a page answered at another base is re-run before anything of it is applied, at the cost
-    of a number on each record, never a walk of the members.
-  from: [Ack, principles.Deterministic, principles.Cost]
 
 Hold:
   rule: >-
@@ -120,7 +109,7 @@ Redeemed:
 Staged:
   rule: >-
     An open's pages land when its read answers, each record keeping the group it was read in; the page
-    is watched, acknowledged, re-run or closed only once its hold names its id, and has not answered for
+    is watched, re-run or closed only once its hold names its id, and has not answered for
     Applied until then, after which it has answered at its read's time. A store reopened before the
     hold answered sends it again, which the group's redemption answers alike.
   from:
@@ -139,22 +128,22 @@ Owed:
   rule: >-
     A page its run refused keeps the count its read asked past its cursor and the row its end was
     pinned past, as a pending page does, so its re-run reads that page of the query again and never
-    the rest of it; its watch answers `split` once its run answers, so that re-run holds it at the
+    the rest of it; its span answers `split` once its run answers, so that re-run holds it at the
     end it reaches, as its open would have. A page refused while the deployment's state is reset
-    (sync/reset.md, Refused) so answers within one watch round after the reset ends, whatever the
+    (sync/reset.md, Refused) so answers within one span round after the reset ends, whatever the
     query's length.
   from: [Watch, Staged, principles.Convex, principles.Events, principles.Cost]
   checked: [reset]
 
 Order:
   rule: >-
-    Page requests of the hold's own traffic (re-runs, `ack`s, closes, and the pages a pass opens)
+    Page requests of the hold's own traffic (re-runs, closes, and the pages a pass opens)
     go one at a time. A query's read goes on the wire in the turn the query arrives, beside them
     and beside every such read already on the wire, whose answer or hold it never waits for
     (what a read left entries behind waits for, `Cut`): a later page whose predecessor has not landed opens past its cursor's row, unless a pending page
     of its query may yet hold that row. A later page's open names the bounds and the fields its
     predecessor's read answered, whether its hold has named the page or not (fields/disclosure.yaml,
-    Lazy, Again), reading no record a hold or an `ack` writes, so an edit to one page never
+    Lazy, Again), reading no record a hold writes, so an edit to one page never
     runs the next page's open again; a first page, or one opened past a boundary row with no
     predecessor held, carries what Predicted names. So a query asked while another opens costs its own round
     trips alone, and a list loaded a page at a time costs one round trip a page. The read's hold
@@ -264,36 +253,31 @@ Adopt:
 
 CatchUp:
   rule: >-
-    A held page not watched (offline, reopened) is caught up by its watch once watched again, and its
+    A held page not watched (offline, reopened) is caught up by its span once watched again, and its
     fields by their feeds from the stored seq, or a snapshot. A page is watched, and its fields
     followed, only once a scope written this session names its query, as Convex runs only the
     queries its client holds: a store reopened holds every page it held, but a launch watches the
     pages of the queries the app subscribes and nothing else, and a page whose query it has not
     subscribed stands as the store holds it, the device's truth for it as offline, until it does.
     Watched again, its stored copy is no longer the deployment's: connected, its query loads until
-    the page's watch answers (queries/watches.yaml, Online, Reconnected).
+    the page's span lands (queries/watches.yaml, Online, Reconnected).
   from: [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost]
   checked: [paged, relaunch]
 
 Collected:
   rule: >-
     A page's stale generations and a retired era's or replica's pages are collected in metered
-    slices, their members with them.
+    slices.
   from: [principles.Cost]
 
 Cost:
   rule: >-
-    A re-run costs what the page returns, within a log factor, and an `ack` what the answers changed:
-    a change costs a watched page two runs, and K changes send K bodies, never K². The second run is
-    the `ack`'s: a watch leaves out a row it already sent only by reading a fact that orders the
-    device's `ack` against the row's change, which is either the `ack`'s own write, then in the
-    read set of the run that sent the row, or a stamp every write to the page's rows carries, read
-    as a bound on the acks a run reads. Convex gives a query no such stamp (no commit or snapshot
-    timestamp, `_creationTime` only for inserts, the wall clock barred by principles.Events), and
-    a watch's arguments are fixed, so the device's holding reaches a run only through a write; an
-    answer against the hold's members alone would resend every row changed since, K(K+1)/2 bodies. So
-    a one-row change to a held page costs the deployment its mutation, the page's two runs, the
-    `ack`, and the open of the snapshot of the field the answer discloses afresh, which takes its
-    first pin (fields/pins.yaml, Opened; fields/feeds.yaml, Snapshot): one run each, and nothing that grows
-    with the rows the page holds.
+    A span costs what the page returns, within a log factor, once for every device holding it; a
+    `rows` fetch costs the page's run and what it changed. A change costs a watched page one span
+    run and one `rows` run per identity whose devices hold it (and per held part digest), and K
+    changes send K bodies, never K², since the answer is absolute: the device diffs fingerprints,
+    the deployment holds nothing of it. So a one-row change to a held page costs the deployment its
+    mutation, the span's run, the rows run, and the open of the snapshot of the field the answer
+    discloses afresh, which takes its first pin (fields/pins.yaml, Opened; fields/feeds.yaml,
+    Snapshot): one run each, and nothing that grows with the rows the page holds.
   from: [principles.Cost, principles.Events, fields/pins.Opened, fields/feeds.Snapshot]

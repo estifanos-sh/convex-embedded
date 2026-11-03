@@ -161,21 +161,21 @@ impl PullLane {
         subscription: &str,
         results: Vec<storage::ResultEntry>,
     ) -> (storage::RemotePageWrite, usize, Disclosure) {
+        let mut disclosure = Disclosure::default();
         let rows = |members: &[pull::PullMember]| {
             members
                 .iter()
                 .map(|member| storage::RemoteMember {
-                    table: member.table.clone(),
-                    server_document_id: member.id.clone(),
+                    table: member.table.to_string(),
+                    server_document_id: member.id.to_string(),
                 })
                 .collect()
         };
-        let mut disclosure = Disclosure::default();
-        let members = match &page.members {
-            pull::PullMembers::Whole(members) => storage::Membership::Whole(rows(members)),
-            pull::PullMembers::Changed { removed } => storage::Membership::Changed {
+        let members = match &page.removed {
+            Some(removed) => storage::Membership::Changed {
                 removed: rows(removed),
             },
+            None => storage::Membership::Whole(rows(&page.members)),
         };
         let mut manifests = BTreeMap::<Row, Vec<pull::PullMerge>>::new();
         for merge in page.merge {

@@ -104,6 +104,7 @@ struct Played {
     /// The rows the turns since the last look named changed.
     rows: Vec<ChangedRow>,
     ended: Ended,
+    served: super::driver::Served,
 }
 
 impl Played {
@@ -138,7 +139,7 @@ impl Played {
             .join(",");
         let result = vec!["null"; self.count].join(",");
         format!(
-            r#"{{"base":0,"members":[{members}],"changes":[{}],"files":[],"result":[{result}],"resultRows":[{rows}],"resultFields":[],"resultHash":"{function}"}}"#,
+            r#"{{"members":[{members}],"changes":[{}],"files":[],"result":[{result}],"resultRows":[{rows}],"resultFields":[],"resultHash":"{function}"}}"#,
             self.changes(function)
         )
     }
@@ -196,11 +197,13 @@ impl Played {
                 for add in frame["modifications"].as_array().into_iter().flatten() {
                     let request = &add["args"][0]["request"];
                     let query = add["queryId"].as_u64().unwrap_or(0);
-                    if add["type"] == "Add" && request["kind"] == "watch" {
-                        let id = request["pageId"].as_str().unwrap_or("");
-                        updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#
-                        ));
+                    if add["type"] == "Add" {
+                        if let Some(answer) = self.served.answer(query, request) {
+                            updates.push(format!(
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                                answer?
+                            ));
+                        }
                     }
                     if add["type"] != "Add" || request["kind"] != "open" {
                         continue;
@@ -210,16 +213,21 @@ impl Played {
                         .into_iter()
                         .flatten()
                         .map(|open| {
+                            let function = open["functionName"].as_str().unwrap_or("");
                             (
-                                self.page(open["functionName"].as_str().unwrap_or("")),
-                                r#"{"pages":[{"at":0}]}"#.to_owned(),
+                                self.page(function),
+                                format!(r#"{{"pages":[{{"at":0,"query":"{function}"}}]}}"#),
                             )
                         })
                         .unzip();
-                    updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                    let value = format!(
+                        r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
                         pages.join(","),
                         groups.join(",")
+                    );
+                    self.served.keep(&value);
+                    updates.push(format!(
+                        r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
                     ));
                 }
                 let (set, ts) = self.version;
@@ -441,6 +449,7 @@ impl Played {
             withheld: Vec::new(),
             rows: Vec::new(),
             ended: None,
+            served: super::driver::Served::default(),
         };
         played.drain()?;
         Ok((played, reader))

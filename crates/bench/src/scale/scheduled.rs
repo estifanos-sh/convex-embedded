@@ -131,7 +131,7 @@ impl Played {
                                 r#"{"refused":"Replicated functions cannot access non-replicated table deferredLog.","code":"EMBEDDED_UNSUPPORTED"}"#,
                             ),
                             _ => (
-                                r#"{"base":0,"members":[],"changes":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}"#,
+                                r#"{"members":[],"changes":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}"#,
                                 r#"{"pages":[{"at":0}]}"#,
                             ),
                         })
@@ -143,11 +143,10 @@ impl Played {
                         groups.join(","),
                     ));
                 }
-                if add["type"] == "Add" && request["kind"] == "watch" {
+                if add["type"] == "Add" && request["kind"] == "span" {
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pageId":"{}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"fingerprints":{{"$bytes":""}},"resultHash":"r"}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
-                        request["pageId"].as_str().unwrap_or("")
                     ));
                 }
                 if add["type"] == "Add" && request["kind"] == "identity" {

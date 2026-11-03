@@ -71,7 +71,7 @@ pub use types::{
     OverlayRow, Page, PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer, Queued,
     QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile, RemoteFileState, RemoteHeldPage,
     RemoteHold, RemoteIdMapping, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
-    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePrint, RemoteRevisionMapping,
     RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, ResultField, ResultRow, ResultSince,
     RetainedRevision, RowChange, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,

@@ -27,8 +27,8 @@ Hasher:
   rule: >-
     Every hash is `H(domain, framed parts)` under a domain declared once; each language has one
     `Hasher` (SHA-256 with `u32` big-endian framing, HMAC-SHA256 for a keyed domain), and generation
-    fails unless both reproduce each domain's digest over fixed parts, and a page change's plain and
-    member hashes over one fixture row (sync/pages.yaml, Lean) alike.
+    fails unless both reproduce each domain's digest over fixed parts, and a page change's plain hash
+    and fingerprint over one fixture row (sync/pages.yaml, Lean) alike.
   from: [principles.OnePath]
 
 Admit:

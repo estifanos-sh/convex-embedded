@@ -950,6 +950,11 @@ impl RemoteDriver {
             }
             Command::Close => {
                 "ClientClose".clone_into(&mut self.session.last_close_reason);
+                // docs/spec/sync/pages.yaml, Held: a release the host made before the close marks
+                // its pages closing first.
+                while let Some(scope) = self.scopes.pop_front() {
+                    self.scope_write(scope)?;
+                }
                 self.rows.clear(&mut self.session);
                 self.session.flush()?;
                 self.closing.push(call);
@@ -1091,8 +1096,11 @@ impl RemoteDriver {
                 Asked::Query(query) => self.rows.watched_page(query),
                 Asked::Request(_) => None,
             };
-            if let Some((page_id, _)) = &watched {
-                if !self.rows.prints(page_id, &self.session.base, heard.lines()) {
+            if let (Asked::Query(query), Some((page_id, _))) = (heard.asked, &watched) {
+                if !self
+                    .rows
+                    .prints(query, page_id, &self.session.base, heard.lines())
+                {
                     continue;
                 }
             }
@@ -1380,7 +1388,7 @@ impl RemoteDriver {
         // The reconcile a pull asked for waits behind the scope writes made before it, as the host
         // made them.
         while let Some(scope) = self.scopes.pop_front() {
-            self.scope_write(scope);
+            self.scope_write(scope)?;
         }
         if self.reconcile && self.scopes.is_empty() {
             self.reconcile = false;
@@ -1449,8 +1457,8 @@ impl RemoteDriver {
             return Ok(false);
         };
         tick.merge(released);
-        for page in self.pulls.feeds.stale() {
-            self.rows.stale(&page);
+        for (page, reference) in self.pulls.feeds.stale() {
+            self.rows.refreshed(&self.session, &page, &reference)?;
         }
         Ok(true)
     }
@@ -1473,6 +1481,7 @@ impl RemoteDriver {
             return Ok(());
         }
         self.rows.restore(&self.session, &mut self.pulls)?;
+        self.rows.owe_closes();
         let resolutions = self.session.store.read(|store| {
             let mut resolutions = Vec::new();
             let mut after = String::new();
@@ -1650,8 +1659,8 @@ impl RemoteDriver {
             );
         }
         // After dispatch, which hands the feeds each field whose first pin was refused.
-        for page in self.pulls.feeds.stale() {
-            self.rows.stale(&page);
+        for (page, reference) in self.pulls.feeds.stale() {
+            self.rows.refreshed(&self.session, &page, &reference)?;
         }
         Ok(())
     }
@@ -1738,7 +1747,7 @@ impl RemoteDriver {
         pending_changed || tick.has_observable_progress()
     }
 
-    pub(crate) fn scope_write(&mut self, scope: RemoteScope) {
+    pub(crate) fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
         let mut released = BTreeSet::new();
         for subscription in &scope.release {
             let key = Arc::<str>::from(remote_subscription_key(subscription));
@@ -1756,6 +1765,13 @@ impl RemoteDriver {
             held.insert(key);
         }
         self.scope_written = true;
-        self.rows.rescope(&released, &held, &mut self.pulls.scope);
+        let dropped = self.rows.rescope(&released, &held, &mut self.pulls);
+        if dropped.is_empty() {
+            return Ok(());
+        }
+        self.session
+            .store
+            .apply(move |store| store.remote().held().close(&dropped))?;
+        Ok(())
     }
 }

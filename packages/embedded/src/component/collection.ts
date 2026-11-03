@@ -1,16 +1,14 @@
 import type { Infer } from "convex/values";
 
 import { Meter } from "./meter";
-import { Pages } from "./pages";
 import type { collectionValidator } from "./pass";
 import type { Doc, MutationCtx } from "./server";
 
 type Selection = Infer<typeof collectionValidator>;
 
 /**
- * Deletes the selected pages and their members in slices, each within its meter. A page goes only
- * once its last member has, so a slice that stops inside a page leaves the rest for the next one
- * to find by the same read, and no cursor is kept.
+ * Deletes the selected pages in slices, each within its meter, so a slice that stops leaves the
+ * rest for the next one to find by the same read, and no cursor is kept.
  */
 export class Collection {
   readonly #meter: Meter;
@@ -25,8 +23,6 @@ export class Collection {
       if (await this.#meter.spent()) return true;
       const page = await this.#next(selection);
       if (page === null) return "era" in selection && (await this.#redemptions(selection.era));
-      if (await new Pages(this.ctx).forget(this.#meter, page._id)) return true;
-      if (await this.#meter.spent()) return true;
       await this.ctx.db.delete("pages", page._id);
     }
   }

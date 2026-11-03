@@ -220,8 +220,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   a device run past a page's read limit is refused `limitExceeded` as the deployment's is
  *   (`reads.ts`).
  * - `idle`: replication reads `online` and `idle` only once nothing is queued, in flight or owed:
- *   a fresh signed-out store holding no query gets there, and a watched page's `ack` and the
- *   watch's answer after it hold it back (`idle.ts`).
+ *   a fresh signed-out store holding no query gets there, and a watched page's `rows` fetch
+ *   holds it back (`idle.ts`).
  * - `actions`: the deployment's actions a device runs on its session: answered, a `ConvexError`,
  *   refused offline, lost with the socket and never sent again (`actions.ts`).
  * - `pins`: {@link PinRefused}: a first pin refused for its capability holds nothing and

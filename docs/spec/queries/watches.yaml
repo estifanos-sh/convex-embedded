@@ -173,11 +173,13 @@ StoreRefused:
     A page the store refuses after one whole re-read (a table or shape its bundle does not place, a
     payload the protocol does not allow) stays held with its part cleared, so its query loads, keeping
     its rows, files and fields, and its watch reports the refusal once, since no change of the store
-    can make it holdable. It is read whole again only when its watch answers other than what the store
-    refused (an answer at the base it left, changing nothing, is taken up as nothing, the page
+    can make it holdable. It is read whole again only when its span answers other than what the store
+    refused (an answer whose fingerprints and part are those the store refused, changing nothing, is
+    taken up as nothing, the page
     answering at its time for an applied write's release (sync/pages.yaml, Applied), since its
     cleared part holds no result the write answers over), the session reconnects, which runs every
-    query again as Convex's client does, or the store reopens, holding it at no base; a write of it
+    query again as Convex's client does, or the store reopens, holding none of its fingerprints; a
+    write of it
     carrying no row is the store's own failure.
   from: [Refused, sync/pages.Applied, principles.Events]
   checked: [refused]

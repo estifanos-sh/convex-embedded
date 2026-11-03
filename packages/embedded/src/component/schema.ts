@@ -12,7 +12,7 @@ import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { headFields, versionFields } from "./sequenced/head";
 import { handlesValidator, searchValidator } from "./sequenced/handles";
-import { memberBucketValidator, storedPageValidator } from "./pages";
+import { storedPageValidator } from "./pages";
 import {
   revisionCodeValidator,
   revisionOriginValidator,
@@ -499,16 +499,6 @@ export default defineSchema({
   pages: defineTable(storedPageValidator.fields)
     .index("by_replicaid_and_identity", ["replicaId", "identity"])
     .index("by_era", ["era"]),
-
-  /**
-   * A page's members in buckets (`Pages`): each row it holds and the hash of the body the replica
-   * last took up of it, so an ack writes the buckets of the rows it changed, never the page's
-   * others. Deleted with the page by its prune pass, or with its collection.
-   */
-  members: defineTable(memberBucketValidator.fields).index("by_pageid_and_bucket", [
-    "pageId",
-    "bucket",
-  ]),
 
   /**
    * Each replicated mutation run whose nested calls join its capture (`server/run.ts`,

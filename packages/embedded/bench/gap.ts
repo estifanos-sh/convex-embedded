@@ -15,7 +15,7 @@ import type { Setting } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Holds, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
-import type { Ack, CatchUp, Cost } from "../../../docs/spec/sync/pages.yaml";
+import type { CatchUp, Cost, Watch } from "../../../docs/spec/sync/pages.yaml";
 import type { Ahead, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -295,20 +295,19 @@ export class GapCheck {
   /** {@link Cost}: the mutation. */
   private static readonly MUTATION = 1;
 
-  /** {@link Cost}: the runs of the one page a viewer holds. */
-  private static readonly PAGE_RUNS = 2;
+  /** {@link Cost}: the span run of the one page a viewer holds. */
+  private static readonly SPAN = 1;
 
-  /** {@link Ack} */
-  private static readonly ACK = 1;
+  /** {@link Watch}: the rows fetch of the row the change wrote. */
+  private static readonly ROWS = 1;
 
   /** {@link Snapshot} */
   private static readonly OPEN = 1;
 
-  static readonly CHANGE_RUNS =
-    GapCheck.MUTATION + GapCheck.PAGE_RUNS + GapCheck.ACK + GapCheck.OPEN;
+  static readonly CHANGE_RUNS = GapCheck.MUTATION + GapCheck.SPAN + GapCheck.ROWS + GapCheck.OPEN;
 
   /** {@link CatchUp}: what a change made while the store was closed costs, its mutation aside. */
-  static readonly REOPEN_RUNS = GapCheck.PAGE_RUNS + GapCheck.ACK + GapCheck.OPEN;
+  static readonly REOPEN_RUNS = GapCheck.SPAN + GapCheck.ROWS + GapCheck.OPEN;
 
   constructor(private readonly setting: Setting) {}
 
@@ -421,7 +420,7 @@ export class GapCheck {
           work.flushed(since, "notes:keyed", "watch:heads"),
         );
         if (!rich)
-          await bounded("the string typist's ack to be answered", stringTypist.frames.settled());
+          await bounded("the string typist's rows fetch to land", stringTypist.frames.settled());
         await bounded(
           "the typists to settle",
           Promise.all([typist.settle(), stringTypist.settle()]),
@@ -433,7 +432,7 @@ export class GapCheck {
       };
       typist.frames.take();
       await keystroke(true);
-      await bounded("the body's start to be acknowledged", typist.frames.settled());
+      await bounded("the body's start to land", typist.frames.settled());
       await keystroke(false);
 
       for (let round = 0; round < ROUNDS; round += 1) {

@@ -157,8 +157,8 @@ Snapshot:
     Head it names may be placed before the open lands, which only its answer tells. A record a call
     carried that its answer did not admit (rolled back, cut or out of order) is not waited for. A read
     that discloses the field carries its open's answer (Carried), else it is asked for as soon as
-    the read answers, beside the page's hold, and a watch's answer's as its page's write lands,
-    ahead of its `ack`, carrying the field's first pin (fields/pins.yaml, Opened); either is staged
+    the read answers, beside the page's hold, and a `rows` answer's as its page's write lands,
+    carrying the field's first pin (fields/pins.yaml, Opened); either is staged
     only once the disclosure is held. A disclosure that
     never lands lets the install go (LetGo).
   from: [Feed, principles.Cost]
@@ -217,7 +217,7 @@ LetGo:
 Durable:
   rule: >-
     Each disclosure is stored with its row in the page's write, a write changing it only for the rows
-    it carries or lets go of, so a crash before the `ack` loses none and a reopened or moved store
+    it carries or lets go of, so a crash loses none the store held and a reopened or moved store
     follows every disclosed field again once a subscribed page discloses it (Joined) and releases
     the rest. The capability a feed answer or an
     installed snapshot hands is stored with what it applies, in its transaction, so a reopened store

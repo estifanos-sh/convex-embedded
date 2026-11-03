@@ -58,7 +58,7 @@ with it, so no later step reads them again, every table a contract shaped: the
 detached markers, the sequenced fields' heads, the plans placing kept values (Planned), rendered
 values and starts, floors, sweeps, what refused handles left owed, snapshot holds, pins, queue and its names, records, placements, log pages,
 versions, standing tracks, fold cursors and spaces, id index, retirement entries and pages; each
-writer's admission, receipts and ancestry; every replica's pages, members and redemptions; uploads;
+writer's admission, receipts and ancestry; every replica's pages and redemptions; uploads;
 every pass's marker; and the joins.
 
 ## Kept

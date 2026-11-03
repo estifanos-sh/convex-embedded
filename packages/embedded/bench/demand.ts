@@ -8,7 +8,7 @@ import { Replica } from "./linear/replica";
 import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Ack, CatchUp, Held } from "../../../docs/spec/sync/pages.yaml";
+import type { CatchUp, Held } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -120,7 +120,6 @@ export class DemandCheck {
       const sentinel = 2 * page + 1;
       await hosted.mutation(bump, { run, n: sentinel, body: changed(sentinel) });
       await shows(2 * page, 3 * page, sentinel, changed(sentinel));
-      await traffic.acked(1);
       await device.idle();
     } else if (this.workload === "overlap-open") {
       await hold(0, page);
@@ -139,7 +138,6 @@ export class DemandCheck {
       const first = Math.floor(page / 4);
       await hosted.mutation(bump, { run, n: first, body: changed(first) });
       await shows(0, page, first, changed(first));
-      await traffic.acked(1);
       await device.idle();
       stage = "reopen";
       await device.close();
@@ -153,7 +151,6 @@ export class DemandCheck {
       await device.open(true);
       device.watch(window, span(0, page), () => {});
       await shows(0, page, n, changed(n));
-      await traffic.acked(1);
       await device.idle();
     } else if (this.workload === "overlap-change") {
       await hold(0, page);
@@ -163,7 +160,6 @@ export class DemandCheck {
       await hosted.mutation(bump, { run, n, body: changed(n) });
       await shows(0, page, n, changed(n));
       await shows(page / 2, page + page / 2, n, changed(n));
-      await traffic.acked(2);
       await device.idle();
     }
     const ended = Date.now();
@@ -214,8 +210,8 @@ export class DemandCheck {
 
 /**
  * Each frame the device sent and received, by stage and kind: a mutation or query by its
- * `request.kind`, an answer by the kind of what it answers and what it carries, so a page run, an
- * ack or a hold is told apart by frame type rather than inferred from execution order.
+ * `request.kind`, an answer by the kind of what it answers and what it carries, so a span, a rows
+ * fetch or a hold is told apart by frame type rather than inferred from execution order.
  */
 class Traffic {
   private readonly queries = new Map<number, string>();
@@ -223,31 +219,6 @@ class Traffic {
   private readonly frames = new Map<string, { frames: number; bytes: number }>();
   /** Every frame past the setup, in order: its stage, direction, kind and bytes. */
   readonly sequence: string[] = [];
-  /** Pages acknowledged whose transition to their commit has not arrived yet. */
-  private owed = 0;
-  /** Pages acknowledged and followed by their transition, not yet waited for. */
-  private settled = 0;
-  private waiter: { count: number; done: () => void } | undefined;
-
-  /**
-   * Resolves once `count` more pages are acknowledged and the transition to each ack's commit has
-   * arrived, which carries any page run the ack's write caused: `idle` does not wait for an ack.
-   */
-  async acked(count: number): Promise<void> {
-    await new Promise<void>((done) => {
-      this.waiter = { count, done };
-      this.settle();
-    });
-  }
-
-  private settle(): void {
-    const waiter = this.waiter;
-    if (waiter === undefined || this.settled < waiter.count) return;
-    this.settled -= waiter.count;
-    this.waiter = undefined;
-    waiter.done();
-  }
-
   report(): Record<string, { frames: number; bytes: number }> {
     return Object.fromEntries([...this.frames].sort(([a], [b]) => a.localeCompare(b)));
   }
@@ -285,14 +256,8 @@ class Traffic {
         labels.push(`${String(change.type)} ${kind} ${Traffic.shape(change.value)}`.trim());
       }
       if (labels.length === 0) labels.push("transition");
-      if (this.owed > 0) {
-        this.settled += this.owed;
-        this.owed = 0;
-        this.settle();
-      }
     } else if (frame.type === "MutationResponse" && typeof frame.requestId === "number") {
       const kind = this.mutations.get(frame.requestId) ?? "?";
-      if (kind.endsWith(" ack")) this.owed += Traffic.acknowledged(frame.result);
       labels.push(`response ${kind} ${Traffic.shape(frame.result)}`.trim());
     } else labels.push(String(frame.type));
     this.count(`${stage} < ${labels.join(", ")}`, text.length);
@@ -313,15 +278,14 @@ class Traffic {
     return `${String(path)}${kind === "" ? "" : ` ${kind}`}`;
   }
 
-  /** The pages an ack applied ({@link Ack}). */
-  private static acknowledged(result: unknown): number {
-    return record(result) && typeof result.acknowledged === "number" ? result.acknowledged : 0;
-  }
-
-  /** What an answer carries: a watch's base, bodies, removals and part, a hold's closed pages. */
+  /** What an answer carries: a span's prints, a fetch's bodies, removals and part, a hold's pages. */
   private static shape(value: unknown): string {
     if (!record(value)) return "";
     if (value.split === true) return "split";
+    if (record(value.fingerprints) && !Array.isArray(value.changes)) {
+      const text = value.fingerprints.$bytes;
+      return `span ${typeof text === "string" ? Buffer.from(text, "base64").length / 8 : 0}`;
+    }
     if (value.closed === true) return "closed";
     if (value.kind === "era") return "era";
     if (Array.isArray(value.held)) {
@@ -332,7 +296,7 @@ class Traffic {
       const puts = value.changes.filter((change) => record(change) && change.op === "put").length;
       const removed = Array.isArray(value.removed) ? value.removed.length : 0;
       const part = typeof value.resultHash === "string" ? " part" : "";
-      return `base ${String(value.base)} puts ${puts} removed ${removed}${part}`;
+      return `puts ${puts} removed ${removed}${part}`;
     }
     if (Array.isArray(value.pages)) return `pages ${value.pages.length}`;
     if (Array.isArray(value.pageIds)) return `inbox ${value.pageIds.length}`;

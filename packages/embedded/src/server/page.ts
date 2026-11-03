@@ -19,16 +19,10 @@ import {
 } from "../component/sequenced/answers";
 import type { Usage } from "../lib/limit";
 import { ReplicaId } from "../component/replicas";
-import {
-  boundaryValidator,
-  pageInputValidator,
-  type PageInput,
-  type Registered,
-  registeredValidator,
-} from "../component/pages";
+import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_ROWS } from "../contract/generated";
-import { hashDocument, hashMember, hashValue } from "../lib/hash";
+import { fingerprint, hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
@@ -66,12 +60,15 @@ import type { Outlined, Returned } from "../../../../docs/spec/fields/disclosure
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unread } from "../schema/disclosure";
 import type {
+  Caller,
   Cut,
+  Fingerprint,
   Hold,
   Lean,
   Owed,
   Predicted,
   Together,
+  Watch,
 } from "../../../../docs/spec/sync/pages.yaml";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
@@ -117,16 +114,16 @@ export const openValidator = v.object({
   opens: v.array(openingValidator),
 });
 
+const { dirty: _dirty, ...spanFields } = pageInputValidator.fields;
+
+/** A held page run again over the span the device holds it at ({@link Watch}). */
 export const rerunValidator = v.object({
   kind: v.literal("rerun"),
   ...scope,
   pageId: v.string(),
-  /**
-   * The base the replica holds the page at: a page it holds at another base than the
-   * deployment's is answered every body, since the members it was acknowledged at are not the
-   * ones its store holds.
-   */
-  base: v.union(v.number(), v.null()),
+  ...spanFields,
+  /** {@link Fingerprint}: the rows the device holds of the page, 8 bytes each, whose bodies stay. */
+  known: v.bytes(),
 });
 
 const registrationValidator = v.object({
@@ -142,13 +139,11 @@ const registrationValidator = v.object({
       v.object({ refused: v.string(), code: v.string(), refusal: v.optional(v.string()) }),
       v.object({
         replaces: v.optional(v.string()),
-        pages: v.array(registeredValidator),
+        pages: v.array(pageInputValidator),
       }),
     ),
   ),
 });
-
-const ackRowValidator = v.object({ table: v.string(), rowId: v.string() });
 
 const pageRequestValidator = v.union(
   /**
@@ -163,27 +158,6 @@ const pageRequestValidator = v.union(
   }),
   /** Closes `pageIds` in order, as many as the transaction holds room for, and answers those. */
   v.object({ kind: v.literal("close"), ...scope, pageIds: v.array(v.string()) }),
-  /**
-   * What a watching replica's store took up of its watched pages' answers, each against the
-   * members and part its answer was made against, at the `base` it named: each row whose body it
-   * carried, with that body's hash, each row it no longer returns, and the digest of the part it
-   * carried. It costs what the answers changed, never the pages, and is answered how many of
-   * them, in order, the deployment applied.
-   */
-  v.object({
-    kind: v.literal("ack"),
-    ...scope,
-    pages: v.array(
-      v.object({
-        pageId: v.string(),
-        base: v.number(),
-        changed: v.array(v.object({ ...ackRowValidator.fields, hash: v.string() })),
-        removed: v.array(ackRowValidator),
-        /** The digest of the result part the answer carried, when it carried one. */
-        result: v.optional(v.string()),
-      }),
-    ),
-  }),
   /** Releases every page of the replica named, as a cleared store's leftover. */
   v.object({ kind: v.literal("remove"), ...scope }),
 );
@@ -209,7 +183,6 @@ const refusedValidator = v.object({
   code: v.optional(v.string()),
   refusal: v.optional(v.string()),
   data: v.optional(v.string()),
-  removed: v.array(rowValidator),
 });
 
 /** An open's or a re-run's page: every row it holds is a member, and its result goes whole. */
@@ -217,8 +190,6 @@ export const pageResultValidator = v.union(
   v.object({ pageId: v.string(), pending: v.literal(true) }),
   v.object({
     pageId: v.string(),
-    /** The base the page's record is written at. */
-    base: v.number(),
     /** {@link Lean} */
     members: v.optional(v.array(rowValidator)),
     ...pageRowsValidator.fields,
@@ -228,41 +199,64 @@ export const pageResultValidator = v.union(
   refusedValidator,
 );
 
-/** A replica's watch of one page it holds, which Convex keeps current as a subscription. */
-export const watchRequestValidator = v.object({
-  kind: v.literal("watch"),
-  ...scope,
-  pageId: v.string(),
+/**
+ * A held page's span ({@link Watch}): what its registration names of its run, the runtime and the
+ * era, and whether its run last refused it ({@link Owed}), and no replica or page id, so every
+ * device holding the same span holds one subscription key.
+ */
+export const spanRequestValidator = v.object({
+  kind: v.literal("span"),
+  runtime: runtimeRequestValidator,
+  era: v.number(),
+  ...spanFields,
+  owed: v.optional(v.literal(true)),
 });
 
-const watchedRows = {
-  pageId: v.string(),
-  /** The base of the members and part it was made against (`Pages.acknowledge`). */
-  base: v.number(),
-  ...pageRowsValidator.fields,
-  removed: v.array(rowValidator),
-};
+/** {@link Watch}: the span's rows the device does not hold, and its part unless it is `result`. */
+export const rowsRequestValidator = v.object({
+  ...spanRequestValidator.fields,
+  kind: v.literal("rows"),
+  /** {@link Fingerprint}: the rows the device holds, 8 bytes each. */
+  known: v.bytes(),
+  result: v.optional(v.string()),
+});
 
-/**
- * A watch's answer: what changed of the members the replica last acknowledged (the rows whose
- * hash differs, carried whole, and the rows it no longer returns) and of the result part it last
- * acknowledged (the part whole when its `resultHash` differs, else none), against the base it
- * names, or that the page was closed, refused, or no longer fits one page (`split`), which the
- * replica re-runs through `embedded:page` to tile. A split names the page's base, so a re-run that
- * holds the page pending again, under its own id, is a new answer. It costs what changed, never
- * the page.
- */
-export const watchedValidator = v.union(
-  v.object({ ...watchedRows, ...resultPartValidator.fields }),
-  v.object(watchedRows),
-  closedValidator,
-  refusedValidator,
-  v.object({ pageId: v.string(), split: v.literal(true), base: v.number() }),
+const spanRefusedValidator = v.object({
+  refused: v.string(),
+  code: v.optional(v.string()),
+  refusal: v.optional(v.string()),
+  data: v.optional(v.string()),
+});
+
+const splitValidator = v.object({ split: v.literal(true) });
+
+/** {@link Fingerprint}: each row's, in the page's order. */
+const printed = { fingerprints: v.bytes() };
+
+/** A span's answer: its rows' fingerprints and its part's digest, `split`, or its refusal. */
+export const spannedValidator = v.union(
+  v.object({ ...printed, resultHash: v.string() }),
+  splitValidator,
+  spanRefusedValidator,
   eraValidator,
 );
 
-type WatchRequest = Infer<typeof watchRequestValidator>;
-type Watched = Infer<typeof watchedValidator>;
+/**
+ * A `rows` answer, read at its own snapshot: every row's fingerprint, the rows the device does
+ * not hold, whole, and the part when its digest moved.
+ */
+export const rowsAnsweredValidator = v.union(
+  v.object({ ...printed, ...pageRowsValidator.fields, ...resultPartValidator.fields }),
+  v.object({ ...printed, ...pageRowsValidator.fields }),
+  splitValidator,
+  spanRefusedValidator,
+  eraValidator,
+);
+
+type SpanRequest = Infer<typeof spanRequestValidator>;
+type RowsRequest = Infer<typeof rowsRequestValidator>;
+type Spanned = Infer<typeof spannedValidator>;
+type RowsAnswered = Infer<typeof rowsAnsweredValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
 type Opening = Infer<typeof openingValidator>;
@@ -272,10 +266,10 @@ type Registration = Infer<typeof registrationValidator>;
 type Group =
   | { closed: string }
   | { refused: string; code: string; refusal?: string }
-  | { replaces?: string; pages: Registered[] };
+  | { replaces?: string; pages: PageInput[] };
 type Read =
-  | Exclude<Group, { pages: Registered[] }>
-  | { replaces?: string; pages: Registered[]; pieces: readonly Piece[] };
+  | Exclude<Group, { pages: PageInput[] }>
+  | { replaces?: string; pages: PageInput[]; pieces: readonly Piece[] };
 type PageResult = Infer<typeof pageResultValidator>;
 /**
  * One page a hold registered, in its read's order: its id, that it closed since the read, or the
@@ -308,11 +302,9 @@ type Snapshot = Infer<typeof readValidator> | Infer<typeof eraValidator>;
 type Answered =
   | { pages: PageResult[] }
   | { held: Held[]; pinned: PinAnswer[] }
-  | { acknowledged: number }
   | Infer<typeof eraValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
-type HeldPage = { _id: string; members: Member[] } & PageInput;
 type SpanCovered = Pick<
   PageInput,
   | "query"
@@ -330,7 +322,6 @@ type SpanCovered = Pick<
 >;
 type Scope = { identity?: string; replicaId: string; era: number };
 type Order = "asc" | "desc";
-type Member = { table: string; id: string; hash: string };
 
 /** Where a run of a page's query starts, and where it ends when it is pinned. */
 interface Span {
@@ -352,6 +343,8 @@ interface Span {
   predicted?: true;
   /** {@link Logs} */
   tag?: string;
+  /** {@link Caller} */
+  unsealed?: true;
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -388,6 +381,8 @@ type Part = ReturnType<typeof resultPart>;
 interface Named {
   rows: Omit<SentRow, "row">[];
   stored: ReadonlyMap<string, StoredFile | null>;
+  /** {@link Fingerprint}: each row's, in order, 8 bytes each. */
+  prints: Uint8Array;
 }
 
 /** A file a row names, as the run read it: its id and its `_storage` document. */
@@ -421,11 +416,10 @@ interface Tiled {
 /**
  * The pages a replica holds: `read` (through `embedded:pull`) runs an open or a re-run of one
  * page at the query's snapshot, tiling it into pieces of at most twice `PAGE_ROWS` rows, one run
- * of its handler each, and leaving what the call cannot take as one pending page its watch
- * splits; the `embedded:page` mutation
- * `hold`s what a read answered, `ack`s what a replica took up of a watch's answer, and `close`s a
- * page; and `watch` answers a held page as it reads now, which Convex runs again whenever what it
- * read changes.
+ * of its handler each, and leaving what the call cannot take as one pending page its device
+ * re-runs; the `embedded:page` mutation `hold`s what a read answered and `close`s a page; and
+ * `span` answers a held page's rows' fingerprints as they read now, which Convex runs again
+ * whenever what it read changes, and `rows` the rows of it a device does not hold ({@link Watch}).
  */
 export class Page {
   /** {@link Line}: what a read holds back before a later open or piece. */
@@ -439,7 +433,6 @@ export class Page {
       returns: v.union(
         v.object({ pages: v.array(pageResultValidator) }),
         v.object({ held: v.array(heldValidator), pinned: v.array(pinAnswerValidator) }),
-        v.object({ acknowledged: v.number() }),
         eraValidator,
       ),
       handler: async (ctx, { request }) => await this.serve(ctx, request),
@@ -484,14 +477,6 @@ export class Page {
       });
       if (era !== request.era) return { kind: "era", era };
       return { pages: closed.map((pageId) => ({ pageId, closed: true as const })) };
-    }
-    if (request.kind === "ack") {
-      const { era, acknowledged } = await ctx.runMutation(rows.acknowledge, {
-        ...scope,
-        pages: request.pages,
-      });
-      if (era !== request.era) return { kind: "era", era };
-      return { acknowledged };
     }
     return await this.hold(ctx, scope, request.registration, request.pins);
   }
@@ -574,25 +559,21 @@ export class Page {
     return await this.tile(ctx, span, count, pin ?? undefined, carry);
   }
 
-  /** Each piece's answer, named by `ids` in order; the first names what the page no longer holds. */
+  /** Each piece's answer, its rows the device holds (`known`) named and not sent. */
   private async answers(
     ctx: Reader,
     runtime: PageRequest["runtime"],
     pieces: ReadonlyArray<Piece>,
-    ids: readonly string[],
-    prior: ReadonlyMap<string, Member>,
-    removed: Array<{ table: string; rowId: string }>,
+    known: ReadonlySet<string>,
   ): Promise<PageResult[]> {
     const results: PageResult[] = [];
-    for (const [index, piece] of pieces.entries()) {
-      const pageId = ids[index] ?? "";
-      const left = index === 0 ? removed : [];
+    for (const piece of pieces) {
       results.push(
         piece.run === undefined
-          ? { pageId, pending: true }
+          ? { pageId: "", pending: true }
           : piece.run.refused !== undefined
-            ? { pageId, ...Page.refused(piece.run.refused), removed: left }
-            : await this.paged(ctx, runtime, pageId, piece, prior),
+            ? { pageId: "", ...Page.refused(piece.run.refused) }
+            : { pageId: "", ...(await this.paged(ctx, runtime, piece, known)) },
       );
     }
     return results;
@@ -602,12 +583,23 @@ export class Page {
   private async paged(
     ctx: Reader,
     runtime: PageRequest["runtime"],
-    pageId: string,
-    piece: { input: PageInput; run: Run; named: Named; part: Part },
-    prior: ReadonlyMap<string, Member>,
-  ): Promise<PageResult> {
+    piece: { run: Run; named: Named; part: Part },
+    known: ReadonlySet<string>,
+  ) {
     const { rows } = piece.run;
-    const answer = await this.answer(ctx, runtime, piece, prior);
+    const answer = await this.answer(ctx, runtime, piece, known);
+    return {
+      ...(answer.changes.length === rows.length
+        ? {}
+        : { members: rows.map(({ table, rowId }) => ({ table, rowId })) }),
+      ...answer,
+      ...Page.part(piece),
+    };
+  }
+
+  /** {@link Lean}: the piece's result part, naming its rows only where they are not its items. */
+  private static part(piece: { run: Run; part: Part }) {
+    const { rows } = piece.run;
     const { resultRows, ...part } = piece.part;
     const items = record(piece.run.result)?.page;
     const held = (at: number) => {
@@ -625,12 +617,6 @@ export class Page {
           (keys === undefined || held(at)?.join("\u0000") === keys.join("\u0000")),
       );
     return {
-      pageId,
-      base: piece.input.base,
-      ...(answer.changes.length === rows.length
-        ? {}
-        : { members: rows.map(({ table, rowId }) => ({ table, rowId })) }),
-      ...answer,
       ...part,
       ...(derived ? (keys === undefined ? {} : { resultKeys: keys }) : { resultRows }),
     };
@@ -664,9 +650,9 @@ export class Page {
         [{ closed: request.pageId }],
         [{ pageId: request.pageId, closed: true }],
       );
-    const { pieces, prior, removed } = await this.reread(ctx, page, request.base);
-    const answered = await this.answers(ctx, request.runtime, pieces, [], prior, removed);
-    const groups = [{ replaces: page._id, pages: Page.registered(pieces, answered), pieces }];
+    const pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
+    const answered = await this.answers(ctx, request.runtime, pieces, Page.known(request.known));
+    const groups = [{ replaces: page._id, pages: Page.registered(pieces), pieces }];
     const answer = await this.answered(ctx, scope, groups, answered);
     const opened = Page.whole(answer, Page.carry(groups));
     return { ...answer, ...(opened === undefined ? {} : { opened }) };
@@ -698,7 +684,7 @@ export class Page {
       let answered: PageResult[];
       try {
         pieces = await this.opened(ctx, opening, carry, String(index));
-        answered = await this.answers(ctx, runtime, pieces, [], new Map(), []);
+        answered = await this.answers(ctx, runtime, pieces, new Set());
       } catch (error) {
         const why = Page.failed(error);
         if (why === undefined) {
@@ -706,7 +692,7 @@ export class Page {
           throw error;
         }
         if (index > 0 && why.refusal === "limitExceeded") break;
-        const refused: PageResult = { pageId: "", ...why, removed: [] };
+        const refused: PageResult = { pageId: "", ...why };
         groups.push(why);
         pages.push(refused);
         most = Meter.most(most, before, await meter.used());
@@ -714,7 +700,7 @@ export class Page {
       }
       if (index > 0 && pieces.some((piece) => piece.run?.refused?.refusal === "limitExceeded"))
         break;
-      const group = { pages: Page.registered(pieces, answered), pieces };
+      const group = { pages: Page.registered(pieces), pieces };
       groups.push(group);
       pages.push(...answered);
       most = Meter.most(most, before, await meter.used());
@@ -734,7 +720,7 @@ export class Page {
         ? group
         : {
             ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
-            pages: group.pages.map(({ members: _held, ...page }) => page),
+            pages: group.pages,
           },
     );
     return { pages: await Page.carried(ctx, pages), registration: { scope, groups: sent } };
@@ -823,26 +809,22 @@ export class Page {
     return hashValue(Domain.VALUE, { scope, index, group });
   }
 
-  /**
-   * Each piece as the read registers it: its record, its members as the replica rebuilds them
-   * from the piece's answer (`registeredValidator`), and no holder.
-   */
-  private static registered(pieces: ReadonlyArray<Piece>, answered: PageResult[]): Registered[] {
-    return pieces.map((piece, index) => {
-      const answer = answered[index];
-      const { members: _read, ...page } = piece.input;
-      if (piece.run === undefined || answer === undefined || !("changes" in answer))
-        return { ...page, members: [] };
-      const { run, named } = piece;
-      const carried = new Set(answer.changes.map(({ table, rowId }) => memberKey(table, rowId)));
-      return {
-        ...page,
-        members: run.rows.map(({ table, rowId }, at) => {
-          const hash = carried.has(memberKey(table, rowId)) ? named.rows[at]?.hash : undefined;
-          return hash === undefined ? { table, id: rowId } : { table, id: rowId, hash };
-        }),
-      };
-    });
+  /** Each piece as the read registers it: its record, and no holder. */
+  private static registered(pieces: ReadonlyArray<Piece>): PageInput[] {
+    return pieces.map((piece) => piece.input);
+  }
+
+  /** {@link Fingerprint}: the fingerprints `packed` holds, 8 bytes each, as hex. */
+  private static known(packed: ArrayBuffer): Set<string> {
+    const bytes = new Uint8Array(packed);
+    if (bytes.length % 8 !== 0)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Embedded page fingerprints are 8 bytes each.",
+      );
+    const known = new Set<string>();
+    for (let at = 0; at < bytes.length; at += 8) known.add(Hex.encode(bytes.subarray(at, at + 8)));
+    return known;
   }
 
   /** {@link Hold} */
@@ -860,7 +842,7 @@ export class Page {
     ) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        "An embedded page registration belongs to another replica.",
+        "An embedded page registration was read under another replica, era or identity.",
       );
     }
     const groups = [];
@@ -942,7 +924,7 @@ export class Page {
         const part = resultPart(tiled.run.result, tiled.run.rows, tiled.run.unread);
         const named = await this.named(ctx, tiled.run.rows);
         pieces.push({
-          input: this.piece(tiled.span, tiled.run, tiled.endCursor, part, named, next),
+          input: this.piece(tiled.span, tiled.run, tiled.endCursor, next),
           run: tiled.run,
           named,
           part,
@@ -1108,38 +1090,56 @@ export class Page {
   }
 
   /**
-   * A watched page as it reads now, at the watch's snapshot: its rows against what it was last
-   * held with, or `split` when it no longer fits one page and a re-run must tile it. A watch
-   * writes nothing, so Convex re-runs it whenever what it read changes.
+   * A held page's span as it reads now ({@link Watch}): its rows' fingerprints and its part's
+   * digest, or `split`, or its refusal. It reads the era and the page's query, never a record a
+   * device writes, and renders unsealed ({@link Caller}), so devices holding the same span share
+   * one run, which only a write the page reads runs again.
    */
-  async watch(ctx: Reader, request: WatchRequest): Promise<Watched> {
-    const scope = await Page.scope(ctx, request);
-    const { rows } = this.installation.component;
-    const {
-      era,
-      pages: [page],
-    } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
-    if (era !== request.era) return { kind: "era", era };
-    const pageId = request.pageId;
-    if (page === null || page === undefined) return { pageId, closed: true };
-    if (page.dirty && page.members.length === 0) return { pageId, split: true, base: page.base };
-    const { pieces, prior, removed } = await this.reread(ctx, page, page.base);
-    const [only] = pieces;
-    if (pieces.length !== 1 || only?.run === undefined)
-      return { pageId, split: true, base: page.base };
-    const { run, part } = only;
-    if (run.refused !== undefined) return { pageId, ...Page.refused(run.refused), removed };
-    if (page.result === undefined) return { pageId, split: true, base: page.base };
-    if (run.continueCursor !== page.endCursor && page.endCursor !== null) {
-      return { pageId, split: true, base: page.base };
-    }
+  async span(ctx: Reader, request: SpanRequest): Promise<Spanned> {
+    const spanned = await this.spanned(ctx, request, true);
+    return "piece" in spanned
+      ? { fingerprints: spanned.prints, resultHash: spanned.piece.part.resultHash }
+      : spanned;
+  }
+
+  /**
+   * A held page's span run again sealed ({@link Watch}): every row's fingerprint, each row whose
+   * fingerprint `known` does not hold, whole, and the part unless its digest is `result`.
+   */
+  async rows(ctx: Reader, request: RowsRequest): Promise<RowsAnswered> {
+    const spanned = await this.spanned(ctx, request, false);
+    if (!("piece" in spanned)) return spanned;
+    const { piece, prints } = spanned;
+    const answer = await this.answer(ctx, request.runtime, piece, Page.known(request.known));
     return {
-      pageId,
-      base: page.base,
-      ...(await this.answer(ctx, request.runtime, only, prior)),
-      ...(part.resultHash === page.result ? {} : part),
-      removed,
+      fingerprints: prints,
+      ...answer,
+      ...(piece.part.resultHash === request.result ? {} : Page.part(piece)),
     };
+  }
+
+  /** The span's one piece and its fingerprints, or why it answers none. */
+  private async spanned(
+    ctx: Reader,
+    request: SpanRequest | RowsRequest,
+    unsealed: boolean,
+  ): Promise<
+    | { piece: { run: Run; named: Named; part: Part }; prints: ArrayBuffer }
+    | Exclude<Spanned, { fingerprints: ArrayBuffer }>
+  > {
+    currentRuntime(request.runtime);
+    const era = await ctx.runQuery(this.installation.component.rows.era, {});
+    if (era !== request.era) return { kind: "era", era };
+    const span = { ...Page.covered(request), ...(unsealed ? { unsealed: true as const } : {}) };
+    const pieces = await this.tile(ctx, span, request.rows, request.pin);
+    const [only] = pieces;
+    if (pieces.length !== 1 || only?.run === undefined) return { split: true };
+    const { run, named, part } = only;
+    if (run.refused !== undefined) return Page.refused(run.refused);
+    if (request.owed === true) return { split: true };
+    if (run.continueCursor !== request.endCursor && request.endCursor !== null)
+      return { split: true };
+    return { piece: { run, named, part }, prints: named.prints.slice().buffer };
   }
 
   /** The span a held page covers. */
@@ -1161,29 +1161,6 @@ export class Page {
           ? undefined
           : { endCursor: page.endCursor, far, edge: page.edge ?? null },
     };
-  }
-
-  /**
-   * `page` run again over its span: its pieces, the first at a base no replica holding `page` can
-   * hold, the members a replica holding `page` at `base` holds (none at another base, so every
-   * body goes), and the rows the pieces no longer return.
-   */
-  private async reread(ctx: Reader, page: HeldPage, base: number | null) {
-    const span = Page.covered(page);
-    const pieces = (await this.tile(ctx, span, page.rows, page.pin)).map((piece, index) =>
-      index === 0 ? { ...piece, input: { ...piece.input, base: page.base + 2 } } : piece,
-    );
-    const members = page.members.map(
-      (member) => [memberKey(member.table, member.id), member] as const,
-    );
-    const prior = new Map(base === page.base ? members : []);
-    const kept = new Set(
-      pieces.flatMap(({ run }) => run?.rows.map((row) => memberKey(row.table, row.rowId)) ?? []),
-    );
-    const removed = members
-      .filter(([key]) => !kept.has(key))
-      .map(([, member]) => ({ table: member.table, rowId: member.id }));
-    return { pieces, prior, removed };
   }
 
   /** A refused page's answer fields. */
@@ -1245,6 +1222,7 @@ export class Page {
         span.returned,
         span.outlined,
         span.tag,
+        span.unsealed,
       );
     const answered = record(ran.result);
     const continueCursor =
@@ -1285,14 +1263,7 @@ export class Page {
   }
 
   /** {@link Owed} */
-  private piece(
-    span: Span,
-    run: Run,
-    endCursor: string | null,
-    part: Part,
-    named: Named,
-    { rows, pin }: Rest,
-  ): PageInput {
+  private piece(span: Span, run: Run, endCursor: string | null, { rows, pin }: Rest): PageInput {
     const owed = run.refused !== undefined && span.end === undefined;
     return {
       query: span.query,
@@ -1305,13 +1276,6 @@ export class Page {
         : run.refused !== undefined && span.order !== undefined
           ? this.bounds(span, span.order)
           : {}),
-      members: run.rows.map((row, index) => ({
-        table: row.table,
-        id: row.rowId,
-        hash: named.rows[index]?.hash ?? "",
-      })),
-      base: 0,
-      ...(run.refused === undefined ? { result: part.resultHash } : {}),
       ...(owed && rows !== undefined ? { rows } : {}),
       ...(owed && pin !== undefined ? { pin } : {}),
       built: Page.built(run),
@@ -1336,8 +1300,6 @@ export class Page {
       ...(span.outlined === undefined || span.predicted ? {} : { outlined: [...span.outlined] }),
       ...(rows === undefined ? {} : { rows }),
       ...(pin === undefined ? {} : { pin }),
-      members: [],
-      base: 0,
       dirty: true,
     };
   }
@@ -1356,22 +1318,21 @@ export class Page {
   }
 
   /**
-   * The page's rows as the replica receives them: each row whose member hash differs from what
-   * the page held, whole, with its merge manifest and the files it names. A member's hash covers
-   * its body, its manifest and what the deployment holds of its files, so a row neither changed
-   * nor moved goes nowhere, and an answer costs what changed, never the page.
+   * The page's rows as the replica receives them: each row whose fingerprint the device does not
+   * hold (`known`), whole, with its merge manifest and the files it names. A fingerprint covers
+   * the row, its body, its manifests and what the deployment holds of its files ({@link
+   * Fingerprint}), so a row neither changed nor moved goes nowhere, and an answer costs what
+   * changed, never the page.
    */
   private async answer(
     ctx: Reader,
     runtime: PageRequest["runtime"],
     { run, named }: { run: Run; named: Named },
-    prior: ReadonlyMap<string, Member>,
+    known: ReadonlySet<string>,
   ) {
     const sent = run.rows.flatMap((row, index) => {
       const held = named.rows[index];
-      return held !== undefined && prior.get(memberKey(row.table, row.rowId))?.hash !== held.hash
-        ? [{ row, ...held }]
-        : [];
+      return held !== undefined && !known.has(held.print) ? [{ row, ...held }] : [];
     });
     return {
       ...completeQueryRows(runtime, sent),
@@ -1381,14 +1342,15 @@ export class Page {
 
   /**
    * What the page names of each of `rows`: its body's hash, its merge manifest, and every file it
-   * names where its table's validator types a `v.id("_storage")`, with the member hash covering
-   * the three, a file by what the deployment holds of it. Each file is read, which is what the
-   * watch depends on: a file deleted later runs it again, and the row naming it changes.
+   * names where its table's validator types a `v.id("_storage")`, with the fingerprint covering
+   * the row and the three, a file by what the deployment holds of it. Each file is read, which is
+   * what the span depends on: a file deleted later runs it again, and the row naming it changes.
    */
   private async named(ctx: Reader, rows: readonly QueryRow[]): Promise<Named> {
     const stored = new Map<string, StoredFile | null>();
     const named = [];
-    for (const row of rows) {
+    const prints = new Uint8Array(rows.length * 8);
+    for (const [at, row] of rows.entries()) {
       const plainHash = hashDocument(row.fields, row.mergeFields);
       const merge = rowManifest(row);
       const ids = new Set<string>();
@@ -1404,7 +1366,9 @@ export class Page {
         }
         files.push(id);
       }
-      const hash = hashMember(
+      const print = fingerprint(
+        row.table,
+        row.rowId,
         plainHash,
         wireManifests(row, merge),
         files.map((id): [string, string | null] => {
@@ -1412,9 +1376,10 @@ export class Page {
           return [id, file === null ? null : Page.sha256(file)];
         }),
       );
-      named.push({ plainHash, hash, merge, files });
+      prints.set(print, at * 8);
+      named.push({ plainHash, print: Hex.encode(print), merge, files });
     }
-    return { rows: named, stored };
+    return { rows: named, stored, prints };
   }
 
   /**

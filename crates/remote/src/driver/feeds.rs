@@ -121,9 +121,10 @@ pub(crate) struct Feeds {
     draining: BTreeSet<String>,
     /// The identity partition the feeds were rebuilt in from the store, once they were.
     partition: Option<String>,
-    /// The pages to read again: each discloses a field whose feed the deployment refused under
-    /// the capability the device holds (its log moved past it), so it discloses a newer one.
-    stale: BTreeSet<String>,
+    /// The pages to read again, each with the field it discloses whose feed the deployment
+    /// refused under the capability the device holds (its log moved past it), so it discloses a
+    /// newer one.
+    stale: BTreeSet<(String, String)>,
     /// The fields whose pin the push lane looks at again: held or released since it last took
     /// them, or whose feed answered a `kept` past the one before.
     pinning: BTreeSet<String>,
@@ -363,13 +364,17 @@ impl Feeds {
     /// The page whose store subscription was `from` is held under `to`: its hold named the page
     /// its read staged (docs/spec/sync/pages.yaml, Staged).
     pub(crate) fn named(&mut self, from: &str, to: &str) {
-        if self.stale.remove(from) {
-            self.stale.insert(to.to_owned());
-        }
+        let moved = self
+            .stale
+            .extract_if((from.to_owned(), String::new()).., |(page, _)| page == from)
+            .map(|(_, reference)| (to.to_owned(), reference))
+            .collect::<Vec<_>>();
+        self.stale.extend(moved);
     }
 
-    /// The pages whose fields' feeds were refused since the last call, by store subscription.
-    pub(crate) fn stale(&mut self) -> BTreeSet<String> {
+    /// The pages whose fields' feeds were refused since the last call, by store subscription,
+    /// each with the field.
+    pub(crate) fn stale(&mut self) -> BTreeSet<(String, String)> {
         std::mem::take(&mut self.stale)
     }
 
@@ -1488,11 +1493,15 @@ impl Feeds {
         Ok(())
     }
 
-    fn disclosing(session: &Session, reference: &str) -> RemoteResult<Vec<String>> {
+    fn disclosing(session: &Session, reference: &str) -> RemoteResult<Vec<(String, String)>> {
         let name = reference.to_owned();
-        session
+        let pages = session
             .store
-            .read(move |store| Ok(store.fields().disclosers(&name)?))
+            .read(move |store| Ok(store.fields().disclosers(&name)?))?;
+        Ok(pages
+            .into_iter()
+            .map(|page| (page, reference.to_owned()))
+            .collect())
     }
 
     /// A page disclosed `reference` under a capability other than the one its snapshot was

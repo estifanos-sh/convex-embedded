@@ -88,84 +88,27 @@ impl SessionId {
 
 /// A function's argument array, encoded once as the JSON the wire carries and shared by every
 /// message that resends it.
-#[derive(Clone)]
-pub struct SerializedArgs {
-    head: Arc<str>,
-    splice: Option<(Arc<str>, Arc<str>)>,
-}
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SerializedArgs(Arc<str>);
 
 impl SerializedArgs {
     pub(crate) fn new(json: String) -> Self {
-        Self {
-            head: json.into(),
-            splice: None,
-        }
-    }
-
-    pub(crate) fn spliced(head: &Arc<str>, middle: &Arc<str>, tail: &Arc<str>) -> Self {
-        Self {
-            head: Arc::clone(head),
-            splice: Some((Arc::clone(middle), Arc::clone(tail))),
-        }
-    }
-
-    fn parts(&self) -> impl Iterator<Item = &str> {
-        let (middle, tail) = self
-            .splice
-            .as_ref()
-            .map_or(("", ""), |(middle, tail)| (&**middle, &**tail));
-        [&*self.head, middle, tail].into_iter()
+        Self(json.into())
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.parts().map(str::len).sum()
+        self.0.len()
     }
 
     pub(crate) fn write(&self, out: &mut String) {
-        self.parts().for_each(|part| out.push_str(part));
-    }
-}
-
-impl PartialEq for SerializedArgs {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for SerializedArgs {}
-
-impl PartialOrd for SerializedArgs {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for SerializedArgs {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        match (&self.splice, &other.splice) {
-            (None, None) => self.head.cmp(&other.head),
-            (Some((middle, tail)), Some((other_middle, other_tail)))
-                if Arc::ptr_eq(&self.head, &other.head) && Arc::ptr_eq(tail, other_tail) =>
-            {
-                middle
-                    .bytes()
-                    .chain(tail.bytes())
-                    .cmp(other_middle.bytes().chain(tail.bytes()))
-            }
-            _ => self
-                .parts()
-                .flat_map(str::bytes)
-                .cmp(other.parts().flat_map(str::bytes)),
-        }
+        out.push_str(&self.0);
     }
 }
 
 /// The raw JSON, unescaped, so a reader can search it for the text it carries.
 impl fmt::Debug for SerializedArgs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SerializedArgs(")?;
-        self.parts().try_for_each(|part| f.write_str(part))?;
-        f.write_str(")")
+        write!(f, "SerializedArgs({})", self.0)
     }
 }
 

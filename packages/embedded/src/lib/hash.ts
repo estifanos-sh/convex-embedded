@@ -4,7 +4,7 @@ import { Value } from "../client/value";
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
 import { Writer } from "./writer";
-import type { Hash } from "../../../../docs/spec/sync/pages.yaml";
+import type { Fingerprint } from "../../../../docs/spec/sync/pages.yaml";
 
 /** The digest of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
 export function hashValue(domain: Domain, value: unknown): string {
@@ -43,14 +43,23 @@ export function hashDocument(value: unknown, omittedFields: Iterable<string> = [
   return hashValue(Domain.PLAIN, omitFields(rest, omitted));
 }
 
-/** {@link Hash} */
-export function hashMember(
+/** {@link Fingerprint}: the first 8 bytes of the row's `member` digest. */
+export function fingerprint(
+  table: string,
+  rowId: string,
   plainHash: string,
-  merge: readonly unknown[],
+  merge: readonly Record<string, unknown>[],
   files: readonly (readonly [string, string | null])[],
-): string {
-  if (merge.length === 0 && files.length === 0) return plainHash;
-  return hashValue(Domain.VALUE, { plainHash, merge, files });
+): Uint8Array {
+  const out = new Writer();
+  out.value({
+    table,
+    rowId,
+    plainHash,
+    merge: merge.map(({ cap: _sealed, ...manifest }) => manifest),
+    files,
+  });
+  return new Hasher(Domain.MEMBER).fixed(out.finish()).finish().subarray(0, 8);
 }
 
 /** `document` without `omitted`'s dotted paths: only the objects along a path are copied. */

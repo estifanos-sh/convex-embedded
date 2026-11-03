@@ -23,7 +23,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::{RemoteHeldPage, RemoteHold, RemotePageAttempt};
+use crate::types::{RemoteHeldPage, RemoteHold, RemotePageAttempt, RemotePrint};
 
 /// One watermark row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +50,12 @@ impl Watermark {
             updated_time: values.int()?,
         })
     }
+}
+
+#[cold]
+#[inline(never)]
+fn print_corrupt() -> StorageError {
+    StorageError::IncompatibleStore("a held page's fingerprint is not 8 bytes".to_owned())
 }
 
 #[cold]
@@ -354,7 +360,7 @@ impl Keys<'_> {
         page: &RemoteHeldPage,
     ) -> Result<(), StorageError> {
         let key = self.held_key(identity, &page.subscription)?.into_bytes();
-        let record = Record::default()
+        let mut record = Record::default()
             .text(&page.scope)
             .text(&page.function)
             .value(&page.args)
@@ -364,8 +370,18 @@ impl Keys<'_> {
             .opt_text(page.last.as_deref())
             .int(page.era)
             .text(&page.result_key)
-            .opt_int(page.base)
-            .opt_value(page.seam.as_ref());
+            .count(page.prints.len());
+        for print in page.prints.iter() {
+            record = record
+                .bytes(&print.print)
+                .text(&print.table)
+                .text(&print.id);
+        }
+        let record = record
+            .opt_text(page.part.as_deref())
+            .flag(page.owed)
+            .opt_value(page.seam.as_ref())
+            .flag(page.closing);
         self.write(key, record.into_bytes());
         Ok(())
     }
@@ -428,8 +444,20 @@ impl Keys<'_> {
             last: values.opt_text()?,
             era: values.int()?,
             result_key: values.text()?,
-            base: values.opt_int()?,
+            prints: (0..values.count()?)
+                .map(|_| {
+                    Ok(RemotePrint {
+                        print: values.bytes()?.try_into().map_err(|_| print_corrupt())?,
+                        table: values.text()?.into(),
+                        id: values.text()?.into(),
+                    })
+                })
+                .collect::<Result<Vec<_>, StorageError>>()?
+                .into(),
+            part: values.opt_text()?,
+            owed: values.flag()?,
             seam: values.opt_value()?,
+            closing: values.flag()?,
         })
     }
 

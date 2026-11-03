@@ -32,6 +32,12 @@ impl Number {
 pub(crate) struct Object(::value::Object);
 
 impl Object {
+    /// The object holding `fields`, to which more are added.
+    #[must_use]
+    pub(crate) const fn of(fields: ::value::Object) -> Self {
+        Self(fields)
+    }
+
     #[must_use]
     pub(crate) fn value(mut self, name: &str, value: Value) -> Self {
         self.0.insert(name.to_owned(), value);

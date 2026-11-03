@@ -33,8 +33,9 @@ export class Frames {
   readonly kinds: Record<string, number> = {};
   private readonly asking = new Set<number>();
   private readonly mutating = new Set<number>();
-  private readonly acks = new Set<number>();
-  private acked = 0n;
+  private readonly holds = new Set<number>();
+  private readonly fetches = new Set<number>();
+  private landed = 0n;
   private answered = 0n;
   mutations = 0;
   private reached = 0n;
@@ -49,7 +50,7 @@ export class Frames {
       this.check();
       const [arg] = Array.isArray(frame.args) ? frame.args : [];
       const kind = record(arg) && record(arg.request) ? arg.request.kind : undefined;
-      if (kind === "ack" || kind === "hold") this.acks.add(Number(frame.requestId));
+      if (kind === "hold") this.holds.add(Number(frame.requestId));
       return;
     }
     if (frame.type !== "ModifyQuerySet") return;
@@ -62,6 +63,7 @@ export class Frames {
       const request = record(arg) && record(arg.request) ? arg.request : {};
       const kind = typeof request.kind === "string" ? request.kind : "other";
       this.kinds[kind] = (this.kinds[kind] ?? 0) + 1;
+      if (kind === "rows") this.fetches.add(Number(modification.queryId));
     }
   }
 
@@ -73,11 +75,16 @@ export class Frames {
       this.mutating.delete(id);
       const ts = Frames.ts(frame.ts);
       if (ts !== undefined && ts > this.answered) this.answered = ts;
-      if (this.acks.delete(id)) this.acked = ts ?? this.acked;
+      if (this.holds.delete(id)) this.landed = ts ?? this.landed;
     } else if (frame.type === "Transition" && record(frame.endVersion)) {
       this.reached = Frames.ts(frame.endVersion.ts) ?? this.reached;
-      for (const modification of Array.isArray(frame.modifications) ? frame.modifications : [])
-        if (record(modification)) this.asking.delete(Number(modification.queryId));
+      for (const modification of Array.isArray(frame.modifications) ? frame.modifications : []) {
+        if (!record(modification)) continue;
+        const id = Number(modification.queryId);
+        this.asking.delete(id);
+        if (modification.type !== "QueryRemoved" && this.fetches.delete(id))
+          this.landed = this.reached;
+      }
     }
     this.check();
   }
@@ -95,7 +102,7 @@ export class Frames {
   }
 
   settled(): Promise<true> {
-    return this.until(() => this.acked > 0n && this.reached >= this.acked);
+    return this.until(() => this.landed > 0n && this.reached >= this.landed);
   }
 
   /** Past `sent` mutations, each answered and a transition reached past the last. */
@@ -108,7 +115,7 @@ export class Frames {
   take(): Record<string, number> {
     const taken = { ...this.kinds };
     for (const key of Object.keys(this.kinds)) delete this.kinds[key];
-    this.acked = 0n;
+    this.landed = 0n;
     return taken;
   }
 
@@ -266,7 +273,7 @@ export class TouchedCheck {
               edited(Array.isArray(held) ? held : held.page),
             ),
           );
-          await bounded("the page's ack or hold to land", settled);
+          await bounded("the page's rows fetch or hold to land", settled);
           changes.push({
             shape,
             subject: "embedded",

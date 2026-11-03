@@ -48,7 +48,7 @@ use storage::{
 };
 use value::Object;
 
-use super::driver::base64;
+use super::driver::{base64, Served};
 use crate::fixture::device::schema;
 
 const ROW: &str = "r0";
@@ -106,8 +106,8 @@ struct Played {
     feeds: BTreeMap<String, (u64, usize)>,
     /// The subscriptions the driver removed.
     removed: Vec<u64>,
-    /// Each page watch the driver subscribed, with the page it watches.
-    watching: Vec<(u64, String)>,
+    /// The page served, and the spans and `rows` reads that name it.
+    served: Served,
     /// Each receipt the driver subscribed.
     placing: Vec<u64>,
     /// Every frame the driver sent.
@@ -139,7 +139,7 @@ impl Played {
             store.fields().create(&field())
         })()
         .map_err(|error| error.to_string())?;
-        Self::attach(store, entropy.read(), refusing)
+        Self::attach(store, entropy.read(), refusing, Served::default())
     }
 
     /// A driver over `store` that ended, opened again: as a host reopens it, it holds the note's
@@ -149,16 +149,18 @@ impl Played {
             driver,
             store,
             refusing,
+            served,
             ..
         } = self;
         drop(driver);
-        Self::attach(store, [7; 32], refusing)
+        Self::attach(store, [7; 32], refusing, served)
     }
 
     fn attach(
         store: Arc<EmbeddedStore>,
         entropy: [u8; 32],
         refusing: bool,
+        served: Served,
     ) -> Result<Self, String> {
         let config = remote::RemoteConfig::new(
             remote::DeploymentUrl::parse("http://127.0.0.1:9")
@@ -205,7 +207,7 @@ impl Played {
             opens: Vec::new(),
             feeds: BTreeMap::new(),
             removed: Vec::new(),
-            watching: Vec::new(),
+            served,
             placing: Vec::new(),
             sent: Vec::new(),
             ended: None,
@@ -339,7 +341,7 @@ impl Played {
 
     fn page() -> String {
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{HELD}","seq":1,"cap":"{CAP}"}}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
+            r#"{{"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{HELD}","seq":1,"cap":"{CAP}"}}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
         )
     }
 
@@ -373,21 +375,25 @@ impl Played {
                     }
                     let request = &modification["args"][0]["request"];
                     match request["kind"].as_str() {
-                        Some("watch") => {
-                            let id = request["pageId"].as_str().unwrap_or("");
-                            self.watching.push((query, id.to_owned()));
-                            updates.push(format!(
-                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[],"files":[]}},"logLines":[]}}"#
-                            ));
+                        Some("span" | "rows") => {
+                            if let Some(answer) = self.served.answer(query, request) {
+                                updates.push(format!(
+                                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                                    answer?
+                                ));
+                            }
                         }
                         Some("open") => {
                             let opens = request["opens"].as_array().map_or(0, Vec::len);
-                            let update = format!(
-                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                            let value = format!(
+                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
                                 vec![Self::page(); opens].join(","),
                                 vec![r#"{"pages":[{"at":0}]}"#; opens].join(",")
                             );
-                            updates.push(update);
+                            self.served.keep(&value);
+                            updates.push(format!(
+                                r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+                            ));
                         }
                         Some("placed") => self.placing.push(query),
                         Some("feed") => {
@@ -441,10 +447,6 @@ impl Played {
                         super::driver::holding(&held.join(","), request)
                     }
                     Some("remove") => r#"{"pages":[]}"#.to_owned(),
-                    Some("ack") => {
-                        let pages = request["pages"].as_array().map_or(0, Vec::len);
-                        format!(r#"{{"acknowledged":{pages}}}"#)
-                    }
                     Some("close") => {
                         let closed = request["pageIds"]
                             .as_array()
@@ -549,19 +551,26 @@ impl Played {
         Ok(count(receipts.iter().filter(|(.., held)| !held).count()))
     }
 
-    /// The held page's watch answers its row at a later seq, which has its field join its feed
+    /// The held page's span answers its row at a later seq, which has its field join its feed
     /// (docs/spec/fields/feeds.yaml, Parked).
     fn moved(&mut self) -> Result<(), String> {
-        let (query, id) = self
-            .watching
+        let (query, _) = self
+            .served
+            .spans
             .last()
             .cloned()
-            .ok_or("the driver watched no page")?;
+            .ok_or("the driver spans no page")?;
+        let span = self.served.change(
+            query,
+            &format!(
+                r#"{{"pageId":"","removed":[],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{HELD}","seq":2,"cap":"{CAP}"}}]}}],"files":[]}}"#
+            ),
+        )?;
         let query_set = self.version.0;
         self.transition(
             query_set,
             &[format!(
-                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pageId":"{id}","removed":[],"base":0,"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{HELD}","seq":2,"cap":"{CAP}"}}]}}],"files":[]}},"logLines":[]}}"#
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{span},"logLines":[]}}"#
             )],
         );
         self.drain()

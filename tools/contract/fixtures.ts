@@ -24,15 +24,23 @@ interface Digest {
 
 interface Hashes {
   hashDocument: (value: unknown, omitted: readonly string[]) => string;
-  hashMember: (
+  fingerprint: (
+    table: string,
+    rowId: string,
     plain: string,
-    merge: readonly unknown[],
+    merge: readonly Record<string, unknown>[],
     files: readonly (readonly [string, string | null])[],
-  ) => string;
+  ) => Uint8Array;
 }
 
 interface Fixture {
-  change: { rowId: string; fields: Record<string, JSONValue>; merge: JSONValue[]; files: string[] };
+  change: {
+    table: string;
+    rowId: string;
+    fields: Record<string, JSONValue>;
+    merge: { [key: string]: JSONValue }[];
+    files: string[];
+  };
   files: { storageId: string; file: { sha256: string } | null }[];
   merged: string[];
 }
@@ -56,7 +64,7 @@ const { Hasher, Hex } = await load<Digest>("src/lib/digest.ts");
 const { Domain, Keyed } = await load<Registry>("src/lib/domain.ts");
 
 if (process.argv[3] !== undefined) {
-  const { hashDocument, hashMember } = await load<Hashes>("src/lib/hash.ts");
+  const { hashDocument, fingerprint } = await load<Hashes>("src/lib/hash.ts");
   const fixture: Fixture = JSON.parse(readFileSync(process.argv[3], "utf8"));
   const { change, files, merged } = fixture;
   const fields: Record<string, unknown> = Object.fromEntries(
@@ -66,12 +74,18 @@ if (process.argv[3] !== undefined) {
   for (const field of merged) fields[field] = "merged";
   const plain = hashDocument(fields, merged);
   const digests = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
-  const member = hashMember(
+  const print = fingerprint(
+    change.table,
+    change.rowId,
     plain,
-    change.merge.map((manifest) => jsonToConvex(manifest)),
+    change.merge.map((manifest) =>
+      Object.fromEntries(
+        Object.entries(manifest).map(([key, value]) => [key, jsonToConvex(value)]),
+      ),
+    ),
     change.files.map((id) => [id, digests.get(id) ?? null]),
   );
-  process.stdout.write(`ROW ${plain} ${member}\n`);
+  process.stdout.write(`ROW ${plain} ${Hex.encode(print)}\n`);
   process.exit(0);
 }
 

@@ -54,7 +54,13 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
 import type { Again, Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Lean, Predicted, Projected } from "../../../../docs/spec/sync/pages.yaml";
+import type {
+  Caller,
+  Fingerprint,
+  Lean,
+  Predicted,
+  Projected,
+} from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import { Tagged } from "./tagged";
 
@@ -113,6 +119,7 @@ type QueryHandler = (
   args: Record<string, unknown>,
 ) => unknown;
 
+/** What a run carries beside its arguments; a span's run is `unsealed` ({@link Caller}). */
 const transportValidator = v.object({
   installation: v.string(),
   stack: v.array(v.string()),
@@ -132,6 +139,7 @@ const transportValidator = v.object({
   returned: v.optional(v.array(v.string())),
   outlined: v.optional(v.array(v.string())),
   carry: v.optional(v.bytes()),
+  unsealed: v.optional(v.literal(true)),
   tag: v.optional(v.string()),
 });
 
@@ -442,7 +450,7 @@ class QueryRun {
     let capture: Capture | undefined;
     const asked = new Asked(new Lineages(ctx, installation));
     const paged: Capture["paged"] = { documentsRead: 0, bytesRead: 0 };
-    const heads = new Heads(ctx, installation, transport?.carry);
+    const heads = new Heads(ctx, installation, transport?.carry, transport?.unsealed === true);
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
     const returned = new Set(transport?.returned);
@@ -497,6 +505,9 @@ class QueryRun {
                           ? {}
                           : { built: [...transport.built, ...(transport.returned ?? [])] }),
                         ...(transport.carry === undefined ? {} : { carry: transport.carry }),
+                        ...(transport.unsealed === undefined
+                          ? {}
+                          : { unsealed: transport.unsealed }),
                         ...(transport.tag === undefined ? {} : { tag: transport.tag }),
                       }),
                       options,
@@ -623,6 +634,7 @@ export async function invokeQueryCapture(
   returned?: readonly string[],
   outlined?: readonly string[],
   tag?: string,
+  unsealed?: true,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -650,6 +662,7 @@ export async function invokeQueryCapture(
         ...(returned === undefined ? {} : { returned: [...returned] }),
         ...(outlined === undefined || outlined.length === 0 ? {} : { outlined: [...outlined] }),
         ...(carry === undefined ? {} : { carry }),
+        ...(unsealed === undefined ? {} : { unsealed }),
         ...(tag === undefined ? {} : { tag }),
       }),
       { transactionLimits: limits },
@@ -1186,7 +1199,8 @@ function matchResult(
 export interface SentRow {
   row: QueryRow;
   plainHash: string;
-  hash: string;
+  /** {@link Fingerprint}, as hex. */
+  print: string;
   merge: Manifest[];
   files: string[];
 }

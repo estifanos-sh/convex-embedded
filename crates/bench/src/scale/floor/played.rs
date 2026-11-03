@@ -16,6 +16,8 @@
 use binding::{CoreEffect, CoreInput};
 use serde_json::Value as Json;
 
+use super::super::driver::Served;
+
 /// The deployment's table numbers, which its ids carry.
 const DOCUMENTS: u32 = 10_001;
 const META: u32 = 10_002;
@@ -98,15 +100,6 @@ pub(super) struct Doc {
     updated: u64,
 }
 
-/// A page the device holds and watches: its members, and the query its watch answers on.
-#[derive(Clone)]
-struct Held {
-    id: String,
-    members: Vec<String>,
-    query: Option<u64>,
-    base: i64,
-}
-
 #[derive(Default, Clone)]
 pub(super) struct Played {
     socket: u32,
@@ -114,9 +107,9 @@ pub(super) struct Played {
     query_set: u64,
     /// Newest first, by `updated`.
     pub(super) docs: Vec<Doc>,
-    /// Every page held, across sessions as a deployment keeps them, each session's watch of it
-    /// named by `query`.
-    held: Vec<Held>,
+    /// Every page served, across sessions as a deployment keeps them, and each session's spans of
+    /// them.
+    served: Served,
     pages: usize,
     /// The records the session's pushes carried, which each answer's `readyThrough` counts.
     records: i64,
@@ -174,9 +167,7 @@ impl Played {
         self.version = 0;
         self.query_set = 0;
         self.records = 0;
-        for held in &mut self.held {
-            held.query = None;
-        }
+        self.served.spans.clear();
     }
 
     /// What the deployment answers the sockets and frames `wire` carries.
@@ -233,14 +224,10 @@ impl Played {
         self.docs.insert(0, doc);
         let id = self.docs[0].id.clone();
         let mut updates = Vec::new();
-        for held in &mut self.held {
-            let Some(query) = held.query.filter(|_| held.members.contains(&id)) else {
-                continue;
-            };
+        for (query, listed) in self.served.carrying("documents", &id) {
             let mut page = Page::default();
             page.doc(&self.docs[0]);
-            let members: Vec<&Doc> = held
-                .members
+            let members: Vec<&Doc> = listed
                 .iter()
                 .filter_map(|member| self.docs.iter().find(|doc| &doc.id == member))
                 .collect();
@@ -250,11 +237,10 @@ impl Played {
                 summaries.join(","),
                 Page::after(members.last().copied())
             );
+            let span = self.served.change(query, &page.watched(newest)).ok()?;
             updates.push(format!(
-                r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
-                page.watched(&held.id, held.base)
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{span},"logLines":[]}}"#
             ));
-            held.base += 1;
         }
         if updates.is_empty() {
             return None;
@@ -276,11 +262,7 @@ impl Played {
                 for change in frame["modifications"].as_array().into_iter().flatten() {
                     let query = change["queryId"].as_u64().unwrap_or(0);
                     if change["type"] != "Add" {
-                        for held in &mut self.held {
-                            if held.query == Some(query) {
-                                held.query = None;
-                            }
-                        }
+                        self.served.spans.retain(|(span, _)| *span != query);
                         continue;
                     }
                     let request = &change["args"][0]["request"];
@@ -289,20 +271,10 @@ impl Played {
                             r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"played","class":"s16","region":null}}}}"#,
                             request["contractIds"][0].as_str().unwrap_or("")
                         ),
-                        Some("watch") => {
-                            let id = request["pageId"].as_str().unwrap_or("");
-                            let base =
-                                self.held
-                                    .iter_mut()
-                                    .find(|held| held.id == id)
-                                    .map_or(0, |held| {
-                                        held.query = Some(query);
-                                        held.base
-                                    });
-                            format!(
-                                r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[],"files":[]}}"#
-                            )
-                        }
+                        Some("span" | "rows") => match self.served.answer(query, request) {
+                            Some(answer) => answer?,
+                            None => continue,
+                        },
                         Some("open") => {
                             let opens = request["opens"].as_array().map_or(&[][..], Vec::as_slice);
                             let pages: Vec<String> = opens
@@ -311,12 +283,22 @@ impl Played {
                                     self.page(open["functionName"].as_str().unwrap_or(""), open)
                                 })
                                 .collect();
-                            let groups = vec![r#"{"pages":[{"at":0}]}"#; pages.len()];
-                            format!(
+                            let groups: Vec<String> = opens
+                                .iter()
+                                .map(|open| {
+                                    format!(
+                                        r#"{{"pages":[{{"at":0,"query":{},"args":{}}}]}}"#,
+                                        open["functionName"], open["args"]
+                                    )
+                                })
+                                .collect();
+                            let value = format!(
                                 r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
                                 pages.join(","),
                                 groups.join(",")
-                            )
+                            );
+                            self.served.keep(&value);
+                            value
                         }
                         other => return Err(format!("the played deployment has no {other:?}")),
                     };
@@ -336,19 +318,10 @@ impl Played {
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .map(|page| {
-                                self.held
-                                    .retain(|held| Some(held.id.as_str()) != page.as_str());
-                                format!(r#"{{"pageId":{page},"closed":true}}"#)
-                            })
+                            .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
                             .collect();
                         format!(r#"{{"pages":[{}]}}"#, closed.join(","))
                     }
-                    Some("ack") => format!(
-                        r#"{{"acknowledged":{},"pinned":[{}]}}"#,
-                        request["pages"].as_array().map_or(0, Vec::len),
-                        vec!["null"; request["pins"].as_array().map_or(0, Vec::len)].join(",")
-                    ),
                     Some("batch") => self.batch(request),
                     other => {
                         return Err(format!("the played deployment has no {other:?} mutation"))
@@ -364,33 +337,15 @@ impl Played {
 
     /// Holds each page a registration names, under an id of its own.
     fn hold(&mut self, request: &Json) -> String {
-        let mut held = Vec::new();
-        for group in request["registration"]["groups"]
+        let named: Vec<String> = request["registration"]["groups"]
             .as_array()
             .into_iter()
             .flatten()
-        {
-            self.pages += 1;
-            let id = format!("pg{}", self.pages);
-            let members = group["pages"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|page| page["members"].as_array().into_iter().flatten())
-                .filter_map(|member| member["id"].as_str().map(str::to_owned))
-                .collect();
-            held.push(Held {
-                id,
-                members,
-                query: None,
-                base: 0,
-            });
-        }
-        let named: Vec<String> = held
-            .iter()
-            .map(|held| format!(r#"{{"pageId":"{}"}}"#, held.id))
+            .map(|_| {
+                self.pages += 1;
+                format!(r#"{{"pageId":"pg{}"}}"#, self.pages)
+            })
             .collect();
-        self.held.extend(held);
         super::super::driver::holding(&named.join(","), request)
     }
 
@@ -666,17 +621,17 @@ impl Page {
 
     fn opened(&self, function: &str) -> String {
         format!(
-            r#"{{"base":0,"members":[{}],"changes":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"{function}"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"{function}"}}"#,
             self.members.join(","),
             self.changes.join(","),
             self.result,
         )
     }
 
-    /// A watch's answer of page `id` at `base`: the rows it changed, and its result.
-    fn watched(&self, id: &str, base: i64) -> String {
+    /// What an edit changed of a page: the rows it changed, and its result, the edit's `at`th.
+    fn watched(&self, at: u64) -> String {
         format!(
-            r#"{{"pageId":"{id}","removed":[],"base":{base},"changes":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"edit-{base}"}}"#,
+            r#"{{"pageId":"","removed":[],"changes":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"edit-{at}"}}"#,
             self.changes.join(","),
             self.result,
         )

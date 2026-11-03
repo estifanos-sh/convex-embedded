@@ -60,15 +60,12 @@ struct Deployment {
     opens: usize,
 }
 
-/// A page the deployment holds: its function, the note it ends at, its base, and the rows its
-/// device acknowledged.
+/// A page the deployment holds: its function, the note it ends at, and the one note a page that
+/// reads a note by id holds.
 struct Held {
     function: String,
-    /// The one note a page that reads a note by id holds.
-    note: Option<usize>,
     end: usize,
-    base: i64,
-    members: Vec<usize>,
+    note: Option<usize>,
 }
 
 impl Deployment {
@@ -167,13 +164,13 @@ impl Deployment {
     fn note(at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
+            r#"{{"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
             Self::disclosed(at, "plain"),
         )
     }
 
     /// An open's or a re-run's page of `function`, every member whole.
-    fn page(&self, function: &str, base: i64, end: usize) -> String {
+    fn page(&self, function: &str, end: usize) -> String {
         let rows = self.rows(end);
         let members = rows
             .iter()
@@ -190,36 +187,29 @@ impl Deployment {
             })
             .collect::<Vec<_>>();
         format!(
-            r#"{{"base":{base},"members":[{}],"changes":[{}],"files":[],{}}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],{}}}"#,
             members.join(","),
             changes.join(","),
             Self::result(function, &rows, end)
         )
     }
 
-    /// A watch's answer for `page_id`: the rows it no longer returns against the members its
-    /// device acknowledged, with the result again when they changed.
-    fn watched(&self, page_id: &str) -> String {
-        let Some(held) = self.pages.get(page_id) else {
-            return format!(r#"{{"pageId":"{page_id}","closed":true}}"#);
+    /// The page the span or `rows` read `request` names, as it reads now: the note a query reads
+    /// by id, else the rows up to the note its page ends at.
+    fn spanned(&self, request: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let at = |name: &str| {
+            request[name]
+                .as_u64()
+                .and_then(|at| usize::try_from(at).ok())
         };
-        let rows = self.rows(held.end);
-        let removed = held
-            .members
-            .iter()
-            .filter(|at| !rows.contains(at))
-            .map(|at| format!(r#"{{"table":"notes","rowId":"{}"}}"#, Self::id(*at)))
-            .collect::<Vec<_>>();
-        let result = if removed.is_empty() {
-            String::new()
-        } else {
-            format!(",{}", Self::result(&held.function, &rows, held.end))
+        let page = match at("note") {
+            Some(note) => Self::note(note),
+            None => self.page(
+                request["query"].as_str().unwrap_or(""),
+                at("end").unwrap_or_else(|| self.first()),
+            ),
         };
-        format!(
-            r#"{{"pageId":"{page_id}","base":{},"changes":[],"removed":[{}],"files":[]{result}}}"#,
-            held.base,
-            removed.join(",")
-        )
+        serde_json::from_str(&page).map_err(|error| error.to_string())
     }
 
     /// The deployment's reply to the frame `message`, if it sends one.
@@ -243,17 +233,17 @@ impl Deployment {
                         }
                         Some("rerun") => {
                             let page_id = request["pageId"].as_str().unwrap_or("");
-                            let base = request["base"].as_i64().unwrap_or(0) + 2;
                             let (function, end) =
                                 self.pages.get(page_id).map_or((String::new(), 0), |held| {
                                     (held.function.clone(), held.end)
                                 });
                             format!(
                                 r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":0,"query":"{function}","end":{end}}}]}}]}}}}"#,
-                                self.page(&function, base, end)
+                                self.page(&function, end)
                             )
                         }
-                        Some("watch") => self.watched(request["pageId"].as_str().unwrap_or("")),
+                        Some("span") => super::driver::spanned(&self.spanned(request)?)?,
+                        Some("rows") => super::driver::fetched(&self.spanned(request)?, request)?,
                         _ => continue,
                     };
                     updates.push(format!(
@@ -289,7 +279,6 @@ impl Deployment {
                             .collect::<Vec<_>>();
                         format!(r#"{{"pages":[{}]}}"#, closed.join(","))
                     }
-                    Some("ack") => self.acknowledged(request),
                     Some("batch") => {
                         let pins = request["pins"].as_array().map_or(0, Vec::len);
                         format!(
@@ -325,7 +314,7 @@ impl Deployment {
                 continue;
             }
             let end = self.end(open);
-            pages.push(self.page(function, 0, end));
+            pages.push(self.page(function, end));
             groups.push(format!(
                 r#"{{"pages":[{{"at":0,"query":"{function}","end":{end}}}]}}"#
             ));
@@ -337,24 +326,7 @@ impl Deployment {
         )
     }
 
-    /// Takes up the members each acknowledged page returns now, at the base after its own.
-    fn acknowledged(&mut self, request: &serde_json::Value) -> String {
-        let pages = request["pages"].as_array().cloned().unwrap_or_default();
-        for page in &pages {
-            let page_id = page["pageId"].as_str().unwrap_or("");
-            let Some(end) = self.pages.get(page_id).map(|held| held.end) else {
-                continue;
-            };
-            let rows = self.rows(end);
-            if let Some(held) = self.pages.get_mut(page_id) {
-                held.base = page["base"].as_i64().unwrap_or(0) + 1;
-                held.members = rows;
-            }
-        }
-        format!(r#"{{"acknowledged":{}}}"#, pages.len())
-    }
-
-    /// Holds each page a `hold` registers, at the base and with the members its group names.
+    /// Holds each page a `hold` registers.
     fn hold(&mut self, request: &serde_json::Value) -> String {
         let mut held = Vec::new();
         for group in request["registration"]["groups"]
@@ -373,17 +345,14 @@ impl Deployment {
                 .as_u64()
                 .and_then(|end| usize::try_from(end).ok())
                 .unwrap_or_else(|| self.first());
-            let note = page["note"]
-                .as_u64()
-                .and_then(|note| usize::try_from(note).ok());
             self.pages.insert(
                 page_id.clone(),
                 Held {
                     function: page["query"].as_str().unwrap_or("").to_owned(),
-                    note,
                     end,
-                    base: page["base"].as_i64().unwrap_or(0),
-                    members: note.map_or_else(|| self.rows(end), |note| vec![note]),
+                    note: page["note"]
+                        .as_u64()
+                        .and_then(|note| usize::try_from(note).ok()),
                 },
             );
             held.push(format!(r#"{{"pageId":"{page_id}"}}"#));

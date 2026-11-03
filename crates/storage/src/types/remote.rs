@@ -382,7 +382,7 @@ impl ResultEntry {
 pub enum Membership {
     /// An open or a re-run, which reads the page whole: every row it holds.
     Whole(Vec<RemoteMember>),
-    /// A watch's answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer.
+    /// A `rows` answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer.
     Changed { removed: Vec<RemoteMember> },
 }
 
@@ -417,7 +417,7 @@ pub struct RemotePageWrite {
     /// The page keeps the rows and files it holds: a refused answer, which changes only its
     /// record and its part of the result, and carries no members, rows or files.
     pub kept: bool,
-    /// The page's part of its query's result stands as it is: a watch's answer that left it
+    /// The page's part of its query's result stands as it is: a `rows` answer that left it
     /// unchanged. Every row the part splices in is still a member, so the members this write
     /// lets go of leave with it rather than being kept by the part.
     pub stands: bool,
@@ -477,10 +477,24 @@ pub struct RemoteHeldPage {
     /// The retained result the page's query answers into, which leaves with the query's last
     /// page when the query leaves the scope, even one it left while no driver ran.
     pub result_key: String,
-    /// The page's base once this write's answer is acknowledged (docs/spec/sync/pages.yaml, Base);
-    /// None while no answer the deployment holds a base for stands.
-    pub base: Option<i64>,
+    /// docs/spec/sync/pages.yaml, Fingerprint: each row the page holds, in its order.
+    pub prints: std::sync::Arc<[RemotePrint]>,
+    /// The digest of the page's part as the store holds it; None while another page's write
+    /// lands it.
+    pub part: Option<String>,
+    /// docs/spec/sync/pages.yaml, Owed
+    pub owed: bool,
     pub seam: Option<value::Value>,
+    /// docs/spec/sync/pages.yaml, Held: the app dropped the page and its close is unanswered.
+    pub closing: bool,
+}
+
+/// docs/spec/sync/pages.yaml, Fingerprint: one row a held page holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePrint {
+    pub print: [u8; 8],
+    pub table: std::sync::Arc<str>,
+    pub id: std::sync::Arc<str>,
 }
 
 /// A staged read's hold, kept until its answer names the pages the read staged: the registration

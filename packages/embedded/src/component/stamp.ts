@@ -53,7 +53,6 @@ export const CLEARED = [
   "admissions",
   "receipts",
   "ancestry",
-  "members",
   "pages",
   "redemptions",
   "uploads",

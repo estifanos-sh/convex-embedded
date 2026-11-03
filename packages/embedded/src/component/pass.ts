@@ -16,9 +16,7 @@ export const collectionValidator = v.union(
 
 /** The work a pass does, with where its next step resumes. */
 export const workValidator = v.union(
-  // A deleted page's members.
-  v.object({ pass: v.literal("prune"), pageId: v.id("pages") }),
-  // The pages a collection selects, and their members.
+  // The pages a collection selects.
   v.object({ pass: v.literal("release"), selection: collectionValidator }),
   // What an ended join held (`Joins`).
   v.object({ pass: v.literal("sweep"), join: v.id("joins") }),
@@ -68,11 +66,9 @@ export class Pass {
       .unique();
   }
 
-  /** The one pass a work names: per page, selection or join. */
+  /** The one pass a work names: per selection or join. */
   static #key(work: Work): string {
     switch (work.pass) {
-      case "prune":
-        return `${work.pass}:${work.pageId}`;
       case "release":
         return "era" in work.selection
           ? `release:era:${work.selection.era}`
