@@ -562,8 +562,8 @@ pub enum Spanned {
 }
 
 impl Span {
-    /// The span's arguments: what `seam` names of it, the runtime and the era, and no replica or
-    /// page, so every device holding the same span holds one subscription.
+    /// docs/spec/sync/pages.yaml, Watch: the span's arguments, what `seam` names of it, the
+    /// runtime and the era.
     #[must_use]
     pub fn args(
         runtime: &RuntimeWireIdentity,

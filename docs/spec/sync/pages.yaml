@@ -21,15 +21,17 @@ Watch:
     (Staged) by its span (`embedded:pull` `span`): the query, arguments, cursor, pinned end, bounds,
     fields and owed count its registration names, no replica and no page id, so devices holding the
     same span hold one subscription key and Convex runs it once for all of them (Caller). A span
-    answers each row's fingerprint in page order and its result's hash, or `split`; the device
-    fetches the rows whose fingerprint it does not hold (`embedded:pull` `rows`, the span run again
-    under the caller, naming the fingerprints the device holds and answering only the rows it still
-    returns that are not among them, with the part when its hash differs from the one the device
-    holds) and lands the page only when every fingerprint of the latest span answer has its row,
-    once the transition carrying both answers is past its own pushes' fence and the re-run's; else
-    it asks the rest. A field capability the store refuses is fetched again with its row's
-    fingerprint left out of those the fetch names. So a change reruns only the spans whose reads it
-    wrote, once for every device holding them, and costs the rows it changed.
+    answers each row's fingerprint in page order and its result's hash, or `split`; when they are
+    not the page's as the store holds it, the device fetches the rows whose fingerprint it does not
+    hold (`embedded:pull` `rows`, the span run again under the caller, naming the fingerprints the
+    store holds of the page and answering every row's fingerprint and the rows it still returns
+    that are not among them, with the part when its hash differs from the one the device holds).
+    A `rows` answer is whole at its own snapshot, so it lands alone once its transition is past
+    the device's own pushes' fence and the re-run's, and a row that changes again never holds it
+    back; the page has answered at that transition (Applied) once the span's answer names what the
+    store then holds, and else fetches again. A field capability the store refuses is fetched again
+    with its row's fingerprint left out of those the fetch names. So a change reruns only the spans
+    whose reads it wrote, once for every device holding them, and costs the rows it changed.
   from: [principles.Deterministic, principles.Cost]
   checked: [touched, listed, edited, gap]
 
@@ -41,6 +43,17 @@ Caller:
     every field unsealed, so only its handler's own read of identity keys it per caller; `rows`
     seals.
   from: [principles.Cost, principles.Authorization]
+  source:
+    - name: Convex query cache
+      what: >-
+        a run is cached under the caller's identity only when it observed it, and under none
+        otherwise
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/application/src/cache/mod.rs
+    - name: Convex nested calls
+      what: >-
+        a nested `runQuery` that observed the identity marks its caller as having observed it, and
+        `getUserIdentity` observes it
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs
 
 Fingerprint:
   rule: >-
@@ -274,9 +287,9 @@ Cost:
   rule: >-
     A span costs what the page returns, within a log factor, once for every device holding it; a
     `rows` fetch costs the page's run and what it changed. A change costs a watched page one span
-    run and one `rows` run per identity whose devices hold it (and per held part digest), and K
-    changes send K bodies, never K², since the answer is absolute: the device diffs fingerprints,
-    the deployment holds nothing of it. So a one-row change to a held page costs the deployment its
+    run and one `rows` run per identity and held state (fingerprints and part digest) of the
+    devices holding it, and K changes send K bodies, never K², since the answer is absolute: the
+    device diffs fingerprints, the deployment holds nothing of it. So a one-row change to a held page costs the deployment its
     mutation, the span's run, the rows run, and the open of the snapshot of the field the answer
     discloses afresh, which takes its first pin (fields/pins.yaml, Opened; fields/feeds.yaml,
     Snapshot): one run each, and nothing that grows with the rows the page holds.

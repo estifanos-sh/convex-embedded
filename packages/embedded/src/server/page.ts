@@ -199,11 +199,7 @@ export const pageResultValidator = v.union(
   refusedValidator,
 );
 
-/**
- * A held page's span ({@link Watch}): what its registration names of its run, the runtime and the
- * era, and whether its run last refused it ({@link Owed}), and no replica or page id, so every
- * device holding the same span holds one subscription key.
- */
+/** A held page's span ({@link Watch}, {@link Owed}). */
 export const spanRequestValidator = v.object({
   kind: v.literal("span"),
   runtime: runtimeRequestValidator,
@@ -1091,9 +1087,8 @@ export class Page {
 
   /**
    * A held page's span as it reads now ({@link Watch}): its rows' fingerprints and its part's
-   * digest, or `split`, or its refusal. It reads the era and the page's query, never a record a
-   * device writes, and renders unsealed ({@link Caller}), so devices holding the same span share
-   * one run, which only a write the page reads runs again.
+   * digest, or `split`, or its refusal, rendered unsealed ({@link Caller}). It reads no record a
+   * device writes.
    */
   async span(ctx: Reader, request: SpanRequest): Promise<Spanned> {
     const spanned = await this.spanned(ctx, request, true);
@@ -1319,10 +1314,7 @@ export class Page {
 
   /**
    * The page's rows as the replica receives them: each row whose fingerprint the device does not
-   * hold (`known`), whole, with its merge manifest and the files it names. A fingerprint covers
-   * the row, its body, its manifests and what the deployment holds of its files ({@link
-   * Fingerprint}), so a row neither changed nor moved goes nowhere, and an answer costs what
-   * changed, never the page.
+   * hold (`known`, {@link Fingerprint}), whole, with its merge manifest and the files it names.
    */
   private async answer(
     ctx: Reader,

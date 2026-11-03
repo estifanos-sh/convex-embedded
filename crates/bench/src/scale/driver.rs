@@ -1184,7 +1184,7 @@ pub(super) fn fetched(
     ))
 }
 
-/// `page` with a watch's answer of what changed in it taken in: the rows it removed gone, each
+/// `page` with a `rows` answer of what changed in it taken in: the rows it removed gone, each
 /// row it carries put, and its part when it carries one.
 fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
     let named = |row: &serde_json::Value| (row["table"].clone(), row["rowId"].clone());

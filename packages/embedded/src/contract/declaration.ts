@@ -80,7 +80,7 @@ export const WIRE_DECLARATION = {
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     discriminators: {
-      pull: ["identity", "feed", "snapshot", "watch", "open", "rerun", "placed"],
+      pull: ["identity", "feed", "snapshot", "span", "rows", "open", "rerun", "placed"],
       push: ["batch", "upload", "uploaded", "open", "close"],
     },
   },

@@ -819,9 +819,8 @@ pub(crate) struct RowsLane {
     pass: Pass,
     owed: bool,
     /// Each held page whose answer the store refused even after a whole re-read, with the
-    /// fingerprints it refused: its entry stays refused, and the page is read whole again only on
-    /// its event, a span that answers other rows or a reconnect, never on a clock.
-    refusing: BTreeMap<Arc<str>, Vec<u8>>,
+    /// fingerprints and part digest it refused (docs/spec/queries/watches.yaml, `StoreRefused`).
+    refusing: BTreeMap<Arc<str>, (Vec<u8>, Option<String>)>,
     /// The deployment time each held page's landed answer was read at, by page, and the same
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
     answered: BTreeMap<Arc<str>, Timestamp>,
@@ -1637,7 +1636,7 @@ impl RowsLane {
     /// answered, so the page is dropped and its entry reads its pages whole again, every row
     /// carried. A page the store refuses again after that read answers what this store cannot
     /// hold: it stays held, its part cleared as a refused answer's is, its refusal reported once,
-    /// and it is read whole again only once its watch answers something else, or the session
+    /// and it is read whole again only once its span answers something else, or the session
     /// reconnects. The write of a refused page that carries no row is the store's own failure.
     pub(crate) fn refuse(
         &mut self,
@@ -1666,7 +1665,7 @@ impl RowsLane {
         }
         self.refusing
             .entry(page_id.to_owned())
-            .or_insert_with(|| held.printed());
+            .or_insert_with(|| (held.printed(), held.part.clone()));
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals.insert(scope, Some(error.cause().into()));
         }
@@ -1839,8 +1838,11 @@ impl RowsLane {
             self.answered.insert(Arc::clone(&id), at);
             self.answered_order.insert((at, Arc::clone(&id)));
         }
-        if let Some(base) = self.refusing.remove(staged) {
-            self.refusing.insert(Arc::clone(&id), base);
+        if let Some(refused) = self.refusing.remove(staged) {
+            self.refusing.insert(Arc::clone(&id), refused);
+        }
+        if self.dropped.remove(staged) {
+            self.dropped.insert(Arc::clone(&id));
         }
         let closing = self.closing.remove(staged);
         let rerun = self.unlanded.remove(staged)
@@ -3811,8 +3813,8 @@ impl RowsLane {
         match spanned {
             Spanned::Prints { prints, result } => {
                 // docs/spec/queries/watches.yaml, StoreRefused
-                if let Some(refused) = self.refusing.get(page_id) {
-                    if *refused == prints {
+                if let Some((refused, part)) = self.refusing.get(page_id) {
+                    if *refused == prints && part.as_ref().is_none_or(|part| *part == result) {
                         self.stands(page_id, session.results_ts);
                         return Ok(());
                     }
