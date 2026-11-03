@@ -567,6 +567,13 @@ pub(super) fn id(note: Value) -> Value {
     Value::Object(args)
 }
 
+fn echo(note: Value) -> Value {
+    let mut args = Object::new();
+    args.insert("text", Value::String(String::new()));
+    args.insert("note", note);
+    Value::Object(args)
+}
+
 /// The allocations of a turn that moves nothing while `n` hosted watches wait for their rows.
 fn watches(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let mut driven = Driven::open(pack, &dir.join(format!("watches-{n}")))?;
@@ -595,7 +602,7 @@ fn actions(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         let call = driven.next_call();
         inputs.push(CoreInput::Call {
             call,
-            request: request(CallKind::Action, "hosted:wait", &id(note)),
+            request: request(CallKind::Action, "actions:echo", &echo(note)),
         });
     }
     driven.drive(inputs)?;
@@ -642,13 +649,13 @@ fn queued(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         inputs.push(CoreInput::Watch {
             watch,
             provider: 0,
-            request: request(CallKind::Query, "hosted:query", &id(note.clone())),
+            request: request(CallKind::Query, "history:get", &id(note.clone())),
             hosted: true,
         });
         let call = driven.next_call();
         inputs.push(CoreInput::Call {
             call,
-            request: request(CallKind::Mutation, "hosted:mutate", &id(note)),
+            request: request(CallKind::Mutation, "history:save", &id(note)),
         });
     }
     driven.drive(inputs)?;
@@ -665,7 +672,7 @@ fn ticked(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let mut inputs = Vec::new();
     for (watch, note) in (1..=n).zip(notes) {
-        let mut asked = request(CallKind::Query, "hosted:query", &id(note.clone()));
+        let mut asked = request(CallKind::Query, "history:get", &id(note.clone()));
         asked.stand = Stand::Partition {
             key: "elsewhere".to_owned(),
         };
@@ -678,7 +685,7 @@ fn ticked(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         let call = driven.next_call();
         inputs.push(CoreInput::Call {
             call,
-            request: request(CallKind::Mutation, "hosted:mutate", &id(note)),
+            request: request(CallKind::Mutation, "history:save", &id(note)),
         });
     }
     driven.drive(inputs)?;

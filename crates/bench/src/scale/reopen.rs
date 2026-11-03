@@ -131,7 +131,7 @@ fn rerouted(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let mut watches = Vec::new();
     for at in 1..=n {
         let note = driven.note()?;
-        watches.push(watch(at, "hosted:query", &id(note), true));
+        watches.push(watch(at, "history:get", &id(note), true));
     }
     driven.drive(watches)?;
     driven.core.crash();
@@ -212,7 +212,7 @@ fn replays(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     exchange(&mut driven, &mut played, Vec::new(), &mut sent)?;
     let mut replayed = Vec::new();
     for (at, note) in (0..n).zip(notes) {
-        let mut asked = request(CallKind::Mutation, "hosted:mutate", &id(note));
+        let mut asked = request(CallKind::Mutation, "history:save", &id(note));
         asked.replay = Some(Replay {
             mutation_id: format!("m{at}"),
             owner: "worker".to_owned(),
@@ -227,7 +227,7 @@ fn replays(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     exchange(&mut driven, &mut played, replayed, &mut sent)?;
     Ok(count(
         sent.iter()
-            .filter(|message| message.contains("hosted:mutate"))
+            .filter(|message| message.contains("history:save"))
             .count(),
     ))
 }
