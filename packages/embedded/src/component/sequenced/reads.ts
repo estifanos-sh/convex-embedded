@@ -8,6 +8,7 @@ import { Base } from "./base";
 import type { Folded } from "./branch";
 import { Fields } from "./fields";
 import { Lineage } from "./lineage";
+import type { Snapshot } from "./tops";
 import type { Seqs } from "../../../../../docs/spec/storage/component/rendered.md";
 
 /**
@@ -21,7 +22,7 @@ import type { Seqs } from "../../../../../docs/spec/storage/component/rendered.m
 export class Reads {
   constructor(
     private readonly db: QueryCtx["db"],
-    private readonly base: Base,
+    private readonly base: Base<Snapshot>,
     private readonly writer: Writer,
     private readonly bases: ReadonlyMap<string, number>,
     /** The records of the batch read before, as they merge when their pushes run. */

@@ -46,7 +46,7 @@ export type Unsealed = Omit<Linked, "token"> & { readonly digest?: Uint8Array };
  * it sealed as a `base-token`, which names the writer, the field, the base, the oldest seq its
  * placement reads and what `B` holds.
  */
-export class Base {
+export class Base<Db extends QueryCtx["db"] = QueryCtx["db"]> {
   /** {@link Ahead} */
   worked = 0;
   /** Each text field's branch, which a later batch-mate's read of the field folds on from. */
@@ -58,10 +58,10 @@ export class Base {
   /** Each field of another kind's `B`, which a later batch-mate's read of the field folds on from. */
   readonly #composites = new Map<string, Composite>();
   /** Each field's versions and every writer's ancestry, each row read once a `Base`. */
-  readonly #tops = new Map<string, Tops>();
+  readonly #tops = new Map<string, Tops<Db>>();
 
   constructor(
-    private readonly db: QueryCtx["db"],
+    private readonly db: Db,
     /** None before any field exists: no head stands to seal a `B` of. */
     private readonly secret: Uint8Array | undefined,
     /** {@link Chained} */
@@ -70,7 +70,7 @@ export class Base {
   ) {}
 
   /** `field`'s versions as this base reads them. */
-  tops(field: string): Tops {
+  tops(field: string): Tops<Db> {
     const held = this.#tops.get(field) ?? new Tops(this.db, field);
     this.#tops.set(field, held);
     return held;
@@ -83,7 +83,7 @@ export class Base {
     return held;
   }
 
-  static async open(this: void, db: QueryCtx["db"]): Promise<Base> {
+  static async open<Db extends QueryCtx["db"]>(this: void, db: Db): Promise<Base<Db>> {
     return new Base(db, await Secret.find(db));
   }
 

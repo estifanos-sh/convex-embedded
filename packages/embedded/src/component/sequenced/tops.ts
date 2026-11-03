@@ -13,17 +13,20 @@ import type { Floored } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Settle } from "../../../../../docs/spec/fields/floor.yaml";
 import type { First, Immutable } from "../../../../../docs/spec/storage/component/versions.md";
 
+/** A query's reader, which no mutation's writer is: nothing written moves what it read. */
+export type Snapshot = QueryCtx["db"] & { readonly insert?: never };
+
 /**
  * A field's versions ({@link Immutable}): one a batch, by seq. A version is
  * immutable, so each row is read once a `Tops`, found again by the seq asked for or its own.
  */
-export class Tops {
+export class Tops<Db extends QueryCtx["db"] = QueryCtx["db"]> {
   readonly #newest = new Map<number, Promise<Doc<"versions"> | null>>();
   #oldest: Promise<Doc<"versions"> | null> | undefined;
   readonly #floors: Floors;
 
   constructor(
-    private readonly db: QueryCtx["db"],
+    private readonly db: Db,
     private readonly field: string,
   ) {
     this.#floors = new Floors(db);
@@ -68,7 +71,7 @@ export class Tops {
    * Whether any version of the field is held: none once a reset cleared it, or before any batch
    * placed it. Read by the oldest, which a batch's newer versions never move.
    */
-  async held(): Promise<boolean> {
+  async held(this: Tops<Snapshot>): Promise<boolean> {
     return (await this.#first()) !== null;
   }
 
