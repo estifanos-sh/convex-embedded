@@ -30,12 +30,11 @@ internal class Sockets(private val device: Device) {
   private var early: Line? = null
   private var dialed = false
 
-  private inner class Line(socket: Long, val url: String, val header: String, primed: Boolean) :
-    WebSocketListener() {
+  private inner class Line(socket: Long, val url: String, val header: String) : WebSocketListener() {
     @Volatile var socket = socket
     @Volatile var dropped = false
-    /** Open once a dial holds this line or the host let go of it; `onMessage` waits for it. */
-    val adopted = CountDownLatch(if (primed) 1 else 0)
+    /** Open once the core holds this line as connected, or it went; `onMessage` waits for it. */
+    val ready = CountDownLatch(1)
     var web: WebSocket? = null
     var opened = false
     var framed = false
@@ -50,7 +49,7 @@ internal class Sockets(private val device: Device) {
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
-      adopted.await()
+      ready.await()
       if (dropped) return
       if (!framed) {
         framed = true
@@ -78,6 +77,8 @@ internal class Sockets(private val device: Device) {
     }
 
     private fun gone(reason: String) {
+      dropped = true
+      ready.countDown()
       device.scope.launch {
         if (early === this@Line) early = null
         if (!live) return@launch
@@ -94,7 +95,7 @@ internal class Sockets(private val device: Device) {
   /** docs/spec/sync/driver.yaml, Early */
   fun prime(url: String, convexClientHeader: String) {
     if (dialed || early != null) return
-    val made = Line(0, url, convexClientHeader, primed = true)
+    val made = Line(0, url, convexClientHeader)
     early = made
     made.web = client.newWebSocket(request(url, convexClientHeader), made)
   }
@@ -107,13 +108,12 @@ internal class Sockets(private val device: Device) {
       if (primed.url == url && primed.header == convexClientHeader) {
         primed.socket = socket
         line = primed
-        primed.adopted.countDown()
         if (primed.opened) open(primed)
         return
       }
       drop(primed, null, null)
     }
-    val made = Line(socket, url, convexClientHeader, primed = false)
+    val made = Line(socket, url, convexClientHeader)
     line = made
     made.web = client.newWebSocket(request(url, convexClientHeader), made)
   }
@@ -125,6 +125,7 @@ internal class Sockets(private val device: Device) {
     Device.mark("connected")
     held.opened = true
     device.give(CoreInput.Connected(held.socket))
+    held.ready.countDown()
   }
 
   /**
@@ -163,7 +164,7 @@ internal class Sockets(private val device: Device) {
     if (line === held) line = null
     if (early === held) early = null
     held.dropped = true
-    held.adopted.countDown()
+    held.ready.countDown()
     if (held.opened) held.web?.close(code ?: 1000, reason) else held.web?.cancel()
   }
 }

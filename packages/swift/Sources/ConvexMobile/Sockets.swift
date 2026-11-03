@@ -4,10 +4,14 @@ import Foundation
 /// framework converts to milliseconds stands for none, so a transfer or a socket ends on its event.
 let unbounded = TimeInterval(Int32.max)
 
-/// Ephemeral and uncached: a default session opens the URL cache and HTTP service databases first.
+/// Ephemeral, uncached and cookieless, as OkHttp's default and Convex's own `fetch`: a default
+/// session opens the URL cache and HTTP service databases first.
 func unboundedConfiguration() -> URLSessionConfiguration {
   let configuration = URLSessionConfiguration.ephemeral
   configuration.urlCache = nil
+  configuration.httpCookieStorage = nil
+  configuration.httpShouldSetCookies = false
+  configuration.httpCookieAcceptPolicy = .never
   configuration.timeoutIntervalForRequest = unbounded
   configuration.timeoutIntervalForResource = unbounded
   return configuration
