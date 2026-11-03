@@ -10,21 +10,23 @@ import { internalAction, internalMutation, internalQuery } from "./server";
 import type { Component } from "../../../../docs/engineering/size.yaml";
 import type {
   Driver as DriverLaw,
+  Lead as LeadLaw,
   Seeded as SeededLaw,
   Wake as WakeLaw,
   Window as WindowLaw,
 } from "../../../../docs/spec/fields/sequencer.yaml";
 
 /**
- * The sequencer's jobs that place no record: the driver's term, which one action runs to place
- * every field's queue in batches, started by a push's wake and stopped, resumed and relayed, and
- * the detached pass's slices. They live apart from the merge engine, so each call evaluates only
- * what it runs ({@link Component}).
+ * The sequencer's jobs, which place records only by calling `sequencer.sequence`: the driver's
+ * term, which one action runs to place every field's queue in batches, started by a push's wake
+ * and stopped, resumed and relayed, and the detached pass's slices. They live apart from the
+ * merge engine, so each call evaluates only what it runs ({@link Component}).
  */
 
 /**
  * A push's wake: start the sequencer driver unless it runs with the push's search handles, as its
- * own snapshot shows them ({@link WakeLaw}); the driver reads every queue before it stops, so a
+ * own snapshot shows them ({@link WakeLaw}), placing the first field it lists itself and starting
+ * a term for what that leaves ({@link LeadLaw}); the driver reads every queue before it stops, so a
  * record queued while it ran is placed by it. A driver running with other handles, a deploy's
  * before it, may name functions the app no longer has: the wake starts the next term with its
  * own, and the older term starts no batch past its next list, its stop, resume and relay void. A

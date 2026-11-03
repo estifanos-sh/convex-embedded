@@ -18,7 +18,8 @@ export type Snapshot = QueryCtx["db"] & { readonly insert?: never };
 
 /**
  * A field's versions ({@link Immutable}): one a batch, by seq. A version is
- * immutable, so each row is read once a `Tops`, found again by the seq asked for or its own.
+ * immutable, so each row is read once a `Tops`, found again by the seq asked for or its own; an
+ * absence is read again, since the caller's transaction may write the version.
  */
 export class Tops<Db extends QueryCtx["db"] = QueryCtx["db"]> {
   readonly #newest = new Map<number, Promise<Doc<"versions"> | null>>();
@@ -103,7 +104,8 @@ export class Tops<Db extends QueryCtx["db"] = QueryCtx["db"]> {
       .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
       .first()
       .then((row) => {
-        if (row !== null && !this.#newest.has(row.seq)) this.#newest.set(row.seq, read);
+        if (row === null) this.#oldest = undefined;
+        else if (!this.#newest.has(row.seq)) this.#newest.set(row.seq, read);
         return row;
       });
     this.#oldest = read;
@@ -119,7 +121,8 @@ export class Tops<Db extends QueryCtx["db"] = QueryCtx["db"]> {
       .order("desc")
       .first()
       .then((row) => {
-        if (row !== null && !this.#newest.has(row.seq)) this.#newest.set(row.seq, read);
+        if (row === null) this.#newest.delete(seq);
+        else if (!this.#newest.has(row.seq)) this.#newest.set(row.seq, read);
         return row;
       });
     this.#newest.set(seq, read);
