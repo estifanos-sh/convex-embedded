@@ -14,10 +14,9 @@
 //! key the watch reads.
 //!
 //! `rekeyed`: ten queries held, the single-page 3 and the three-page 5 and 6 repacked, with the
-//! socket lost twice while their re-runs are under way and the page of 3 refused when re-run, so
-//! it opens again. The store keeps one result per query, under the key its watch reads; each
-//! page is re-run once, and the result under a moved key holds the first of its pages at every
-//! step, never a later one without them.
+//! socket lost twice while their re-runs are under way. The store keeps one result per query,
+//! under the key its watch reads; each page is re-run once, and the result under a moved key holds
+//! the first of its pages at every step, never a later one without them.
 //!
 //! `unread`: a retained result whose last page left while its entry still read it is deleted
 //! once the entry is released or reads another key, as one a page left is.
@@ -298,7 +297,6 @@ fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
     let mut deployment = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
     deployment.rerunning = true;
     deployment.offset = 50_000;
-    deployment.withhold = Some("pg3".to_owned());
     let chain = |at: usize| {
         (0..3)
             .map(|piece| format!("r{}", at + 10_000 * piece))
@@ -414,7 +412,8 @@ fn unread(dir: &Path) -> Result<usize, String> {
     )
 }
 
-/// The rows `pg0`'s fingerprints name, its result names, and of `rows` the store holds.
+/// The rows the page of `notes:list:0` fingerprints, its result names, and of `rows` the store
+/// holds.
 fn holding(store: &EmbeddedStore, rows: &[&str]) -> Result<[Vec<String>; 3], String> {
     let mut printed = store
         .remote()
@@ -422,7 +421,7 @@ fn holding(store: &EmbeddedStore, rows: &[&str]) -> Result<[Vec<String>; 3], Str
         .list()
         .map_err(|error| error.to_string())?
         .into_iter()
-        .filter(|page| page.subscription == "page:pg0")
+        .filter(|page| page.result_key == "notes:list:0")
         .flat_map(|page| {
             page.prints
                 .iter()
@@ -470,7 +469,7 @@ fn change(put: &[&str], gone: &[&str], rows: &[&str], hash: &str) -> String {
 
 struct Untaken {
     reruns: usize,
-    holds: usize,
+    answers: usize,
     session: [Vec<String>; 3],
     reopened: [Vec<String>; 3],
 }
@@ -523,7 +522,7 @@ fn untaken(dir: &Path) -> Result<Untaken, String> {
     deployment.drain()?;
     let rows = ["r0", one, three];
     let session = holding(&deployment.store, &rows)?;
-    let (reruns, holds) = (deployment.reruns, deployment.answered.len());
+    let (reruns, answers) = (deployment.reruns, deployment.answered.len());
     let (store, pages) = deployment.close();
     let (driver, socket) = relaunch(&store, 1)?;
     let mut reopened = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
@@ -536,7 +535,7 @@ fn untaken(dir: &Path) -> Result<Untaken, String> {
     reopened.drain()?;
     Ok(Untaken {
         reruns,
-        holds,
+        answers,
         session,
         reopened: holding(&store, &rows)?,
     })
@@ -545,7 +544,7 @@ fn untaken(dir: &Path) -> Result<Untaken, String> {
 fn untaken_gate(dir: &Path) -> Result<bool, String> {
     let Untaken {
         reruns,
-        holds,
+        answers,
         session,
         reopened,
     } = untaken(dir)?;
@@ -555,23 +554,23 @@ fn untaken_gate(dir: &Path) -> Result<bool, String> {
     let [printed, listed, documents] =
         [0, 1, 2].map(|at| format!("{} then {}", session[at].join(","), reopened[at].join(",")));
     println!(
-        "untaken: {reruns} re-runs, {holds} holds; prints {printed}; result {listed}; documents {documents}"
+        "untaken: {reruns} re-runs, {answers} answered; prints {printed}; result {listed}; documents {documents}"
     );
     let whole = lands(&session) && lands(&reopened);
-    let holds_whole = reruns == 1 && holds == 1 && whole;
+    let landed = reruns == 1 && answers == 1 && whole;
     println!(
         "{}",
         super::gate(
             "H4",
             "untaken: the page lands whole after a write the store took nothing of",
-            "holds after it, pages holding both rows",
+            "re-runs answered after it, pages holding both rows",
             (1, 1),
-            (small(holds), small(usize::from(whole))),
+            (small(answers), small(usize::from(whole))),
             "= 1",
-            holds_whole
+            landed
         )
     );
-    Ok(holds_whole)
+    Ok(landed)
 }
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
@@ -602,14 +601,14 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         super::gate(
             "H4",
             "rekeyed: each page held once, in order",
-            &format!("holds of 7 re-runs and 1 open ({distinct} distinct)"),
-            (8, 8),
+            &format!("answers of 7 re-runs ({distinct} distinct)"),
+            (7, 7),
             (small(answered.len()), small(answered.len())),
-            "= 8",
-            answered.len() == 8 && distinct == 8 && ordered
+            "= 7",
+            answered.len() == 7 && distinct == 7 && ordered
         )
     );
-    held &= left == 10 && answered.len() == 8 && distinct == 8 && ordered;
+    held &= left == 10 && answered.len() == 7 && distinct == 7 && ordered;
     let (landed, reruns) = repacked(dir)?;
     println!(
         "{}",

@@ -1,11 +1,10 @@
 use super::{scoped, subviews};
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteHold,
-    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
+    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
+    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::{Holding, Membership, Origin, OriginKind};
 
@@ -27,7 +26,7 @@ fn missing_envelope() -> StorageError {
     StorageError::IncompatibleStore("a queued push names no envelope".to_owned())
 }
 
-scoped! { Remote, Session, Subscription, Envelope, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Hold, Retired, Settled }
+scoped! { Remote, Session, Subscription, Envelope, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
 
 subviews!(Remote {
     session: Session,
@@ -38,7 +37,6 @@ subviews!(Remote {
     doc: RemoteDoc,
     page: RemotePage,
     held: HeldPage,
-    hold: Hold,
     retired: Retired,
     settled: Settled,
 });
@@ -109,28 +107,6 @@ impl Subscription<'_> {
 }
 
 impl HeldPage<'_> {
-    /// Moves each page a read staged from the subscription it was staged under to the one its
-    /// hold named, and forgets the hold `token`, in one transaction
-    /// (docs/spec/sync/pages.yaml, Staged). A staged page the store no longer holds moves nothing.
-    pub fn name(
-        &self,
-        token: &str,
-        named: &[(String, String)],
-    ) -> Result<RemotePageWriteResult, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                txn.driver.keys(&mut |keys| {
-                    for (from, to) in named {
-                        keys.held_page_rename(&identity, from, to)?;
-                    }
-                    keys.remote_hold_delete(&identity, token)
-                })?;
-                Ok(unwritten())
-            })
-        })
-    }
-
     /// Writes a held page's rows under its receipt and the record a restarted replica knows it
     /// by, in one transaction; deleting its subscription forgets both. `carried` are the records
     /// of the other pages whose parts the write lands, each rewritten while it is still held.
@@ -260,26 +236,6 @@ impl HeldPage<'_> {
                 })?;
                 Ok(unwritten())
             })
-        })
-    }
-}
-
-impl Hold<'_> {
-    pub fn write(&self, hold: &RemoteHold) -> Result<RemotePageWriteResult, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                txn.driver
-                    .keys(&mut |keys| keys.remote_hold_write(&identity, hold))?;
-                Ok(unwritten())
-            })
-        })
-    }
-
-    pub fn list(&self) -> Result<Vec<RemoteHold>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.remote_holds(&identity))
         })
     }
 }

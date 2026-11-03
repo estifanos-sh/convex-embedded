@@ -86,7 +86,7 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
  *   the report counts every `embedded:pull` open by the page it opens, the opens whose answer
  *   carried rows (a replica's first open, made before it holds a grant, is answered closed),
  *   whether it carried a pinned `end`, and the bytes its answers carried. It then opens the
- *   queries a note's screen subscribes together and counts the page reads and holds they cost,
+ *   queries a note's screen subscribes together and counts the page reads they cost,
  *   and loads a note's 2,000 blocks a page at a time, plain, as texts ({@link Snapshot}) and as the
  *   notes demo's blocks (a rich text and a children order each, every third bolded),
  *   counting each page's requests and time; the far device's texts are a note of its own, so no
@@ -843,8 +843,8 @@ export class PagedCheck {
   /**
    * Opens what a note's screen subscribes in one render, as the notes demo's document does (its
    * row, outline, first page of blocks, meta and review): five queries the device holds no page
-   * of, each answered once its page lands. Counts the page reads and holds sent until every one
-   * answered, each a round trip of the lane's one request on the wire ({@link Order}).
+   * of, each answered once its page lands. Counts the page reads sent until every one answered,
+   * each a round trip of the lane's one request on the wire ({@link Order}).
    */
   private static async opened(
     device: Replica,
@@ -875,12 +875,10 @@ export class PagedCheck {
     const reads = Object.entries(asked)
       .filter(([kind]) => kind.startsWith("read "))
       .reduce((sum, [, count]) => sum + count, 0);
-    const holds = asked.hold ?? 0;
     return {
       queries: answered.length,
       reads,
-      holds,
-      "round trips": reads + holds,
+      "round trips": reads,
       ms,
       "answered ms": each ?? [],
       asked,
@@ -1099,10 +1097,8 @@ class Wire {
           this.note("row bodies", page.changes.length);
       const read = this.reads.get(change.queryId);
       if (read === undefined || change.type !== "QueryUpdated") continue;
-      // The registration names one group an open, in the order the open named them.
-      const registration = record(change.value) ? change.value.registration : undefined;
       const groups =
-        record(registration) && Array.isArray(registration.groups) ? registration.groups : [];
+        record(change.value) && Array.isArray(change.value.groups) ? change.value.groups : [];
       const answered =
         record(change.value) && Array.isArray(change.value.pages) ? change.value.pages : [];
       let at = 0;

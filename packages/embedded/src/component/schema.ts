@@ -12,7 +12,6 @@ import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { headFields, versionFields } from "./sequenced/head";
 import { handlesValidator, searchValidator } from "./sequenced/handles";
-import { storedPageValidator } from "./pages";
 import {
   revisionCodeValidator,
   revisionOriginValidator,
@@ -500,15 +499,6 @@ export default defineSchema({
     ["writer", "counter"],
   ),
   /**
-   * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and
-   * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are
-   * its paginated read's coverage and the boundary its successor starts from.
-   */
-  pages: defineTable(storedPageValidator.fields)
-    .index("by_replicaid_and_identity", ["replicaId", "identity"])
-    .index("by_era", ["era"]),
-
-  /**
    * Each replicated mutation run whose nested calls join its capture (`server/run.ts`,
    * `joins.ts`): a row only the run's own transaction holds, made at its first nested call and
    * deleted before it ends, so no call from outside that transaction can join it. It holds how far
@@ -563,20 +553,8 @@ export default defineSchema({
   keys: defineTable({ secret: v.bytes() }),
 
   /**
-   * Each registration group a hold wrote, by its digest (`grant`), and the pages it wrote, kept
-   * apart from the pages so a replay of the hold writes nothing; collected with its era.
-   */
-  redemptions: defineTable({
-    grant: v.string(),
-    era: v.number(),
-    pages: v.array(v.id("pages")),
-  })
-    .index("by_grant", ["grant"])
-    .index("by_era", ["era"]),
-
-  /**
-   * The row-sync era, one document once `rows.rotate` first runs (era 0 before): every page
-   * belongs to one, and a replica at another is answered the era.
+   * The row-sync era, one document once `rows.rotate` first runs (era 0 before): every page is
+   * read at one, and a replica at another is answered the era.
    */
   eras: defineTable({ era: v.number() }),
 

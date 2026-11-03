@@ -10,9 +10,9 @@
 
 import type * as audit from "../audit.js";
 import type * as bounds from "../bounds.js";
-import type * as collection from "../collection.js";
 import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
+import type * as eras from "../eras.js";
 import type * as jobs from "../jobs.js";
 import type * as joins from "../joins.js";
 import type * as kept from "../kept.js";
@@ -113,9 +113,9 @@ import { anyApi, componentsGeneric } from "convex/server";
 const fullApi: ApiFromModules<{
   audit: typeof audit;
   bounds: typeof bounds;
-  collection: typeof collection;
   contracts: typeof contracts;
   definitions: typeof definitions;
+  eras: typeof eras;
   jobs: typeof jobs;
   joins: typeof joins;
   kept: typeof kept;

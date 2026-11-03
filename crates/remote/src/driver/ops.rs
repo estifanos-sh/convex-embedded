@@ -25,7 +25,7 @@ pub(crate) enum Waiter {
     Identity { call: u64 },
     /// The rows lane's page request.
     Page,
-    /// One of the rows lane's interactive reads, and its hold, beside its page request, by the
+    /// One of the rows lane's interactive reads, beside its page request, by the
     /// number it went under.
     Open { open: u64 },
     /// The feed lane's snapshot request, by the number it was asked under.

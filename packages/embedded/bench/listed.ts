@@ -13,8 +13,8 @@ import { Marks } from "./marks";
 import { Frames } from "./touched";
 import type { Setting } from "./search";
 import type { Carried } from "../../../docs/spec/fields/feeds.yaml";
-import type { Held } from "../../../docs/spec/fields/pins.yaml";
-import type { Cost, Hold, Lean, Watch } from "../../../docs/spec/sync/pages.yaml";
+import type { Opened } from "../../../docs/spec/fields/pins.yaml";
+import type { Cost, Lean, Stateless, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seedMany");
 const paged = makeFunctionReference<"query">("titles:paged");
@@ -45,9 +45,9 @@ class Tally {
       const size = JSON.stringify(modification).length;
       const kind = !Tally.record(value)
         ? "other"
-        : "registration" in value
+        : "groups" in value
           ? "open"
-          : "pageId" in value
+          : "fingerprints" in value
             ? "watch"
             : "tails" in value
               ? "feed"
@@ -83,7 +83,7 @@ class Tally {
 }
 
 /**
- * The `listed` check ({@link Watch}, {@link Cost}, {@link Lean}, {@link Hold}, {@link Held});
+ * The `listed` check ({@link Watch}, {@link Cost}, {@link Lean}, {@link Stateless}, {@link Opened});
  * `bench/SPEC.md` names what it counts.
  */
 export class ListedCheck {
@@ -162,7 +162,7 @@ export class ListedCheck {
       await bounded("every query the open asked to answer", frames.quiet());
       const opened = tally.take();
       tally.answered();
-      const held = await ListedCheck.held(marks, since, hosted);
+      const held = await ListedCheck.written(marks, since, hosted);
       const openRuns = await ListedCheck.runs(marks, since, hosted);
       stage = `reconnect ${rows}`;
       frames.take();
@@ -256,8 +256,8 @@ export class ListedCheck {
     };
     const perRow = (list: { rows: number; held: { written: number } } | undefined) =>
       list === undefined ? Infinity : list.held.written / list.rows;
-    const holds = {
-      gate: "listed: documents an open's embedded:page calls write per row shown",
+    const writes = {
+      gate: "listed: documents an open's embedded:page and embedded:push calls write per row shown",
       unit: "documents written per row shown",
       n: ROWS,
       m: 10 * ROWS,
@@ -266,9 +266,9 @@ export class ListedCheck {
       bound: "per row <= 1.5x",
       pass: perRow(large) <= 1.5 * perRow(small),
     };
-    if (!holds.pass)
+    if (!writes.pass)
       failures.push(
-        `an open's embedded:page calls wrote ${large?.held.written} documents for ${10 * ROWS} rows shown against ${small?.held.written} for ${ROWS}`,
+        `an open's embedded:page and embedded:push calls wrote ${large?.held.written} documents for ${10 * ROWS} rows shown against ${small?.held.written} for ${ROWS}`,
       );
     for (const list of lists)
       if (list.openedPerRow > OPEN * list.plainPerRow)
@@ -278,7 +278,7 @@ export class ListedCheck {
     for (const failure of failures) console.error(`listed: ${failure}`);
     console.log(`gate ${JSON.stringify(gate)}`);
     console.log(`gate ${JSON.stringify(open)}`);
-    console.log(`gate ${JSON.stringify(holds)}`);
+    console.log(`gate ${JSON.stringify(writes)}`);
     const row: Row = {
       browser: "node",
       scale,
@@ -297,7 +297,7 @@ export class ListedCheck {
       lists,
       gate,
       open,
-      holds,
+      writes,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {
@@ -330,25 +330,29 @@ export class ListedCheck {
   }
 
   /**
-   * The `embedded:page` calls (holds and acks) completed from `since` on: how many, the documents
-   * they wrote and read, ms.
+   * The `embedded:page` and `embedded:push` calls (snapshot opens and pins) completed from `since`
+   * on: how many, the documents they wrote and read, ms.
    */
-  static async held(
+  static async written(
     this: void,
     marks: Marks,
     since: number,
     hosted: ConvexHttpClient,
-  ): Promise<{ holds: number; written: number; read: number; ms: number }> {
+  ): Promise<{ calls: number; written: number; read: number; ms: number }> {
     await marks.fence(hosted);
-    const holds = marks
+    const calls = marks
       .lines(since)
-      .filter((event) => event.componentPath == null && event.identifier === "embedded:page");
+      .filter(
+        (event) =>
+          event.componentPath == null &&
+          (event.identifier === "embedded:page" || event.identifier === "embedded:push"),
+      );
     const sum = (of: (event: Record<string, unknown>) => number) =>
-      holds.reduce((total, event) => total + of(event), 0);
+      calls.reduce((total, event) => total + of(event), 0);
     const usage = (event: Record<string, unknown>, key: string) =>
       Number(record(event.usageStats)?.[key] ?? 0);
     return {
-      holds: holds.length,
+      calls: calls.length,
       written: sum((event) => usage(event, "databaseWriteDocuments")),
       read: sum((event) => usage(event, "databaseReadDocuments")),
       ms: Math.round(sum((event) => Number(event.executionTime ?? 0) * 1000)),

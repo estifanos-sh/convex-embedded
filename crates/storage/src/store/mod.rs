@@ -17,7 +17,7 @@ use crate::types::{
     HostedFile, IdMapping, IdMappingContent, Lease, MigrationCandidate, MigrationStep,
     MutationCall, MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginRecord, Page,
     PendingDownload, PendingUpload, Queued, ReadSpec, RemoteFile, RemoteFileState, RemoteHeldPage,
-    RemoteHold, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
     RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
     RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, ResultSince, RevKey, RevState,
     RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,

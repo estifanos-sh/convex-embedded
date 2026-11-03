@@ -1062,7 +1062,7 @@ impl Played {
                         let pages = (0..opens).map(|_| self.page()).collect::<Vec<_>>();
                         let groups = vec![r#"{"pages":[{"at":0}]}"#; opens];
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"groups":[{}]}},"logLines":[]}}"#,
                             pages.join(","),
                             groups.join(",")
                         ));
@@ -1085,16 +1085,6 @@ impl Played {
                 self.version += 1;
                 Ok(Some(text))
             }
-            Some("Mutation") if frame["args"][0]["request"]["kind"] == "hold" => {
-                let id = frame["requestId"].as_u64().unwrap_or(0);
-                Ok(Some(format!(
-                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{}}}"#,
-                    super::driver::holding(
-                        &super::scheduled::held(&frame["args"][0]["request"]),
-                        &frame["args"][0]["request"]
-                    )
-                )))
-            }
             _ => Ok(None),
         }
     }
@@ -1110,7 +1100,9 @@ struct Rerun {
 
 /// The allocations a rerun of a hosted watch of `rows` rows takes when the device writes one of
 /// them, beyond those of the same rerun once the watch reads the store alone, and the allocations
-/// of one decode of those rows: what reading the retained result back costs past the run.
+/// of one decode of those rows: what reading the retained result back costs past the run. A second
+/// hosted watch, its window short of the row written, keeps the rows for the plain rerun, since a
+/// dropped query's pages leave at once (docs/spec/sync/pages.yaml, Held).
 fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Rerun, String> {
     let label = if covered { "covered" } else { "uncovered" };
     let mut driven = Driven::opened(
@@ -1134,15 +1126,27 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
         hosted: true,
     }])?;
     played.answer(&mut driven)?;
-    let mut rerun = |driven: &mut Driven, body: &str| -> Result<(u64, u64), String> {
-        let before = driven.core.store_operations();
-        let blocks = bump(driven, "r", body)?;
-        let operations = driven.core.store_operations() - before;
-        played.answer(driven)?;
-        Ok((blocks, operations))
-    };
-    rerun(&mut driven, "0:a")?;
-    let hosted = rerun(&mut driven, "0:b")?;
+    let rerun =
+        |driven: &mut Driven, played: &mut Played, body: &str| -> Result<(u64, u64), String> {
+            let before = driven.core.store_operations();
+            let blocks = bump(driven, "r", body)?;
+            let operations = driven.core.store_operations() - before;
+            played.answer(driven)?;
+            Ok((blocks, operations))
+        };
+    rerun(&mut driven, &mut played, "0:a")?;
+    let hosted = rerun(&mut driven, &mut played, "0:b")?;
+    driven.drive(vec![CoreInput::Watch {
+        watch: 3,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "watch:window",
+            &watch_args("r", &[("lo", 1.0), ("hi", f64::from(rows))]),
+        ),
+        hosted: true,
+    }])?;
+    played.answer(&mut driven)?;
     driven.drive(vec![
         CoreInput::Watch {
             watch: 2,
@@ -1152,8 +1156,8 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
         },
         CoreInput::Unwatch { watch: 1 },
     ])?;
-    rerun(&mut driven, "0:c")?;
-    let plain = rerun(&mut driven, "0:d")?;
+    rerun(&mut driven, &mut played, "0:c")?;
+    let plain = rerun(&mut driven, &mut played, "0:d")?;
     let held: Vec<Value> = (0..rows)
         .map(|at| {
             let mut row = Object::new();

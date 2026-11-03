@@ -96,7 +96,6 @@ struct Played {
     store: Arc<EmbeddedStore>,
     socket: u32,
     version: (u32, u64),
-    pages: u32,
     /// The push calls on the wire that carry records, each its request id and the pins it
     /// carries.
     pushes: Vec<(u64, usize)>,
@@ -202,7 +201,6 @@ impl Played {
             store,
             socket,
             version: (0, 0),
-            pages: 0,
             pushes: Vec::new(),
             opens: Vec::new(),
             feeds: BTreeMap::new(),
@@ -357,10 +355,6 @@ impl Played {
         self.feed(&text);
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one case a request the deployment answers"
-    )]
     fn answer(&mut self, frame: &str) -> Result<(), String> {
         let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
         match frame["type"].as_str() {
@@ -386,7 +380,7 @@ impl Played {
                         Some("open") => {
                             let opens = request["opens"].as_array().map_or(0, Vec::len);
                             let value = format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+                                r#"{{"pages":[{}],"groups":[{}]}}"#,
                                 vec![Self::page(); opens].join(","),
                                 vec![r#"{"pages":[{"at":0}]}"#; opens].join(",")
                             );
@@ -434,28 +428,7 @@ impl Played {
                     Some("close") if request.get("holds").is_some() => {
                         r#"{"closed":[null]}"#.to_owned()
                     }
-                    Some("hold") => {
-                        let held = request["registration"]["groups"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|_| {
-                                self.pages += 1;
-                                format!(r#"{{"pageId":"pg{}"}}"#, self.pages)
-                            })
-                            .collect::<Vec<_>>();
-                        super::driver::holding(&held.join(","), request)
-                    }
-                    Some("remove") => r#"{"pages":[]}"#.to_owned(),
-                    Some("close") => {
-                        let closed = request["pageIds"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
-                            .collect::<Vec<_>>();
-                        format!(r#"{{"pages":[{}]}}"#, closed.join(","))
-                    }
+                    Some("remove") => "null".to_owned(),
                     _ => "{}".to_owned(),
                 };
                 self.feed(&format!(

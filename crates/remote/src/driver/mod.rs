@@ -1270,7 +1270,6 @@ impl RemoteDriver {
                     &mut self.session,
                     &mut self.pulls,
                     result,
-                    at,
                     waiter.front(),
                 )?);
             }
@@ -1481,7 +1480,6 @@ impl RemoteDriver {
             return Ok(());
         }
         self.rows.restore(&self.session, &mut self.pulls)?;
-        self.rows.owe_closes();
         let resolutions = self.session.store.read(|store| {
             let mut resolutions = Vec::new();
             let mut after = String::new();
@@ -1717,18 +1715,10 @@ impl RemoteDriver {
                 );
             }
         }
-        if let Some(token) = RowsLane::named(&subscription) {
-            self.pulls
-                .feeds
-                .named_hold(&self.session, &mut tick, token)?;
-        }
         if downloads {
             self.downloads.owe();
         }
         if committed {
-            for (from, to) in self.rows.moved(&subscription) {
-                self.pulls.feeds.named(&from, &to);
-            }
             self.rows.landed(&subscription, read_at, generation);
             self.rows_fence_release();
         } else if stale {

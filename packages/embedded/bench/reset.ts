@@ -40,7 +40,7 @@ import type {
   Unplaced,
   Work,
 } from "../../../docs/spec/sync/reset.md";
-import type { Owed, Staged } from "../../../docs/spec/sync/pages.yaml";
+import type { Owed, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
@@ -175,23 +175,38 @@ class Sent {
   }
 }
 
-/** The pages each `embedded:page` `hold` a device's session sent registered, in answer order. */
-class Holds {
+/** The pages each `embedded:pull` open or re-run a device's session sent answered, in answer order. */
+class Reads {
   readonly pages: number[] = [];
   readonly #asked = new Set<unknown>();
 
   readonly sent = (frame: string): void => {
     const parsed = record(JSON.parse(frame));
-    if (parsed?.type !== "Mutation" || parsed.udfPath !== "embedded:page") return;
-    const [first] = Array.isArray(parsed.args) ? parsed.args : [];
-    if (record(record(first)?.request)?.kind === "hold") this.#asked.add(parsed.requestId);
+    if (parsed?.type !== "ModifyQuerySet" || !Array.isArray(parsed.modifications)) return;
+    for (const change of parsed.modifications) {
+      const added = record(change);
+      if (added?.type !== "Add" || added.udfPath !== "embedded:pull") continue;
+      const [first] = Array.isArray(added.args) ? added.args : [];
+      const kind = record(record(first)?.request)?.kind;
+      if (kind === "open" || kind === "rerun") this.#asked.add(added.queryId);
+    }
   };
 
   readonly received = (frame: string): void => {
     const parsed = record(JSON.parse(frame));
-    if (parsed?.type !== "MutationResponse" || !this.#asked.delete(parsed.requestId)) return;
-    const held = record(parsed.result)?.held;
-    if (parsed.success === true && Array.isArray(held)) this.pages.push(held.length);
+    if (parsed?.type !== "Transition" || !Array.isArray(parsed.modifications)) return;
+    for (const change of parsed.modifications) {
+      const updated = record(change);
+      if (updated?.type !== "QueryUpdated" || !this.#asked.delete(updated.queryId)) continue;
+      const groups = record(updated.value)?.groups;
+      if (!Array.isArray(groups)) continue;
+      this.pages.push(
+        groups.reduce<number>((sum, group) => {
+          const pages = record(group)?.pages;
+          return sum + (Array.isArray(pages) ? pages.length : 0);
+        }, 0),
+      );
+    }
   };
 }
 
@@ -216,7 +231,7 @@ class Holds {
  *    long: its page, refused meanwhile, loads with no error ({@link Loading}) and answers on its
  *    one identity read's answer that the reset ended, the re-run holding that one page
  *    ({@link Owed}). Another opens a searched page of 12 runs, one a call: its re-runs after the
- *    reset each leave a pending tail it watches ({@link Staged}), and it loads with no error and
+ *    reset each leave a pending tail it watches ({@link Watch}), and it loads with no error and
  *    answers every row.
  * 2. `held`: the stamp says a reset runs and no slice is scheduled: a hosted query and a hosted
  *    mutation are refused `EMBEDDED_PROTOCOL_MISMATCH`, and the next device's reset schedules the
@@ -345,14 +360,14 @@ export class ResetCheck {
     phase = "midway";
     await resetting;
     const midwaySent = new Sent();
-    const midwayHolds = new Holds();
+    const midwayReads = new Reads();
     const opener = device("midway", {
       taps: {
         sent: (frame) => {
           midwaySent.tap(frame);
-          midwayHolds.sent(frame);
+          midwayReads.sent(frame);
         },
-        received: midwayHolds.received,
+        received: midwayReads.received,
       },
     });
     const page = { run: listed, paginationOpts: { numItems: LISTED_PAGE, cursor: null } };
@@ -364,9 +379,9 @@ export class ResetCheck {
       () => undefined,
       (error) => midwayErrors.push(ResetCheck.code(error)),
     );
-    const tailHolds = new Holds();
+    const tailReads = new Reads();
     const tailer = device("tailer", {
-      taps: { sent: tailHolds.sent, received: tailHolds.received },
+      taps: { sent: tailReads.sent, received: tailReads.received },
     });
     const tail = { run: tailed, query: WORD, paginationOpts: { numItems: TAILED, cursor: null } };
     await tailer.open(true);
@@ -380,11 +395,11 @@ export class ResetCheck {
     const midwayOpen = (await hosted.query(standing, {})) !== "current";
     await current;
     const midwayCurrent = performance.now();
-    const tailHeldCurrent = tailHolds.pages.length;
-    const midwayHeldBefore = midwayHolds.pages.length;
+    const tailHeldCurrent = tailReads.pages.length;
+    const midwayHeldBefore = midwayReads.pages.length;
     phase = "midway answer";
     diagnose = () =>
-      `: the device opened mid-reset sent ${midwaySent.identities} identity reads and holds of ${JSON.stringify(midwayHolds.pages)} pages, and is ${JSON.stringify(opener.state())}`;
+      `: the device opened mid-reset sent ${midwaySent.identities} identity reads and reads of ${JSON.stringify(midwayReads.pages)} pages, and is ${JSON.stringify(opener.state())}`;
     const midwayAnswer = await opener.until<Listed>(
       texts,
       page,
@@ -395,7 +410,7 @@ export class ResetCheck {
     await opener.idle();
     phase = "tail answer";
     diagnose = () =>
-      `: the device holding a tailed page held ${tailHeldCurrent} pages as the reset ended and ${tailHolds.pages.length} since, and is ${JSON.stringify(tailer.state())}`;
+      `: the device holding a tailed page held ${tailHeldCurrent} pages as the reset ended and ${tailReads.pages.length} since, and is ${JSON.stringify(tailer.state())}`;
     const tailAnswer = await tailer.until<{ page: number[] }>(
       ties,
       tail,
@@ -409,14 +424,14 @@ export class ResetCheck {
       ms: midwayMs,
       identities: midwaySent.identities,
       resets: midwaySent.resets,
-      held: midwayHolds.pages.slice(midwayHeldBefore),
+      held: midwayReads.pages.slice(midwayHeldBefore),
       errors: midwayErrors.length,
       answered: midwayAnswer.page.length,
       tail: {
         ms: tailMs,
         errors: tailErrors.length,
         answered: tailAnswer.page.length,
-        holds: [tailHeldCurrent, tailHolds.pages.length],
+        holds: [tailHeldCurrent, tailReads.pages.length],
       },
     };
     await opener.destroy();
@@ -833,7 +848,7 @@ export class ResetCheck {
         midwayed.identities === 1 &&
         midwayed.held.length > 0 &&
         midwayed.held.every((pages) => pages === 1),
-      `the device opened mid-reset (${midwayed.opened ? "while it ran" : "after it ended"}) answered ${midwayed.ms} ms after the reset ended, having read its identity ${midwayed.identities} times and held pages ${JSON.stringify(midwayed.held)} after it: not one identity read and its one page`,
+      `the device opened mid-reset (${midwayed.opened ? "while it ran" : "after it ended"}) answered ${midwayed.ms} ms after the reset ended, having read its identity ${midwayed.identities} times and read pages ${JSON.stringify(midwayed.held)} after it: not one identity read and its one page`,
     );
     check(
       midwayed.errors === 0 && midwayed.tail.errors === 0,

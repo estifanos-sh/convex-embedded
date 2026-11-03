@@ -85,8 +85,8 @@ Joined:
 
 Parked:
   rule: >-
-    A field whose first pin its page's hold or its snapshot's open took (fields/pins.yaml, Held,
-    Opened), or whose snapshot a `rows` answer carried (Carried), parks
+    A field whose first pin its snapshot's open took (fields/pins.yaml, Opened), or whose snapshot
+    a page's answer carried (Carried), its pin following in the push lane, parks
     behind its page's watch (sync/pages.yaml, Watch), through its snapshot's install too, which
     reads its head and answers its row again once the head moves: until then its feed would answer
     nothing, since the field's floor never passes its head, and the pin keeps every entry past the
@@ -99,7 +99,6 @@ Parked:
       Joined,
       Quiet,
       Carried,
-      fields/pins.Held,
       fields/pins.Opened,
       sync/pages.Watch,
       principles.Cost,
@@ -166,7 +165,7 @@ Snapshot:
     Head it names may be placed before the open lands, which only its answer tells. A record a call
     carried that its answer did not admit (rolled back, cut or out of order) is not waited for. A read
     that discloses the field carries its open's answer (Carried), else it is asked for as soon as
-    the read answers, beside the page's hold, and a `rows` answer's, where the answer does not
+    the read answers, and a `rows` answer's, where the answer does not
     carry it (Carried), as its page's write lands, carrying the field's first pin
     (fields/pins.yaml, Opened); either is staged
     only once the disclosure is held. A disclosure that
@@ -187,9 +186,10 @@ Carried:
     many as its result and transaction hold: a device holding a field at seq 0, following none of
     it and with no record pending in it, holds no entry of its writer there, so that answer is its
     own open's, and every device in that state shares the run (sync/pages.yaml, Watch). The device
-    takes it once the answer's write holds the disclosure, under those conditions, and the
-    field's first pin goes in the push lane (fields/pins.yaml, Carried), so a change that starts a
-    field costs each device holding its row that pin's call, never an open. The
+    takes an open's or a `rows` answer's carried answer once that answer's write holds the
+    disclosure, under those conditions, and the field's first pin goes in the push lane
+    (fields/pins.yaml, Carried), so a read or a change that starts a field costs each device
+    holding its row that pin's call, never an open. The
     render that builds a field's value for the read reads its open's answer from the same head and
     pages, the pages its head carries read from it (storage/component/heads.md, Carried), so a
     carried field's head and pages are read once an open, a `rows` answer reading again only the

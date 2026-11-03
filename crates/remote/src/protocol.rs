@@ -12,7 +12,7 @@ pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PULL)
 }
 
-/// The row-sync endpoint a replica opens, re-runs and closes its pages through.
+/// The row-sync endpoint a store's left replica is removed through.
 pub(crate) fn page_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PAGE)
 }

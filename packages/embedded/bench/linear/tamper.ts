@@ -9,12 +9,7 @@ import { Writer } from "../../src/lib/writer";
  * - `rows`: its first changed row carried twice, its hashes with it, as a deployment carrying a
  *   row twice sends it, which the store refuses as a protocol-integrity failure ("remote pull
  *   membership contains a duplicate row", `validate_remote_pull` in
- *   `crates/storage/src/store/remote.rs`). Members are left whole: the device sends them back
- *   when it holds the page.
- * - `registration`: each read's registration was read under another identity (its scope names
- *   `forged`), as when the caller signs out or in between a read and its hold, which the device
- *   sends back in the `embedded:page` hold of what it read, so the deployment refuses the hold
- *   `EMBEDDED_INVALID_ARGUMENT`, while its pages stand whole for the store to land.
+ *   `crates/storage/src/store/remote.rs`).
  * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
  *   with does: the device's session sends it again on its next connection (the `epochs` check).
  * - `unnamed`: nothing is broken; each `embedded:push` that writes and names no epoch is counted
@@ -38,7 +33,6 @@ import { Writer } from "../../src/lib/writer";
  */
 export type Breaks =
   | "rows"
-  | "registration"
   | "pushes"
   | "unnamed"
   | "answer"
@@ -225,7 +219,7 @@ export class Tamper {
       return text;
     if (typeof breaks === "object" && "mutation" in breaks) return text;
     const frame: unknown = JSON.parse(text);
-    if (!this.alter(frame, breaks)) return text;
+    if (!this.alter(frame)) return text;
     this.tampered += 1;
     return JSON.stringify(frame);
   }
@@ -425,31 +419,23 @@ export class Tamper {
     return JSON.stringify(frame);
   }
 
-  /** Breaks each page answer or registration `value` holds; whether it held one. */
-  private alter(value: unknown, breaks: "rows" | "registration"): boolean {
+  /** Breaks each page answer `value` holds; whether it held one. */
+  private alter(value: unknown): boolean {
     if (Array.isArray(value)) {
       let found = false;
-      for (const item of value) found = this.alter(item, breaks) || found;
+      for (const item of value) found = this.alter(item) || found;
       return found;
     }
     const fields = record(value);
     if (fields === undefined) return false;
-    if (breaks === "rows") {
-      const listed = fields.changes;
-      if ("pageId" in fields && Array.isArray(listed) && listed.length > 0) {
-        listed.push(listed[0]);
-        for (const name of ["plain", "hash"]) fields[name] = repeated(fields[name]);
-        return true;
-      }
-    } else {
-      const scope = record(record(fields.registration)?.scope);
-      if (scope !== undefined && typeof scope.replicaId === "string") {
-        scope.identity = "forged";
-        return true;
-      }
+    const listed = fields.changes;
+    if ("members" in fields && Array.isArray(listed) && listed.length > 0) {
+      listed.push(listed[0]);
+      for (const name of ["plain", "hash"]) fields[name] = repeated(fields[name]);
+      return true;
     }
     let found = false;
-    for (const field of Object.values(fields)) found = this.alter(field, breaks) || found;
+    for (const field of Object.values(fields)) found = this.alter(field) || found;
     return found;
   }
 }

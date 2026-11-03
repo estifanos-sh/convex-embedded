@@ -34,11 +34,11 @@ use crate::keyspace::Keys;
 use crate::types::{
     ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
     MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginDisposition,
-    OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteHold,
-    RemoteMember, RemotePageAttempt, RemotePrint, ResultEntry, ResultField, ResultRow, RevKey,
-    RevLifecycle, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadReceipt,
-    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
+    RemotePageAttempt, RemotePrint, ResultEntry, ResultField, ResultRow, RevKey, RevLifecycle,
+    RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadReceipt, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED,
 };
 
 const IDENTITY: &str = "identity";
@@ -969,14 +969,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
-        Table::RemoteHolds => keys.remote_hold_write(
-            IDENTITY,
-            &RemoteHold {
-                token: "token".to_owned(),
-                era: 3,
-                registration: value(),
-            },
-        )?,
         Table::RemoteSettled => keys.settled_write(IDENTITY, 3, TABLE, "hosted")?,
         Table::Schedules => {
             for job in jobs() {

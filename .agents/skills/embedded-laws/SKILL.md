@@ -46,8 +46,8 @@ Rules:
 
 ### Deployment: `packages/embedded/src/component/` and `packages/embedded/src/server/`
 
-- `component/pages.ts`, `grants.ts`, `collection.ts`,
-  `model.ts`: `docs/spec/sync/pages.yaml` (held pages, members), `docs/spec/fields/feeds.yaml` (manifests).
+- `component/pages.ts`, `eras.ts`, `model.ts`: `docs/spec/sync/pages.yaml` (Stateless, Watch),
+  `docs/spec/sync/reset.md` (eras), `docs/spec/fields/feeds.yaml` (manifests).
 - `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `hosted.ts`:
   `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/push.ts`, `batch.ts`, `mutation.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,

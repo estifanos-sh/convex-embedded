@@ -1,6 +1,5 @@
 import { v } from "convex/values";
 
-import { Collection } from "./collection";
 import { Joins } from "./joins";
 import { Meter } from "./meter";
 import { Pass } from "./pass";
@@ -18,8 +17,6 @@ export const pass = internalMutation({
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Pass(ctx).run(key, async (work) => {
       switch (work.pass) {
-        case "release":
-          return (await new Collection(ctx).run(work.selection)) ? work : null;
         case "sweep":
           return (await new Joins(ctx.db).sweep(work.join, new Meter(ctx))) ? work : null;
         case "audit":

@@ -96,25 +96,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Hands the rows `from` holds to `to`, which holds none: one entry, since memberships are
-    /// keyed by the ordinal it moves.
-    pub(crate) fn membership_rename(
-        &mut self,
-        identity: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<(), StorageError> {
-        let Some(page) = self.membership_page(identity, from)? else {
-            return Ok(());
-        };
-        let page = i64::try_from(page).map_err(|_| unnumbered())?;
-        let key = self.subscription_key(identity, from)?.into_bytes();
-        self.delete(key);
-        let key = self.subscription_key(identity, to)?.into_bytes();
-        self.write(key, Record::default().int(page).into_bytes());
-        Ok(())
-    }
-
     fn membership_row(
         &self,
         identity: &str,

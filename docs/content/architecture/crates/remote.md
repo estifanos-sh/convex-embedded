@@ -51,7 +51,7 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Coarser).
 | `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                             |
 | `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                         |
 | `PushLane`, `Settlement` | queued records out as batches; one record's answer applied in one store transaction                                                                    |
-| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, hold, watch, close                                                                        |
+| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, watch, let go                                                                             |
 | `Feeds`                  | one feed per collaborative field a held page discloses, and snapshot installs                                                                          |
 | `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                        |
 | `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                     |
@@ -66,11 +66,12 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Coarser).
 | --------------- | --------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation and binding; a snapshot's open and close                  |
 | `embedded:pull` | public query    | `identity` (the contract check), `open` and `rerun` of a page, its `span` and `rows`, a `feed`, a `snapshot` read |
-| `embedded:page` | public mutation | `hold`, `close` and `remove` of a held page                                                                       |
+| `embedded:page` | public mutation | `remove` of a replica the store left                                                                              |
 
 They are built in `packages/embedded/src/server` (`push.ts`, `pull.ts`, `page.ts`) and exported by
-the application. A page open is first a `pull` query (the answer), then a `page` mutation that
-holds it, so the deployment fans later changes to it.
+the application. A page open is one `pull` query, whose answer lands the page under an id the
+device mints; the device watches it by its span and runs it again by that span, so the deployment
+keeps no page.
 
 ## A turn
 

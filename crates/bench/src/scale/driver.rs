@@ -1071,15 +1071,6 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
-/// A hold's result: `held` answered, and a null for each pin it carried.
-pub(super) fn holding(held: &str, request: &serde_json::Value) -> String {
-    let pins = request["pins"].as_array().map_or(0, Vec::len);
-    format!(
-        r#"{{"held":[{held}],"pinned":[{}]}}"#,
-        vec!["null"; pins].join(",")
-    )
-}
-
 /// A sync timestamp as the endpoint spells it: its eight little-endian bytes in base64.
 pub(super) fn timestamp(ts: u64) -> String {
     base64(&ts.to_le_bytes())
@@ -1224,19 +1215,19 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
     }
 }
 
-/// The pages a deployment served, under the registration it named each by, which a span and its
-/// `rows` reads name again (docs/spec/sync/pages.yaml, Watch).
+/// The pages a deployment served, under the span its read's group named each by, which a span and
+/// its `rows` reads name again (docs/spec/sync/pages.yaml, Watch).
 #[derive(Default, Clone)]
 pub(super) struct Served {
     pages: BTreeMap<String, serde_json::Value>,
-    /// Each span subscription and the registration it names.
+    /// Each span subscription and the span it names.
     pub(super) spans: Vec<(u64, String)>,
     /// The `rows` reads asked for.
     pub(super) fetches: usize,
 }
 
 impl Served {
-    /// What `named`, a registration or a span's arguments, names of its page's span.
+    /// What `named`, a group's page or a span's arguments, names of its page's span.
     fn key(named: &serde_json::Value) -> String {
         let mut fields = named
             .as_object()
@@ -1252,12 +1243,12 @@ impl Served {
         fields.join(";")
     }
 
-    /// Keeps each page the open's or re-run's `answer` serves, under the registration it names.
+    /// Keeps each page the open's or re-run's `answer` serves, under the span its group names.
     pub(super) fn keep(&mut self, answer: &str) {
         let Ok(answer) = serde_json::from_str::<serde_json::Value>(answer) else {
             return;
         };
-        let named = answer["registration"]["groups"]
+        let named = answer["groups"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1355,7 +1346,7 @@ pub(super) struct Deployment {
     pub(super) offset: usize,
     /// The re-runs answered before one goes unanswered, if any.
     pub(super) stall: Option<usize>,
-    /// A page whose next re-run the hold refuses.
+    /// A page whose next open its read refuses (docs/spec/sync/pages.yaml, Withheld).
     pub(super) withhold: Option<String>,
     /// The entry (by `n`) whose pages name a table the device's schema does not hold.
     pub(super) foreign: Option<usize>,
@@ -1363,7 +1354,7 @@ pub(super) struct Deployment {
     pub(super) pushes: Vec<(u64, usize)>,
     /// The driver's last pending counts.
     pub(super) pending: Option<remote::RemotePending>,
-    /// The pages whose re-run was answered, in order.
+    /// The pages whose open or re-run was answered, in order.
     pub(super) answered: Vec<String>,
     /// The re-runs' queries already answered, which a socket opened again asks once more.
     reasked: std::collections::BTreeSet<u64>,
@@ -1583,6 +1574,12 @@ impl Deployment {
     fn group(&mut self, open: &serde_json::Value, hash: &str) -> (String, String) {
         let at = open["args"]["n"].as_u64().unwrap_or(0);
         let at = usize::try_from(at).unwrap_or(0);
+        let id = format!("pg{}", at + self.offset);
+        if self.withhold.as_deref() == Some(id.as_str()) {
+            self.withhold = None;
+            let refused = r#"{"refused":"gone","code":"EMBEDDED_INVALID_ARGUMENT"}"#;
+            return (refused.to_owned(), refused.to_owned());
+        }
         let count = if self.pieced.contains(&at) {
             self.pieces
         } else {
@@ -1601,6 +1598,7 @@ impl Deployment {
             .map(|at| {
                 let page = Self::page(None, *at, hash, "x").replace(r#""table":"notes""#, table);
                 self.keep(*at, &page);
+                self.answered.push(format!("pg{at}"));
                 page
             })
             .collect::<Vec<_>>();
@@ -1616,29 +1614,6 @@ impl Deployment {
         )
     }
 
-    /// The registration a hold answers: each page named, one a refusal when `withhold` names it.
-    fn hold(&mut self, request: &serde_json::Value) -> String {
-        let held = request["registration"]["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|group| group["pages"].as_array().into_iter().flatten())
-            .map(|page| {
-                let at = page["at"].as_u64().unwrap_or(0);
-                let id = format!("pg{at}");
-                self.answered.push(id.clone());
-                if self.withhold.as_deref() == Some(id.as_str()) {
-                    self.withhold = None;
-                    return format!(
-                        r#"{{"pageId":"{id}","refused":"gone","code":"EMBEDDED_INVALID_ARGUMENT"}}"#
-                    );
-                }
-                format!(r#"{{"pageId":"{id}"}}"#)
-            })
-            .collect::<Vec<_>>();
-        holding(&held.join(","), request)
-    }
-
     /// An open's answer: each entry's pages under `hash`, one group an entry.
     fn opened(&mut self, request: &serde_json::Value, hash: &str) -> String {
         let (pages, groups): (Vec<_>, Vec<_>) = request["opens"]
@@ -1648,7 +1623,7 @@ impl Deployment {
             .map(|open| self.group(open, hash))
             .unzip();
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+            r#"{{"pages":[{}],"groups":[{}]}}"#,
             pages.join(","),
             groups.join(",")
         )
@@ -1666,17 +1641,18 @@ impl Deployment {
             }
             *left -= 1;
         }
-        let id = request["pageId"].as_str().unwrap_or("");
-        let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
+        let at = usize::try_from(request["at"].as_u64()?).ok()?;
+        let id = format!("pg{at}");
+        self.answered.push(id.clone());
         let page = if self.serving {
-            Self::served(self.pages.get(id)?, request).ok()?
+            Self::served(self.pages.get(&id)?, request).ok()?
         } else {
             let page = Self::page(None, at, "h", "x");
             self.keep(at, &page);
             page
         };
         Some(format!(
-            r#"{{"pages":[{page}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}}}}"#
+            r#"{{"pages":[{page}],"groups":[{{"pages":[{{"at":{at}}}]}}]}}"#
         ))
     }
 
@@ -1752,17 +1728,8 @@ impl Deployment {
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
-                    Some("hold") => self.hold(request),
-                    Some("close") => {
-                        let closed = request["pageIds"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
-                            .collect::<Vec<_>>();
-                        format!(r#"{{"pages":[{}]}}"#, closed.join(","))
-                    }
-                    _ => "{}".to_owned(),
+                    Some("remove") => "null",
+                    _ => "{}",
                 };
                 let text = format!(
                     r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#

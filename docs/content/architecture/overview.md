@@ -105,8 +105,8 @@ log-structured engine, `crates/lsm`, beside file arenas and the outbox of unsent
 **The replication driver.** `crates/remote` speaks
 [Convex's sync protocol](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts)
 over the store as a state machine that owns no socket and keeps no timer. It pushes queued
-mutations through `embedded:push`, opens and holds the deployment's copies of replicated queries
-through `embedded:pull` and `embedded:page`, follows each collaborative field's feed, transfers
+mutations through `embedded:push`, opens and watches the deployment's copies of replicated queries
+through `embedded:pull`, follows each collaborative field's feed, transfers
 files, and carries the application's own deployment functions on the same socket
 ([remote](/architecture/crates/remote)). `crates/sequence` is the merge engine for collaborative
 fields, with a TypeScript port in `packages/embedded/src/sequence` for the deployment
@@ -114,10 +114,10 @@ fields, with a TypeScript port in `packages/embedded/src/sequence` for the deplo
 
 **The deployment.** The application exports `page`, `push` and `pull` from the embedded builder
 (`packages/embedded/src/server`). They replay a device's mutations through `ctx.runMutation` on the
-application's own mutation, run its queries for the device, and keep the device's held pages
-current. The Convex component in `packages/embedded/src/component` holds the protocol's state: the
-sequencer (records, heads, merge, retention) and the pages each device holds
-([the TypeScript package](/architecture/packages)).
+application's own mutation, and run its queries for the device; the pages a device holds are its
+own, which it names and runs again by their spans. The Convex component in
+`packages/embedded/src/component` holds the protocol's state: the sequencer (records, heads, merge,
+retention) and each replica's pins ([the TypeScript package](/architecture/packages)).
 
 **The hosts.** A host is the thin layer that performs the core's effects and turns platform
 events into inputs. All behaviour is in the core; a host opens sockets, performs HTTP transfers,
@@ -180,8 +180,8 @@ A replicated query watched by `useQuery(api.notes.list)`:
 2. **Local run.** The core runs the query in QuickJS over the store and records what it read,
    so a later commit reaches exactly the watches it changed.
 3. **Answer.** Online, the answer is the deployment's copy: the watch is loading (`undefined`)
-   until the driver has opened the query's page through `embedded:pull`, held it through
-   `embedded:page`, and written its rows to the store. Offline, the store is the device's whole
+   until the driver has opened the query's page through `embedded:pull` and written its rows to
+   the store. Offline, the store is the device's whole
    truth and the local run is the answer. A paginated list appears a whole page at a time, as an
    in-order prefix.
 4. **Publication.** The core's outbox releases a `Publish` effect carrying the answer and the

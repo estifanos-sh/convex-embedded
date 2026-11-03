@@ -11,8 +11,6 @@
 //! - held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]` → the table and id
 //!   of each row a held page holds (docs/spec/sync/pages.yaml, Fingerprint), so a change writes
 //!   only the rows whose fingerprint it changes;
-//! - holds: `[RemoteHolds][identity][token]` → the era and the registration of a staged read's
-//!   hold, until its answer names the pages the read staged under `token`;
 //! - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
 //!   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
 //!   every held page has answered at or after `at` without it;
@@ -26,7 +24,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::{RemoteHeldPage, RemoteHold, RemotePageAttempt, RemotePrint};
+use crate::types::{RemoteHeldPage, RemotePageAttempt, RemotePrint};
 
 /// One watermark row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,97 +585,6 @@ impl Keys<'_> {
             seam: values.opt_value()?,
             closing: values.flag()?,
         })
-    }
-
-    fn remote_hold_key(&self, identity: &str, token: &str) -> Result<Key, StorageError> {
-        self.keyed(Table::RemoteHolds, identity, &[token])
-    }
-
-    pub(crate) fn remote_hold_write(
-        &mut self,
-        identity: &str,
-        hold: &RemoteHold,
-    ) -> Result<(), StorageError> {
-        let key = self.remote_hold_key(identity, &hold.token)?.into_bytes();
-        let record = Record::default().int(hold.era).value(&hold.registration);
-        self.write(key, record.into_bytes());
-        Ok(())
-    }
-
-    pub(crate) fn remote_hold_delete(
-        &mut self,
-        identity: &str,
-        token: &str,
-    ) -> Result<(), StorageError> {
-        let key = self.remote_hold_key(identity, token)?.into_bytes();
-        self.delete(key);
-        Ok(())
-    }
-
-    /// Every hold the identity has yet to see answered, by token.
-    pub(crate) fn remote_holds(&mut self, identity: &str) -> Result<Vec<RemoteHold>, StorageError> {
-        let prefix = self.scoped(Table::RemoteHolds, identity)?;
-        let mut out = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let token = fields.text()?;
-                let mut values = Values::new(value);
-                out.push(RemoteHold {
-                    token,
-                    era: values.int()?,
-                    registration: values.value()?,
-                });
-                Ok(true)
-            },
-        )?;
-        Ok(out)
-    }
-
-    /// Moves what the page staged under `from` holds to the subscription `to`: its record, rows,
-    /// files, receipt and attempt. A page the store does not hold under `from` moves nothing.
-    pub(crate) fn held_page_rename(
-        &mut self,
-        identity: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<(), StorageError> {
-        let Some(mut page) = self.held_page_read(identity, from)? else {
-            return Ok(());
-        };
-        page.prints = self.held_prints(identity, from)?;
-        self.held_page_delete(identity, from)?;
-        self.held_page_write(
-            identity,
-            &RemoteHeldPage {
-                subscription: to.to_owned(),
-                ..page
-            },
-            None,
-        )?;
-        self.membership_rename(identity, from, to)?;
-        for (member, file) in self.file_holdings(identity, from)? {
-            self.file_holder_delete(identity, from, &member, &file)?;
-            self.file_holder_write(identity, to, &member, &file)?;
-        }
-        if let Some(receipt) = self.page_receipt_read(identity, from)? {
-            self.page_receipt_delete(identity, from)?;
-            self.page_receipt_write(identity, to, &receipt)?;
-        }
-        if let Some(attempt) = self.page_attempt_read(identity, from)? {
-            self.page_attempt_delete(identity, from)?;
-            self.page_attempt_write(
-                identity,
-                &RemotePageAttempt {
-                    subscription: to.to_owned(),
-                    ..attempt
-                },
-            )?;
-        }
-        Ok(())
     }
 
     fn settled(&self, identity: &str) -> Result<Queue, StorageError> {

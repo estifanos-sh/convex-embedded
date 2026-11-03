@@ -211,7 +211,7 @@ export class DemandCheck {
 /**
  * Each frame the device sent and received, by stage and kind: a mutation or query by its
  * `request.kind`, an answer by the kind of what it answers and what it carries, so a span, a rows
- * fetch or a hold is told apart by frame type rather than inferred from execution order.
+ * fetch or a read is told apart by frame type rather than inferred from execution order.
  */
 class Traffic {
   private readonly queries = new Map<number, string>();
@@ -288,10 +288,6 @@ class Traffic {
     }
     if (value.closed === true) return "closed";
     if (value.kind === "era") return "era";
-    if (Array.isArray(value.held)) {
-      const closed = value.held.filter((slot) => record(slot) && slot.closed === true).length;
-      return `held ${value.held.length - closed} closed ${closed}`;
-    }
     if (Array.isArray(value.changes)) {
       const puts = value.changes.filter((change) => record(change) && change.op === "put").length;
       const removed = Array.isArray(value.removed) ? value.removed.length : 0;
@@ -299,7 +295,6 @@ class Traffic {
       return `puts ${puts} removed ${removed}${part}`;
     }
     if (Array.isArray(value.pages)) return `pages ${value.pages.length}`;
-    if (Array.isArray(value.pageIds)) return `inbox ${value.pageIds.length}`;
     return "";
   }
 }

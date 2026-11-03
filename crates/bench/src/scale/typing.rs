@@ -1,6 +1,6 @@
 //! `typing <pack> [dir]`: what one keystroke into a row of a long list costs the core while every
 //! page of the list is watched, at `n` and `10n` rows, over the bench application's pack. A
-//! deployment played in process holds the rows and answers each page's open, hold and watch
+//! deployment played in process holds the rows and answers each page's open and watch
 //! (docs/spec/sync/pages.yaml, Watch), so every page pins and a keystroke reads its page
 //! through the own-write overlay (docs/spec/queries/pagination.yaml, Unpinned keeps an unpinned
 //! page loading online). The keystrokes are counted online, with the network then turned off, and
@@ -77,13 +77,12 @@ fn answered(driven: &Driven, watch: u32) -> Option<Value> {
         })
 }
 
-/// The deployment the core speaks to: `count` rows of the run, whose pages it opens, holds and
+/// The deployment the core speaks to: `count` rows of the run, whose pages it opens and
 /// watches, and whose pushes it never answers, so a row the device writes stays its own.
 struct Deployment {
     count: u32,
     socket: u32,
     version: u64,
-    holds: u32,
     served: super::driver::Served,
 }
 
@@ -172,7 +171,7 @@ impl Deployment {
                                 })
                                 .collect::<Vec<_>>();
                             let value = format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+                                r#"{{"pages":[{}],"groups":[{}]}}"#,
                                 pages.join(","),
                                 groups.join(",")
                             );
@@ -202,19 +201,6 @@ impl Deployment {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let request = &frame["args"][0]["request"];
                 let result = match request["kind"].as_str() {
-                    Some("hold") => {
-                        let groups = request["registration"]["groups"]
-                            .as_array()
-                            .map_or(&[][..], Vec::as_slice);
-                        let held = groups
-                            .iter()
-                            .map(|_| {
-                                self.holds += 1;
-                                format!(r#"{{"pageId":"pg{}"}}"#, self.holds)
-                            })
-                            .collect::<Vec<_>>();
-                        super::driver::holding(&held.join(","), request)
-                    }
                     Some("batch") => {
                         let pins = request["pins"].as_array().map_or(0, Vec::len);
                         format!(
@@ -298,7 +284,6 @@ fn typed(
         count,
         socket: 0,
         version: 0,
-        holds: 0,
         served: super::driver::Served::default(),
     };
     if pinned {

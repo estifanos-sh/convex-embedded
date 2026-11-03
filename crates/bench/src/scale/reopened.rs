@@ -95,7 +95,6 @@ struct Played {
     driver: RemoteDriver,
     socket: u32,
     version: (u32, u64),
-    pages: u32,
     seq: u64,
     withholding: bool,
     count: usize,
@@ -223,7 +222,7 @@ impl Played {
                         })
                         .unzip();
                     let value = format!(
-                        r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+                        r#"{{"pages":[{}],"groups":[{}]}}"#,
                         pages.join(","),
                         groups.join(",")
                     );
@@ -253,27 +252,6 @@ impl Played {
                     Some("open") => self.opened(),
                     Some("close") if request.get("holds").is_some() => {
                         r#"{"closed":[null]}"#.to_owned()
-                    }
-                    Some("hold") => {
-                        let held = request["registration"]["groups"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|_| {
-                                self.pages += 1;
-                                format!(r#"{{"pageId":"pg{}"}}"#, self.pages)
-                            })
-                            .collect::<Vec<_>>();
-                        super::driver::holding(&held.join(","), request)
-                    }
-                    Some("close") => {
-                        let closed = request["pageIds"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
-                            .collect::<Vec<_>>();
-                        format!(r#"{{"pages":[{}]}}"#, closed.join(","))
                     }
                     Some("batch") => {
                         let pins = request["pins"].as_array().map_or(0, Vec::len);
@@ -443,7 +421,6 @@ impl Played {
             driver,
             socket,
             version: (0, 0),
-            pages: 0,
             seq: setup.seq,
             withholding: setup.withholding,
             count: setup.count,

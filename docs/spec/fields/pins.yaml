@@ -38,9 +38,8 @@ Retired:
   rule: >-
     A replica that will never push again loses every pin: one answered `reclaimed` or `acked`, and
     one its device retired (a cleared store), which the store keeps telling the deployment until
-    taken. The deployment marks a retired replica for good, so a hold or push of it committing
-    after takes no pin, snapshot hold or page, and answers each page closed and no pin
-    taken. A replica answered `reclaimed` or `acked` is not marked by the answer, for it pushes
+    taken. The deployment marks a retired replica for good, so a push or snapshot open of it
+    committing after takes no pin or snapshot hold, and answers no pin taken. A replica answered `reclaimed` or `acked` is not marked by the answer, for it pushes
     on under its old writer until its store rotates and retires it (sync/reclaim.yaml, Rotate); a
     record of a marked replica is still admitted (principles.NoLoss). Only the identity a replica
     is bound to retires it (mutations/admission.yaml, Bound); another's retirement marks and
@@ -51,25 +50,13 @@ Retired:
 
 Disclosed:
   rule: >-
-    A first pin shows the capability a page, feed or push handed the device, and goes in a push, in
-    the hold of the page that disclosed it (Held) or in the open of its snapshot (Opened); a
-    field held at seq 0, sealed or not, takes
+    A first pin shows the capability a page, feed or push handed the device, and goes in a push: in
+    the open of its snapshot (Opened), or, for a snapshot a page's answer carried, in the push
+    lane's call of pins (Carried); a field held at seq 0, sealed or not, takes
     none, since a record at base 0 reads the same past any floor (fields/base.yaml, Empty): it is
     pinned by its push's `follow`, or once the device holds it past 0.
   from: [fields/disclosure.Capability, fields/disclosure.Follow, fields/base.Empty]
   checked: [pushes, unread]
-
-Held:
-  rule: >-
-    An open's hold, whose read carries its fields' snapshots holding nothing (fields/feeds.yaml,
-    Carried), carries the first pin of each field its read discloses past seq 0 that the device holds nothing of, no record of which is pending and no queued mutation's read folds, at the seq
-    disclosed, under the capability disclosed. The deployment takes each where the replica holds
-    none and its capability shows the field disclosed at a seq the field's floor has not passed,
-    refuses the rest as a push's first pin is refused (`capabilityStale` for a passed floor), and
-    answers each it took up in order, as many as the transaction holds while it stays short of the
-    line at which Convex warns of a limit, which the device takes as a push's answer, none once its replica has left; the push lane
-    carries none of those pins while the hold is on the wire, and the rest once it answers.
-  from: [Disclosed, Carried, Refused, sync/pages.Hold, principles.NoLoss, principles.Cost]
 
 Opened:
   rule: >-
@@ -84,26 +71,19 @@ Opened:
     Carried), so a `rows` answer that discloses a field afresh costs its snapshot's open alone, or,
     where it carries that open's answer, the push lane's call of its pin alone (Carried), never a
     feed (fields/feeds.yaml, Parked).
-  from:
-    [
-      Held,
-      Disclosed,
-      Retired,
-      Carried,
-      fields/feeds.Snapshot,
-      fields/feeds.Carried,
-      principles.Cost,
-    ]
+  from: [Disclosed, Retired, Carried, fields/feeds.Snapshot, fields/feeds.Carried, principles.Cost]
   checked: [gap, edited]
 
 Written:
   rule: >-
-    Each first pin a hold or push takes is a row of its own, since a field's floor ranges its pins
-    by field and a device that goes offline after its hold sends nothing more: no fewer writes keep
+    Each first pin an open or push takes is a row of its own, since a field's floor ranges its pins
+    by field and a device that goes offline after its open sends nothing more: no fewer writes keep
     every floor below what an offline device holds while each field's retention stays bound by the
-    replicas holding it. A replica writes it once a field (Kept), never on a reopen; the hold reads
-    each pin's row and its field's floor in one batch.
-  from: [Held, Kept, fields/floor.Stands, principles.Cost]
+    replicas holding it. A replica writes it once a field (Kept), never on a reopen. A field whose
+    snapshot a page's answer carried holds no pin until the push lane's call takes it (Carried): a
+    record the device writes of it offline before then stands on the floor's state, changing only
+    its own outcome (Floored).
+  from: [Opened, Carried, Kept, Floored, fields/floor.Stands, principles.Cost]
 
 Kept:
   rule: >-

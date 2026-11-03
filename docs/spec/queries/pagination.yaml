@@ -127,9 +127,9 @@ Provisional:
 
 Repin:
   rule: >-
-    A moved pin keeps the deployment pages already ending there, reopens the others in place, and
-    releases what it leaves only behind the new pages' writes, never a page the deployment answers
-    again under its old id, so no answered row or field leaves the store or its feed. A pin that
+    A moved pin keeps the pages already ending there, reopens the others in place, and releases
+    what it leaves only behind the new pages' writes, so no answered row or field leaves the store
+    or its feed. A pin that
     moves while its entry's first page is on the wire, opened at the old pin, moves the pages that
     read lands.
   from: [Pin, sync/pages.Release, sync/pages.Order]

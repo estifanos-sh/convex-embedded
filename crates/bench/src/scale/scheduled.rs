@@ -137,7 +137,7 @@ impl Played {
                         })
                         .unzip();
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"groups":[{}]}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
                         pages.join(","),
                         groups.join(","),
@@ -161,17 +161,7 @@ impl Played {
         }
         let request = &frame["args"][0]["request"];
         let page = match request["kind"].as_str() {
-            Some("hold") => Some(super::driver::holding(&held(request), request)),
-            Some("close") => Some(format!(
-                r#"{{"pages":[{}]}}"#,
-                request["pageIds"]
-                    .as_array()
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )),
+            Some("remove") => Some("null"),
             _ => None,
         };
         if let Some(result) = page.filter(|_| frame["type"] == "Mutation") {
@@ -681,28 +671,4 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// A fake deployment's `held` for a hold: one page a group, the first named `page` and each
-/// later one apart from it, and a group its read refused answered with that refusal.
-pub(super) fn held(request: &serde_json::Value) -> String {
-    let groups = request["registration"]["groups"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    if groups.is_empty() {
-        return r#"{"pageId":"page"}"#.to_owned();
-    }
-    groups
-        .iter()
-        .enumerate()
-        .map(|(index, group)| match (index, group.get("refused")) {
-            (_, Some(refused)) => format!(
-                r#"{{"pageId":"","refused":{refused},"code":{}}}"#,
-                group["code"]
-            ),
-            (0, None) => r#"{"pageId":"page"}"#.to_owned(),
-            (index, None) => format!(r#"{{"pageId":"page{index}"}}"#),
-        })
-        .collect::<Vec<_>>()
-        .join(",")
 }

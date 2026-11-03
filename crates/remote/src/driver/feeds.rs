@@ -157,10 +157,10 @@ pub(crate) struct Feeds {
     owing: BTreeSet<String>,
     /// The number the next snapshot request answers under.
     next: u32,
-    /// The reads whose hold answered, numbered as the rows lane numbered them: a snapshot opened
-    /// ahead of one whose disclosure is not held once its page writes land lets go.
+    /// The reads whose pages' writes are staged, numbered as the rows lane numbered them: a
+    /// snapshot opened ahead of one whose disclosure is not held once those writes land lets go.
     decided: BTreeSet<u64>,
-    /// docs/spec/fields/pins.yaml, Held
+    /// docs/spec/fields/pins.yaml, Opened
     riding: BTreeMap<String, Vec<Pin>>,
     ridden: BTreeSet<String>,
     answers: BTreeMap<String, (ReplicaId, Vec<Pinned>)>,
@@ -191,9 +191,9 @@ struct Install {
 enum Disclosing {
     /// Held in the store with the page that discloses it.
     Held,
-    /// Read, opened beside its hold, the read numbered as the rows lane numbered it.
+    /// Read, opened as the read answered, the read numbered as the rows lane numbered it.
     Read(u64),
-    /// Never held: its hold answered and its page writes landed without it.
+    /// Never held: its read's page writes landed without it.
     Lost,
 }
 
@@ -362,17 +362,6 @@ impl Feeds {
     /// How many fields wait for their snapshot.
     pub(crate) fn owing(&self) -> usize {
         self.due.len()
-    }
-
-    /// The page whose store subscription was `from` is held under `to`: its hold named the page
-    /// its read staged (docs/spec/sync/pages.yaml, Staged).
-    pub(crate) fn named(&mut self, from: &str, to: &str) {
-        let moved = self
-            .stale
-            .extract_if((from.to_owned(), String::new()).., |(page, _)| page == from)
-            .map(|(_, reference)| (to.to_owned(), reference))
-            .collect::<Vec<_>>();
-        self.stale.extend(moved);
     }
 
     /// The pages whose fields' feeds were refused since the last call, by store subscription,
@@ -1586,14 +1575,7 @@ impl Feeds {
             && !self.redisclosing.contains_key(reference)
             && self.held.get(reference).is_some_and(|feed| feed.seq == 0);
         if pin {
-            let token = Self::opening(reference);
-            let first = Pin {
-                field: reference.to_owned(),
-                seq: Some(capability.seq),
-                capability: Some(capability.clone()),
-            };
-            self.ride(session, &token, vec![first])?;
-            self.park(&token, &BTreeSet::from([reference]));
+            self.first(session, reference, &capability)?;
         }
         let install = Install {
             reference: reference.to_owned(),
@@ -1610,6 +1592,25 @@ impl Feeds {
 
     fn opening(reference: &str) -> String {
         format!("open {reference}")
+    }
+
+    /// docs/spec/fields/pins.yaml, Opened: the first pin `reference`'s open carries, parked
+    /// behind its page's watch (docs/spec/fields/feeds.yaml, Parked).
+    fn first(
+        &mut self,
+        session: &Session,
+        reference: &str,
+        capability: &Capability,
+    ) -> RemoteResult<()> {
+        let token = Self::opening(reference);
+        let first = Pin {
+            field: reference.to_owned(),
+            seq: Some(capability.seq),
+            capability: Some(capability.clone()),
+        };
+        self.ride(session, &token, vec![first])?;
+        self.park(&token, &BTreeSet::from([reference]));
+        Ok(())
     }
 
     /// docs/spec/fields/pins.yaml, Opened
@@ -1635,9 +1636,11 @@ impl Feeds {
     }
 
     /// Opens the snapshot of each field `merges` discloses that the device holds nothing of, as
-    /// the read `read` that discloses it answered, beside its hold: the open needs the capability
-    /// alone. Its pages are staged only once the disclosure is held. A field whose snapshot would
-    /// name a record whose push is unanswered opens once its disclosure is held, as any other.
+    /// the read `read` that discloses it answered: the open needs the capability alone, and
+    /// carries the field's first pin where the device holds none (docs/spec/fields/pins.yaml,
+    /// Opened). Its pages are staged only once the disclosure is held. A field whose snapshot would
+    /// name a record whose push is unanswered opens once its disclosure is held, as any other. One
+    /// whose open the read carried takes its first pin in the push lane once installed.
     /// docs/spec/fields/feeds.yaml, Carried
     pub(crate) fn ahead(
         &mut self,
@@ -1646,9 +1649,9 @@ impl Feeds {
         mut carried: BTreeMap<String, Value>,
         at: Option<Timestamp>,
         read: u64,
-    ) -> RemoteResult<Vec<Pin>> {
+    ) -> RemoteResult<()> {
         if !self.restored() || session.epoch()?.is_none() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let fresh = merges
             .iter()
@@ -1664,7 +1667,7 @@ impl Feeds {
             })
             .collect::<BTreeMap<_, _>>();
         if fresh.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let opens = session.store.read(move |store| {
             let fields = store.fields();
@@ -1700,36 +1703,33 @@ impl Feeds {
             }
             Ok(opens)
         })?;
-        let mut pins = Vec::new();
         for (place, capability, pending, fresh) in opens {
-            if fresh {
-                pins.push(Pin {
-                    field: place.reference.to_string(),
-                    seq: Some(capability.seq),
-                    capability: Some(capability.clone()),
-                });
-            }
-            let install = Install {
-                reference: place.reference.to_string(),
+            let reference = place.reference.to_string();
+            let mut install = Install {
+                reference: reference.clone(),
                 capability,
                 place,
                 pending,
                 disclosing: Disclosing::Read(read),
                 pin: false,
-                parks: false,
+                parks: fresh,
             };
-            match carried.remove(&install.reference) {
+            match carried.remove(&reference) {
                 Some(opened) if install.pending.is_empty() => {
-                    self.installs.insert(
-                        install.reference.clone(),
-                        (install, Step::Parked { opened, at }),
-                    );
+                    self.installs
+                        .insert(reference, (install, Step::Parked { opened, at }));
                 }
-                _ => self.asked(install, Step::Opening),
+                _ => {
+                    install.pin = fresh && !self.redisclosing.contains_key(&reference);
+                    if install.pin {
+                        install.parks = false;
+                        self.first(session, &reference, &install.capability)?;
+                    }
+                    self.asked(install, Step::Opening);
+                }
             }
         }
-        self.send(session)?;
-        Ok(pins)
+        self.send(session)
     }
 
     /// docs/spec/fields/feeds.yaml, Carried
@@ -1801,7 +1801,7 @@ impl Feeds {
         self.watched.contains(reference)
     }
 
-    /// docs/spec/fields/pins.yaml, Held
+    /// docs/spec/fields/pins.yaml, Opened
     pub(crate) fn ride(
         &mut self,
         session: &Session,
@@ -1870,7 +1870,7 @@ impl Feeds {
         }
     }
 
-    /// docs/spec/fields/pins.yaml, Held
+    /// docs/spec/fields/pins.yaml, Opened
     pub(crate) fn named_hold(
         &mut self,
         session: &Session,
@@ -1944,7 +1944,7 @@ impl Feeds {
         self.refused(session, refused)
     }
 
-    /// The hold of the read `read` answered.
+    /// The pages' writes of the read `read` are staged.
     pub(crate) fn decided(&mut self, read: u64) {
         if self
             .installs
@@ -1956,8 +1956,8 @@ impl Feeds {
     }
 
     /// Takes up each snapshot opened ahead of its disclosure: one whose field the store now holds
-    /// owing its snapshot goes on as any install, and one whose read's hold answered with no page
-    /// write left `writing` lets go, as a snapshot of a field released meanwhile does.
+    /// owing its snapshot goes on as any install, and one whose read's page writes all landed,
+    /// none left `writing`, lets go, as a snapshot of a field released meanwhile does.
     pub(crate) fn landed(
         &mut self,
         session: &mut Session,

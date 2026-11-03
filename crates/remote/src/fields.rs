@@ -49,11 +49,6 @@ impl Fields {
         Self::refuse(self.what, name, expected)
     }
 
-    /// Whether every field has been taken.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.map.is_empty()
-    }
-
     /// The field `name` without taking it.
     pub(crate) fn peek(&self, name: &str) -> Option<&Value> {
         self.map.get(name)

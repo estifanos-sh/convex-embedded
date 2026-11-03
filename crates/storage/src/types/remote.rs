@@ -489,7 +489,7 @@ pub struct RemoteHeldPage {
     /// docs/spec/sync/pages.yaml, Owed
     pub owed: bool,
     pub seam: Option<value::Value>,
-    /// docs/spec/sync/pages.yaml, Held: the app dropped the page and its close is unanswered.
+    /// docs/spec/sync/pages.yaml, Held: the app dropped the page and the lane has yet to let it go.
     pub closing: bool,
 }
 
@@ -499,16 +499,6 @@ pub struct RemotePrint {
     pub print: [u8; 8],
     pub table: std::sync::Arc<str>,
     pub id: std::sync::Arc<str>,
-}
-
-/// A staged read's hold, kept until its answer names the pages the read staged: the registration
-/// the hold sends, under the token its pages are staged by, and the era it was read at
-/// (docs/spec/sync/pages.yaml, Staged).
-#[derive(Debug, Clone, PartialEq)]
-pub struct RemoteHold {
-    pub token: String,
-    pub era: i64,
-    pub registration: value::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

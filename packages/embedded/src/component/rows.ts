@@ -1,6 +1,5 @@
 import { v } from "convex/values";
 
-import { hostedError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
@@ -8,15 +7,8 @@ import { Writer as Codec } from "../lib/writer";
 import { Writer } from "../sequence/id";
 import { api } from "./_generated/api";
 import { Meter } from "./meter";
-import {
-  type PageInput,
-  Pages,
-  pageInputValidator,
-  storedPageValidator,
-  scopeValidator,
-} from "./pages";
-import { Pass } from "./pass";
-import { pinAnswerValidator, pinValidator, renderedRowsValidator } from "./sequenced/answers";
+import { Eras } from "./eras";
+import { renderedRowsValidator } from "./sequenced/answers";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
 import { Fields } from "./sequenced/fields";
@@ -24,7 +16,6 @@ import { type IdFields, idFieldsValidator, Lineage } from "./sequenced/lineage";
 import { Manifests } from "./sequenced/manifests";
 import { Opening } from "./sequenced/opening";
 import { Owed } from "./sequenced/owed";
-import { Pins } from "./sequenced/pins";
 import { Rendered, type Shown } from "./sequenced/rendered";
 import { Replicas } from "./sequenced/replicas";
 import { Retired } from "./sequenced/retired";
@@ -34,7 +25,7 @@ import { handlesValidator } from "./sequenced/handles";
 import { Store } from "./sequenced/store";
 import { Texts } from "./sequenced/texts";
 import { Stamp } from "./stamp";
-import { type Doc, type Id, mutation, query, type QueryCtx } from "./server";
+import { type Doc, mutation, query, type QueryCtx } from "./server";
 import type { Carried, Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Absent, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Component } from "../../../../docs/engineering/size.yaml";
@@ -43,147 +34,42 @@ import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Ranged, Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md";
-import type { Caller, Hold, Redeemed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Caller, Stateless } from "../../../../docs/spec/sync/pages.yaml";
 import type { Bound } from "../../../../docs/spec/mutations/admission.yaml";
-
-/** A re-run mutation reads and writes at most this many pages. */
-const MAX_PAGES = 6;
-
-const pageDocument = v.object({
-  _id: v.id("pages"),
-  _creationTime: v.number(),
-  ...storedPageValidator.fields,
-});
-
-/**
- * The pages named, each `null` when the scope does not hold it, and the deployment's era, which a
- * caller whose scope names another answers instead (`rotate`).
- */
-export const read = query({
-  args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
-  returns: v.object({ era: v.number(), pages: v.array(v.union(pageDocument, v.null())) }),
-  handler: async (ctx, { pageIds, ...scope }) => {
-    await new Stamp(ctx.db).ensure();
-    if (pageIds.length > MAX_PAGES)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page read names too many pages.");
-    const pages = new Pages(ctx);
-    return { era: await pages.era(), pages: await pages.read(scope, pageIds) };
-  },
-});
-
-/** {@link Hold}, {@link Redeemed}, {@link RetiredLaw}: each group's pages, and each pin's answer. */
-export const hold = mutation({
-  args: {
-    ...scopeValidator,
-    groups: v.array(
-      v.object({
-        digest: v.string(),
-        replaces: v.optional(v.id("pages")),
-        pages: v.array(pageInputValidator),
-      }),
-    ),
-    pins: v.array(pinValidator),
-  },
-  returns: v.object({
-    era: v.number(),
-    groups: v.array(v.union(v.array(v.id("pages")), v.literal("closed"))),
-    pinned: v.array(pinAnswerValidator),
-  }),
-  handler: async (ctx, { groups, pins, ...scope }) => {
-    await Stamp.admit(ctx);
-    const pages = new Pages(ctx);
-    const era = await pages.era();
-    if (era !== scope.era) return { era, groups: [], pinned: [] };
-    const writer = Retired.writer(scope.replicaId);
-    if (await new Retired(ctx.db).has(writer))
-      return { era, groups: groups.map(() => "closed" as const), pinned: [] };
-    const held: (Id<"pages">[] | "closed")[] = [];
-    const writes: { at: number; replaces?: Id<"pages">; pages: PageInput[]; digest: string }[] = [];
-    for (const { digest, replaces, pages: registered } of groups) {
-      const replayed =
-        replaces === undefined ? undefined : await pages.replayed(scope, replaces, digest);
-      if (replayed !== undefined) {
-        held.push(replayed);
-        continue;
-      }
-      if (replaces !== undefined && !(await pages.holds(scope, replaces))) {
-        held.push("closed");
-        continue;
-      }
-      writes.push({
-        at: held.length,
-        ...(replaces === undefined ? {} : { replaces }),
-        pages: registered,
-        digest,
-      });
-      held.push([]);
-    }
-    for (const { at, replaces, pages: inputs, digest } of writes)
-      held[at] = await pages.write(scope, replaces, inputs, digest);
-    const pinned =
-      pins.length === 0
-        ? []
-        : await Pins.held(ctx, await Secret.open(ctx.db), writer, scope.identity, pins);
-    return { era, groups: held, pinned };
-  },
-});
+import type { Refused } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * The deployment's era alone: a span reads nothing a replica or a writer of a page writes, so
- * no device's call runs it again.
+ * no device's call runs it again. A `read`'s, an open's or a re-run's, is refused while the state
+ * is reset ({@link Refused}).
  */
 export const era = query({
-  args: {},
+  args: { read: v.optional(v.literal(true)) },
   returns: v.number(),
-  handler: async (ctx) => await new Pages(ctx).era(),
-});
-
-/**
- * Closes `pageIds` in order, as many as the transaction holds room for, and answers those beside
- * the deployment's era: none under a scope of another.
- */
-export const close = mutation({
-  args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
-  returns: v.object({ era: v.number(), closed: v.array(v.id("pages")) }),
-  handler: async (ctx, { pageIds, ...scope }) => {
-    await Stamp.admit(ctx);
-    const held = new Pages(ctx);
-    const era = await held.era();
-    if (era !== scope.era) return { era, closed: [] };
-    const meter = new Meter(ctx);
-    let most: Partial<Usage> = {};
-    const closed: Id<"pages">[] = [];
-    for (const pageId of pageIds) {
-      if (closed.length > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, most)))) break;
-      const before = await meter.used();
-      await held.delete(scope, pageId);
-      most = Meter.most(most, before, await meter.used());
-      closed.push(pageId);
-    }
-    return { era, closed };
+  handler: async (ctx, { read }) => {
+    if (read === true) await new Stamp(ctx.db).ensure();
+    return await new Eras(ctx).read();
   },
 });
 
 /**
- * An operator's action after a deployment restore: every replica is answered the new era
- * and opens its pages again at the new era, and the old era's pages are collected in slices.
+ * An operator's action after a deployment restore: every replica is answered the new era and
+ * reads its pages again there ({@link Stateless}).
  */
 export const rotate = mutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
     await Stamp.admit(ctx);
-    const { from, to } = await new Pages(ctx).rotate();
-    await new Pass(ctx).start({ pass: "release", selection: { era: from } });
-    return to;
+    return await new Eras(ctx).rotate();
   },
 });
 
 /**
- * Removes a replica a cleared store left: its pages, and its pins and snapshot holds
- * (`sequencer.unpin`), in slices. It never pushes again, so nothing else would release a pin or a
- * hold that keeps a field's floor; its mark refuses what a hold or push of it commits after
- * ({@link RetiredLaw}). A replica bound to another identity is left as it is ({@link Bound}).
+ * Removes a replica a cleared store left: its pins and snapshot holds (`sequencer.unpin`), in
+ * slices. It never pushes again, so nothing else would release a pin or a hold that keeps a
+ * field's floor; its mark refuses what a push of it commits after ({@link RetiredLaw}). A replica
+ * bound to another identity is left as it is ({@link Bound}).
  */
 export const remove = mutation({
   args: {
@@ -199,7 +85,6 @@ export const remove = mutation({
     const admitted = await Replicas.row(ctx.db, writer);
     if (admitted !== null && admitted.identity !== selection.identity) return null;
     await Retired.write(ctx.db, writer);
-    await new Pass(ctx).start({ pass: "release", selection });
     await ctx.scheduler.runAfter(0, api.sequencer.unpin, {
       replicaId: selection.replicaId,
       ...(handles === undefined ? {} : { handles }),
@@ -209,8 +94,7 @@ export const remove = mutation({
 });
 
 /**
- * The collaborative fields of `rows` as a hosted read renders them, beside `read`
- * ({@link Component}): each row's lineage, and each field's `fieldRef` with, for each field `built` names, its head's seq, its value and the
+ * The collaborative fields of `rows` as a hosted read renders them ({@link Component}): each row's lineage, and each field's `fieldRef` with, for each field `built` names, its head's seq, its value and the
  * capability for `identity` a page that reads it discloses ({@link Disclose}), `returned` without
  * its value ({@link Returned}). A field it does not build answers its seq only while it stands
  * at 0, its kind's empty value, which discloses nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A

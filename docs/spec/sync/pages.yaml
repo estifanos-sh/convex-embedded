@@ -17,9 +17,9 @@ Nested:
 
 Watch:
   rule: >-
-    An open is let go of once it answers, and each page it held is watched once its hold names it
-    (Staged) by its span (`embedded:pull` `span`): the query, arguments, cursor, pinned end, bounds,
-    fields and owed count its registration names, no replica and no page id, so devices holding the
+    An open is let go of once it answers, and each page it held is watched once its read's answer
+    lands it, by its span (`embedded:pull` `span`): the query, arguments, cursor, pinned end, bounds,
+    fields and owed count the page's record holds, no replica and no page id, so devices holding the
     same span hold one subscription key and Convex runs it once for all of them (Caller). A span
     answers each row's fingerprint in page order and its result's hash, or `split`; when they are
     not the page's as the store holds it, the device fetches the rows whose fingerprint it does not
@@ -27,12 +27,12 @@ Watch:
     store holds of the page and answering every row's fingerprint and the rows it still returns
     that are not among them, with the part when its hash differs from the one the device holds).
     A `rows` answer is whole at its own snapshot, so it lands alone once its transition is past
-    the device's own pushes' fence and the re-run's, and a row that changes again never holds it
+    the device's own pushes' fence, and a row that changes again never holds it
     back; the page has answered at that transition (Applied) once the span's answer names what the
     store then holds, and else fetches again. A field capability the store refuses is fetched again
     with its row's fingerprint left out of those the fetch names. So a change reruns only the spans
     whose reads it wrote, once for every device holding them, and costs the rows it changed.
-  from: [principles.Deterministic, principles.Cost]
+  from: [Stateless, principles.Deterministic, principles.Cost]
   checked: [touched, listed, edited, gap]
 
 Caller:
@@ -115,69 +115,53 @@ Attempt:
     attempts no write applied, so its first run never costs the pages the last session wrote.
   from: [Unchanged, principles.Cost, principles.NoLoss]
 
-Hold:
+Stateless:
   rule: >-
-    `embedded:page` `hold` registers a read's pages as records no write reaches, and takes the first
-    pins it carries (fields/pins.yaml, Held), which only the replica's own pushes write and only a
-    floor passing their seq reads: so a hold conflicts with no writer of a row or a field.
-  from: []
-
-Redeemed:
-  rule: >-
-    A hold registers each group its read answered as the replica sends it back, under the caller's
-    scope, refusing whole a registration read under another, and writes a group once, named by its
-    digest, so a replay answers the pages it wrote while they stand: an open's group by a
-    redemption, a re-run's by the page it replaces, which keeps the group last written over it, so a
-    re-run leaves no record behind it. An open reads no component state: the hold is its era check,
-    answering `era` and registering nothing under a past one. A replica that forges a group
-    registers no more than a read under its own identity runs, and its watch discloses only what the
-    query's run returns (Watch).
-  from: [Hold, Watch, principles.Authorization, principles.Cost]
-  checked: [withheld]
-
-Staged:
-  rule: >-
-    An open's pages land when its read answers, each record keeping the group it was read in; the page
-    is watched, re-run or closed only once its hold names its id, and has not answered for
-    Applied until then, after which it has answered at its read's time. A store reopened before the
-    hold answered sends it again, which the group's redemption answers alike.
-  from:
-    [Hold, Redeemed, Applied, queries/watches.Settled, principles.Deterministic, principles.NoLoss]
-  checked: [open, reread]
+    The deployment keeps no page of any replica: an open, a re-run, a span and a `rows` read are
+    each a query, answering what its run returns under the caller at the era it reads (`rows.era`,
+    which only `rotate` writes) and writing nothing, so a page is the device's alone. The device
+    names its pages, keeps each one's span (Watch, Owed) and runs it again by that span; a drop, a
+    crash or a cleared store leaves nothing on the deployment to close or collect. An open or a
+    re-run read at an era the device does not hold answers `era` alone, and the device reads its
+    pages again there. So a page discloses exactly what its run returns to the caller who ran it,
+    an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml, Ends), and the
+    replica a read names says only whose writer a carried snapshot opens under
+    (fields/feeds.yaml, Carried), whose capability seals it for the caller.
+  from: [principles.Authorization, principles.Cost, principles.Convex]
+  checked: [open, withheld]
 
 Withheld:
   rule: >-
-    A refused hold or group registers nothing of what was refused. Its query reports the refusal
-    once after the rows its read answered, its pages are released as a dropped query's, and it is
+    An open its read refuses typed (an Embedded code: `limitExceeded` where it ran first, an
+    argument or definition refusal) holds nothing. Its query reports the refusal once, and it is
     asked again only on a reconnect or a rebase.
-  from: [Redeemed, Staged, principles.Events]
+  from: [Stateless, Alone, principles.Events, principles.Typed]
   checked: [withheld]
 
 Owed:
   rule: >-
-    A page its run refused keeps the count its read asked past its cursor and the row its end was
-    pinned past, as a pending page does, so its re-run reads that page of the query again and never
-    the rest of it; its span answers `split` once its run answers, so that re-run holds it at the
+    The device keeps, with a page its run refused, the count its read asked past its cursor and the
+    row its end was pinned past, as it keeps a pending page's, and its span and re-run carry them,
+    so its re-run reads that page of the query again and never the rest of it; its span answers `split` once its run answers, so that re-run holds it at the
     end it reaches, as its open would have. A page refused while the deployment's state is reset
     (sync/reset.md, Refused) so answers within one span round after the reset ends, whatever the
     query's length.
-  from: [Watch, Staged, principles.Convex, principles.Events, principles.Cost]
+  from: [Watch, Stateless, principles.Convex, principles.Events, principles.Cost]
   checked: [reset]
 
 Order:
   rule: >-
-    Page requests of the hold's own traffic (re-runs, closes, and the pages a pass opens)
-    go one at a time. A query's read goes on the wire in the turn the query arrives, beside them
-    and beside every such read already on the wire, whose answer or hold it never waits for
-    (what a read left entries behind waits for, `Cut`): a later page whose predecessor has not landed opens past its cursor's row, unless a pending page
-    of its query may yet hold that row. A later page's open names the bounds and the fields its
-    predecessor's read answered, whether its hold has named the page or not (fields/disclosure.yaml,
-    Lazy, Again), reading no record a hold writes, so an edit to one page never
-    runs the next page's open again; a first page, or one opened past a boundary row with no
-    predecessor held, carries what Predicted names. So a query asked while another opens costs its own round
-    trips alone, and a list loaded a page at a time costs one round trip a page. The read's hold
-    follows the mutations already sent, as Convex runs a client's mutations in order.
-  from: [principles.Events]
+    The lane's own page reads (re-runs, and the pages a pass opens) go one at a time. A query's read
+    goes on the wire in the turn the query arrives, beside them and beside every such read already
+    on the wire, whose answer it never waits for (what a read left entries behind waits for,
+    `Cut`): a later page whose predecessor has not landed opens past its cursor's row, unless a
+    pending page of its query may yet hold that row. A later page's open names the bounds and the
+    fields its predecessor's read answered (fields/disclosure.yaml, Lazy, Again), reading no state
+    of a replica's, so an edit to one page never runs the next page's open again; a first page, or
+    one opened past a boundary row with no predecessor held, carries what Predicted names. So a
+    query asked while another opens costs its own round trips alone, and a list loaded a page at a
+    time costs one round trip a page.
+  from: [Stateless, principles.Events]
   checked: [paged, priority, open]
 
 Predicted:
@@ -194,13 +178,12 @@ Predicted:
     the declared `returns` and never read leaves only as Returned discloses it, nothing new. A run
     renders a predicted field it does not read only because a run of the same query read it or its
     result's type holds it (fields/disclosure.yaml, Lazy, Returned). The device keeps one prediction
-    a query, nothing on the deployment, so the open reads no record a hold writes.
+    a query, nothing on the deployment.
   from: [Order, principles.Cost, principles.Authorization]
 
 Together:
   rule: >-
-    Every page waiting goes in one `embedded:pull` `open` at one snapshot, read in the order
-    named, and one `embedded:page` `hold`; closes batch alike.
+    Every page waiting goes in one `embedded:pull` `open` at one snapshot, read in the order named.
   from: [Order, principles.Cost]
 
 Cut:
@@ -213,7 +196,7 @@ Cut:
   checked: [withheld]
 
 Alone:
-  rule: A refused open or group is refused alone, as Convex fails one query of many.
+  rule: A refused open is refused alone, as Convex fails one query of many.
   from: [principles.Convex]
   checked: [withheld]
 
@@ -221,10 +204,12 @@ Held:
   rule: >-
     A query's pages leave the device only when the app drops it: a scope written this session names
     it and a later full scope does not; the partial scopes written while subscribing again drop
-    nothing. A drop survives the store's close: a page the app dropped whose close has not been
-    answered is closed by the next session that connects, never held unwatched.
-  from: []
-  checked: [paged]
+    nothing. A drop is the device's alone (Stateless): its pages' records are marked closing in the
+    scope write's own turn and let go of there, connected or not, and a store reopened before they
+    left lets them go as it restores, never holding one unwatched. A read's answer for an entry
+    dropped while it was on the wire lands nothing.
+  from: [Stateless]
+  checked: [paged, gone]
 
 Closing:
   rule: >-
@@ -241,12 +226,12 @@ Release:
 
 Quiet:
   rule: >-
-    A release runs only once every held page has landed and nothing is opening, closing or untaken.
+    A release runs only once every held page has landed and nothing is opening or untaken.
   from: [Release, principles.Deterministic]
 
 Swap:
   rule: >-
-    A released page stops on the deployment at once, but its rows leave the store only once every
+    A released page stops being watched at once, but its rows leave the store only once every
     scope entry holds a page again, so a query swapped for another never loses a row the next page
     discloses.
   from: [Release, principles.Deterministic]
@@ -293,12 +278,6 @@ CatchUp:
   from: [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost]
   checked: [paged, relaunch]
 
-Collected:
-  rule: >-
-    A page's stale generations and a retired era's or replica's pages are collected in metered
-    slices.
-  from: [principles.Cost]
-
 Cost:
   rule: >-
     A span costs what the page returns, within a log factor, once for every device holding it; a
@@ -309,9 +288,11 @@ Cost:
     mutation, the span's run, the rows run, which carries the snapshot of a field the change
     starts (fields/feeds.yaml, Carried), and, for each device holding the page, that field's first
     pin (fields/pins.yaml, Carried, Opened): one run each, and nothing that grows with the rows the
-    page holds.
+    page holds. An open costs its read, and a snapshot `open` for each field it discloses afresh that
+    its answer does not carry, and writes no page on the deployment.
   from:
     [
+      Stateless,
       principles.Cost,
       principles.Events,
       fields/pins.Carried,

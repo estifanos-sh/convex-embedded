@@ -33,7 +33,6 @@ export class Frames {
   readonly kinds: Record<string, number> = {};
   private readonly asking = new Set<number>();
   private readonly mutating = new Set<number>();
-  private readonly holds = new Set<number>();
   private readonly fetches = new Set<number>();
   private landed = 0n;
   private answered = 0n;
@@ -48,9 +47,6 @@ export class Frames {
       this.mutating.add(Number(frame.requestId));
       this.mutations += 1;
       this.check();
-      const [arg] = Array.isArray(frame.args) ? frame.args : [];
-      const kind = record(arg) && record(arg.request) ? arg.request.kind : undefined;
-      if (kind === "hold") this.holds.add(Number(frame.requestId));
       return;
     }
     if (frame.type !== "ModifyQuerySet") return;
@@ -63,7 +59,8 @@ export class Frames {
       const request = record(arg) && record(arg.request) ? arg.request : {};
       const kind = typeof request.kind === "string" ? request.kind : "other";
       this.kinds[kind] = (this.kinds[kind] ?? 0) + 1;
-      if (kind === "rows") this.fetches.add(Number(modification.queryId));
+      if (kind === "rows" || kind === "open" || kind === "rerun")
+        this.fetches.add(Number(modification.queryId));
     }
   }
 
@@ -75,7 +72,6 @@ export class Frames {
       this.mutating.delete(id);
       const ts = Frames.ts(frame.ts);
       if (ts !== undefined && ts > this.answered) this.answered = ts;
-      if (this.holds.delete(id)) this.landed = ts ?? this.landed;
     } else if (frame.type === "Transition" && record(frame.endVersion)) {
       this.reached = Frames.ts(frame.endVersion.ts) ?? this.reached;
       for (const modification of Array.isArray(frame.modifications) ? frame.modifications : []) {
@@ -273,7 +269,7 @@ export class TouchedCheck {
               edited(Array.isArray(held) ? held : held.page),
             ),
           );
-          await bounded("the page's rows fetch or hold to land", settled);
+          await bounded("the page's read or rows fetch to land", settled);
           changes.push({
             shape,
             subject: "embedded",

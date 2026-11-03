@@ -12,7 +12,7 @@ import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Settled } from "../../../docs/spec/queries/watches.yaml";
-import type { Staged } from "../../../docs/spec/sync/pages.yaml";
+import type { Held, Watch } from "../../../docs/spec/sync/pages.yaml";
 import type { Scope } from "../../../docs/spec/sync/status.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
@@ -21,7 +21,7 @@ const window = makeFunctionReference<"query">("watch:window");
 /** The rows the device's one write inserts: its push takes the deployment a while to run. */
 const ROWS = 2000;
 const BODY = 16;
-/** What the `staged` hop delays each frame the deployment sends by, so a hold's answer is cut. */
+/** What the `landed` hop delays each frame the deployment sends by, so the store closes behind a read. */
 const LAG = 50;
 
 /**
@@ -29,13 +29,11 @@ const LAG = 50;
  * write replaces it) and Principle 4. One Node device, registered with the deployment, inserts
  * `ROWS` rows in one write and calls a query of its first: the call answers the device's own row
  * while the write is pending, and the open the call made reads the deployment before the write
- * reaches it. The deployment runs a session's mutations in order, so the push settles before the
- * open's hold is answered and the hold before the page's close: the device's network is cut as
- * that close is sent, so the page the store holds is never closed. Every later call must answer
- * the row: offline, in the store reopened offline, and once it is online again. Then a watch
- * held from before a second such write must never drop the row once it showed it. Then `staged`:
- * a store closed after its open's read answered and before its hold did shows the rows offline
- * and sends the hold again, once, with no second read and no row body twice.
+ * reaches it. The device's network is cut once the call settles. Every later call must answer the
+ * row: offline, in the store reopened offline, and once it is online again. Then a watch held from
+ * before a second such write must never drop the row once it showed it. Then `landed`: a store
+ * closed as its open's read answered shows the rows offline and, online, reads no page again and
+ * receives no row body twice.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.reread.json` and exits 1 when red.
@@ -79,24 +77,15 @@ export class RereadCheck {
       if (rows !== 1) failures.push(`${what}: the query answered ${rows} rows of the 1 held`);
     };
 
-    let closing!: () => void;
-    const closed = new Promise<void>((resolve) => (closing = resolve));
     /** Where the write stands as the deployment answers: the open must read before it lands. */
     const order = { writing: false, settled: false, readBefore: false };
     const device = new Replica(path, url, {
       taps: {
-        sent: (text) => {
-          if (text.includes('"kind":"close"')) closing();
-        },
         received: (text) => {
           if (!order.writing) return;
           if (text.includes('"type":"MutationResponse"') && text.includes('"inserts"'))
             order.settled = true;
-          else if (
-            !order.settled &&
-            text.includes('"registration"') &&
-            text.includes('"result":[]')
-          )
+          else if (!order.settled && text.includes('"groups"') && text.includes('"result":[]'))
             order.readBefore = true;
         },
       },
@@ -108,7 +97,7 @@ export class RereadCheck {
     order.writing = true;
     await device.mutation(seed, { run, count: ROWS, bytes: BODY });
     await read(device, "pending");
-    await bounded(closed, "the close");
+    await bounded(device.idle(), "the write settled");
     device.network.cut();
     await bounded(
       device.replication(({ status }) => status !== "online"),
@@ -153,19 +142,19 @@ export class RereadCheck {
       args,
       bounded,
     });
-    if (released.closes === 0)
-      failures.push("released: the device sent no close of the page its watch released");
-    if (released.early > 0)
+    if (released.calls !== 0)
       failures.push(
-        `released: replication read online and idle ${released.early} times while the released page's close was unanswered`,
+        `released: the device sent ${released.calls} embedded:page calls for the page its watch released`,
       );
+    if (released.idles === 0)
+      failures.push("released: replication never read online and idle after the release");
 
-    stage = "staged";
-    const staged = await this.staged(join(stores, `reread-${run}-staged`, "store.db"), {
-      run: `${run}-staged`,
+    stage = "landed";
+    const landed = await this.landed(join(stores, `reread-${run}-landed`, "store.db"), {
+      run: `${run}-landed`,
       bounded,
     });
-    failures.push(...staged.failures);
+    failures.push(...landed.failures);
     clearTimeout(guard);
 
     for (const failure of failures) console.error(`reread: ${failure}`);
@@ -187,7 +176,7 @@ export class RereadCheck {
       answers,
       order,
       released,
-      staged,
+      landed,
       check: { pass: failures.length === 0, failures },
     };
     console.log(`reread: ${JSON.stringify(answers)}`);
@@ -200,14 +189,13 @@ export class RereadCheck {
   }
 
   /**
-   * {@link Staged}: an open's rows land when its read answers, and a store closed before its hold
-   * answered sends that hold again. The device replicates through a hop that delays what the
-   * deployment sends `LAG` ms, so the hold reaches the deployment and its answer does not: the hop
-   * is cut as the hold goes, the store closes, and reopens offline, where the query answers the row
-   * its read staged. Online again it must send the hold once, read nothing again and receive no
-   * row body, and answer the row. Counted: the holds, reads and row bodies after the reopen.
+   * {@link Watch}: an open's rows land when its read answers, and a store closed then holds the
+   * page. The device replicates through a hop that delays what the deployment sends `LAG` ms; the
+   * hop is cut as the read's answer arrives, the store closes, and reopens offline, where the query
+   * answers the row its read landed. Online again it must read nothing again and receive no row
+   * body, and answer the row. Counted: the reads and row bodies after the reopen.
    */
-  private async staged(
+  private async landed(
     path: string,
     {
       run,
@@ -218,10 +206,8 @@ export class RereadCheck {
     },
   ): Promise<{
     cut: boolean;
-    answeredBeforeCut: boolean;
     offline: number;
     online: number;
-    holds: number;
     reads: number;
     bodies: number;
     failures: string[];
@@ -232,38 +218,24 @@ export class RereadCheck {
     await new ConvexHttpClient(url).mutation(seed, { run, count: 1, bytes: BODY });
     const hop = new Hop(new URL(url), LAG, 0);
     const via = await hop.open();
-    const holds = new Set<number>();
-    const counts = { cut: false, answeredBeforeCut: false, holds: 0, reads: 0, bodies: 0 };
+    const counts = { cut: false, reads: 0, bodies: 0 };
     const device = new Replica(path, via, {
       taps: {
-        sent: (text) => {
-          const frame: unknown = JSON.parse(text);
-          if (!record(frame) || frame.type !== "Mutation" || !text.includes('"kind":"hold"'))
-            return;
-          if (typeof frame.requestId === "number") holds.add(frame.requestId);
-          if (counts.cut) return;
+        received: (text) => {
+          if (counts.cut || !text.includes('"groups"')) return;
           counts.cut = true;
           hop.cut();
-        },
-        received: (text) => {
-          const frame: unknown = JSON.parse(text);
-          if (
-            record(frame) &&
-            frame.type === "MutationResponse" &&
-            holds.has(Number(frame.requestId))
-          )
-            counts.answeredBeforeCut = true;
         },
       },
     });
     await device.open(true);
     const shown = await bounded(
       device.until<unknown[]>(window, args, (answer) => answer.length === 1),
-      "staged: the read's row",
+      "landed: the read's row",
     );
     await bounded(
       device.replication(({ status }) => status !== "online"),
-      "staged: the network down",
+      "landed: the network down",
     );
     await device.close();
     hop.close();
@@ -272,7 +244,6 @@ export class RereadCheck {
       down: true,
       taps: {
         sent: (text) => {
-          if (text.includes('"kind":"hold"')) counts.holds += 1;
           if (text.includes('"ModifyQuerySet"') && text.includes('"kind":"open"'))
             counts.reads += 1;
         },
@@ -289,29 +260,26 @@ export class RereadCheck {
     const stop = reopened.watch<unknown[]>(window, args, (answer) => (latest = answer));
     const offline = await bounded(
       reopened.until<unknown[]>(window, args, () => true),
-      "staged: the reopened store",
+      "landed: the reopened store",
     );
     reopened.network.raise();
-    await bounded(reopened.idle(), "staged: the hold sent again");
+    await bounded(reopened.idle(), "landed: the reopened store idle");
     const online = latest;
     stop();
     await reopened.close();
     const rows = (answer: unknown): number => (Array.isArray(answer) ? answer.length : -1);
-    if (shown === undefined) failures.push("staged: the read's row never showed");
-    if (!counts.cut) failures.push("staged: no hold went out");
-    if (counts.answeredBeforeCut) failures.push("staged: the hold answered before the cut");
+    if (shown === undefined) failures.push("landed: the read's row never showed");
+    if (!counts.cut) failures.push("landed: no read answered");
     if (rows(offline) !== 1)
-      failures.push(`staged: the reopened store answered ${rows(offline)} rows offline, not 1`);
+      failures.push(`landed: the reopened store answered ${rows(offline)} rows offline, not 1`);
     if (rows(online) !== 1)
-      failures.push(`staged: the reopened store answered ${rows(online)} rows online, not 1`);
-    if (counts.holds !== 1)
-      failures.push(`staged: the reopened store sent ${counts.holds} holds, not 1`);
+      failures.push(`landed: the reopened store answered ${rows(online)} rows online, not 1`);
     if (counts.reads !== 0)
-      failures.push(`staged: the reopened store read its page ${counts.reads} times again`);
+      failures.push(`landed: the reopened store read its page ${counts.reads} times again`);
     if (counts.bodies !== 0)
-      failures.push(`staged: the reopened store received ${counts.bodies} row bodies again`);
+      failures.push(`landed: the reopened store received ${counts.bodies} row bodies again`);
     const report = { ...counts, offline: rows(offline), online: rows(online), failures };
-    console.log(`reread staged: ${JSON.stringify(report)}`);
+    console.log(`reread landed: ${JSON.stringify(report)}`);
     return report;
   }
 
@@ -327,11 +295,9 @@ export class RereadCheck {
   }
 
   /**
-   * {@link Scope}: a watch released closes its page, and
-   * replication must not read `online` and `idle` before that close is answered, or a host
-   * closing or reloading on `idle` leaves the page held. Counted: the closes sent and answered,
-   * the idle states reported while a close was on the wire (`early`, red when any), and those
-   * handed after the release before any close was sent (`unsent`, reported).
+   * {@link Scope}, {@link Held}: a watch released lets its page go on the device alone, sending no
+   * `embedded:page` call, and replication reads `online` and `idle` after it. Counted: the calls
+   * sent and the idle states handed after the release.
    */
   private async released(
     path: string,
@@ -342,23 +308,16 @@ export class RereadCheck {
       args: { run: string; lo: number; hi: number };
       bounded: <T>(waited: Promise<T>, what: string) => Promise<T | undefined>;
     },
-  ): Promise<{ closes: number; answered: number; early: number; unsent: number; idles: number }> {
+  ): Promise<{ calls: number; idles: number }> {
     const { url } = this.setting;
-    const closes = new Set<number>();
-    const counts = { closes: 0, answered: 0, early: 0, unsent: 0, idles: 0 };
+    const counts = { calls: 0, idles: 0 };
+    let released = false;
     const device = new Replica(path, url, {
       taps: {
         sent: (text) => {
           const frame = JSON.parse(text) as Record<string, unknown>;
-          if (frame.type !== "Mutation" || !JSON.stringify(frame.args).includes('"kind":"close"'))
-            return;
-          closes.add(Number(frame.requestId));
-          counts.closes += 1;
-        },
-        received: (text) => {
-          const frame = JSON.parse(text) as Record<string, unknown>;
-          if (frame.type === "MutationResponse" && closes.delete(Number(frame.requestId)))
-            counts.answered += 1;
+          if (released && frame.type === "Mutation" && frame.udfPath === "embedded:page")
+            counts.calls += 1;
         },
       },
     });
@@ -369,6 +328,7 @@ export class RereadCheck {
       "released: the held page",
     );
     await bounded(device.idle(), "released: the held page settled");
+    released = true;
     stop();
     // The state the client holds as the release is asked is the one before it: only states
     // handed after it count.
@@ -376,13 +336,10 @@ export class RereadCheck {
     const idle = device.replication((state) => {
       if (!handed || state.status !== "online" || state.sync !== "idle") return false;
       counts.idles += 1;
-      if (counts.answered > 0) return true;
-      if (counts.closes > 0) counts.early += 1;
-      else counts.unsent += 1;
-      return false;
+      return true;
     });
     handed = true;
-    await bounded(idle, "released: idle after the close");
+    await bounded(idle, "released: idle after the release");
     await device.close();
     console.log(`reread released: ${JSON.stringify(counts)}`);
     return counts;

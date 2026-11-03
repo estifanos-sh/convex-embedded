@@ -10,7 +10,7 @@ import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Carried } from "../../../docs/spec/fields/feeds.yaml";
-import type { Order, Staged } from "../../../docs/spec/sync/pages.yaml";
+import type { Order, Stateless } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
@@ -18,17 +18,15 @@ const text = makeFunctionReference<"query">("notes:text");
 
 /** What the hop delays each frame by, each way, so each round trip is one the wire order shows. */
 const LAG = 50;
-/** The notes opened in turn, each while the close of the one before is on the wire. */
+/** The notes opened in turn, each as the one before is dropped. */
 const ROUNDS = 5;
 /** Each note's body, typed in as many writes, so its field stands past seq 0 and installs a snapshot. */
 const CHUNKS = ["the body of a note ", "the device holds nothing of, ", "opened at last"];
 
 /** One open's wire facts, in the order the device sent and received them. */
 type Opening = {
-  /** Whether the close of the note before was on the wire when the open was asked. */
-  closing: boolean;
-  /** Whether the open's read went before that close answered. */
-  overtook: boolean;
+  /** The `embedded:page` requests the drop of the note before sent. */
+  dropped: number;
   /** The snapshot `open`s and snapshot page reads on the open's path. */
   snapshots: number;
   /**
@@ -45,13 +43,12 @@ type Opening = {
 
 /**
  * The `open` product check: an online device opens a note it holds nothing of, whose body is a
- * collaborative text, while the close of the note it held before is on the wire, over a hop that
- * delays each frame `LAG` ms each way. Each of `ROUNDS` opens counts its critical path off the wire
- * order: the read goes before the close answers ({@link Order}); it carries the body's snapshot
- * ({@link Carried}), so no snapshot `open` or page read goes and the body shows once the read
- * answers, before its hold does ({@link Staged}); and the rows, read by a query asked once the
- * body's read is on the wire, show once their own read answers, which waits for neither the
- * body's read nor its hold ({@link Order}). A round trip is a request on the path sent only once an
+ * collaborative text, as it drops the note it held before, over a hop that delays each frame `LAG`
+ * ms each way. Each of `ROUNDS` opens counts its critical path off the wire order: the drop sends
+ * nothing ({@link Stateless}); the read carries the body's snapshot ({@link Carried}), so no
+ * snapshot `open` or page read goes and the body shows once the read answers; and the rows, read
+ * by a query asked once the body's read is on the wire, show once their own read answers, which
+ * waits for nothing of the body's read ({@link Order}). A round trip is a request on the path sent only once an
  * answer to an earlier one arrived; what shows counts the round trips of the requests answered
  * before it did.
  *
@@ -83,8 +80,6 @@ export class OpenCheck {
     await device.open(true);
     phase = "first";
     const [first] = ids;
-    // A fresh deployment grants no read before its first hold makes its key: the first note is
-    // held before any open is counted.
     let stops = [device.watch<string | null>(text, { id: first ?? "" }, () => {})];
     const stop = (): void => {
       for (const halt of stops.splice(0)) halt();
@@ -96,9 +91,7 @@ export class OpenCheck {
     const failures: string[] = [];
     for (const id of ids.slice(1)) {
       phase = `open ${opens.length}`;
-      const closed = wire.next("close");
       stop();
-      await closed;
       const asked = wire.mark();
       const started = performance.now();
       let bodyAt: number | undefined;
@@ -139,11 +132,8 @@ export class OpenCheck {
     clearTimeout(guard);
 
     for (const [index, opening] of opens.entries()) {
-      if (!opening.closing)
-        failures.push(
-          `open ${index}: no close was on the wire when it was asked, so it measured none`,
-        );
-      if (!opening.overtook) failures.push(`open ${index}: its read waited for the close's answer`);
+      if (opening.dropped !== 0)
+        failures.push(`open ${index}: dropping the note before sent ${opening.dropped} requests`);
       if (opening.snapshots !== 0)
         failures.push(`open ${index}: ${opening.snapshots} snapshot requests went beside the read`);
       if (opening.rows !== 1)
@@ -176,12 +166,13 @@ export class OpenCheck {
   }
 }
 
-/** A request on an open's path, or a close: when it went, and when its answer arrived. */
+/** A request on an open's path, or an `embedded:page` call: when it went, and when its answer arrived. */
 type Asked = { kind: string; sent: number; answered: number | undefined };
 
 /** The frames the device sent and received, numbered in the order they crossed. */
 class Trace {
   private clock = 0;
+  private since = 0;
   private readonly asked: Asked[] = [];
   /** Each request on the wire by its mutation's request id, or its read's query id. */
   private readonly mutations = new Map<number, Asked>();
@@ -210,8 +201,8 @@ class Trace {
     if (frame.type === "Mutation" && typeof frame.requestId === "number") {
       const kind = Trace.kind(frame.args);
       const named =
-        frame.udfPath === "embedded:page" && (kind === "hold" || kind === "close")
-          ? kind
+        frame.udfPath === "embedded:page"
+          ? "page call"
           : frame.udfPath === "embedded:push" && kind === "open"
             ? "snapshot"
             : undefined;
@@ -245,8 +236,8 @@ class Trace {
   }
 
   /**
-   * The open asked at `at`: its read, hold, snapshot open and snapshot pages, and its body and
-   * rows, shown at `body` and `rows`, each after the deepest round trip answered before it showed
+   * The open asked at `at`: the `embedded:page` calls sent since the open before, its read,
+   * snapshot open and snapshot pages, and its body and rows, shown at `body` and `rows`, each after the deepest round trip answered before it showed
    * (0 when it never showed), a request's round trip one past the answers of the path that arrived
    * before it went.
    */
@@ -255,9 +246,11 @@ class Trace {
     body: number | undefined,
     rows: number | undefined,
   ): Omit<Opening, "rowsMs" | "ms"> {
-    const close = this.asked.findLast((asked) => asked.kind === "close" && asked.sent < at);
-    const path = this.asked.filter((asked) => asked.sent > at && asked.kind !== "close");
-    const read = path.find((asked) => asked.kind === "read");
+    const dropped = this.asked.filter(
+      (asked) => asked.kind === "page call" && asked.sent > this.since && asked.sent < at,
+    ).length;
+    this.since = at;
+    const path = this.asked.filter((asked) => asked.sent > at && asked.kind !== "page call");
     const trip = (asked: Asked): number =>
       path.filter((before) => before.answered !== undefined && before.answered < asked.sent)
         .length + 1;
@@ -272,8 +265,7 @@ class Trace {
           .map(trip),
       );
     return {
-      closing: close !== undefined && (close.answered === undefined || close.answered > at),
-      overtook: read !== undefined && close?.answered !== undefined && read.sent < close.answered,
+      dropped,
       snapshots: path.filter((asked) => asked.kind === "snapshot" || asked.kind === "page").length,
       rows: showed(rows),
       body: showed(body),

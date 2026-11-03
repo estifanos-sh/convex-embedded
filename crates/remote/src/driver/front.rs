@@ -1,5 +1,5 @@
 //! The rows lane's interactive class (docs/spec/sync/pages.yaml, Order): the scope entries whose
-//! page an application waits on, read beside the hold's own traffic in the turn they arrive.
+//! page an application waits on, read beside the lane's own requests in the turn they arrive.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;

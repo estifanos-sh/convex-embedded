@@ -81,8 +81,8 @@ Idle:
 
 Scope:
   rule: >-
-    A page request on the wire, a `rows` fetch on the wire, a page to close or re-run, and a re-run
-    or push until results reach its commit each read `queued`.
+    A page read or `remove` on the wire, a `rows` fetch on the wire, a page to re-run, and a push
+    until results reach its commit each read `queued`.
   from: [Idle, sync/pages.Watch]
   checked: [reread]
 

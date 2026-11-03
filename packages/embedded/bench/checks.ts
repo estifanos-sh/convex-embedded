@@ -252,13 +252,11 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   store cannot key reports the store's refusal once, with its code, after one whole re-read,
  *   answers no stand-in, is read again on no device write, once on a change of the page, and
  *   once more when the row is fixed, which it then answers (`refused.ts`).
- * - `withheld`: {@link Withheld}: a query whose `embedded:page`
- *   hold matches no grant reports the deployment's refusal once, typed, after one read and one
- *   hold, goes out again on no device write, and opens once more on a reconnect, which it then
- *   answers (`withheld.ts`).
- * - `open`: {@link Order}: a first page's read goes before the close of another page answers,
- *   the snapshot of the body it discloses opens beside its hold, and the body shows after two
- *   round trips (`open.ts`).
+ * - `withheld`: {@link Withheld}: a query whose open its read refuses `limitExceeded` reports the
+ *   refusal once, typed, goes out again on no device write, and opens once more on a reconnect,
+ *   which it then answers (`withheld.ts`).
+ * - `open`: {@link Order}: a dropped page sends nothing, a first page's read carries the snapshot
+ *   of the body it discloses, and the body and rows show after one round trip each (`open.ts`).
  * - `mismatch`: {@link Identities} (a deployment of another wire contract), in each
  *   direction: replication reads `EMBEDDED_PROTOCOL_MISMATCH` while every held query and query
  *   call answers the store and the deployment's own functions run, a write is kept unsent, one

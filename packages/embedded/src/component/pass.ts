@@ -8,16 +8,8 @@ import type { MutationCtx } from "./server";
 // a replica runs the modules that start a pass in the browser.
 const RUN = Reference.make<typeof internal.steps.pass>("steps:pass");
 
-/** What a collection pass removes: every page of a retired era, or of a removed replica. */
-export const collectionValidator = v.union(
-  v.object({ era: v.number() }),
-  v.object({ identity: v.optional(v.string()), replicaId: v.string() }),
-);
-
 /** The work a pass does, with where its next step resumes. */
 export const workValidator = v.union(
-  // The pages a collection selects.
-  v.object({ pass: v.literal("release"), selection: collectionValidator }),
   // What an ended join held (`Joins`).
   v.object({ pass: v.literal("sweep"), join: v.id("joins") }),
   // The heads past `after`, by field, that an audit checks.
@@ -66,13 +58,9 @@ export class Pass {
       .unique();
   }
 
-  /** The one pass a work names: per selection or join. */
+  /** The one pass a work names: per join, or the audit. */
   static #key(work: Work): string {
     switch (work.pass) {
-      case "release":
-        return "era" in work.selection
-          ? `release:era:${work.selection.era}`
-          : `release:replica:${JSON.stringify([work.selection.identity ?? null, work.selection.replicaId])}`;
       case "sweep":
         return `sweep:${work.join}`;
       case "audit":

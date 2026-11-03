@@ -1,13 +1,12 @@
 import { Meter } from "../meter";
 import type { Usage } from "../../lib/limit";
 import type { MutationCtx, QueryCtx } from "../server";
-import type { Pin, PinAnswer } from "./answers";
+import type { Pin } from "./answers";
 import { Capabilities, type CapabilityCode } from "./capabilities";
 import { Floors } from "./floors";
 import { Retired } from "./retired";
 import type {
   Carried,
-  Held,
   Opened,
   Retired as RetiredLaw,
   Written,
@@ -66,44 +65,9 @@ export class Pins {
   }
 
   /**
-   * {@link Held}, {@link Written}: a hold's first pins, its caller having read `writer` unretired
-   * ({@link RetiredLaw}).
+   * {@link Opened}, {@link Written}, {@link RetiredLaw}: each answered with the seq the writer's
+   * pin stands at.
    */
-  static async held(
-    this: void,
-    ctx: MutationCtx,
-    secret: Uint8Array | undefined,
-    writer: string,
-    identity: string | undefined,
-    pins: readonly Pin[],
-  ): Promise<PinAnswer[]> {
-    const db = ctx.db;
-    const capabilities = secret === undefined ? undefined : new Capabilities(secret);
-    const floors = new Floors(db);
-    const taking = await Pins.room(ctx, pins, PIN);
-    const [held, refusals] = await Promise.all([
-      Pins.rows(db, writer, taking),
-      Promise.all(
-        taking.map(async ({ field, seq, capability }): Promise<CapabilityCode | undefined> =>
-          seq === undefined
-            ? "capabilityMissing"
-            : await Pins.refusal(capabilities, floors, identity, field, capability),
-        ),
-      ),
-    ]);
-    return await Promise.all(
-      taking.map(async ({ field, seq }, at): Promise<PinAnswer> => {
-        if (held[at] !== null) return null;
-        const refusal = refusals[at];
-        if (refusal !== undefined || seq === undefined)
-          return { code: "EMBEDDED_INVALID_ARGUMENT", refusal: refusal ?? "capabilityMissing" };
-        await db.insert("pins", { field, writer, seq });
-        return null;
-      }),
-    );
-  }
-
-  /** {@link Opened}, {@link RetiredLaw}: each answered with the seq the writer's pin stands at. */
   static async opened(
     this: void,
     ctx: MutationCtx,

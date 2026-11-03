@@ -39,7 +39,7 @@ impl Fields<'_> {
         self.store.lock().fields_pinned(pins)
     }
 
-    /// docs/spec/fields/pins.yaml, Held
+    /// docs/spec/fields/pins.yaml, Opened
     pub fn unpin(&self, names: &[(String, bool)]) -> Result<(), StorageError> {
         self.store.lock().fields_mark(Mark::Unpinned, names)
     }

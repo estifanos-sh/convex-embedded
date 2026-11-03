@@ -110,7 +110,6 @@ pub(super) struct Played {
     /// Every page served, across sessions as a deployment keeps them, and each session's spans of
     /// them.
     served: Served,
-    pages: usize,
     /// The records the session's pushes carried, which each answer's `readyThrough` counts.
     records: i64,
     inserted: u64,
@@ -293,7 +292,7 @@ impl Played {
                                 })
                                 .collect();
                             let value = format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+                                r#"{{"pages":[{}],"groups":[{}]}}"#,
                                 pages.join(","),
                                 groups.join(",")
                             );
@@ -312,16 +311,6 @@ impl Played {
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
-                    Some("hold") => self.hold(request),
-                    Some("close") => {
-                        let closed: Vec<String> = request["pageIds"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
-                            .collect();
-                        format!(r#"{{"pages":[{}]}}"#, closed.join(","))
-                    }
                     Some("batch") => self.batch(request),
                     other => {
                         return Err(format!("the played deployment has no {other:?} mutation"))
@@ -333,20 +322,6 @@ impl Played {
             }
             _ => Ok(None),
         }
-    }
-
-    /// Holds each page a registration names, under an id of its own.
-    fn hold(&mut self, request: &Json) -> String {
-        let named: Vec<String> = request["registration"]["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|_| {
-                self.pages += 1;
-                format!(r#"{{"pageId":"pg{}"}}"#, self.pages)
-            })
-            .collect();
-        super::super::driver::holding(&named.join(","), request)
     }
 
     /// Each record of a push applied, its inserts given the deployment's ids.

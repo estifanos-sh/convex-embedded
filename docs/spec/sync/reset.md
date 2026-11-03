@@ -17,6 +17,8 @@ Under a stamp naming another contract or none, every call reading or writing tha
 ## Current
 
 A component holding none of that state is current under any stamp; its first mutation stamps it.
+A page read or hosted read before then finds it current by reading that it holds none, one read a
+cleared table, which no read but a write ends.
 
 ## Identity
 
@@ -58,7 +60,7 @@ with it, so no later step reads them again, every table a contract shaped: the
 detached markers, the sequenced fields' heads, the plans placing kept values (Planned), rendered
 values and starts, floors, sweeps, what refused handles left owed, snapshot holds, pins, queue and its names, records, placements, log pages,
 versions, standing tracks, fold cursors and spaces, id index, retirement entries and pages; each
-writer's admission, receipts and ancestry; every replica's pages and redemptions; uploads;
+writer's admission, receipts and ancestry; uploads;
 every pass's marker; and the joins.
 
 ## Kept
@@ -248,7 +250,7 @@ reruns as that job's state moves (Identity).
 
 ## Refused
 
-Until the reset ends, every component call on that state (a hosted read or write, a page, a hold, a
+Until the reset ends, every component call on that state (a hosted read or write, a page read, a
 push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract,
 writing nothing; a refused query reads the stamp, so its next run is the reset's end.
 
@@ -306,11 +308,11 @@ the same answer. The store it empties replays its outbox under a fresh replica w
 
 A store that read the epoch before the first stamp takes the epoch the first stamp began without
 emptying: what it replicated before the stamp is what the stamped state holds, so the devices of a
-fresh deployment do not empty when their first write or hold stamps it. The identity answer says
+fresh deployment do not empty when their first write stamps it. The identity answer says
 whether its epoch is that first one (`first`); one a reset began is met as another epoch, so a
 store that read none before a stamp and a reset after it empties. A push naming no epoch is such a
 store's, which the first epoch takes and a reset's refuses (Pushed). Such a store keeps its identity read subscribed
-until an answer names an epoch, so the stamp its own write or hold makes reaches it as that read's
+until an answer names an epoch, so the stamp its own write makes reaches it as that read's
 next answer, and a store opened against another deployment after it meets another epoch.
 
 ## Accepted

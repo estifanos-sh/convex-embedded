@@ -4,8 +4,8 @@
 //!
 //! A store holds a list's first page over the first `n` of `n + KEPT` notes, each disclosing its
 //! text, and a query that reads the first note by id, disclosing its plain text and its rich text
-//! only as a manifest; the app closes with both. The deployment deletes the page's `n` notes,
-//! closing the page that read the first, and the device reopens without asking that query again:
+//! only as a manifest; the app closes with both. The deployment deletes the page's `n` notes, and
+//! the device reopens without asking the query that read the first again:
 //! its result stays, still listing the note (docs/spec/sync/pages.yaml, Closing). The list's run on
 //! the device reads that note, whose rich text no page will ever load, and throws
 //! `EMBEDDED_FIELD_PENDING`, which online answers the deployment's copy all the same
@@ -41,9 +41,8 @@ use super::device::{now, place, request};
 const KEPT: usize = 3;
 const RUN: &str = "r";
 
-/// The deployment the core speaks to: `notes` rows by creation order, of which `alive` stand, a
-/// page opened over the first `size` unless it names its end, and the pages each hold
-/// registered, by page id.
+/// The deployment the core speaks to: `notes` rows by creation order, of which `alive` stand, and
+/// a page opened over the first `size` unless it names its end.
 struct Deployment {
     size: usize,
     alive: Vec<bool>,
@@ -53,19 +52,9 @@ struct Deployment {
     /// The timestamp the connected device last saw, which its next transition starts at.
     seen: u64,
     socket: u32,
-    pages: BTreeMap<String, Held>,
-    holds: u32,
     /// Whether every page holds no row, its read skipping each.
     filtered: bool,
     opens: usize,
-}
-
-/// A page the deployment holds: its function, the note it ends at, and the one note a page that
-/// reads a note by id holds.
-struct Held {
-    function: String,
-    end: usize,
-    note: Option<usize>,
 }
 
 impl Deployment {
@@ -77,8 +66,6 @@ impl Deployment {
             version: (0, 0),
             seen: 0,
             socket: 0,
-            pages: BTreeMap::new(),
-            holds: 0,
             filtered,
             opens: 0,
         }
@@ -232,14 +219,15 @@ impl Deployment {
                             self.opened(request)
                         }
                         Some("rerun") => {
-                            let page_id = request["pageId"].as_str().unwrap_or("");
-                            let (function, end) =
-                                self.pages.get(page_id).map_or((String::new(), 0), |held| {
-                                    (held.function.clone(), held.end)
-                                });
+                            let mut span = request.clone();
+                            if let Some(span) = span.as_object_mut() {
+                                for name in ["kind", "replicaId", "era", "runtime", "known"] {
+                                    span.remove(name);
+                                }
+                            }
                             format!(
-                                r#"{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":0,"query":"{function}","end":{end}}}]}}]}}}}"#,
-                                self.page(&function, end)
+                                r#"{{"pages":[{}],"groups":[{{"pages":[{span}]}}]}}"#,
+                                self.spanned(request)?
                             )
                         }
                         Some("span") => super::driver::spanned(&self.spanned(request)?)?,
@@ -264,21 +252,6 @@ impl Deployment {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let request = &frame["args"][0]["request"];
                 let result = match request["kind"].as_str() {
-                    Some("hold") => self.hold(request),
-                    Some("close") => {
-                        let closed = request["pageIds"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|page| {
-                                if let Some(page) = page.as_str() {
-                                    self.pages.remove(page);
-                                }
-                                format!(r#"{{"pageId":{page},"closed":true}}"#)
-                            })
-                            .collect::<Vec<_>>();
-                        format!(r#"{{"pages":[{}]}}"#, closed.join(","))
-                    }
                     Some("batch") => {
                         let pins = request["pins"].as_array().map_or(0, Vec::len);
                         format!(
@@ -296,8 +269,8 @@ impl Deployment {
         }
     }
 
-    /// An open's pages, each registered with what the deployment holds it by: the note a query
-    /// reads by id, else the note its page ends at.
+    /// An open's pages, each with the span its group names it by: the note a query reads by id,
+    /// else the note its page ends at.
     fn opened(&self, request: &serde_json::Value) -> String {
         let mut pages = Vec::new();
         let mut groups = Vec::new();
@@ -320,44 +293,10 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+            r#"{{"pages":[{}],"groups":[{}]}}"#,
             pages.join(","),
             groups.join(",")
         )
-    }
-
-    /// Holds each page a `hold` registers.
-    fn hold(&mut self, request: &serde_json::Value) -> String {
-        let mut held = Vec::new();
-        for group in request["registration"]["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let page = &group["pages"][0];
-            let page_id = if let Some(replaced) = group["replaces"].as_str() {
-                replaced.to_owned()
-            } else {
-                self.holds += 1;
-                format!("pg{}", self.holds)
-            };
-            let end = page["end"]
-                .as_u64()
-                .and_then(|end| usize::try_from(end).ok())
-                .unwrap_or_else(|| self.first());
-            self.pages.insert(
-                page_id.clone(),
-                Held {
-                    function: page["query"].as_str().unwrap_or("").to_owned(),
-                    end,
-                    note: page["note"]
-                        .as_u64()
-                        .and_then(|note| usize::try_from(note).ok()),
-                },
-            );
-            held.push(format!(r#"{{"pageId":"{page_id}"}}"#));
-        }
-        super::driver::holding(&held.join(","), request)
     }
 }
 
@@ -608,7 +547,6 @@ fn reopen(pack: &str, dir: &Path, n: usize, online: bool) -> Result<Reopened, St
     for alive in &mut deployment.alive[..n] {
         *alive = false;
     }
-    deployment.pages.retain(|_, held| held.note.is_none());
     let mut device = Device::open(&db, &placed.root, &mut deployment, online)?;
     device.watch(1, "notes:list", &mut deployment)?;
     if !online {

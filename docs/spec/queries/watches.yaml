@@ -131,11 +131,10 @@ Writer:
 
 Behind:
   rule: >-
-    A re-run's read held back by Settled leaves its page as the device held it, and holds each piece
-    the read's hold registered past it with no rows, each re-run ahead of every re-run of the page
-    already owed, as is a page holding no rows whose own re-run was held back, so no range the
-    deployment tiled is one the device does not hold.
-  from: [Settled, queries/pagination.Split]
+    A re-run's read held back by Settled leaves its page as the device held it and lands none of
+    its pieces: the page is read again, ahead of every re-run already owed where it holds no rows,
+    since no tiling of it stands anywhere but on the device (sync/pages.yaml, Stateless).
+  from: [Settled, queries/pagination.Split, sync/pages.Stateless]
 
 Refused:
   rule: >-

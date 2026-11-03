@@ -232,7 +232,7 @@ pub(crate) struct PushLane {
     /// records of the field to resolve before it can rise.
     unpinned: BTreeSet<String>,
     blocked: BTreeSet<String>,
-    /// docs/spec/fields/pins.yaml, Held
+    /// docs/spec/fields/pins.yaml, Opened
     orphaned: BTreeSet<String>,
     /// The fields whose first pin the deployment refused, with the capability it refused, for the
     /// feeds to disclose again.
@@ -760,7 +760,7 @@ impl PushLane {
     /// envelope's `bases`), or the seq the store holds it at when it has none, never the feed's: no
     /// record the device may still push, or author on what it holds, reads below that. A rise the
     /// field's records hold back waits until a settlement, a feed answer of the replica's own
-    /// records or a snapshot lets it go again (docs/spec/fields/pins.yaml, Held).
+    /// records or a snapshot lets it go again (docs/spec/fields/pins.yaml, Up).
     fn carry(&mut self, session: &Session, feeds: &Feeds) -> RemoteResult<Vec<Pin>> {
         let mut pins = Vec::new();
         let mut rising = Vec::new();
