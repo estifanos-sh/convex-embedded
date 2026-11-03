@@ -156,6 +156,7 @@ const CHECKS = [
   "lazy",
   "edited",
   "touched",
+  "gap",
   "relaunch",
   "written",
   "collect",

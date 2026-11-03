@@ -42,6 +42,34 @@ export const type = replicated.mutation({
 });
 
 /**
+ * One keystroke into the rich text of `body` and one into each `watch` row of `strings`, in one
+ * transaction (`bench/gap.ts`).
+ */
+export const keyed = replicated.mutation({
+  args: {
+    body: v.optional(v.id("notes")),
+    strings: v.array(v.object({ run: v.string(), n: v.number() })),
+    text: v.string(),
+  },
+  handler: async (ctx, { body, strings, text }) => {
+    if (body !== undefined) {
+      const note = await ctx.db.get(body);
+      if (note === null) throw new Error(`note ${body} not found`);
+      await ctx.db.patch(body, { body: { text: note.body.text + text, marks: note.body.marks } });
+    }
+    for (const { run, n } of strings) {
+      const row = await ctx.db
+        .query("watch")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+        .unique();
+      if (row === null) throw new Error(`watch row ${run}:${n} not found`);
+      await ctx.db.patch(row._id, { body: row.body + text });
+    }
+    return null;
+  },
+});
+
+/**
  * One keystroke anywhere: `remove` scalars at `pos` replaced by `text` in the note's rich text, or
  * its plain text (`plain`). Answers the text it wrote and the scalars it removed, so a device knows
  * what it showed.

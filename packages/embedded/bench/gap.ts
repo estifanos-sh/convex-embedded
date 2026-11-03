@@ -1,0 +1,599 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
+
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import { Wire } from "./linear/wire";
+import { Marks } from "./marks";
+import { record } from "./runner/json.ts";
+import type { Setting } from "./search";
+import { Frames } from "./touched";
+import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
+import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
+import type { Cost } from "../../../docs/spec/sync/pages.yaml";
+
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const titled = makeFunctionReference<"query">("notes:titled");
+const set = makeFunctionReference<"mutation">("notes:set");
+const ids = makeFunctionReference<"query">("notes:ids");
+const heads = makeFunctionReference<"query">("watch:heads");
+const strings = makeFunctionReference<"mutation">("watch:seed");
+const keyed = makeFunctionReference<"mutation">("notes:keyed");
+
+const SMALL = 64;
+const LARGE = 640;
+const ROUNDS = 20;
+
+type Page = { page: { _id: string; plain: string }[]; isDone: boolean };
+type Args = Record<string, Value>;
+type Side = "ours" | "plain";
+
+const MEASURES = [
+  ["own edit shown on the writer", "ms"],
+  ["own edit: bytes received before it shows", "bytes"],
+  ["mutation call returns", "ms"],
+  ["edit shown on a second device", "ms"],
+  ["edit: deployment runs (two devices hold the list)", "runs"],
+  ["edit: documents the deployment reads", "documents"],
+  [`reopen: cold start to ${SMALL} rows shown`, "ms"],
+  [`reopen: bytes received before ${SMALL} rows show`, "bytes"],
+  [`reopen: deployment runs until idle`, "runs"],
+  [`read while offline: ${SMALL} rows`, "ms"],
+  [`one-row change to ${SMALL} held rows: bytes received`, "bytes"],
+  [`one-row change to ${LARGE} held rows: bytes received`, "bytes"],
+  [`one-row change to ${SMALL} held rows: deployment runs`, "runs"],
+  [`one-row change to ${LARGE} held rows: deployment runs`, "runs"],
+  [`one-row change to ${SMALL} held rows: documents read`, "documents"],
+  [`one-row change to ${LARGE} held rows: documents read`, "documents"],
+  [`rich-text keystroke beside ${SMALL} held rows: list reruns`, "runs"],
+  [`rich-text keystroke beside ${SMALL} held rows: documents read`, "documents"],
+  [`string-field keystroke beside ${SMALL} held rows: list reruns`, "runs"],
+  [`string-field keystroke beside ${SMALL} held rows: documents read`, "documents"],
+] as const;
+
+type Measure = (typeof MEASURES)[number][0];
+
+class Samples {
+  readonly #values = new Map<string, number[]>();
+  readonly #by = new Map<string, Record<string, number>>();
+
+  add(measure: Measure, side: Side, value: number): void {
+    const key = `${measure}|${side}`;
+    this.#values.set(key, [...(this.#values.get(key) ?? []), value]);
+  }
+
+  count(measure: Measure, side: Side): number {
+    return this.#values.get(`${measure}|${side}`)?.length ?? 0;
+  }
+
+  median(measure: Measure, side: Side): number | undefined {
+    const sorted = [...(this.#values.get(`${measure}|${side}`) ?? [])].sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    const high = sorted[middle];
+    const low = sorted[middle - 1];
+    if (high === undefined) return undefined;
+    return sorted.length % 2 === 1 || low === undefined ? high : (low + high) / 2;
+  }
+
+  raw(): { values: Record<string, number[]>; runsBy: Record<string, Record<string, number>> } {
+    return { values: Object.fromEntries(this.#values), runsBy: Object.fromEntries(this.#by) };
+  }
+
+  tally(measure: Measure, side: Side, by: Record<string, number>): void {
+    const key = `${measure}|${side}`;
+    const total = this.#by.get(key) ?? {};
+    for (const [identifier, runs] of Object.entries(by))
+      total[identifier] = (total[identifier] ?? 0) + runs;
+    this.#by.set(key, total);
+  }
+}
+
+class Device {
+  readonly wire = new Wire();
+  readonly frames = new Frames();
+  readonly replica: Replica;
+
+  constructor(
+    path: string,
+    url: string,
+    private readonly args: Args,
+    private readonly query: typeof titled = titled,
+  ) {
+    this.replica = new Replica(path, url, {
+      taps: {
+        sent: (text) => {
+          this.wire.taps.sent(text);
+          this.frames.sent(text);
+        },
+        received: (text) => {
+          this.wire.taps.received(text);
+          this.frames.received(text);
+        },
+      },
+    });
+  }
+
+  async hold(rows: number): Promise<void> {
+    await this.replica.open(true);
+    this.replica.watch(this.query, this.args, () => {});
+    await this.replica.until<Page>(this.query, this.args, (page) => page.page.length === rows);
+    await this.settle();
+  }
+
+  async settle(): Promise<void> {
+    await this.replica.idle();
+    await this.frames.quiet();
+  }
+
+  async shows(id: string, plain: string, from: number): Promise<{ ms: number; bytes: number }> {
+    await this.replica.until<Page>(titled, this.args, (page) =>
+      page.page.some((row) => row._id === id && row.plain === plain),
+    );
+    return { ms: performance.now() - from, bytes: this.wire.received };
+  }
+
+  mutation(reference: typeof set, args: Args): Promise<unknown> {
+    return this.replica.mutation(reference, args);
+  }
+}
+
+class Client {
+  readonly wire = new Wire();
+  readonly #client: ConvexClient;
+  readonly #waiting = new Set<() => void>();
+  #page: Page | undefined;
+
+  constructor(
+    url: string,
+    private readonly args: Args,
+    private readonly query: typeof titled = titled,
+  ) {
+    this.#client = new ConvexClient(url, { webSocketConstructor: this.wire.socket(() => {}) });
+  }
+
+  async hold(rows: number): Promise<void> {
+    this.#client.onUpdate(this.query, this.args, (page: Page) => {
+      this.#page = page;
+      for (const check of this.#waiting) check();
+    });
+    await this.until((page) => page.page.length === rows);
+  }
+
+  until(reached: (page: Page) => boolean): Promise<Page> {
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this.#page === undefined || !reached(this.#page)) return;
+        this.#waiting.delete(check);
+        resolve(this.#page);
+      };
+      this.#waiting.add(check);
+      check();
+    });
+  }
+
+  async shows(id: string, plain: string, from: number): Promise<{ ms: number; bytes: number }> {
+    await this.until((page) => page.page.some((row) => row._id === id && row.plain === plain));
+    return { ms: performance.now() - from, bytes: this.wire.received };
+  }
+
+  mutation(reference: typeof set, args: Args): Promise<unknown> {
+    return this.#client.mutation(reference, args);
+  }
+
+  close(): Promise<void> {
+    return this.#client.close();
+  }
+}
+
+class Work {
+  constructor(
+    private readonly marks: Marks,
+    private readonly hosted: ConvexHttpClient,
+  ) {}
+
+  mark(): Promise<number> {
+    return this.marks.fence(this.hosted);
+  }
+
+  async flushed(since: number, written: string, rerun: string): Promise<number> {
+    const flush = () => {
+      const lines = this.marks.lines(since).filter((event) => event.componentPath == null);
+      const write = lines.find((event) => event.identifier === written);
+      if (write === undefined) return undefined;
+      const at = Number(write.timestamp);
+      return lines.some((event) => event.identifier === rerun && Number(event.timestamp) > at)
+        ? at
+        : undefined;
+    };
+    let at = flush();
+    while (at === undefined) {
+      await this.marks.fence(this.hosted);
+      at = flush();
+    }
+    return at;
+  }
+
+  async since(
+    since: number,
+    only?: readonly string[],
+  ): Promise<{ runs: number; documents: number; by: Record<string, number> }> {
+    await this.marks.fence(this.hosted);
+    const events = this.marks
+      .lines(since)
+      .filter(
+        (event) =>
+          event.componentPath == null &&
+          event.identifier !== "sequencer:mark" &&
+          event.error == null &&
+          event.cachedResult !== true &&
+          (only === undefined || only.includes(String(event.identifier))),
+      );
+    const by: Record<string, number> = {};
+    for (const event of events)
+      by[String(event.identifier)] = (by[String(event.identifier)] ?? 0) + 1;
+    return {
+      runs: events.length,
+      documents: events.reduce(
+        (total, event) =>
+          total +
+          Number(record(event.usageStats) ? (event.usageStats.databaseReadDocuments ?? 0) : 0),
+        0,
+      ),
+      by,
+    };
+  }
+}
+
+/**
+ * The `gap` check ({@link OwnWrites}, {@link Cost}, {@link Lazy}): what a device does beside plain
+ * Convex's own client on the same backend, each measure in `ROUNDS` interleaved rounds on the
+ * client's clock and in counted work, medians reported. The notes app has no optimistic update, so
+ * plain Convex's own edit is its mutation's round trip.
+ */
+export class GapCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    let stage = "seed";
+    const guard = setTimeout(() => {
+      console.error(`gap: stalled past its guard at ${stage}`);
+      process.exit(1);
+    }, guardMs);
+    const failures: string[] = [];
+    if (out === undefined) {
+      console.error("gap: the check reads the function log beside its report");
+      process.exit(1);
+    }
+    const started = performance.now();
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = new ConvexHttpClient(url);
+    const work = new Work(new Marks(`${out}.backend.functions.jsonl`), hosted);
+    const bounded = async <T>(what: string, waited: Promise<T>): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${stage}: ${what} within ${settleMs} ms`)),
+          settleMs,
+        );
+      });
+      try {
+        return await Promise.race([waited, late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const samples = new Samples();
+    const seeded = async (name: string, side: Side, rows: number) => {
+      stage = `seed ${name} ${side}`;
+      const of = `${run}:${name}:${side}`;
+      const made = await hosted.mutation(seed, { run: of, count: rows });
+      return {
+        args: { run: of, paginationOpts: { numItems: rows, cursor: null } },
+        ids: Array.isArray(made) ? made.map(String) : [],
+      };
+    };
+    const lists = async (name: string, rows: number) => ({
+      ours: await seeded(name, "ours", rows),
+      plain: await seeded(name, "plain", rows),
+    });
+    const small = await lists("small", SMALL);
+    const solo = await lists("solo", SMALL);
+    const typed = await seeded("typed", "ours", SMALL);
+    const text = async (side: Side) => {
+      const of = `${run}:strings:${side}`;
+      await hosted.mutation(strings, { run: of, count: SMALL, bytes: 40 });
+      return { run: of, args: { run: of, paginationOpts: { numItems: SMALL, cursor: null } } };
+    };
+    const written = { ours: await text("ours"), plain: await text("plain") };
+    const large = await lists("large", LARGE);
+    const path = (name: string) => join(stores, `gap-${run}`, `${name}.db`);
+    const writer = new Device(path("writer"), url, small.ours.args);
+    const observer = new Device(path("observer"), url, small.ours.args);
+    const narrow = new Device(path("narrow"), url, solo.ours.args);
+    const wide = new Device(path("wide"), url, large.ours.args);
+    const reopened = new Device(path("reopen"), url, small.ours.args);
+    const plainWriter = new Client(url, small.plain.args);
+    const plainObserver = new Client(url, small.plain.args);
+    const plainNarrow = new Client(url, solo.plain.args);
+    const typist = new Device(path("typist"), url, typed.args, ids);
+    const stringTypist = new Device(path("string"), url, written.ours.args, heads);
+    const plainTypist = new Client(url, written.plain.args, heads);
+    const plainWide = new Client(url, large.plain.args);
+    const row = (ids: string[], at: number) => {
+      const held = ids[at % ids.length];
+      if (held === undefined) throw new Error("gap: the list holds no row");
+      return held;
+    };
+    try {
+      stage = "open";
+      await bounded(
+        "the devices to hold their lists",
+        Promise.all([
+          writer.hold(SMALL),
+          observer.hold(SMALL),
+          narrow.hold(SMALL),
+          typist.hold(SMALL),
+          stringTypist.hold(SMALL),
+          wide.hold(LARGE),
+          reopened.hold(SMALL).then(() => reopened.replica.close()),
+          plainWriter.hold(SMALL),
+          plainObserver.hold(SMALL),
+          plainNarrow.hold(SMALL),
+          plainTypist.hold(SMALL),
+          plainWide.hold(LARGE),
+        ]),
+      );
+      stage = "start";
+      const keystroke = async (rich: boolean) => {
+        stage = `keystroke ${rich ? "rich" : "string"}`;
+        const since = await work.mark();
+        const targets = rich ? [written.plain] : [written.ours, written.plain];
+        await hosted.mutation(keyed, {
+          ...(rich ? { body: row(typed.ids, SMALL - 1) } : {}),
+          strings: targets.map(({ run }) => ({ run, n: SMALL - 1 })),
+          text: "x",
+        });
+        const at = await bounded(
+          "the plain list's rerun to be logged",
+          work.flushed(since, "notes:keyed", "watch:heads"),
+        );
+        await bounded(
+          "the typists to settle",
+          Promise.all([typist.settle(), stringTypist.settle()]),
+        );
+        return {
+          ours: await work.since(at, ["embedded:pull"]),
+          plain: await work.since(at, ["watch:heads"]),
+        };
+      };
+      typist.frames.take();
+      await keystroke(true);
+      await bounded("the body's start to be acknowledged", typist.frames.settled());
+      await keystroke(false);
+
+      for (let round = 0; round < ROUNDS; round += 1) {
+        for (const side of ["ours", "plain"] as const) {
+          stage = `edit ${side} ${round}`;
+          const [first, second] =
+            side === "ours" ? [writer, observer] : [plainWriter, plainObserver];
+          const id = row(small[side].ids, round);
+          const value = `${side} ${round}`;
+          const since = await work.mark();
+          first.wire.clear();
+          const from = performance.now();
+          const written = first
+            .mutation(set, { id, plain: value })
+            .then(() => performance.now() - from);
+          const [own, other] = await bounded(
+            "the edit to show on both devices",
+            Promise.all([first.shows(id, value, from), second.shows(id, value, from)]),
+          );
+          samples.add("mutation call returns", side, await bounded("the mutation", written));
+          samples.add("own edit shown on the writer", side, own.ms);
+          samples.add("own edit: bytes received before it shows", side, own.bytes);
+          samples.add("edit shown on a second device", side, other.ms);
+          if (side === "ours")
+            await bounded(
+              "the devices to settle",
+              Promise.all([writer.settle(), observer.settle()]),
+            );
+          const cost = await work.since(since);
+          samples.add("edit: deployment runs (two devices hold the list)", side, cost.runs);
+          samples.tally("edit: deployment runs (two devices hold the list)", side, cost.by);
+          samples.add("edit: documents the deployment reads", side, cost.documents);
+        }
+
+        stage = `reopen ${round}`;
+        const reopenSince = await work.mark();
+        const reopen = new Device(path("reopen"), url, small.ours.args);
+        const cold = performance.now();
+        await bounded(
+          "the store to open and show",
+          reopen.replica.open(true).then(() => {
+            reopen.replica.watch(titled, small.ours.args, () => {});
+            return reopen.replica.until<Page>(
+              titled,
+              small.ours.args,
+              (page) => page.page.length === SMALL,
+            );
+          }),
+        );
+        samples.add(`reopen: cold start to ${SMALL} rows shown`, "ours", performance.now() - cold);
+        samples.add(
+          `reopen: bytes received before ${SMALL} rows show`,
+          "ours",
+          reopen.wire.received,
+        );
+        await bounded("the reopened device to settle", reopen.settle());
+        await reopen.replica.close();
+        const reopenCost = await work.since(reopenSince);
+        samples.add("reopen: deployment runs until idle", "ours", reopenCost.runs);
+        samples.tally("reopen: deployment runs until idle", "ours", reopenCost.by);
+        const plainSince = await work.mark();
+        const fresh = new Client(url, small.plain.args);
+        const plainCold = performance.now();
+        await bounded("plain Convex to answer", fresh.hold(SMALL));
+        samples.add(
+          `reopen: cold start to ${SMALL} rows shown`,
+          "plain",
+          performance.now() - plainCold,
+        );
+        samples.add(
+          `reopen: bytes received before ${SMALL} rows show`,
+          "plain",
+          fresh.wire.received,
+        );
+        await fresh.close();
+        samples.add(
+          "reopen: deployment runs until idle",
+          "plain",
+          (await work.since(plainSince)).runs,
+        );
+
+        for (const [rows, lists, viewers] of [
+          [SMALL, solo, { ours: narrow, plain: plainNarrow }],
+          [LARGE, large, { ours: wide, plain: plainWide }],
+        ] as const) {
+          for (const side of ["ours", "plain"] as const) {
+            stage = `change ${side} ${rows} ${round}`;
+            const id = row(lists[side].ids, round + 1);
+            const value = `hosted ${side} ${round}`;
+            const viewer = viewers[side];
+            const since = await work.mark();
+            viewer.wire.clear();
+            const from = performance.now();
+            await hosted.mutation(set, { id, plain: value });
+            await bounded("the change to show", viewer.shows(id, value, from));
+            if (viewer instanceof Device) await bounded("the device to settle", viewer.settle());
+            const bytes = viewer.wire.received;
+            const cost = await work.since(since);
+            const at = rows === SMALL ? SMALL : LARGE;
+            samples.add(`one-row change to ${at} held rows: bytes received`, side, bytes);
+            samples.add(`one-row change to ${at} held rows: deployment runs`, side, cost.runs);
+            samples.tally(`one-row change to ${at} held rows: deployment runs`, side, cost.by);
+            samples.add(`one-row change to ${at} held rows: documents read`, side, cost.documents);
+          }
+        }
+
+        for (const [rich, label] of [
+          [true, "rich-text"],
+          [false, "string-field"],
+        ] as const) {
+          const cost = await keystroke(rich);
+          for (const side of ["ours", "plain"] as const) {
+            samples.add(
+              `${label} keystroke beside ${SMALL} held rows: list reruns`,
+              side,
+              cost[side].runs,
+            );
+            samples.add(
+              `${label} keystroke beside ${SMALL} held rows: documents read`,
+              side,
+              cost[side].documents,
+            );
+          }
+        }
+      }
+
+      stage = "offline";
+      await writer.replica.online(false);
+      await bounded(
+        "the writer to read offline",
+        writer.replica.replication((state) => state.status !== "online"),
+      );
+      for (let round = 0; round < ROUNDS; round += 1) {
+        const from = performance.now();
+        const page = await bounded(
+          "the offline read",
+          writer.replica.query(titled, small.ours.args),
+        );
+        const ms = performance.now() - from;
+        if (!record(page) || !Array.isArray(page.page) || page.page.length !== SMALL)
+          throw new Error(`gap: the offline read answered ${JSON.stringify(page).slice(0, 80)}`);
+        samples.add(`read while offline: ${SMALL} rows`, "ours", ms);
+      }
+    } catch (error) {
+      failures.push(String(error));
+    }
+    clearTimeout(guard);
+    const table = MEASURES.map(([measure, unit]) => {
+      const ours = samples.median(measure, "ours");
+      const plain = samples.median(measure, "plain");
+      return { measure, unit, ours, plain, ratio: GapCheck.ratio(ours, plain) };
+    });
+    for (const [measure] of MEASURES)
+      for (const side of ["ours", "plain"] as const)
+        if (
+          samples.count(measure, side) < ROUNDS &&
+          !(side === "plain" && measure.startsWith("read while offline"))
+        )
+          failures.push(
+            `${measure}: ${side} measured ${samples.count(measure, side)} of ${ROUNDS} rounds`,
+          );
+    console.log(GapCheck.render(table));
+    for (const failure of failures) console.error(`gap: ${failure}`);
+    const row0: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "gap",
+      phase: "once",
+      ops: ROUNDS,
+      ms: performance.now() - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const result = {
+      browser: "node",
+      rows: [row0],
+      scale,
+      rounds: ROUNDS,
+      table,
+      samples: samples.raw(),
+      check: { pass: failures.length === 0, failures },
+    };
+    const report = `${out}.backend.${scale}.gap.json`;
+    mkdirSync(dirname(report), { recursive: true });
+    writeFileSync(report, JSON.stringify(result, null, 2));
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  static ratio(ours: number | undefined, plain: number | undefined): string {
+    if (ours === undefined || plain === undefined) return "n/a";
+    if (plain === 0) return ours === 0 ? "-" : "inf";
+    return `${(ours / plain).toFixed(2)}x`;
+  }
+
+  static render(
+    table: { measure: string; unit: string; ours?: number; plain?: number; ratio: string }[],
+  ): string {
+    const show = (value: number | undefined, unit: string) =>
+      value === undefined
+        ? "not available"
+        : `${Number.isInteger(value) ? value : value.toFixed(1)} ${unit}`;
+    const rows = table.map(({ measure, unit, ours, plain, ratio }) => [
+      measure,
+      show(ours, unit),
+      show(plain, unit),
+      ratio,
+    ]);
+    const lines = [["measure", "ours", "plain Convex", "ratio"], ...rows];
+    const widths = [0, 1, 2, 3].map((at) =>
+      Math.max(...lines.map((line) => line[at]?.length ?? 0)),
+    );
+    return lines
+      .map((line) =>
+        line
+          .map((cell, at) => cell.padEnd(widths[at] ?? 0))
+          .join("  ")
+          .trimEnd(),
+      )
+      .join("\n");
+  }
+}

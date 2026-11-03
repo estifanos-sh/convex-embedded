@@ -126,6 +126,18 @@ export const paged = replicated.query({
       .paginate(paginationOpts),
 });
 
+/** The rows of `run` by `_id` and `n` alone, a page at a time: a list that reads no `body`. */
+export const heads = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map(({ _id, n }) => ({ _id, n })) };
+  },
+});
+
 /** `paged`, each row wrapped in an object of its own, as a list that shapes its items returns. */
 export const wrapped = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },

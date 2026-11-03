@@ -70,6 +70,7 @@ import { EditedCheck } from "./edited";
 import { LazyCheck } from "./lazy";
 import { ListedCheck } from "./listed";
 import { TouchedCheck } from "./touched";
+import { GapCheck } from "./gap";
 import { RelaunchCheck } from "./relaunch";
 import { DivergedCheck } from "./diverged";
 import { EpochsCheck } from "./epochs";
@@ -205,6 +206,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   call, and a second device holding the page receives at most two answers a change (`edited.ts`).
  * - `touched`: {@link Cost}: one change to 1,000 held pages, paged or asked at once, costs the
  *   device the bytes and page subscriptions it does at 100, beside plain Convex's (`touched.ts`).
+ * - `gap`: {@link Cost}: a device beside plain Convex's own client on the same backend, each
+ *   measure over 20 interleaved rounds, reported in a table (`gap.ts`).
  * - `relaunch`: {@link CatchUp}: a store holding 640 queries' pages, opened again while the
  *   application subscribes one, adds the queries it does holding 64 (`relaunch.ts`).
  * - `spread`: {@link Plain}: a document field reads exactly its declared object on a device and
@@ -487,6 +490,7 @@ const SPECS: Record<string, Spec> = {
   lazy: { devices: 1, notes: 0, into: one },
   edited: { devices: 1, notes: 0, into: one },
   touched: { devices: 1, notes: 0, into: one },
+  gap: { devices: 1, notes: 0, into: one },
   relaunch: { devices: 1, notes: 0, into: one },
   written: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
@@ -835,6 +839,8 @@ if (workload === "search") {
   await new EditedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "touched") {
   await new TouchedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "gap") {
+  await new GapCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "relaunch") {
   await new RelaunchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "written") {

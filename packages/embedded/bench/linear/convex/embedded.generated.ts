@@ -106,6 +106,7 @@ export const embeddedManifest = {
     flag: { kind: "mutation", placement: "replicated", visibility: "public" },
     flagged: { kind: "query", placement: "replicated", visibility: "public" },
     ids: { kind: "query", placement: "replicated", visibility: "public" },
+    keyed: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     pad: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -293,6 +294,7 @@ export const embeddedManifest = {
     bump: { kind: "mutation", placement: "replicated", visibility: "public" },
     drop: { kind: "mutation", placement: "replicated", visibility: "public" },
     gated: { kind: "query", placement: "replicated", visibility: "public" },
+    heads: { kind: "query", placement: "replicated", visibility: "public" },
     inserted: { kind: "query", placement: "replicated", visibility: "public" },
     paged: { kind: "query", placement: "replicated", visibility: "public" },
     points: { kind: "query", placement: "replicated", visibility: "public" },
@@ -302,7 +304,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "919b6f1c43aca6df42e731a6798d973f455f73a3493e8ca994a80f2939a87a2c";
+export const moduleGraphHash = "3232fb208ebe776da8ebf76a7516e1f22e6f226433b88c3921814ef0ef5b11c0";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

@@ -320,7 +320,23 @@ rewrites a row of the middle page; plain Convex's client holds the same pages be
 the device receives and the page subscriptions it adds for the change, counted until its `ack` ran
 the page's watch again, and the runs of `embedded:pull` and documents they read over the change,
 counted from the backend's log beside plain Convex's runs of the same queries, at 1,000 pages stay
-those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `relaunch` (a device
+those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `gap` (a device beside plain Convex's
+own client, each on the same local backend and each holding a list of 64 notes' plain text; 20
+interleaved rounds, medians, one table of measure, ours, plain Convex and ratio, with no wall-clock
+assertion: it passes when it completes. A round edits one row's plain field from the writer and
+times its show on the writer and on a second device, the mutation call's return, the bytes
+received before the writer shows it, and the backend's runs and documents read (the notes app has
+no optimistic update, so plain Convex's own edit is its mutation's round trip); reopens a store
+holding the list, or builds a new client, and times the first 64 rows shown, the bytes received by
+then and the runs until idle; has a hosted writer change one row of a held list of 64 and of 640
+and counts the bytes the holder receives and the runs and documents read; and types into a note's rich
+text beside 64 held ids (ours, which reads no collaborative field) and, in the same transaction, into a
+plain string field of a row in plain Convex's held list of 64 (a list that reads no `body`), and
+then into a string field on both sides, counting `embedded:pull` runs and documents they read
+against plain Convex's reruns of its list query; the deployment's flush of a commit is taken from the
+log: the window ends once the plain list's rerun of that commit is logged and the typist devices read idle. Last, the writer reads the list offline 20 times, where plain Convex has no answer,
+docs/spec/queries/watches.yaml, OwnWrites, docs/spec/sync/pages.yaml, Cost,
+docs/spec/fields/disclosure.yaml, Lazy, `bench/gap.ts`), `relaunch` (a device
 holds 64 and then 640 queries of a page each, as plain rows 64 a page and as collaborative titles
 8 a page each moved once while held, closes, and opens its store again while the application
 subscribes one of the queries and edits its first row at once: the queries the launch adds,
@@ -520,3 +536,26 @@ timeline (`crates/bench/src/scale/floor/trace.rs`): on the kernel each `Core::ru
 C ABI `cem_give`, the core thread's pass starting (its first allocation after the performer
 returned), the performer's entry and exit, the caller waking and `cem_frame`; and per turn its
 wall and thread CPU time, instructions retired and cycles.
+
+### The gap table
+
+`gap` prints one table, medians over 20 interleaved rounds, ratio ours over plain Convex (below 1x is
+the device ahead). A measure plain Convex cannot answer prints `not available`.
+
+| measure                                                                 | ours            | plain Convex    | ratio |
+| ----------------------------------------------------------------------- | --------------- | --------------- | ----- |
+| own edit shown on the writer                                            | ms              | ms              |       |
+| own edit: bytes received before it shows                                | bytes           | bytes           |       |
+| mutation call returns                                                   | ms              | ms              |       |
+| edit shown on a second device                                           | ms              | ms              |       |
+| edit: deployment runs (two devices hold the list)                       | runs            | runs            |       |
+| edit: documents the deployment reads                                    | documents       | documents       |       |
+| reopen: cold start to 64 rows shown                                     | ms              | ms              |       |
+| reopen: bytes received before 64 rows show                              | bytes           | bytes           |       |
+| reopen: deployment runs until idle                                      | runs            | runs            |       |
+| read while offline: 64 rows                                             | ms              | not available   |       |
+| one-row change to 64 and to 640 held rows: bytes received               | bytes           | bytes           |       |
+| one-row change to 64 and to 640 held rows: deployment runs              | runs            | runs            |       |
+| one-row change to 64 and to 640 held rows: documents read               | documents       | documents       |       |
+| rich-text keystroke beside 64 held rows: list reruns, documents read    | runs, documents | runs, documents |       |
+| string-field keystroke beside 64 held rows: list reruns, documents read | runs, documents | runs, documents |       |
