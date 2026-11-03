@@ -13,6 +13,8 @@
 //!   (docs/spec/storage/durability.md, Fence).
 //! - `stale`: `n` and `10n` applied calls an older outbox file still holds live: an open queues
 //!   none again (`Stale`); a copy emptied first queues each, showing the damage left them live.
+//! - `full disk`: writes on a full disk until `n` and `10n` appends answered failure, each at the
+//!   compaction it made due: a reopen reads none of their calls live (`Invariant`).
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
@@ -133,10 +135,38 @@ pub(crate) fn run() -> ExitCode {
         revived.0,
         revived.1,
     );
+    let refused = match (storage::refused(n), storage::refused(10 * n)) {
+        (Ok(small), Ok(large)) => {
+            println!(
+                "{}",
+                super::gate(
+                    "F5",
+                    "outbox full disk: appends landed before the first failed",
+                    "calls",
+                    (n as u64, 10 * n as u64),
+                    (small.0 as u64, large.0 as u64),
+                    "printed",
+                    true
+                )
+            );
+            super::none(
+                "F5",
+                "outbox full disk: failed calls live at reopen",
+                "calls",
+                n as u64,
+                small.1 as u64,
+                large.1 as u64,
+            )
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("outbox: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let corrupt = super::corrupt::run(&std::env::temp_dir().join("device-harness"));
     match (grown(1_000), fenced(), stale(n), corrupt) {
         (Ok(grown), Ok(fenced), Ok(stale), Ok(corrupt))
-            if torn && grown && fenced && stale && corrupt =>
+            if torn && refused && grown && fenced && stale && corrupt =>
         {
             ExitCode::SUCCESS
         }

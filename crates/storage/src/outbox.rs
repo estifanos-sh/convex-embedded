@@ -1318,6 +1318,111 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
         .count())
 }
 
+/// A file on a full disk once `full` is set: a write within what it holds lands, one growing it
+/// fails.
+#[cfg(feature = "bench")]
+struct Full {
+    file: Arc<dyn lsm::File>,
+    full: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(feature = "bench")]
+impl lsm::File for Full {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
+        if self.full.load(std::sync::atomic::Ordering::Acquire)
+            && at + bytes.len() as u64 > self.file.size()?
+        {
+            return Err(lsm::Error::Io {
+                file: "outbox".to_owned(),
+                detail: "no space left on device".to_owned(),
+            });
+        }
+        self.file.write(at, bytes)
+    }
+
+    fn sync(&self) -> Result<(), lsm::Error> {
+        self.file.sync()
+    }
+
+    fn order(&self) -> Result<(), lsm::Error> {
+        self.file.order()
+    }
+
+    fn size(&self) -> Result<u64, lsm::Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
+        self.file.truncate(size)
+    }
+}
+
+/// The full-disk probe (docs/spec/storage/outbox.md, Invariant): writes churn until a compaction
+/// is near, the disk fills, and writes go on until `tries` appends answered failure, as the store
+/// answers their commits `EMBEDDED_STORAGE`. Answers the appends that succeeded on the full disk
+/// and how many failed calls a reopen reads live: writes their callers were told failed that a
+/// later open replays.
+#[cfg(feature = "bench")]
+pub fn refused(tries: usize) -> Result<(usize, usize), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let names = names("refused");
+    let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let files = || -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+        let file = |name: &str| -> Result<Arc<dyn lsm::File>, StorageError> {
+            Ok(Arc::new(Full {
+                file: lsm::Io::open(&memory, name).map_err(io)?,
+                full: Arc::clone(&full),
+            }))
+        };
+        Ok([file(&names[0])?, file(&names[1])?])
+    };
+    let call = |id: String| Frame::Call {
+        id,
+        identity: "probe".to_owned(),
+        path: "notes:editTitle".to_owned(),
+        args: "{\"title\":\"a title being typed\"}".to_owned(),
+        inserts: Vec::new(),
+        images: Vec::new(),
+    };
+    let mut outbox = Outbox::open(files()?)?;
+    let mut previous: Option<String> = None;
+    let mut at = 0;
+    while outbox.dead + 4096 < outbox.live.max(RESERVE as u64) {
+        let id = format!("churn{at:08}");
+        let mut frames = vec![call(id.clone())];
+        frames.extend(previous.replace(id).map(|id| Frame::Settled(vec![id])));
+        outbox.append(&frames)?;
+        outbox.reserve()?;
+        at += 1;
+    }
+    full.store(true, std::sync::atomic::Ordering::Release);
+    let filled = at;
+    let mut failed = Vec::new();
+    while failed.len() < tries {
+        if at > 1_000_000 {
+            return Err(unreadable("the probe's full disk never failed an append"));
+        }
+        let id = format!("churn{at:08}");
+        let mut frames = vec![call(id.clone())];
+        frames.extend(previous.take().map(|id| Frame::Settled(vec![id])));
+        match outbox.append(&frames) {
+            Ok(()) => previous = Some(id),
+            Err(_) => failed.push(id),
+        }
+        at += 1;
+    }
+    let landed = at - filled - failed.len();
+    drop(outbox);
+    full.store(false, std::sync::atomic::Ordering::Release);
+    let outbox = Outbox::open(files()?)?;
+    let live = failed.iter().filter(|id| outbox.holds(id)).count();
+    Ok((landed, live))
+}
+
 /// The growth probe: `n` round trips of a replicated write, each a call and then its `settled`,
 /// with a host's step after each writing the zeros it calls for. Answers the writes that grew the
 /// current file, the truncates, and the times a file was asked its size, over every round trip.

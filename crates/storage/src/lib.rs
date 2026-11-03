@@ -47,7 +47,7 @@ pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::Carried;
 #[cfg(feature = "bench")]
-pub use outbox::{grown, torn, typed, Appends, Typed};
+pub use outbox::{grown, refused, torn, typed, Appends, Typed};
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "bench")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
