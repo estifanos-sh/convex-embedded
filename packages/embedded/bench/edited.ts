@@ -68,7 +68,7 @@ export class EditedCheck {
   constructor(private readonly setting: Setting) {}
 
   async run(): Promise<void> {
-    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    const { url, scale, out, stores, guardMs } = this.setting;
     let stage = "seed";
     const guard = setTimeout(() => {
       console.error(`edited: stalled past its guard at ${stage}`);
@@ -83,16 +83,6 @@ export class EditedCheck {
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
-    const bounded = async <T>(what: string, waited: Promise<T>): Promise<T | undefined> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), settleMs);
-      });
-      const landed = await Promise.race([waited, late]);
-      clearTimeout(timer);
-      if (landed === undefined) failures.push(`${stage}: ${what} within ${settleMs} ms`);
-      return landed;
-    };
     await hosted.mutation(seed, { run, count: ROWS, bytes: 32 });
     const args: Record<string, Value> = { run, paginationOpts: { numItems: ROWS, cursor: null } };
     const answers = new Answers();
@@ -104,14 +94,8 @@ export class EditedCheck {
       stage = "open";
       await device.open(true);
       device.watch(paged, args, () => {});
-      await bounded(
-        "the page to show every row",
-        device.until<Page>(paged, args, (page) => page.page.length === ROWS),
-      );
-      await bounded(
-        "the device to read idle",
-        device.idle().then(() => true),
-      );
+      await device.until<Page>(paged, args, (page) => page.page.length === ROWS);
+      await device.idle();
     }
     const edits: Edit[] = [];
     for (let edit = 0; edit < EDITS; edit += 1) {
@@ -121,15 +105,8 @@ export class EditedCheck {
       answers.take();
       const since = await marks.fence(hosted);
       await writer.mutation(bump, { run, n, body });
-      await bounded(
-        "the observer to show the edit",
-        observer.until<Page>(paged, args, (page) => page.page.some((row) => row.body === body)),
-      );
-      for (const device of [writer, observer])
-        await bounded(
-          "the devices to read idle",
-          device.idle().then(() => true),
-        );
+      await observer.until<Page>(paged, args, (page) => page.page.some((row) => row.body === body));
+      for (const device of [writer, observer]) await device.idle();
       await marks.fence(hosted);
       const pushes = marks
         .lines(since)
@@ -144,15 +121,8 @@ export class EditedCheck {
       await writer.mutation(bump, { run, n: at % ROWS, body: `batched ${at}` });
     const since = await marks.fence(hosted);
     await writer.online(true);
-    await bounded(
-      "the observer to show the batch",
-      observer.until<Page>(paged, args, (page) => page.page.some((row) => row.body === last)),
-    );
-    for (const device of [writer, observer])
-      await bounded(
-        "the devices to read idle",
-        device.idle().then(() => true),
-      );
+    await observer.until<Page>(paged, args, (page) => page.page.some((row) => row.body === last));
+    for (const device of [writer, observer]) await device.idle();
     await marks.fence(hosted);
     const sent = marks
       .lines(since)

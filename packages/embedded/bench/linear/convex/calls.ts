@@ -1,11 +1,12 @@
 /**
  * Bench-only: each call a deployment mutation makes into a component as a line of its function
  * log, so the `edited` check counts a push's component calls (Convex logs a nested query or
- * mutation as no completion of its own). Only a mutation's: a query's log lines ride in every
- * answer it sends, which the checks measuring answer bytes would count against plain Convex. Only
- * component calls: Convex keeps a run's first 256 log lines, whose limit warnings the checks under
- * the line read. On a device, whose `Convex` refuses every read, and outside a Convex runtime,
- * nothing is installed.
+ * mutation as no completion of its own). Only a mutation's or action's, told by the syscall behind
+ * `ctx.meta.getRequestMetadata`, which `MutationMeta` and `ActionMeta` document and `QueryMeta`
+ * omits: a query's log lines ride in every answer it sends, which the checks measuring answer
+ * bytes would count against plain Convex. Only component calls: Convex keeps a run's first 256 log
+ * lines, whose limit warnings the checks under the line read. On a device, whose `Convex` refuses
+ * every read, and outside a Convex runtime, nothing is installed.
  */
 export class Calls {
   static readonly MARK = "embedded-bench-call";

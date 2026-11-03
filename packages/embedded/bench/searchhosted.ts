@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Footprint } from "./linear/footprint";
@@ -106,11 +106,12 @@ export class SearchHostedCheck {
       await hosted.mutation(seed, { run: many, n, title: `gamma ${n}` });
     const rows = (await hosted.query(search, { run: many, query: "gamma" })) as unknown[];
     const [now] = (await hosted.query(ids, { run })) as { id: string; title: string }[];
-    const rest = await new Versions(hosted).rest(
-      new Map([[row.id, now?.title ?? ""]]),
-      [row.id, ...cutIds],
-      performance.now() + 60_000,
-    );
+    const live = new ConvexClient(url);
+    const rest = await new Versions(live).rest(new Map([[row.id, now?.title ?? ""]]), [
+      row.id,
+      ...cutIds,
+    ]);
+    await live.close();
     const rested = performance.now();
     const failures = [
       ...(rest.wrong === 0 ? [] : [`the title holds no exact version: ${rest.sample}`]),

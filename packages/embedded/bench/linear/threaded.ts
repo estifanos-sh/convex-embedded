@@ -302,13 +302,19 @@ export class Threaded {
     try {
       await this.client.close();
     } finally {
-      this.probe?.close();
-      this.probe = undefined;
+      this.release();
     }
   }
 
-  private start(path: string): ThreadStart {
+  private release(): void {
     this.probe?.close();
+    this.probe = undefined;
+    for (const answer of this.waiting.values()) answer(undefined);
+    this.waiting.clear();
+  }
+
+  private start(path: string): ThreadStart {
+    this.release();
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));

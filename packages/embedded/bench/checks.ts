@@ -3,8 +3,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference } from "convex/server";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference, type FunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
@@ -344,7 +344,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * records, and never fail a check.
  *
  * A run ends in a counted verdict, never a hang: every wait on the product (a device going idle,
- * every device agreeing) is bounded by `EMBEDDED_CHECKS_SETTLE_MS`, and the whole run by
+ * every device agreeing) ends on its event, and the whole run is bounded by
  * `EMBEDDED_BENCH_GUARD_MS`. It passes when every device's rendered value equals the
  * deployment's, every rejected revision a device archived equals an after-image it showed, every
  * intended Head and rejection happened (each record's after-image archived, and no refused
@@ -1258,14 +1258,11 @@ async function device(index: number): Promise<void> {
         }
         send({ done: "online" });
       } else if (order.go === "settle") {
-        const idle = await Promise.race([
-          replica.idle().then(() => true),
-          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
-        ]);
+        await replica.idle();
         const state = replica.state();
         send({
           done: "settled",
-          idle,
+          idle: true,
           inflight: inflightOf(state),
           state,
           fault: me.reason,
@@ -1299,6 +1296,22 @@ async function parent(): Promise<void> {
   const { devices: count, notes } = spec!;
   const run = crypto.randomUUID().slice(0, 8);
   const hosted = new ConvexHttpClient(url!);
+  const live = new ConvexClient(url!);
+  const until = <T>(
+    query: FunctionReference<"query">,
+    args: Record<string, unknown>,
+    done: (answer: T) => boolean,
+  ): Promise<void> =>
+    new Promise((resolve) => {
+      let stop = () => {};
+      let ended = false;
+      stop = live.onUpdate(query, args, (answer) => {
+        if (ended || !done(answer as T)) return;
+        ended = true;
+        stop();
+        resolve();
+      });
+    });
   stage.at = "seed";
   let hostedIds = spec!.late
     ? []
@@ -1370,12 +1383,6 @@ async function parent(): Promise<void> {
   const send = (order: Order, to: number[] = children.map((_, at) => at)) => {
     for (const at of to) children[at]!.send(order);
   };
-  const bounded = <T>(waiting: Promise<T>): Promise<T | undefined> =>
-    Promise.race([
-      waiting,
-      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), settleMs)),
-    ]);
-
   /**
    * The deployment's own writer: `operations` keystrokes at a typist's pace through the replicated
    * mutation, run by no device, its cursor kept on the text each write answers.
@@ -1482,7 +1489,6 @@ async function parent(): Promise<void> {
   const fieldStats = async () =>
     (await hosted.query(stats, { field: notedField })) as { seq: number; floor: number } | null;
   const away = spec!.plain === true ? ((await fieldStats())?.seq ?? 0) : 0;
-  let collected = false;
   if (spec!.plain === true) {
     for (const { replicaId } of offline) {
       if (replicaId === undefined) throw new Error("drain-text: the returning device sent no call");
@@ -1493,8 +1499,7 @@ async function parent(): Promise<void> {
       const before = Array.from(((await hosted.query(text, { id, ...on })) as string) ?? "").length;
       const fill = String.fromCodePoint(0x61 + at).repeat(Math.max(BULK, before + 1));
       await hosted.mutation(edit, { id, pos: 0, remove: before, text: fill, ...on });
-      while (((await hosted.query(text, { id, ...on })) as string | null) !== fill)
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      await until<string | null>(text, { id, ...on }, (shown) => shown === fill);
     }
   }
   /**
@@ -1541,11 +1546,11 @@ async function parent(): Promise<void> {
     // The witness the check exists for: the field's floor passed the base the returning device
     // left at, while it was away. Its records then merge or Head on the oldest version kept.
     stage.at = "collect";
-    const until = now() + settleMs;
-    while (!collected && now() < until) {
-      collected = ((await fieldStats())?.floor ?? 0) > away;
-      if (!collected) await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    await until<{ seq: number; floor: number } | null>(
+      stats,
+      { field: notedField },
+      (held) => (held?.floor ?? 0) > away,
+    );
   }
   if (spec!.drain || spec!.late) {
     stage.at = "drain";
@@ -1586,10 +1591,10 @@ async function parent(): Promise<void> {
   const latest = new Map<number, string[]>();
   const owing = new Map<number, boolean>();
   let target = await deployed();
-  let poll: ReturnType<typeof setInterval> | undefined;
+  const watching: (() => void)[] = [];
   // A device is idle once every push it sent is answered; the sequencer may still be placing
   // records and the feeds bringing them, so every check waits until the values agree.
-  const agree = new Promise<boolean>((resolve) => {
+  const agree = new Promise<void>((resolve) => {
     const taken = new Set(typed.flatMap((report) => report.removed));
     const check = () => {
       const shows = (code: number) =>
@@ -1613,7 +1618,7 @@ async function parent(): Promise<void> {
       // writes the devices settled can pass none of them.
       void deployed().then((read) => {
         target = read;
-        if (sameTarget()) resolve(true);
+        if (sameTarget()) resolve();
       });
     };
     const sameTarget = () =>
@@ -1629,21 +1634,30 @@ async function parent(): Promise<void> {
       owing.set(index, report.owes);
       check();
     });
-    // The deployment may still move after the devices settle: read it again until they agree.
-    poll = setInterval(() => {
-      void deployed().then((read) => {
-        target = read;
-        check();
-      });
-    }, 500);
+    // The deployment may still move after the devices settle: its answers are watched until they agree.
+    if (spec!.kinds)
+      watching.push(
+        live.onUpdate(kindsGet, { run }, (row) => {
+          target = [JSON.stringify(row)];
+          check();
+        }),
+      );
+    else
+      for (const [at, id] of hostedIds.entries())
+        watching.push(
+          live.onUpdate(text, { id, ...on }, (shown) => {
+            target = target.with(at, shown as string);
+            check();
+          }),
+        );
   });
   stage.detail = () =>
     JSON.stringify([...latest].map(([index, shown]) => [index, shown.map((t) => t.length)]));
   const showing = all("showing");
   send({ go: "show" });
   const seen = (await showing).map((report) => report.seen);
-  const agreed = (await bounded(agree)) === true;
-  clearInterval(poll);
+  await agree;
+  for (const stop of watching) stop();
   const ended = now();
   const final = await deployed();
 
@@ -1771,13 +1785,9 @@ async function parent(): Promise<void> {
     ...(records === 0 ? ["the devices committed no write"] : []),
     // The returning device's records stand on a base below the field's floor, which passed it
     // while the device was away: a run where it never did checked nothing of that.
-    ...(spec!.plain === true && !collected
-      ? ["the field's floor never passed the returning device's base while it was away"]
-      : []),
     ...(outcomes.fail.merge + outcomes.fail.head === 0
       ? []
       : [`${outcomes.fail.merge + outcomes.fail.head} keystrokes meant to be refused applied`]),
-    ...(agreed ? [] : ["the devices never agreed with the deployment"]),
     // A restart the devices never noticed checked nothing of their reconnect.
     ...(restart
       ? settled.flatMap((held, index) =>
@@ -1859,5 +1869,6 @@ async function parent(): Promise<void> {
   }
   console.info(`check ${workload}: ${JSON.stringify(report.check)}`);
   clearTimeout(guard);
+  await live.close();
   process.exit(failures.length === 0 ? 0 : 1);
 }

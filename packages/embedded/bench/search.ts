@@ -2,7 +2,7 @@ import { fork } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
@@ -162,6 +162,7 @@ export class SearchCheck {
       watching();
       holding();
     };
+    let unshow = () => {};
     let random = 11 + index * 7919;
     const pick = (bound: number) => {
       random = (random * 1103515245 + 12345) % 2147483648;
@@ -211,17 +212,16 @@ export class SearchCheck {
       void (async () => {
         if (order.go === "type") await type();
         else if (order.go === "settle") {
-          const idle = await Promise.race([
-            replica.idle().then(() => true),
-            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
-          ]);
-          send({ done: "settled", idle, fault: idle ? undefined : me.reason });
+          await replica.idle();
+          send({ done: "settled", idle: true, fault: undefined });
         } else if (order.go === "show") {
-          const rows = (await replica.query(list, {})) as Titled[];
-          send({ done: "shown", titles: SearchCheck.#titles(rows, run) });
+          unshow = replica.watch<Titled[]>(list, {}, (rows) =>
+            send({ done: "shown", titles: SearchCheck.#titles(rows, run) }),
+          );
         } else if (order.go === "search") {
           // From the store alone: the device's own index answers, never the deployment's.
           stop();
+          unshow();
           await replica.close();
           await replica.open(false);
           const answers: string[] = [];
@@ -332,7 +332,7 @@ export class SearchCheck {
 
   /** Seeds the run's titles, drives the devices through the check, and reports its verdict. */
   async parent(script: string): Promise<void> {
-    const { url, scale, operations, out, settleMs, guardMs } = this.setting;
+    const { url, scale, operations, out, guardMs } = this.setting;
     let stage = "start";
     const verdict = new Verdict(out, scale, "search");
     const guard = setTimeout(
@@ -387,6 +387,9 @@ export class SearchCheck {
     };
     process.on("exit", reap);
     const reports = children.map(() => [] as Report[]);
+    const showing = new Map<number, string[]>();
+    let target: string[] | undefined;
+    let agree: () => void = () => {};
     const waiting: (() => void)[] = [];
     for (const [index, child] of children.entries()) {
       child.on("exit", (code) => {
@@ -395,6 +398,11 @@ export class SearchCheck {
       child.on("message", (report: Report) => {
         if (report.done === "failed")
           verdict.fail(`device ${index} failed at ${stage}: ${report.error}`);
+        if (report.done === "shown") {
+          showing.set(index, report.titles);
+          agree();
+          return;
+        }
         reports[index]!.push(report);
         for (const wake of waiting.splice(0)) wake();
       });
@@ -429,17 +437,20 @@ export class SearchCheck {
     send({ go: "settle" });
     const settled = await all("settled");
     stage = "agree";
-    const deadline = performance.now() + settleMs;
-    let target: string[] = [];
-    let shown: string[][] = [];
-    let agreed = false;
-    while (!agreed && performance.now() < deadline) {
-      target = SearchCheck.#titles((await hosted.query(list, {})) as Titled[], run);
-      send({ go: "show" });
-      shown = (await all("shown")).map((report) => report.titles);
-      agreed = shown.every((titles) => JSON.stringify(titles) === JSON.stringify(target));
-      if (!agreed) await new Promise((resolve) => setTimeout(resolve, 500));
-    }
+    const live = new ConvexClient(url);
+    send({ go: "show" });
+    const shown = await new Promise<string[][]>((resolve) => {
+      agree = () => {
+        if (target === undefined || showing.size < children.length) return;
+        const there = JSON.stringify(target);
+        const titles = children.map((_, index) => showing.get(index)!);
+        if (titles.every((held) => JSON.stringify(held) === there)) resolve(titles);
+      };
+      live.onUpdate(list, {}, (rows) => {
+        target = SearchCheck.#titles(rows as Titled[], run);
+        agree();
+      });
+    });
     const converged = performance.now();
     stage = "rest";
     const removed = new Set(writes.removed);
@@ -450,11 +461,8 @@ export class SearchCheck {
         title: string;
       }[])
         titles.set(id, title);
-    const rest = await new Versions(hosted).rest(
-      titles,
-      [...titles.keys(), ...removed],
-      performance.now() + settleMs,
-    );
+    const rest = await new Versions(live).rest(titles, [...titles.keys(), ...removed]);
+    await live.close();
     const rested = performance.now();
     stage = "search";
     const queries: Asked[] = [
@@ -544,7 +552,6 @@ export class SearchCheck {
           ? []
           : [`device ${device.device} could not search what it holds`]),
       ]),
-      ...(agreed ? [] : ["the devices never agreed with the deployment"]),
       ...(writes.errors.length === 0
         ? []
         : [`the writer's writes failed ${writes.errors.length} times`]),

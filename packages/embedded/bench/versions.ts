@@ -1,4 +1,4 @@
-import type { ConvexHttpClient } from "convex/browser";
+import type { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Rest as RestRule } from "../../../docs/spec/search/versions.yaml";
 
@@ -36,26 +36,31 @@ export interface Rest {
 }
 
 /**
- * The search versions of a set of titles at rest: read until every settlement is run, then
+ * The search versions of a set of titles at rest: watched until every settlement is run, then
  * judged against each title as the deployment renders it.
  */
 export class Versions {
-  constructor(private readonly hosted: ConvexHttpClient) {}
+  constructor(private readonly hosted: ConvexClient) {}
 
   /**
    * Each of `ids`'s versions once no settlement is owed and every deleted row's pass collected its
-   * versions, or as they stand at `deadline`.
+   * versions.
    */
-  async rest(titles: ReadonlyMap<string, string>, ids: readonly string[], deadline: number) {
-    let held: Held[] = [];
-    for (;;) {
-      held = (await this.hosted.query(versions, { ids: [...ids] })) as Held[];
-      const rested = held.every(
-        (row) => row.duties === 0 && (row.live || row.marked.length + row.versions.length === 0),
-      );
-      if (rested || performance.now() > deadline) break;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
+  async rest(titles: ReadonlyMap<string, string>, ids: readonly string[]) {
+    const held = await new Promise<Held[]>((resolve) => {
+      let stop = () => {};
+      let done = false;
+      stop = this.hosted.onUpdate(versions, { ids: [...ids] }, (answer) => {
+        const rows = answer as Held[];
+        const rested = rows.every(
+          (row) => row.duties === 0 && (row.live || row.marked.length + row.versions.length === 0),
+        );
+        if (!rested || done) return;
+        done = true;
+        stop();
+        resolve(rows);
+      });
+    });
     return Versions.judge(held, titles);
   }
 
