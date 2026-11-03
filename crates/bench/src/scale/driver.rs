@@ -251,7 +251,7 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
 
 /// Queues one pushed mutation that inserts a row, its arguments naming `unresolved`, a local row
 /// no hosted id maps, when it is given.
-fn queue(
+pub(super) fn queue(
     store: &EmbeddedStore,
     mutation_id: &str,
     unresolved: Option<&str>,
@@ -1151,6 +1151,12 @@ pub(super) struct Deployment {
     pub(super) stall: Option<usize>,
     /// A page whose next re-run the hold refuses.
     pub(super) withhold: Option<String>,
+    /// The entry (by `n`) whose pages name a table the device's schema does not hold.
+    pub(super) foreign: Option<usize>,
+    /// The pushes on the wire and their pins, answered only by `commit`.
+    pub(super) pushes: Vec<(u64, usize)>,
+    /// The driver's last pending counts.
+    pub(super) pending: Option<remote::RemotePending>,
     /// The pages whose re-run was answered, in order.
     pub(super) answered: Vec<String>,
     /// The re-runs' queries already answered, which a socket opened again asks once more.
@@ -1182,6 +1188,9 @@ impl Deployment {
             offset: 0,
             stall: None,
             withhold: None,
+            foreign: None,
+            pushes: Vec::new(),
+            pending: None,
             answered: Vec::new(),
             reasked: std::collections::BTreeSet::new(),
             acked: 0,
@@ -1286,16 +1295,29 @@ impl Deployment {
         self.drain()
     }
 
+    /// Answers every push on the wire with `record`, committed at the next transition's time.
+    pub(super) fn commit(&mut self, record: &str) {
+        let at = self.version.1 + 1;
+        for (request, pins) in std::mem::take(&mut self.pushes) {
+            let pinned = vec!["null"; pins].join(",");
+            self.feed(&format!(
+                r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{record}],"pinned":[{pinned}]}},"ts":"{}"}}"#,
+                timestamp(at)
+            ));
+        }
+    }
+
     pub(super) fn drain(&mut self) -> Result<(), String> {
         loop {
             let effects = self.driver.effects();
-            let frames = effects
-                .into_iter()
-                .filter_map(|effect| match effect {
-                    Effect::Send { frame, .. } => Some(frame),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
+            let mut frames = Vec::new();
+            for effect in effects {
+                match effect {
+                    Effect::Send { frame, .. } => frames.push(frame),
+                    Effect::Tick(tick) if tick.pending.is_some() => self.pending = tick.pending,
+                    _ => {}
+                }
+            }
             if frames.is_empty() {
                 return Ok(());
             }
@@ -1328,9 +1350,14 @@ impl Deployment {
         let ats = (0..=count)
             .map(|piece| at + 10_000 * piece + self.offset)
             .collect::<Vec<_>>();
+        let table = if self.foreign == Some(at) {
+            r#""table":"foreign""#
+        } else {
+            r#""table":"notes""#
+        };
         (
             ats.iter()
-                .map(|at| Self::page(None, *at, hash, "x"))
+                .map(|at| Self::page(None, *at, hash, "x").replace(r#""table":"notes""#, table))
                 .collect::<Vec<_>>()
                 .join(","),
             format!(
@@ -1432,6 +1459,13 @@ impl Deployment {
                     }
                 }
                 self.transition(new, &updates);
+            }
+            Some("Mutation") if frame["udfPath"] == "embedded:push" => {
+                let pins = frame["args"][0]["request"]["pins"]
+                    .as_array()
+                    .map_or(0, Vec::len);
+                self.pushes
+                    .push((frame["requestId"].as_u64().unwrap_or(0), pins));
             }
             Some("Mutation") => {
                 let mut again = Vec::new();
@@ -1968,7 +2002,7 @@ fn entries(
     n: usize,
     partition: Option<&str>,
 ) -> Result<Deployment, String> {
-    let (store, mut entropy) = store(dir, name)?;
+    let (store, entropy) = store(dir, name)?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     if let Some(partition) = partition {
         store
@@ -1976,6 +2010,15 @@ fn entries(
             .write(partition, None)
             .map_err(|error| error.to_string())?;
     }
+    entered(store, entropy, n)
+}
+
+/// A driver over `store` whose scope holds `n` entries, nothing answered yet.
+pub(super) fn entered(
+    store: Arc<EmbeddedStore>,
+    mut entropy: value::Entropy,
+    n: usize,
+) -> Result<Deployment, String> {
     let reader = Arc::clone(&store);
     let mut driver = open(
         store,
@@ -2731,6 +2774,7 @@ pub(crate) fn run() -> ExitCode {
         let rewatched = super::rewatch::run(&dir)?;
         let launched = super::launch::run(&dir)?;
         let headed = super::headwait::run(&dir)?;
+        let refused = super::refusal::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -2739,7 +2783,8 @@ pub(crate) fn run() -> ExitCode {
             && reopened
             && rewatched
             && launched
-            && headed)
+            && headed
+            && refused)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

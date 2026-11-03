@@ -3659,13 +3659,12 @@ impl RowsLane {
                         "embedded:pull watch answered another page",
                     ));
                 }
-                // A page the store refused is answered at the base its refused answer left it
-                // at, changing nothing, until what it answers changes: only then is it read
-                // whole again.
+                // docs/spec/queries/watches.yaml, StoreRefused
                 if let Some(at) = self.refusing.get(page_id) {
                     if answer.base().is_some() && answer.base() == *at && !answer.owed() {
                         watch.taken = Some(latest);
                         settled.push(watch.subscriber_id);
+                        self.stands(page_id, session.results_ts);
                         return Ok(());
                     }
                     self.refusing.remove(page_id);
@@ -3684,12 +3683,7 @@ impl RowsLane {
                     if answer.stands() && !answer.owed() && held.fresh.is_none() {
                         watch.taken = Some(latest);
                         settled.push(watch.subscriber_id);
-                        if self.current.insert(page_id.to_owned()) {
-                            if let Some(at) = self.answered.get(page_id) {
-                                self.answered_order.remove(&(*at, page_id.to_owned()));
-                            }
-                        }
-                        self.stood(page_id, session.results_ts);
+                        self.stands(page_id, session.results_ts);
                         return Ok(());
                     }
                     let asked = if answer.stands() {
@@ -3708,6 +3702,16 @@ impl RowsLane {
         watch.taken = Some(latest);
         settled.push(watch.subscriber_id);
         Ok(())
+    }
+
+    /// `page_id`'s watch answered what the store holds (docs/spec/sync/pages.yaml, Applied).
+    fn stands(&mut self, page_id: &Arc<str>, read_at: Option<f64>) {
+        if self.current.insert(Arc::clone(page_id)) {
+            if let Some(at) = self.answered.get(page_id) {
+                self.answered_order.remove(&(*at, Arc::clone(page_id)));
+            }
+        }
+        self.stood(page_id, read_at);
     }
 
     /// What each watch answer in `watched` changed of the members and the part the deployment
