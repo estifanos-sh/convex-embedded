@@ -1098,7 +1098,7 @@ impl RemoteDriver {
                 Asked::Request(_) => Vec::new(),
             };
             let watched = match heard.asked {
-                Asked::Query(query) => self.rows.watched_page(query).or(lone),
+                Asked::Query(query) => self.rows.watched_page(query),
                 Asked::Request(_) => None,
             };
             if let Some((page_id, _)) = &watched {
@@ -1111,11 +1111,12 @@ impl RemoteDriver {
                 Asked::Query(query) => pages.opens_of(query),
                 Asked::Request(_) => None,
             };
-            let named = match (watched, opened) {
-                (Some((_, page)), _) => vec![heard.held(page)],
-                (None, Some(_)) if heard.again => Vec::new(),
-                (None, Some(opens)) => heard.opened(opens),
-                (None, None) => heard.named(&|page| pages.page_of(page)),
+            let named = match (lone, watched, opened) {
+                (Some((_, page)), _, _) => heard.opened(std::slice::from_ref(&page)),
+                (None, Some((_, page)), _) => vec![heard.held(page)],
+                (None, None, Some(_)) if heard.again => Vec::new(),
+                (None, None, Some(opens)) => heard.opened(opens),
+                (None, None, None) => heard.named(&|page| pages.page_of(page)),
             };
             for named in named {
                 let route = match (waiting, named.mutation, named.page) {

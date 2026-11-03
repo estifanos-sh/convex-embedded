@@ -5,7 +5,10 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
+import {
+  CURRENT_WIRE_CONTRACT_ID,
+  EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+} from "../src/contract/wire";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
@@ -111,9 +114,9 @@ export class PinsCheck {
       byte.toString(16).padStart(2, "0"),
     ).join("");
     // A push names the epoch of the deployment's embedded state it replicates, as identity answers it.
-    const { epoch } = (await hosted.query(pull, {
+    const { epoch, identityKey } = (await hosted.query(pull, {
       request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
-    })) as { epoch: { id: string } | null };
+    })) as { epoch: { id: string } | null; identityKey?: string };
     const pin = async (pins: unknown[]): Promise<Answer[]> =>
       (
         (await hosted.mutation(push, {
@@ -123,6 +126,7 @@ export class PinsCheck {
             epoch: epoch?.id ?? null,
             replicaId,
             replicaRoot: replicaId,
+            partition: identityKey ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
             runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
             acked: -1,
             pending: [],

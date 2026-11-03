@@ -14,6 +14,8 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Absent, Forwarded, Started, Zero } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Empty } from "../../../docs/spec/fields/base.yaml";
+import type { Disclosed } from "../../../docs/spec/fields/pins.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -64,10 +66,11 @@ const REWRITES = 3;
  *    reads. Back online, its record merges and the device follows the field under the
  *    capability the push answered until the record resolves: it goes idle, and a note it inserts
  *    next reaches the deployment, which holds the typed text.
- * 5. `base0`: the device holds another note, whose plain text it pins at seq 0, goes offline and
- *    types into the text on base 0 while hosted rewrites start it and move it on. The pin holds
- *    the field's floor at 0, so the record merges when the device returns: the deployment's text
- *    holds the keystroke and the device archives no rejected revision of it.
+ * 5. `base0`: the device holds another note, whose plain text it holds at seq 0 and so pins
+ *    nowhere ({@link Disclosed}), goes offline and types into the text on base 0 while hosted
+ *    rewrites start it and move its floor on. A record at base 0 reads the same past any floor
+ *    ({@link Empty}), so it merges when the device returns: the deployment's text holds the
+ *    keystroke and the device archives no rejected revision of it.
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
  * It writes `PREFIX.backend.SCALE.unread.json` and exits 1 when red.
@@ -368,10 +371,8 @@ export class UnreadCheck {
       });
     }
     const kept = (await hosted.query(stats, { field })) as { floor: number; pin: number | null };
-    if (kept.pin !== 0 || kept.floor > 0)
-      failures.push(
-        `base0: the field's floor ${kept.floor} under its lowest pin ${kept.pin}, not held at 0`,
-      );
+    if (kept.pin !== null)
+      failures.push(`base0: the field the device held at seq 0 took a pin at ${kept.pin}`);
 
     stage = "offline";
     await device.close();

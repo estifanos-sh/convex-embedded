@@ -54,7 +54,7 @@ Disclosed:
     none, since a record at base 0 reads the same past any floor (fields/base.yaml, Empty): it is
     pinned by its push's `follow`, or once the device holds it past 0.
   from: [fields/disclosure.Capability, fields/disclosure.Follow, fields/base.Empty]
-  checked: [pushes]
+  checked: [pushes, unread]
 
 Held:
   rule: >-
