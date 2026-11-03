@@ -221,13 +221,16 @@ Arrives:
     A field a disclosure leaves the device reading at once (seq 0, or one it holds page-less) names
     its row changed in the turn that holds it, as an installed snapshot and a feed that moves it do,
     so a run that read it as a manifest runs again: a page that discloses a field ends in its arrival
-    or, offline, its refusal, never in a wait. A disclosure of a field the device held nothing of
-    moves its row in that turn, since the row names the field from then on (fields/disclosure.yaml,
-    Keys): a run that read it absent, a kept one among them (queries/watches.yaml, Kept), runs
-    again and loads on the manifest, never answering the absence the deployment's copy no longer
-    holds.
+    or, offline, its refusal, never in a wait. A disclosure, lazy or under a capability, of a field
+    absent on the device before its page's write moves its row whole in that turn, since the row
+    names the field from then on (fields/disclosure.yaml, Keys): a run that read it absent, recording
+    no read of it, a kept one among them (queries/watches.yaml, Kept), runs again and loads on the
+    manifest, never answering the absence the deployment's copy no longer holds. A field the device
+    held as a manifest, a required one among them, moves its row by the field alone, since no run
+    read it absent.
   from:
     [
+      fields/disclosure.Absent,
       fields/disclosure.Manifest,
       fields/disclosure.Keys,
       queries/watches.Kept,

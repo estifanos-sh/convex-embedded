@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sequence::Kind;
-use storage::{Fed, Field, FieldAt, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
+use storage::{
+    EmbeddedStore, Fed, Field, FieldAt, StorageError, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH,
+};
 use value::Limits;
 
 use super::{
@@ -55,7 +57,6 @@ impl Place {
         }
     }
 
-    /// docs/spec/fields/feeds.yaml, Arrives
     fn started(&self) -> ChangedRow {
         ChangedRow {
             table: self.table.clone(),
@@ -545,7 +546,7 @@ impl Feeds {
         disclosure: Disclosure,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = self.restore(session)?;
-        let Disclosure { rows, .. } = disclosure;
+        let Disclosure { rows, absent } = disclosure;
         let mut carried = Vec::with_capacity(rows.len());
         let mut merges = Vec::new();
         for (index, (row, row_merges)) in rows.into_iter().enumerate() {
@@ -561,7 +562,7 @@ impl Feeds {
             }
             carried.push((row, references));
         }
-        let (held, moved) = Self::hold(session, merges)?;
+        let (held, moved) = Self::hold(session, merges, &absent)?;
         for row in moved {
             tick.row(row);
         }
@@ -592,11 +593,56 @@ impl Feeds {
         Ok(tick)
     }
 
+    /// docs/spec/fields/disclosure.yaml, Absent
+    pub(crate) fn absent(
+        &self,
+        store: &EmbeddedStore,
+        disclosure: &mut Disclosure,
+    ) -> Result<(), StorageError> {
+        let Disclosure { rows, absent } = disclosure;
+        for ((table, id), merges) in rows.iter() {
+            let Ok(def) = store.table(table) else {
+                continue;
+            };
+            let optional = merges
+                .iter()
+                .filter(|merge| {
+                    let root = merge.field.split('.').next();
+                    !self.held.contains_key(merge.reference.as_str())
+                        && def
+                            .merge_fields
+                            .iter()
+                            .filter(|field| field.field.split('.').next() == root)
+                            .all(|field| field.optional)
+                })
+                .collect::<Vec<_>>();
+            if optional.is_empty() {
+                continue;
+            }
+            let row = local_id_of(store, table, id)?;
+            let fields = optional
+                .iter()
+                .map(|merge| merge.field.clone())
+                .collect::<Vec<_>>();
+            let held = store.doc().held(table, &[row], &fields)?;
+            for (merge, held) in optional.into_iter().zip(held) {
+                if !held {
+                    absent.insert(merge.reference.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Holds each field `merges` discloses in the store at the seq and under the capability
     /// disclosed, by the index of the row it is a field of, and releases each one disclosed lazily
     /// that the store holds with no page behind it, answering its row, and the row of each field
-    /// the store held nothing of.
-    fn hold(session: &Session, merges: Vec<(usize, PullMerge)>) -> RemoteResult<Holds> {
+    /// `absent` names.
+    fn hold(
+        session: &Session,
+        merges: Vec<(usize, PullMerge)>,
+        absent: &BTreeSet<String>,
+    ) -> RemoteResult<Holds> {
         if merges.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -611,10 +657,15 @@ impl Feeds {
                     field: merge.field,
                     reference: Arc::from(merge.reference),
                 };
+                // docs/spec/fields/feeds.yaml, Arrives
+                if absent.contains(&*place.reference) {
+                    moved.push(place.started());
+                }
                 let capability = match merge.disclosed {
                     Disclosed::Lazy => {
                         let field = place.field();
-                        if store.fields().held(&field)?
+                        if !absent.contains(&*place.reference)
+                            && store.fields().held(&field)?
                             && !store.fields().disclosed(&place.reference)?
                             && store.fields().release(&field)?
                         {
@@ -628,12 +679,8 @@ impl Feeds {
                 let (at, cap) = capability
                     .as_ref()
                     .map_or((0, None), |capability| (capability.seq, capability.bytes()));
-                let started = !store.fields().held(&place.field())?;
                 let sealed = store.fields().sealed(&place.field())?;
                 let (seq, ready, mark) = store.fields().hold(&place.field(), at, cap)?;
-                if started {
-                    moved.push(place.started());
-                }
                 held.push((
                     index,
                     Held {

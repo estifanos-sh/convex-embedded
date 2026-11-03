@@ -1,7 +1,7 @@
 //! The pull lane: the scope a host publishes, and the page writes the rows lane stages for it,
 //! applied one at a time.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use storage::AuthoritativeRow;
 
@@ -26,6 +26,8 @@ pub(crate) type Row = (String, String);
 #[derive(Default)]
 pub(crate) struct Disclosure {
     pub rows: Vec<(Row, Vec<pull::PullMerge>)>,
+    /// docs/spec/fields/disclosure.yaml, Absent
+    pub absent: BTreeSet<String>,
 }
 
 impl Disclosure {
@@ -322,9 +324,13 @@ impl PullLane {
         if pushes.inflight() > 0 {
             return None;
         }
-        let (generation, pending) = self.writes.next()?;
+        let (generation, mut pending) = self.writes.next()?;
         let subscription = pending.subscription.clone();
-        let result = match pending.write {
+        let feeds = &self.feeds;
+        let absent = pending.fields.as_mut().map_or(Ok(()), |disclosure| {
+            session.store.apply(|store| feeds.absent(store, disclosure))
+        });
+        let result = absent.and_then(|()| match pending.write {
             RemoteWrite::Held(held) => session.store.apply(move |store| {
                 let HeldWrite {
                     page,
@@ -367,7 +373,7 @@ impl PullLane {
             RemoteWrite::Name { token, named } => session
                 .store
                 .apply(move |store| store.remote().held().name(&token, &named)),
-        };
+        });
         Some(Applied {
             result,
             pull_changes: pending.pull_changes,

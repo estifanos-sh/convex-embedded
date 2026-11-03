@@ -19,6 +19,10 @@
 //! partition under the session, as the core moves it on a sign-in it already knows: the session's
 //! next store job finds it moved and ends, closed, with no failure for the watches to read as the
 //! deployment out of reach (`docs/spec/sync/auth/switch.yaml`, `Ends`).
+//!
+//! `started`: an optional field absent on the device, then disclosed lazily or under a capability,
+//! moves its row whole; one it held as a manifest, by the field alone (`docs/spec/fields/feeds.yaml`,
+//! `Arrives`). `landed`: a page of `n` and `10n` rows lands, then a second page carries them again.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -32,7 +36,6 @@ use value::Object;
 use crate::fixture::device::schema;
 
 const ROW: &str = "r0";
-const REFERENCE: &[u8] = b"notes-r0-body";
 const CAP: &str = "00112233445566778899aabbccddeeff";
 static TEXT: sequence::Kind = sequence::Kind::Text;
 
@@ -47,14 +50,39 @@ fn subscription(function: &str) -> Arc<RemoteSubscription> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct Setup {
+    seq: u64,
+    withholding: bool,
+    count: usize,
+    optional: bool,
+    lazy: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            withholding: false,
+            count: 1,
+            optional: false,
+            lazy: true,
+        }
+    }
+}
+
 const fn pull() -> Command {
     Command::Pull {
         local_progress: false,
     }
 }
 
-fn field() -> Field<'static> {
-    Field::new(FieldAt::new("notes", ROW, "body"), REFERENCE, &TEXT)
+fn field(reference: &str) -> Field<'_> {
+    Field::new(
+        FieldAt::new("notes", ROW, "body"),
+        reference.as_bytes(),
+        &TEXT,
+    )
 }
 
 /// How the driver ended, if it did: closed, or by the error it names.
@@ -70,6 +98,8 @@ struct Played {
     pages: u32,
     seq: u64,
     withholding: bool,
+    count: usize,
+    lazy: bool,
     withheld: Vec<String>,
     /// The rows the turns since the last look named changed.
     rows: Vec<ChangedRow>,
@@ -77,15 +107,39 @@ struct Played {
 }
 
 impl Played {
-    fn page(&self, function: &str) -> String {
-        let disclosed = if function == "notes:list" {
-            r#""lazy":true"#.to_owned()
+    fn changes(&self, function: &str) -> String {
+        let disclosed = if function == "notes:lazy" || (function == "notes:list" && self.lazy) {
+            Some(r#""lazy":true"#.to_owned())
+        } else if function == "notes:list" {
+            None
         } else {
-            format!(r#""seq":{},"cap":"{CAP}""#, self.seq)
+            Some(format!(r#""seq":{},"cap":"{CAP}""#, self.seq))
         };
-        let reference = String::from_utf8_lossy(REFERENCE);
+        (0..self.count)
+            .map(|at| {
+                let merge = disclosed.as_ref().map_or_else(String::new, |disclosed| {
+                    let reference = storage::reference("notes", &format!("r{at}"), "body");
+                    format!(r#"{{"field":"body","ref":"{reference}",{disclosed}}}"#)
+                });
+                format!(r#"{{"table":"notes","rowId":"r{at}","fields":{{}},"merge":[{merge}]}}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn page(&self, function: &str) -> String {
+        let members = (0..self.count)
+            .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let rows = (0..self.count)
+            .map(|at| format!(r#"{{"path":"/{at}","table":"notes","rowId":"r{at}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let result = vec!["null"; self.count].join(",");
         format!(
-            r#"{{"base":0,"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{reference}",{disclosed}}}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"{function}"}}"#
+            r#"{{"base":0,"members":[{members}],"changes":[{}],"files":[],"result":[{result}],"resultRows":[{rows}],"resultFields":[],"resultHash":"{function}"}}"#,
+            self.changes(function)
         )
     }
 
@@ -253,6 +307,12 @@ impl Played {
         self.drain()
     }
 
+    fn moves(&mut self) -> (usize, usize) {
+        let rows = std::mem::take(&mut self.rows);
+        let whole = rows.iter().filter(|row| row.fields.is_empty()).count();
+        (whole, rows.len() - whole)
+    }
+
     /// Whether a turn since the last look named the field's row changed, whole or by the field.
     fn named(&mut self) -> bool {
         std::mem::take(&mut self.rows).iter().any(|row| {
@@ -265,7 +325,8 @@ impl Played {
 
 /// What the store answers a read of the field: readable, refused pending, or another failure.
 fn read(store: &EmbeddedStore) -> &'static str {
-    match store.fields().read(&field()) {
+    let reference = storage::reference("notes", ROW, "body");
+    match store.fields().read(&field(&reference)) {
         Ok(_) => "readable",
         Err(StorageError::FieldPending(_)) => "pending",
         Err(_) => "failed",
@@ -289,8 +350,7 @@ impl Played {
     fn open(
         dir: &Path,
         name: &str,
-        seq: u64,
-        withholding: bool,
+        setup: Setup,
         functions: &[&str],
     ) -> Result<(Self, Arc<EmbeddedStore>), String> {
         let path = dir.join(name);
@@ -304,9 +364,17 @@ impl Played {
             EmbeddedStore::open(&store_path, "", "", entropy.read(), value::Time::ZERO)
                 .map_err(|error| error.to_string())?,
         );
+        let mut schema = schema();
+        for table in &mut schema.tables {
+            let mut def = (**table).clone();
+            for field in &mut def.merge_fields {
+                field.optional = setup.optional;
+            }
+            *table = Arc::new(def);
+        }
         store
             .migration()
-            .prepare(&schema())
+            .prepare(&schema)
             .map_err(|error| error.to_string())?;
         // A store opens no snapshot before an identity read names its epoch
         // (docs/spec/sync/reset.md, Pushed): this one has read it.
@@ -362,8 +430,10 @@ impl Played {
             socket,
             version: (0, 0),
             pages: 0,
-            seq,
-            withholding,
+            seq: setup.seq,
+            withholding: setup.withholding,
+            count: setup.count,
+            lazy: setup.lazy,
             withheld: Vec::new(),
             rows: Vec::new(),
             ended: None,
@@ -375,9 +445,13 @@ impl Played {
 
 /// Opens, closes and opens the note again: what the store answers after each, and whether the
 /// reopen's turns named the row.
-fn reopen(dir: &Path) -> Result<([&'static str; 3], bool), String> {
-    let (mut played, reader) =
-        Played::open(dir, "reopened", 0, false, &["notes:list", "notes:get"])?;
+fn reopen(dir: &Path) -> Result<([&'static str; 3], bool, usize), String> {
+    let (mut played, reader) = Played::open(
+        dir,
+        "reopened",
+        Setup::default(),
+        &["notes:list", "notes:get"],
+    )?;
     let opened = read(&reader);
     played.call(3, scope(&[], &["notes:get"]));
     played.call(4, pull());
@@ -388,13 +462,65 @@ fn reopen(dir: &Path) -> Result<([&'static str; 3], bool), String> {
     played.call(6, pull());
     played.drain()?;
     let reopened = read(&reader);
-    Ok(([opened, closed, reopened], played.named()))
+    let whole = played
+        .rows
+        .iter()
+        .filter(|row| row.fields.is_empty())
+        .count();
+    Ok(([opened, closed, reopened], played.named(), whole))
+}
+
+fn started(dir: &Path, sealed: bool, manifest: bool) -> Result<(usize, usize, bool), String> {
+    let name = format!("started-{sealed}-{manifest}");
+    let setup = Setup {
+        optional: true,
+        lazy: manifest,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, &name, setup, &["notes:list"])?;
+    played.rows.clear();
+    let function = if sealed { "notes:get" } else { "notes:lazy" };
+    played.call(3, scope(&[function], &[]));
+    played.call(4, pull());
+    played.drain()?;
+    let (whole, by_field) = played.moves();
+    let held = reader
+        .doc()
+        .held("notes", &[ROW.to_owned()], &["body".to_owned()])
+        .map_err(|error| error.to_string())?;
+    Ok((whole, by_field, held.first() == Some(&true)))
+}
+
+fn landed(dir: &Path, count: usize, optional: bool) -> Result<[(u64, usize); 2], String> {
+    let setup = Setup {
+        count,
+        optional,
+        ..Setup::default()
+    };
+    let (mut played, reader) =
+        Played::open(dir, &format!("landed-{count}-{optional}"), setup, &[])?;
+    let operations = || reader.maintenance().counters().operations;
+    let before = operations();
+    played.call(3, scope(&["notes:get"], &[]));
+    played.call(4, pull());
+    played.drain()?;
+    let first = (operations() - before, played.moves().0);
+    let before = operations();
+    played.call(5, scope(&["notes:one"], &[]));
+    played.call(6, pull());
+    played.drain()?;
+    Ok([first, (operations() - before, played.moves().0)])
 }
 
 /// The note closes while its field's snapshot `open` is unanswered, then the open answers: how the
 /// driver ended, if it did, whether its `open` was sent, and what the store answers the field.
 fn letgo(dir: &Path) -> Result<(Ended, bool, &'static str), String> {
-    let (mut played, reader) = Played::open(dir, "letgo", 3, true, &["notes:list", "notes:get"])?;
+    let setup = Setup {
+        seq: 3,
+        withholding: true,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "letgo", setup, &["notes:list", "notes:get"])?;
     let asked = !played.withheld.is_empty();
     played.call(3, scope(&[], &["notes:get"]));
     played.call(4, pull());
@@ -406,7 +532,7 @@ fn letgo(dir: &Path) -> Result<(Ended, bool, &'static str), String> {
 /// The store moves to another partition under the session holding the list, its field a
 /// manifest: how the driver ended once its next store job ran, and what the field read before.
 fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
-    let (mut played, reader) = Played::open(dir, "moved", 0, false, &["notes:list"])?;
+    let (mut played, reader) = Played::open(dir, "moved", Setup::default(), &["notes:list"])?;
     let manifest = read(&reader);
     let identity = value::Value::Object(Object::from_iter([(
         "tokenIdentifier".to_owned(),
@@ -422,7 +548,7 @@ fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
 }
 
 fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
-    let (mut played, _store) = Played::open(dir, &format!("resident-{n}"), 0, false, &[])?;
+    let (mut played, _store) = Played::open(dir, &format!("resident-{n}"), Setup::default(), &[])?;
     let held = (0..n)
         .map(|at| {
             let note = format!("k{at:031}");
@@ -484,7 +610,7 @@ fn residents(dir: &Path) -> Result<bool, String> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let resident = residents(dir)?;
-    let ([opened, closed, reopened], named) = reopen(dir)?;
+    let ([opened, closed, reopened], named, whole) = reopen(dir)?;
     let mut held = true;
     for (name, answer, expected) in [
         ("reopened field: opened", opened, "readable"),
@@ -518,6 +644,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             named
         )
     );
+    held &= starts(dir, whole)?;
+    held &= landings(dir)?;
     let (ended, asked, field) = letgo(dir)?;
     let ran = ended.is_none();
     for (name, unit, shown, expected, pass) in [
@@ -580,4 +708,99 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         held &= pass;
     }
     Ok(held && named && resident)
+}
+
+fn starts(dir: &Path, reopened: usize) -> Result<bool, String> {
+    let mut held = reopened == 0;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "reopened field: its row not moved whole",
+            "rows moved whole",
+            (1, 1),
+            (reopened, reopened),
+            "= 0",
+            held
+        )
+    );
+    for (name, sealed, manifest, whole, expected) in [
+        (
+            "started field: lazily, row moved whole",
+            false,
+            false,
+            1,
+            ">= 1",
+        ),
+        (
+            "started field: sealed, row moved whole",
+            true,
+            false,
+            1,
+            ">= 1",
+        ),
+        (
+            "manifest field: sealed, row not moved whole",
+            true,
+            true,
+            0,
+            "= 0",
+        ),
+    ] {
+        let (moved, by_field, present) = started(dir, sealed, manifest)?;
+        println!("H5 {name}: {moved} whole, {by_field} by the field, a manifest after: {present}");
+        let pass = present
+            && if whole == 0 {
+                moved == 0
+            } else {
+                moved >= whole
+            };
+        println!(
+            "{}",
+            super::gate(
+                "H5",
+                name,
+                "rows moved whole",
+                (1, 1),
+                (moved, moved),
+                expected,
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
+}
+
+fn landings(dir: &Path) -> Result<bool, String> {
+    let n = 64;
+    let mut held = true;
+    for optional in [false, true] {
+        let ([small, small_again], [large, large_again]) =
+            (landed(dir, n, optional)?, landed(dir, 10 * n, optional)?);
+        let field = if optional { "optional" } else { "required" };
+        for (turn, (ops, whole), (ops_m, whole_m)) in [
+            ("landing", small, large),
+            ("carried again", small_again, large_again),
+        ] {
+            println!(
+                "H6 {field} {turn}: {ops} and {ops_m} store operations, {whole} and {whole_m} rows moved whole"
+            );
+        }
+        let pass = small_again.1 == 0 && large_again.1 == 0;
+        println!(
+            "{}",
+            super::gate(
+                "H6",
+                &format!("{field} field carried again: rows moved whole"),
+                "rows moved whole",
+                (n as u64, 10 * n as u64),
+                (small_again.1, large_again.1),
+                "= 0",
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
 }
