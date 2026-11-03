@@ -75,10 +75,12 @@ Fields:
 
 Holds:
   rule: >-
-    A hosted watch whose last answer is a value keeps it, online, while a run of it loads for a
-    collaborative field the store cannot read yet (Fields; fields/feeds.yaml, Ahead), and answers
-    once the field lands, never `undefined` between, as Convex's client keeps a query's result until
-    the transition that moves it lands whole; one that has answered nothing yet loads.
+    A hosted watch whose last answer is a value, or an error it answered while connected, keeps it,
+    online, while a run of it loads for a collaborative field the store cannot read yet (Fields;
+    fields/feeds.yaml, Ahead), and answers once the field lands, never `undefined` between, as
+    Convex's client keeps a query's result, value or error, until the transition that moves it lands
+    whole; one that has answered nothing yet loads. A watch is one query under one set of
+    arguments, as Convex's query token is, so one opened under other arguments has answered nothing.
   from: [Online, Fields, Transition, principles.Convex, principles.Deterministic]
 
 Throws:

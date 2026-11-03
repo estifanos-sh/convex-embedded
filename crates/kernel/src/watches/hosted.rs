@@ -91,8 +91,9 @@ pub(super) struct View {
     /// runs again on what can heal it, a client starting.
     healing: bool,
     last: Last,
-    /// docs/spec/queries/watches.yaml, Reconnected
-    offline: bool,
+    /// The last answer was given while connected (docs/spec/queries/watches.yaml, Reconnected
+    /// and Holds).
+    connected: bool,
     /// The end each paginated read's first answer that was not done fixed, by read: Convex's
     /// query journal. Every later run reads to it, so a row written into a page grows the page
     /// rather than pushing its last row past the cursor the next page starts at.
@@ -126,12 +127,17 @@ impl View {
             faulted: None,
             healing: false,
             last: Last::None,
-            offline: false,
+            connected: false,
             ends: BTreeMap::new(),
             anchors: Vec::new(),
             filed: BTreeSet::new(),
             unnamed: Vec::new(),
         }
+    }
+
+    /// docs/spec/queries/watches.yaml, Reconnected
+    const fn offline(&self) -> bool {
+        !self.connected && matches!(self.last, Last::Value(_))
     }
 
     pub(super) fn unnamed(&mut self) -> Vec<Arc<str>> {
@@ -422,7 +428,7 @@ impl Watches {
         self.online()
             && self.hosts.scoped.contains(&watch)
             && self.watched.get(&watch).is_some_and(|entry| {
-                entry.view.offline || matches!(entry.view.last, Last::None | Last::Loading)
+                entry.view.offline() || matches!(entry.view.last, Last::None | Last::Loading)
             })
     }
 
@@ -1594,7 +1600,11 @@ impl Watches {
             && self
                 .watched
                 .get(&watch)
-                .is_some_and(|entry| matches!(entry.view.last, Last::Value(_)))
+                .is_some_and(|entry| match entry.view.last {
+                    Last::Value(_) => true,
+                    Last::Error(_) => entry.view.connected,
+                    Last::None | Last::Loading => false,
+                })
     }
 
     /// What a run publishes at `at`, unless it is what the watch last published.
@@ -1606,10 +1616,10 @@ impl Watches {
     ) -> Option<(i64, Option<binding::CoreAnswer>)> {
         let online = self.online();
         let entry = self.watched.get_mut(&watch)?;
-        if online && entry.view.offline && matches!(shown, Shown::Loading) {
+        if online && entry.view.offline() && matches!(shown, Shown::Loading) {
             return None;
         }
-        entry.view.offline = !online && matches!(shown, Shown::Value(_));
+        entry.view.connected = online;
         let (last, answer) = match shown {
             Shown::Loading => (Last::Loading, None),
             Shown::Value(bytes) => (
