@@ -8,8 +8,9 @@ use crate::v2::view::Unread;
 
 /// What the engine refuses, each as the lexicon names it: bytes that are not a message, a write
 /// the API does not accept (`EMBEDDED_INVALID_ARGUMENT`), a write past a declared bound
-/// (`EMBEDDED_INADMISSIBLE` `limitExceeded`), and a state that does not hold what an op, a page
-/// or a root names, which a snapshot repairs.
+/// (`EMBEDDED_INADMISSIBLE` `limitExceeded`), a state that does not hold what an op, a page
+/// or a root names, which a snapshot repairs, and a page store that fails or does not hold a page
+/// a tree names.
 #[derive(Debug)]
 pub enum Error {
     Decode(Refusal),
@@ -18,6 +19,8 @@ pub enum Error {
     Mismatch(String),
     /// The page store failed to read or write.
     Store(Box<dyn std::error::Error + Send + Sync>),
+    /// The page store holds no page at a key a tree names.
+    Missing(String),
     /// A walk reached what the order or view tree of page container `.0` has not read yet: its
     /// owner reads it and walks again (`Text::reach`, `Field::reach`), so it never leaves the
     /// engine.
@@ -61,6 +64,12 @@ impl Error {
 
     #[cold]
     #[inline(never)]
+    pub fn missing(what: impl Into<String>) -> Self {
+        Self::Missing(what.into())
+    }
+
+    #[cold]
+    #[inline(never)]
     pub fn mismatch(what: impl Into<String>) -> Self {
         Self::Mismatch(what.into())
     }
@@ -77,7 +86,7 @@ impl fmt::Display for Error {
         match self {
             Self::Decode(refusal) => write!(f, "{refusal}"),
             Self::Invalid(what) | Self::Limit(what) => f.write_str(what),
-            Self::Mismatch(what) => write!(f, "sequence: {what}"),
+            Self::Mismatch(what) | Self::Missing(what) => write!(f, "sequence: {what}"),
             Self::Store(what) => write!(f, "sequence: the page store failed: {what}"),
             Self::Unreached(_, Miss::Slot(_) | Miss::Page(_)) => {
                 f.write_str("sequence: a page not read")

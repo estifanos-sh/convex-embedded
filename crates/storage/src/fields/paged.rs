@@ -14,13 +14,7 @@ use crate::keyspace::Keys;
 #[cold]
 #[inline(never)]
 fn missing(key: &Key) -> sequence::Error {
-    sequence::Error::mismatch(format!("no page at {key:?}"))
-}
-
-#[cold]
-#[inline(never)]
-fn refused(refusal: &Refusal) -> sequence::Error {
-    sequence::Error::mismatch(format!("a field's page: {refusal}"))
+    sequence::Error::missing(format!("no page at {key:?}"))
 }
 
 #[cold]
@@ -76,9 +70,9 @@ impl Fresh {
 
 fn decode(tree: Tree, bytes: &[u8]) -> Result<Arc<Page>, sequence::Error> {
     Ok(Arc::new(match tree {
-        Tree::Order => Page::Order(OrderPage::decode(bytes).map_err(|it| refused(&it))?),
+        Tree::Order => Page::Order(OrderPage::decode(bytes)?),
         Tree::View | Tree::Marks | Tree::Directory | Tree::Starts => {
-            Page::View(ViewPage::decode(bytes).map_err(|it| refused(&it))?)
+            Page::View(ViewPage::decode(bytes)?)
         }
     }))
 }

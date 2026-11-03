@@ -306,7 +306,7 @@ impl Nodes for Memory {
         self.rows
             .get(key)
             .cloned()
-            .ok_or_else(|| Error::mismatch(format!("no node at {key:?}")))
+            .ok_or_else(|| Error::missing(format!("no node at {key:?}")))
     }
 
     fn write(&mut self, page: Page) -> Result<Key, Error> {
