@@ -56,6 +56,12 @@ export class Resolver {
     return file?.includes(NODE_MODULES) === true;
   }
 
+  /** The file `specifier` names from `importer`, a package's too; `undefined` for a builtin. */
+  file(importer: string, specifier: string): string | undefined {
+    const { builtin, path: file } = this.#factory.resolveFileSync(importer, specifier);
+    return builtin === undefined ? file : undefined;
+  }
+
   /**
    * The project file `specifier` names from `importer`, `undefined` for a package import.
    *

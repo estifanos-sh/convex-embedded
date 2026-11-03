@@ -13,6 +13,8 @@ export class Lexical {
   readonly imports: ReadonlyArray<{ specifier: string; type: boolean }>;
   /** Every exported name, sorted. */
   readonly exports: readonly string[];
+  /** Whether the module declares `export default`, which `exports` does not name. */
+  readonly default: boolean;
   /** Whether the module re-exports another with `export *`. */
   readonly star: boolean;
   /** The specifiers of the modules `export * from` re-exports every name of but the default. */
@@ -65,10 +67,12 @@ export class Lexical {
       .map(({ specifier, type }) => ({ specifier, type }));
     const exports = new Set<string>();
     let star = false;
+    let declared = false;
     const stars: string[] = [];
     for (const statement of module.staticExports) {
       for (const entry of statement.entries) {
         if (entry.isType) continue;
+        if (entry.exportName.kind === "Default") declared = true;
         if (entry.importName.kind === "All" || entry.importName.kind === "AllButDefault") {
           star = true;
         }
@@ -80,6 +84,7 @@ export class Lexical {
       }
     }
     this.exports = [...exports].sort();
+    this.default = declared;
     this.star = star;
     this.stars = stars;
     this.references = references(module, program);

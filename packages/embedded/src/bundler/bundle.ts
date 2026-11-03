@@ -287,18 +287,17 @@ export class Bundle {
   }
 }
 
-/** What a `"use node"` module exports, read unevaluated: its top level may need its deployment. */
+/**
+ * What a `"use node"` module exports, read unevaluated: its top level may need its deployment.
+ * An `export *` is followed into packages too, which Convex bundles into the module.
+ */
 async function exported(resolver: Resolver, graph: ModuleGraph, file: string): Promise<string[]> {
-  const names = new Set(graph.source(file).exports);
+  const source = graph.source(file);
+  const names = new Set(source.default ? [...source.exports, "default"] : source.exports);
   const reached = new Set([file]);
   for (const at of reached)
     for (const specifier of (await graph.read(at)).stars) {
-      let target: string | undefined;
-      try {
-        target = resolver.resolve(at, specifier);
-      } catch {
-        continue;
-      }
+      const target = resolver.file(at, specifier);
       if (target === undefined || reached.has(target)) continue;
       reached.add(target);
       for (const name of (await graph.read(target)).exports)
