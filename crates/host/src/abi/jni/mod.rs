@@ -135,7 +135,7 @@ struct Kotlin {
 }
 
 impl Kotlin {
-    fn deliver(&self, reply: &[u8]) {
+    fn deliver(&self, reply: &[u8]) -> Result<(), Failure> {
         self.vm
             .attach_current_thread(|env| -> jni::errors::Result<()> {
                 let buffer = direct(env, reply)?;
@@ -147,20 +147,29 @@ impl Kotlin {
                 )?;
                 Ok(())
             })
-            .ok();
+            .map_err(|error| undelivered(&error))
     }
 }
 
 impl Performer for Kotlin {
-    fn perform(&mut self, turn: Turn) {
-        if let Some(reply) = turn.reply() {
-            self.deliver(&reply);
-        }
+    fn perform(&mut self, turn: Turn) -> Result<(), Failure> {
+        turn.reply().map_or(Ok(()), |reply| self.deliver(&reply))
     }
 
+    /// The failed reply is the last the application is handed: one it cannot take leaves nothing
+    /// to answer it with.
     fn failed(&mut self, failure: &Failure) {
-        self.deliver(&Reply::failed(failure));
+        self.deliver(&Reply::failed(failure)).ok();
     }
+}
+
+#[cold]
+#[inline(never)]
+fn undelivered(error: &jni::errors::Error) -> Failure {
+    Failure::coded(
+        "EMBEDDED_RUNTIME",
+        format!("a turn's effects could not be handed to the application: {error}"),
+    )
 }
 
 /// A settle that calls `settled.settled(handle, error)` of the Java object `target` on whichever

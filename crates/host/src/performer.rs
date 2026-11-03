@@ -7,7 +7,11 @@ use binding::{CoreAnswer, CoreEffect, Failure, Reader, Reply, Unread};
 /// releases that socket's waiting reader, and the settlement of its own close. A performer starts
 /// its IO and returns; each completion reaches the core through [`crate::Host::give`].
 pub trait Performer: Send {
-    fn perform(&mut self, turn: Turn);
+    /// # Errors
+    ///
+    /// A turn the platform could not be handed, which ends the store
+    /// (docs/spec/storage/end.md, Turn).
+    fn perform(&mut self, turn: Turn) -> Result<(), Failure>;
 
     /// The loop failed: nothing it holds answers again, every later call answering `failure`.
     fn failed(&mut self, failure: &Failure);

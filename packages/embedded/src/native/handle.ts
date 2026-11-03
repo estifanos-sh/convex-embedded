@@ -1,3 +1,5 @@
+import { AppState, type NativeEventSubscription } from "react-native";
+
 import { EmbeddedClosedError, EmbeddedInvariantError } from "../lib/error";
 import { number, record, text } from "../lib/record";
 import { Writer } from "../lib/writer";
@@ -5,16 +7,20 @@ import { writeInput, type CoreInput, type Transport } from "../storage/call";
 import type { Host } from "../storage/host";
 import { Performer } from "../storage/performer";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
+import type { Drained } from "../../../../docs/spec/storage/close.md";
+import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
 export type BlobAnswer = { blobId: string; size: number } | { refused: string } | null;
 
 /**
  * One open store of the native module, named to it by the number `open` answered. The library's
  * thread runs its core and performs its IO; this hands the core the application's inputs and
- * `client` the effects each turn leaves the application, in order.
+ * `client` the effects each turn leaves the application, in order. The store fences each time the
+ * application moves to the background ({@link Edges}).
  */
 export class StoreHandle implements Transport {
   readonly client: Performer;
+  private readonly background: NativeEventSubscription;
 
   private constructor(
     private readonly native: Spec,
@@ -22,6 +28,9 @@ export class StoreHandle implements Transport {
     private id = 0,
   ) {
     this.client = new Performer(this, host);
+    this.background = AppState.addEventListener("change", (state) => {
+      if (state === "background") this.client.ask({ kind: "flush" }).catch(() => undefined);
+    });
   }
 
   static async open(
@@ -31,9 +40,14 @@ export class StoreHandle implements Transport {
     defaultIdentityKey: string,
   ): Promise<StoreHandle> {
     const handle = new StoreHandle(native, host);
-    handle.id = await native.open(path, path, defaultIdentityKey, {
-      effects: (reply: ArrayBuffer) => handle.client.receive(new Uint8Array(reply)),
-    });
+    try {
+      handle.id = await native.open(path, path, defaultIdentityKey, {
+        effects: (reply: ArrayBuffer) => handle.client.receive(new Uint8Array(reply)),
+      });
+    } catch (error) {
+      handle.background.remove();
+      throw error;
+    }
     return handle;
   }
 
@@ -109,15 +123,20 @@ export class StoreHandle implements Transport {
   }
 
   /**
-   * Stops the replication client, then closes the store: what waits on its core is refused, and it
-   * resolves once its files are released.
+   * Stops the replication client, then closes the store, which answers every call asked before its
+   * close ({@link Drained}); it resolves once its files are released, and only then refuses what a
+   * call made since still waits on.
    */
   async close(): Promise<void> {
+    this.background.remove();
     try {
       await this.client.ask({ kind: "stop" });
     } finally {
-      this.client.close(new EmbeddedClosedError("the store was closed"));
-      await this.native.close(this.id);
+      try {
+        await this.native.close(this.id);
+      } finally {
+        this.client.close(new EmbeddedClosedError("the store was closed"));
+      }
     }
   }
 }

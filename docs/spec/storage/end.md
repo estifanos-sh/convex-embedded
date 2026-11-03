@@ -67,6 +67,13 @@ as a trap does (`Host.end`): waiting calls reject, open and later watches answer
 (`EMBEDDED_RUNTIME` unless it carries a code), the local connection reads `failed`, and a worker
 abandons the store and fails its pages.
 
+## Unknown
+
+A call an instance's end leaves unanswered on its host (a throwing turn, a trap, a panic of the
+host's thread, a reply the host cannot read or hand its application) answers as the end does, but a
+mutation or a row write, which may have committed: `EMBEDDED_COMMIT_INDETERMINATE`, never a code a
+retry reads as nothing done.
+
 ## Events
 
 An instance ends only by an event (failed sync, corrupt bytes, panic or trap, a throwing turn, its

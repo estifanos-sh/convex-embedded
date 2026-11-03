@@ -22,6 +22,9 @@ import dev.convex.embedded.wire.WatchEdit
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.res.Configuration
 import android.util.Log
 import dev.convex.android.EmbeddedStore
 import java.io.FileNotFoundException
@@ -104,6 +107,8 @@ internal class Device private constructor(
   val scope = CoroutineScope(SupervisorJob() + host)
 
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
+  private val writes = HashSet<Long>()
+  private var edges: Pair<Context, ComponentCallbacks2>? = null
   private val watches = HashMap<Long, Watching>()
   /** Whether [close] began, which a turn's block on the main thread reads before it hands anything. */
   @Volatile private var shut = false
@@ -216,18 +221,21 @@ internal class Device private constructor(
   /** Makes a call and returns the number the core gave it with the answer it will settle. */
   fun open(build: (Long) -> CoreInput): Pair<Long, CompletableDeferred<CoreAnswer>> {
     val answered = CompletableDeferred<CoreAnswer>()
-    val call = give(build(0L))
+    val input = build(0L)
+    val call = give(input)
     val closed = state as? State.Closed
     if (closed != null) {
       answered.completeExceptionally(closed.error ?: StoreFailure(ENDED))
     } else {
       answers[call] = answered
+      if (input is CoreInput.Commit || (input is CoreInput.Call && input.request.kind == CallKind.Mutation)) writes.add(call)
     }
     return call to answered
   }
 
   fun settled(call: Long) {
     answers.remove(call)
+    writes.remove(call)
   }
 
   /** Opens the watch `build` makes under the number the core gives it, its answers published to `handler`. */
@@ -292,6 +300,7 @@ internal class Device private constructor(
     when (effect) {
       is CoreEffect.Settle -> {
         val answered = answers.remove(effect.call) ?: return
+        writes.remove(effect.call)
         val answer = effect.answer
         val settle = {
           if (answer is CoreAnswer.Failed) {
@@ -337,12 +346,37 @@ internal class Device private constructor(
     }
   }
 
-  /** The core or this host failed: everything waiting on the core is refused with `error`. */
+  /**
+   * The core or this host failed: everything waiting on the core is refused with `error`, typed,
+   * and a write `EMBEDDED_COMMIT_INDETERMINATE` (docs/spec/storage/end.md, Unknown).
+   */
   fun fail(error: Throwable) {
     if (state is State.Closed) return
-    state = State.Closed(error)
-    for (answered in answers.values) answered.completeExceptionally(error)
+    val ended = error as? StoreFailure
+      ?: StoreFailure(Failure(code = "EMBEDDED_RUNTIME", message = "embedded store ended: $error"))
+    val unknown = StoreFailure(Failure(code = "EMBEDDED_COMMIT_INDETERMINATE", message = ended.failure.message))
+    state = State.Closed(ended)
+    for ((call, answered) in answers) answered.completeExceptionally(if (call in writes) unknown else ended)
     answers.clear()
+    writes.clear()
+  }
+
+  /** Fences the store each time the application's UI is hidden, the process's `ON_STOP`. */
+  private fun observe(context: Context) {
+    val callbacks = object : ComponentCallbacks2 {
+      override fun onTrimMemory(level: Int) {
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+          scope.launch { runCatching { flush() } }
+        }
+      }
+
+      override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+      @Deprecated("Deprecated in Java")
+      override fun onLowMemory() = Unit
+    }
+    context.registerComponentCallbacks(callbacks)
+    edges = context to callbacks
   }
 
   suspend fun flush() {
@@ -359,6 +393,8 @@ internal class Device private constructor(
       if (state !is State.Open) return@withContext false
       state = State.Closing
       shut = true
+      edges?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
+      edges = null
       true
     }
     if (!closing) return
@@ -371,6 +407,7 @@ internal class Device private constructor(
         sockets.closeAll()
         for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
         answers.clear()
+        writes.clear()
       }
       release()
     }
@@ -460,6 +497,7 @@ internal class Device private constructor(
         device.close()
         throw error
       }
+      withContext(device.host) { device.observe(store.application) }
       device
     }
 

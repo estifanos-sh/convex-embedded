@@ -19,6 +19,7 @@ class EmbeddedStore internal constructor(
     internal val root: String,
     /** The directory the core writes the files behind local file URLs in, one per store. */
     internal val cache: String,
+    internal val application: Context,
 ) {
     companion object {
         private const val NAME = "convex-embedded"
@@ -36,7 +37,14 @@ class EmbeddedStore internal constructor(
             resolved.parentFile?.mkdirs()
             val root = "${context.applicationInfo.sourceDir}!/assets/$name.pack/manifest"
             val cache = File(context.cacheDir, "$NAME/files/${Integer.toHexString(resolved.absolutePath.hashCode())}")
-            return EmbeddedStore(resolved.absolutePath, context.assets, "$name.key", root, cache.absolutePath)
+            return EmbeddedStore(
+                resolved.absolutePath,
+                context.assets,
+                "$name.key",
+                root,
+                cache.absolutePath,
+                context.applicationContext,
+            )
         }
 
         /** The store a client opens when its caller names none: the application's own context. */

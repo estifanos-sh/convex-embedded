@@ -9,7 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Events } from "../../../docs/spec/storage/end.md";
+import type { Events, Unknown } from "../../../docs/spec/storage/end.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -31,7 +31,8 @@ type Outcome =
  * of its store thread's host loop throws (the bench's `fault.ts`, which shipped code never
  * reaches), the next one under a mutation the device runs.
  *
- * Every watch must answer a typed error, the mutation must reject typed, the client's local
+ * Every watch must answer a typed error, the mutation must reject `EMBEDDED_COMMIT_INDETERMINATE`,
+ * since it may have committed ({@link Unknown}), the client's local
  * connection must read `failed` with a typed code, a query and a watch asked after the end must
  * answer typed at once, and the client must close. Each wait is bounded by
  * `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard: a wait that reaches it is a hang, reported red.
@@ -118,8 +119,10 @@ export class EndedCheck {
     const typed = ends.filter((end) => end.kind === "code").length;
     const hung = ends.filter((end) => end.kind === "hung").length;
     const codes = [...new Set(ends.flatMap((end) => (end.kind === "code" ? [end.code] : [])))];
-    if (mutation.kind !== "code")
-      failures.push(`mutation: answered ${JSON.stringify(mutation)} in place of a typed error`);
+    if (mutation.kind !== "code" || mutation.code !== "EMBEDDED_COMMIT_INDETERMINATE")
+      failures.push(
+        `mutation: answered ${JSON.stringify(mutation)} in place of EMBEDDED_COMMIT_INDETERMINATE`,
+      );
     if (typed !== watches)
       failures.push(
         `watches: ${typed} of ${watches} answered a typed error, ${hung} hung, ${watches - typed - hung} untyped`,

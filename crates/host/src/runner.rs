@@ -240,7 +240,10 @@ impl Runner {
             self.frames.clear();
         }
         if turn.owed() {
-            self.performer.perform(turn);
+            if let Err(failure) = self.performer.perform(turn) {
+                self.fail(failure);
+                return Wake::default();
+            }
         }
         wake
     }

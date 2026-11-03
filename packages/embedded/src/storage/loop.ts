@@ -69,6 +69,11 @@ export class Loop implements Transport {
     this.schedule();
   }
 
+  /** Runs the turn an input queued now, in the caller's task, ahead of every task queued before. */
+  step(): void {
+    this.turn();
+  }
+
   private schedule(): void {
     if (this.phase.kind !== "idle" || this.client.state.kind === "closed") return;
     this.phase = { kind: "queued" };

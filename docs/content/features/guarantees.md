@@ -337,14 +337,16 @@ snapshot of a field whose page does not check.
 - Store close fences deferred commits and reports a failed sync or shutdown checkpoint.
 - Fenced row writes survive OPFS worker termination and every OPFS crash image.
 - A page that freezes or hides ends its store worker without a close and keeps every acknowledged
-  write: each commit's frame is in its OPFS file before the write resolves, and only a power cut
-  before the next `flush` or `close` can drop it.
+  write: each commit's frame is in its OPFS file before the write resolves, and the page fences
+  as it hides and its leader as it leaves.
 
 ## Acknowledged writes are durable
 
 A local write is written to the store's files before the runtime acknowledges it, but it is
-synced only by `flush`, `close`, or a migration's cutover commit; every other commit runs without
-a sync. So an acknowledged write survives anything that leaves the operating system running, and
+synced only by `flush`, `close`, a migration's cutover commit, or the fence each host runs as the
+application leaves the foreground (a browser page turning hidden or leaving, iOS entering the
+background or terminating, Android's UI hidden, React Native's `AppState` `background`); every
+other commit runs without a sync. So an acknowledged write survives anything that leaves the operating system running, and
 survives a power cut only once a later `flush` or `close` has returned:
 
 - In the browser, a commit returns once its log frame is written through the OPFS sync access
@@ -359,7 +361,9 @@ survives a power cut only once a later `flush` or `close` has returned:
   `File::sync_data` does there), and a new file's directory entry is
   ordered before the file's first write (a barrier, `F_BARRIERFSYNC` on Apple platforms).
 
-A power cut before that fence may drop any acknowledged write since the previous one. Reopening
+A power cut before that fence may drop any acknowledged write since the previous one, so one
+made in the foreground and never followed by a fence or a trip to the background is the only
+write a cut can drop. Reopening
 the store, after any of these, finds a whole prefix of committed transactions, never part of one.
 
 This holds for rows and records alike across a cut after every file operation, natively and on

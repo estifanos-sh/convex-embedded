@@ -20,6 +20,7 @@ import type { Performer } from "./performer";
 import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
 import { WebBlobs } from "./blobs";
 import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress } from "./types";
+import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
 export type * from "./call";
 
@@ -41,6 +42,8 @@ const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
 /** A store's loop, with the client that performs the effects each of its turns leaves. */
 export interface CoreTransport extends Transport {
   readonly client: Performer;
+  /** Runs a queued turn in the caller's task, where the loop runs on its thread. */
+  step?(): void;
 }
 
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
@@ -67,6 +70,7 @@ export class NativeStore implements StoreBinding {
   private readonly native: CallBinding;
   private readonly lifecycle: Lifecycle;
   private readonly client: Performer;
+  private readonly transport: CoreTransport;
 
   /**
    * @param transport The store's loop, and the client that performs the effects of each of its
@@ -83,6 +87,7 @@ export class NativeStore implements StoreBinding {
   ) {
     const native = new CallBinding(transport);
     this.native = native;
+    this.transport = transport;
     const { client } = transport;
     this.client = client;
     const remote = new CoreRemote(client);
@@ -256,6 +261,15 @@ export class NativeStore implements StoreBinding {
 
   async flush(): Promise<void> {
     await this.lifecycle.flush();
+  }
+
+  /**
+   * Fences in this task, for a host about to let go of the store's files without its close: the
+   * turn that serves the fence runs before any task queued behind it ({@link Edges}).
+   */
+  fence(): void {
+    this.flush().catch(() => undefined);
+    this.transport.step?.();
   }
 
   async close(): Promise<void> {

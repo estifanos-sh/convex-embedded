@@ -1,6 +1,7 @@
 import {
   EmbeddedError,
   EmbeddedInvariantError,
+  IndeterminateMutationError,
   embeddedFailure,
   errorMessage,
   storageError,
@@ -17,6 +18,7 @@ import {
 import type { Host } from "./host";
 import { Transition } from "../lib/transition";
 import { decodeTick } from "./shape";
+import type { Turn, Unknown } from "../../../../docs/spec/storage/end.md";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
 
@@ -56,6 +58,7 @@ export class Performer {
    */
   private delivering: Promise<void> | undefined;
   private readonly ordered = new Set<number>();
+  private readonly writes = new Set<number>();
 
   constructor(
     private readonly inputs: Inputs,
@@ -79,6 +82,8 @@ export class Performer {
     const call = ++this.calls;
     const given: Asked = { ...request, call };
     if (given.kind === "call" || given.kind === "commit") this.ordered.add(call);
+    if (given.kind === "commit" || (given.kind === "call" && given.request.kind === "mutation"))
+      this.writes.add(call);
     const answered = new Promise<CoreAnswer>((resolve, reject) => {
       this.answers.set(call, { resolve, reject });
       this.inputs.give(given);
@@ -104,7 +109,11 @@ export class Performer {
     if (this.state.kind === "open") this.inputs.give(input);
   }
 
-  /** Performs the effects a turn released and answers what it left owed. */
+  /**
+   * Performs the effects a turn released and answers what it left owed. It never throws: a turn
+   * whose effects fail to perform ends the core ({@link Turn}), after the settlements it already
+   * released are told.
+   */
   receive(bytes: Uint8Array): Step {
     if (this.state.kind === "closed") return { busy: false };
     const effects: CoreEffect[] = [];
@@ -121,14 +130,22 @@ export class Performer {
       return { busy: false };
     }
     const transition = new Transition();
-    for (const effect of effects) this.perform(effect, transition);
+    let thrown: { error: unknown } | undefined;
+    try {
+      for (const effect of effects) this.perform(effect, transition);
+    } catch (error) {
+      thrown = { error };
+    }
     transition.end(this.delivering);
-    return step;
+    if (thrown === undefined) return step;
+    this.fail(thrown.error);
+    return { busy: false };
   }
 
   /**
    * The core ended under its host (a turn threw, its reply did not read, or the module under it
-   * trapped): what waits on it is refused, and the host tells its supervisor and every watch.
+   * trapped): what waits on it is refused ({@link Unknown}), and the host tells its supervisor and
+   * every watch.
    */
   fail(error: unknown): void {
     if (this.state.kind === "closed") return;
@@ -139,16 +156,19 @@ export class Performer {
         : new EmbeddedError("EMBEDDED_RUNTIME", `embedded store ended: ${failure.message}`, {
             cause: error,
           });
-    this.close(ended);
+    this.close(ended, new IndeterminateMutationError(ended.message, { cause: ended }));
     this.host.end(ended);
   }
 
-  close(error: Error): void {
+  /** Refuses every waiting call `error`, a write `written` when its fate is unknown. */
+  close(error: Error, written: Error = error): void {
     if (this.state.kind === "closed") return;
     this.state = { kind: "closed", error };
-    for (const answer of this.answers.values()) answer.reject(error);
+    for (const [call, answer] of this.answers)
+      answer.reject(this.writes.has(call) ? written : error);
     this.answers.clear();
     this.ordered.clear();
+    this.writes.clear();
     const frames = this.frames;
     this.frames = new Map();
     for (const held of frames.values()) for (const unread of held) unread(error.message);
@@ -163,6 +183,7 @@ export class Performer {
       case "settle": {
         const answer = this.answers.get(effect.call);
         this.answers.delete(effect.call);
+        this.writes.delete(effect.call);
         const settle = () => {
           if (effect.answer.kind === "failed")
             answer?.reject(embeddedFailure(effect.answer.failure));

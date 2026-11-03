@@ -3,15 +3,20 @@
 //! application as the bytes they arrived in, so the loop's reading allocates only for the few
 //! effects it performs itself, whatever the answers hold. A byte payload crossing the boundary is
 //! copied once: the appended piece a call carries is read from its frame in place, and a reply's
-//! pieces are written once into the buffer the platform owns.
+//! pieces are written once into the buffer the platform owns. Then H7: a turn the platform cannot
+//! take ends the store (docs/spec/storage/end.md, Turn), so a call it carried never hangs.
 
 use std::process::ExitCode;
+use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
 
 use std::ffi::c_void;
 
-use binding::{CoreAnswer, CoreCall, CoreEffect, FetchRequest, Header, Reply, Upload};
+use binding::{
+    CoreAnswer, CoreCall, CoreEffect, CoreInput, Failure, FetchRequest, Header, Reply, Upload,
+};
 use host::abi::c::{cem_buffer_free, CemBuffer, CemPerformer};
-use host::{Performer, Turn};
+use host::{Host, Once, Performer, Turn};
 use kernel::Outbox;
 use value::{Message, Value, Writer};
 
@@ -159,11 +164,103 @@ fn crossing(groups: u32) -> Result<(u64, u64), String> {
     });
     let (usage, read) = HEAP.measure(|| {
         let turn = Turn::read(reply)?;
-        table.perform(turn);
-        Ok::<(), binding::Failure>(())
+        table.perform(turn)
     });
     read.map_err(|failure| failure.message)?;
     Ok((usage.blocks, usage.allocated))
+}
+
+enum Heard {
+    Took,
+    Failed(Failure),
+}
+
+/// A platform that cannot take a turn: refusing it as the JNI does, or dropping it as it did before.
+struct Untaken {
+    refuses: bool,
+    heard: Sender<Heard>,
+}
+
+impl Performer for Untaken {
+    fn perform(&mut self, _turn: Turn) -> Result<(), Failure> {
+        self.heard.send(Heard::Took).ok();
+        if self.refuses {
+            Err(Failure::coded(
+                "EMBEDDED_RUNTIME",
+                "the application refused the turn",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn failed(&mut self, failure: &Failure) {
+        self.heard.send(Heard::Failed(failure.clone())).ok();
+    }
+}
+
+const UNTAKEN_HANG: Duration = Duration::from_secs(10);
+
+/// Whether the platform hears its store fail once a flush settles in a turn it cannot take.
+fn untaken(dir: &std::path::Path, refuses: bool) -> Result<bool, String> {
+    let path = dir.join(if refuses {
+        "refused.store"
+    } else {
+        "dropped.store"
+    });
+    std::fs::remove_dir_all(&path).ok();
+    let (heard, hearing) = mpsc::channel();
+    let (opened, opening) = mpsc::channel();
+    Host::open(
+        path.to_string_lossy().into_owned(),
+        None,
+        None,
+        Box::new(Untaken { refuses, heard }),
+        Once::new(
+            Box::new(move |host| {
+                opened.send(host).ok();
+            }),
+            || {
+                Err(Failure::coded(
+                    "EMBEDDED_STORE_ENDED",
+                    "the open was dropped",
+                ))
+            },
+        ),
+    );
+    let host = opening
+        .recv_timeout(UNTAKEN_HANG)
+        .map_err(|_| "the store never opened".to_owned())?
+        .map_err(|failure| failure.message)?;
+    host.give(vec![CoreInput::Flush { call: 0 }])
+        .map_err(|failure| failure.message)?;
+    let failed = loop {
+        match hearing.recv_timeout(UNTAKEN_HANG) {
+            Ok(Heard::Took) => {}
+            Ok(Heard::Failed(failure)) => break Some(failure),
+            Err(_) => break None,
+        }
+    };
+    let (stopped, stopping) = mpsc::channel();
+    host.close(Once::new(
+        Box::new(move |closed| {
+            stopped.send(closed).ok();
+        }),
+        || Ok(()),
+    ));
+    stopping.recv_timeout(UNTAKEN_HANG).ok();
+    println!(
+        "H7 host: a flush whose turn the platform {}: {}",
+        if refuses { "refused" } else { "dropped" },
+        failed.as_ref().map_or_else(
+            || "nothing answered it (hung)".to_owned(),
+            |failure| format!(
+                "the store failed {}",
+                failure.code.as_deref().unwrap_or("untyped")
+            ),
+        ),
+    );
+    Ok(failed.is_some())
 }
 
 #[expect(
@@ -239,7 +336,17 @@ pub(crate) fn run() -> ExitCode {
         few_blocks,
         many_blocks / 10,
     );
-    if by_effects && by_rows && by_piece && by_reply && by_crossing {
+    let dir = std::env::temp_dir().join("host-untaken");
+    std::fs::create_dir_all(&dir).ok();
+    let (Ok(dropped), Ok(refused)) = (untaken(&dir, false), untaken(&dir, true)) else {
+        eprintln!("the untaken store never opened");
+        return ExitCode::FAILURE;
+    };
+    let by_untaken = refused;
+    if dropped {
+        println!("H7 host: a dropped turn was answered, so the refused case is no longer the only way out");
+    }
+    if by_effects && by_rows && by_piece && by_reply && by_crossing && by_untaken {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

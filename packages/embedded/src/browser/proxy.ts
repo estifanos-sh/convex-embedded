@@ -18,6 +18,7 @@ import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
 import type { Written } from "../../../../docs/spec/storage/opfs.md";
+import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
@@ -86,7 +87,7 @@ declare const Worker:
  * generation whose store files an ended worker still held (`StoreHeldError`) wakes its client on
  * the page's next `online`, `pageshow`, `resume`, `focus` or visible `visibilitychange`, the events
  * after which the files may be free, since none says when they are; the client's next call opens
- * it too (`held`).
+ * it too (`held`). A page that turns hidden fences the store ({@link Edges}).
  */
 export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<void>(undefined);
@@ -127,6 +128,8 @@ export class WorkerRunner extends PortRunner<Link> {
     this.listeners.set("focus", wake);
     this.listeners.set("visibilitychange", () => {
       if (this.global.document?.visibilityState !== "hidden") this.wake();
+      else if (this.state === "active" && this.link !== undefined)
+        this.flush().catch(() => undefined);
     });
     const network = () => this.hint(this.global.navigator?.onLine !== false);
     this.listeners.set("online", () => {
@@ -206,10 +209,9 @@ export class WorkerRunner extends PortRunner<Link> {
       if (this.link && watch.started) this.closeWatch(this.link, watchId);
       watch.started = false;
     }
-    // A frozen page's tasks may never run again, so no flush or close could be awaited here, and
-    // none is needed: every acknowledged commit's frame is already written to its OPFS file, which
-    // outlives the worker. The worker is told to leave rather than
-    // terminated, so it closes the store's files before its store lock goes (`depart`).
+    // A frozen page's tasks may never run again, so nothing is awaited here: the worker is told to
+    // leave rather than terminated, so it fences and closes the store's files before its store
+    // lock goes (`depart`).
     const link = this.link;
     if (link !== undefined) {
       link.departed = true;

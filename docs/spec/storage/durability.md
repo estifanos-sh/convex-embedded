@@ -5,9 +5,20 @@ a cut at any file operation.
 
 ## Fence
 
-A write is durable once `flush` or `close` returns, or a migration's FULL cutover commit: a fence syncs
+A write is durable once `flush` or `close` returns, a lifecycle edge's fence (Edges) or a
+migration's FULL cutover commit: a fence syncs
 the log (`F_FULLFSYNC` on Apple, flushing the device cache) and only orders every other file it covers
 (the outbox, a cleaned arena), so it flushes the device's cache once.
+
+## Edges
+
+Each host fences once on every lifecycle edge after which its process may be frozen or ended with no
+close: a browser page that turns hidden, and its leader's worker as it departs (`pagehide`,
+`freeze`), in the task it closes the store's files; iOS `didEnterBackground`, as long as the system
+lets it run, and `willTerminate`, before it returns; Android's UI hidden (`TRIM_MEMORY_UI_HIDDEN`,
+the process's `ON_STOP`); React Native's `AppState` `background`. Node and Bun have no such edge: an
+open client's thread holds its process, which ends by its close, a fence, or a kill, which keeps every
+written frame. The edge is the event; nothing is timed.
 
 ## Barrier
 

@@ -25,7 +25,7 @@ pub struct CemPerformer {
 unsafe impl Send for CemPerformer {}
 
 impl Performer for CemPerformer {
-    fn perform(&mut self, turn: Turn) {
+    fn perform(&mut self, turn: Turn) -> Result<(), Failure> {
         let (performed, app) = turn.split();
         if let Some(performed) = performed {
             (self.perform)(self.context, CemBuffer::from_vec(performed));
@@ -33,6 +33,7 @@ impl Performer for CemPerformer {
         if let Some(app) = app {
             (self.app)(self.context, CemBuffer::from_vec(app));
         }
+        Ok(())
     }
 
     fn failed(&mut self, failure: &Failure) {

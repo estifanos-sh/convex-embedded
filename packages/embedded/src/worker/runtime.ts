@@ -11,6 +11,7 @@ import type { WorkerFrame } from "./protocol";
 import { WorkerRemote } from "./remote";
 import type { Turn } from "../../../../docs/spec/storage/end.md";
 import type { Written } from "../../../../docs/spec/storage/opfs.md";
+import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
 /** What the application's bundle gives the runtime: its functions and its schema. */
 export interface WorkerBundle {
@@ -119,11 +120,13 @@ export class Worker {
   }
 
   /**
-   * Abandons the store and lets go of what the host holds beside it now, in this task: the files'
-   * handles close before anything after it runs. Every acknowledged commit is already in its file
-   * ({@link Written}), so nothing is lost without the store's close.
+   * Fences, abandons the store and lets go of what the host holds beside it now, in this task: the
+   * files' handles close before anything after it runs. Every acknowledged commit is already in its
+   * file ({@link Written}) and the fence syncs it ({@link Edges}), so nothing is lost without the
+   * store's close.
    */
   drop(): void {
+    if (this.state === "open") this.store.fence();
     this.abandon();
     this.release();
   }

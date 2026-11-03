@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import UIKit
 import os
 
 /// The deployment a device replicates with, when it has one.
@@ -44,6 +45,8 @@ final class Device: CorePerformer, @unchecked Sendable {
   private(set) var core: Core?
   private(set) var state = State.open
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
+  private var writes: Set<UInt32> = []
+  private var edges: [NSObjectProtocol] = []
   private var watches: [UInt32: Watching] = [:]
   /// Whether `close` began, which a turn's block on the main thread reads before it hands anything.
   private let shut = Shut()
@@ -112,7 +115,43 @@ final class Device: CorePerformer, @unchecked Sendable {
       try? await device.close()
       throw error
     }
+    try await device.on { device.observe() }
     return device
+  }
+
+  /// Fences the store as the application enters the background, for as long as the system lets
+  /// it run, and as it terminates, before `applicationWillTerminate` returns.
+  private func observe() {
+    let center = NotificationCenter.default
+    edges = [
+      center.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+      ) { [weak self] _ in
+        guard let self else { return }
+        let fenced = DispatchSemaphore(value: 0)
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Convex Embedded fences its store") {
+          expired in
+          if expired {
+            fenced.signal()
+            return
+          }
+          self.fence { fenced.signal() }
+          fenced.wait()
+        }
+      },
+      center.addObserver(
+        forName: UIApplication.willTerminateNotification, object: nil, queue: nil
+      ) { [weak self] _ in
+        guard let self else { return }
+        let fenced = DispatchSemaphore(value: 0)
+        self.fence { fenced.signal() }
+        fenced.wait()
+      },
+    ]
+  }
+
+  private func fence(_ fenced: @escaping () -> Void) {
+    run { self.open({ .flush(call: $0) }, answered: { _ in fenced() }) }
   }
 
   static func mark(_ name: String) {
@@ -226,12 +265,18 @@ final class Device: CorePerformer, @unchecked Sendable {
     _ build: (UInt32) -> Wire.CoreInput,
     answered: @escaping (Result<Wire.CoreAnswer, Error>) -> Void
   ) -> UInt32 {
-    let call = numbered(build(0))
+    let input = build(0)
+    let call = numbered(input)
     guard call != 0 else {
       answered(.failure(refusal))
       return 0
     }
     answers[call] = answered
+    switch input {
+    case .commit: writes.insert(call)
+    case .call(_, let request) where request.kind == .mutation: writes.insert(call)
+    default: break
+    }
     return call
   }
 
@@ -284,13 +329,23 @@ final class Device: CorePerformer, @unchecked Sendable {
     _ = try await ask { .flush(call: $0) }
   }
 
-  /// The core or this host failed: everything waiting on the core is refused with `error`.
+  /// The core or this host failed: everything waiting on the core is refused with `error`, typed,
+  /// and a write `EMBEDDED_COMMIT_INDETERMINATE` (docs/spec/storage/end.md, Unknown).
   func fail(_ error: Error) {
     guard case .open = state else { return }
-    state = .closed(error)
+    let ended =
+      error as? Wire.Refused
+      ?? Wire.Refused(
+        failure: Wire.Failure(
+          code: "EMBEDDED_RUNTIME", message: "embedded store ended: \(String(describing: error))"))
+    let unknown = Wire.Refused(
+      failure: Wire.Failure(code: "EMBEDDED_COMMIT_INDETERMINATE", message: ended.failure.message))
+    state = .closed(ended)
     let waiting = answers
+    let written = writes
     answers = [:]
-    for answered in waiting.values { answered(.failure(error)) }
+    writes = []
+    for (call, answered) in waiting { answered(.failure(written.contains(call) ? unknown : ended)) }
   }
 
   /// Closes the store once every write is durable and releases everything the host holds. The
@@ -302,6 +357,8 @@ final class Device: CorePerformer, @unchecked Sendable {
         guard case .open = self.state else { return continuation.resume(returning: nil) }
         self.state = .closed(nil)
         self.shut.close()
+        for edge in self.edges { NotificationCenter.default.removeObserver(edge) }
+        self.edges = []
         self.reachability.cancel()
         self.transfers.abort()
         self.sockets.closeAll()
@@ -316,6 +373,7 @@ final class Device: CorePerformer, @unchecked Sendable {
       queue.async {
         let waiting = self.answers
         self.answers = [:]
+        self.writes = []
         for answered in waiting.values { answered(.failure(Wire.Refused(failure: Self.ended))) }
         continuation.resume()
       }
@@ -373,6 +431,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     switch effect {
     case .settle(let call, let answer):
       guard let answered = answers.removeValue(forKey: call) else { return }
+      writes.remove(call)
       let settle = {
         if case .failed(let failure) = answer {
           answered(.failure(Wire.Refused(failure: failure)))
