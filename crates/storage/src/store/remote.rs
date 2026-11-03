@@ -208,11 +208,9 @@ pub(super) fn adopt_batch(
                 match row {
                     Value::Object(fields) => fields,
                     _ => {
-                        return Err(StorageError::Decode {
-                            expected: "remote projection object",
-                            index: 0,
-                            got: "another value".to_owned(),
-                        })
+                        return Err(StorageError::Unsatisfiable(
+                            "a remote projection is not an object".to_owned(),
+                        ))
                     }
                 },
                 record.received_time,

@@ -35,8 +35,8 @@ type Row = { n: number; body: string };
  *    whole re-read, refused again and reported no second time.
  * 4. `fixed`: disarmed, the deployment rewrites the first row's body again: one whole re-read, and
  *    the page answers, with the change made while it was refused ({@link States}).
- * 5. `unread`: the tamper inverts a fingerprint of each `rows` answer, which the device cannot
- *    read, and the deployment rewrites a third row's body: one whole re-read, which carries no
+ * 5. `unread`: the tamper inverts a fingerprint of each `rows` answer, naming a row the device
+ *    does not hold, and the deployment rewrites a third row's body: one whole re-read, which carries no
  *    fingerprints, and the page answers the change with no refusal reported.
  */
 export class RefusedCheck {
@@ -196,10 +196,10 @@ export class RefusedCheck {
       ...(unreadTampered > 0 ? [] : ["no rows answer carried a fingerprint to invert"]),
       ...(readsAfterUnread === 1
         ? []
-        : [`an unreadable rows answer was read whole ${readsAfterUnread} times, not once`]),
+        : [`a desynced rows answer was read whole ${readsAfterUnread} times, not once`]),
       ...(errorsAfterUnread === 0
         ? []
-        : [`an unreadable rows answer surfaced ${errorsAfterUnread} refusals`]),
+        : [`a desynced rows answer surfaced ${errorsAfterUnread} refusals`]),
     ];
     const report = {
       browser: "node",

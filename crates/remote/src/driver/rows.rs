@@ -746,8 +746,9 @@ pub(crate) struct RowsLane {
     /// Each held page whose answer the store refused even after a whole re-read, with the
     /// fingerprints and part digest it refused (docs/spec/queries/watches.yaml, `StoreRefused`).
     refusing: BTreeMap<Arc<str>, (Vec<u8>, Option<String>)>,
-    /// docs/spec/queries/watches.yaml, `StoreRefused`: `rows` answers the device could not read.
-    malformed: Vec<(Arc<str>, RemoteError)>,
+    /// docs/spec/queries/watches.yaml, `StoreRefused`: `rows` answers naming a row the device
+    /// does not hold.
+    desynced: Vec<(Arc<str>, RemoteError)>,
     /// The deployment time each held page's landed answer was read at, by page, and the same
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
     answered: BTreeMap<Arc<str>, Timestamp>,
@@ -2267,7 +2268,7 @@ impl RowsLane {
         }
         self.sweep(session, pulls)?;
         let ((mut watched, results), fault) = self.watch_answers(session);
-        for (page_id, error) in std::mem::take(&mut self.malformed) {
+        for (page_id, error) in std::mem::take(&mut self.desynced) {
             tick.diagnostic(error.cause());
             self.refuse(session, pulls, &page_id, &error)?;
         }
@@ -3137,11 +3138,12 @@ impl RowsLane {
         }
         let spanned = match Span::fetched(value, page_id, &held.prints) {
             Ok(spanned) => spanned,
-            Err(error) => {
+            Err(error @ RemoteError::Storage(storage::StorageError::Desync { .. })) => {
                 self.unask(session, page_id);
-                self.malformed.push((Arc::clone(page_id), error));
+                self.desynced.push((Arc::clone(page_id), error));
                 return Ok(());
             }
+            Err(error) => return Err(error),
         };
         let answer = match spanned {
             Spanned::Rows(answer) if held.holds(&answer) => None,

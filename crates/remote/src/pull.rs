@@ -463,9 +463,7 @@ impl PullPage {
             }
             let at = held
                 .binary_search_by(|row| row.print.cmp(print))
-                .map_err(|_| {
-                    RemoteError::protocol("a rows answer names a row it does not carry")
-                })?;
+                .map_err(|_| unheld(*print))?;
             let row = held
                 .get(at)
                 .ok_or_else(|| RemoteError::protocol("a held row out of range"))?;
@@ -599,6 +597,17 @@ impl PullFile {
         let count = fields.count(name)?;
         i64::try_from(count).map_err(|_| fields.invalid(name, "a count within i64"))
     }
+}
+
+/// docs/spec/queries/watches.yaml, `StoreRefused`
+#[cold]
+#[inline(never)]
+fn unheld(print: [u8; 8]) -> RemoteError {
+    RemoteError::Storage(storage::StorageError::Desync {
+        table: "fingerprint".to_owned(),
+        row_id: Hex::encode(&print),
+        lacks: "held row",
+    })
 }
 
 /// Every item of a wire array, each decoded by `decode`.

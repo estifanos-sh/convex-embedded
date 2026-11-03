@@ -10,9 +10,8 @@ import { Writer } from "../../src/lib/writer";
  *   which the store refuses as a protocol-integrity failure (a duplicate row or authoritative
  *   projection, `validate_remote_pull` in `crates/storage/src/store/remote.rs`).
  * - `prints`: each `rows` answer's first fingerprint inverted, as a deployment fingerprinting a
- *   row other than the device does, which the device cannot read ("a rows answer names a row it
- *   does not carry", `PullPage::listed` in `crates/remote/src/pull.rs`); opens and re-runs carry
- *   no fingerprints.
+ *   row other than the device does, naming a row the device does not hold (`EMBEDDED_DESYNC`,
+ *   `PullPage::listed` in `crates/remote/src/pull.rs`); opens and re-runs carry no fingerprints.
  * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
  *   with does: the device's session sends it again on its next connection (the `epochs` check).
  * - `unnamed`: nothing is broken; each `embedded:push` that writes and names no epoch is counted

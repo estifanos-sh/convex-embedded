@@ -177,7 +177,8 @@ impl StorageError {
     }
 
     /// Whether the store refused what it was handed, rather than failing itself: its engine,
-    /// instance, files, lease or clock, or a commit whose outcome it cannot tell.
+    /// instance, files, lease or clock, bytes of its own it cannot decode, or a commit whose
+    /// outcome it cannot tell.
     #[must_use]
     pub const fn refuses(&self) -> bool {
         match self {
@@ -190,9 +191,9 @@ impl StorageError {
             | Self::Convex(_)
             | Self::Inadmissible(..)
             | Self::Exceeded(_)
-            | Self::Desync { .. }
-            | Self::Decode { .. } => true,
+            | Self::Desync { .. } => true,
             Self::Engine(_)
+            | Self::Decode { .. }
             | Self::CommitIndeterminate(_)
             | Self::Ended
             | Self::Closed
@@ -214,7 +215,7 @@ impl StorageError {
                 Self::CommitIndeterminate(Box::new(source.with_rollback(Err(rb))))
             }
             (_, Err(Self::Ended)) | (Self::Ended, Err(_)) => Self::Ended,
-            (error, Err(rb)) => Self::Unsatisfiable(format!(
+            (error, Err(rb)) => Self::Invariant(format!(
                 "operation failed ({error}) and ROLLBACK failed ({rb}); connection may be mid-transaction"
             )),
         }
