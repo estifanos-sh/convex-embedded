@@ -107,14 +107,15 @@ Hold:
 Redeemed:
   rule: >-
     A hold registers each group its read answered as the replica sends it back, under the caller's
-    scope, and writes a group once, named by its digest, so a replay answers the pages it wrote
-    while they stand: an open's group by a redemption, a re-run's by the page it replaces, which
-    keeps the group last written over it, so a re-run leaves no record behind it. An open reads no
-    component state: the hold is its era check, answering
-    `era` and registering nothing under a past one. A replica that forges a group registers no more
-    than a read under its own identity runs, and its watch discloses only what the query's run
-    returns (Watch).
+    scope, refusing whole a registration read under another, and writes a group once, named by its
+    digest, so a replay answers the pages it wrote while they stand: an open's group by a
+    redemption, a re-run's by the page it replaces, which keeps the group last written over it, so a
+    re-run leaves no record behind it. An open reads no component state: the hold is its era check,
+    answering `era` and registering nothing under a past one. A replica that forges a group
+    registers no more than a read under its own identity runs, and its watch discloses only what the
+    query's run returns (Watch).
   from: [Hold, Watch, principles.Authorization, principles.Cost]
+  checked: [withheld]
 
 Staged:
   rule: >-
@@ -196,7 +197,6 @@ Cut:
 Alone:
   rule: A refused open or group is refused alone, as Convex fails one query of many.
   from: [principles.Convex]
-  checked: [withheld]
 
 Held:
   rule: >-

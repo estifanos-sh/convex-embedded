@@ -8,7 +8,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Alone, Cut, Staged, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type { Cut, Redeemed, Staged, Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
@@ -19,10 +19,10 @@ type Counts = { connects: number; reads: number; holds: number };
 
 /**
  * The `withheld` product check: {@link Withheld} (a hold the deployment refuses), Principles 3,
- * 5 and 8 on one device. No registration a device rebuilds honestly fails its grant, so the
- * bench's tamper (`linear/tamper.ts`, `grant`) changes each registration group's grant while
- * armed; the device sends the grant back in its `embedded:page` hold, which the deployment
- * refuses as a registration its grant does not sign.
+ * 5 and 8 on one device. A hold redeems what the replica sends back ({@link Redeemed}) and refuses
+ * only a registration of another replica, which no device sends honestly, so the bench's tamper
+ * (`linear/tamper.ts`, `registration`) names another replica in each read's registration while
+ * armed; the device sends it back in its `embedded:page` hold, which the deployment refuses.
  *
  * 1. `refusal`: armed, the device opens a query: the watch answers every row its read answered,
  *    then the hold's refusal once, typed, after one read and one hold on one connection
@@ -31,10 +31,9 @@ type Counts = { connects: number; reads: number; holds: number };
  *    connection goes out, for no event reopens the refused query.
  * 3. `fixed`: disarmed, the network drops and returns: the reconnect, the refused query's event,
  *    reads and holds it once, and it answers every row.
- * 4. `batched`: armed for one query's page answers alone, the device opens it beside two others
- *    at once: one read and one hold carry all three, the deployment refuses that query's group
- *    alone, its watch answers its rows and then reports the refusal once, typed, and the other two
- *    answer every row and no error, as Convex fails one query of many alone ({@link Alone}).
+ * 4. `batched`: armed, the device opens three queries at once: one read and one hold carry all
+ *    three, the deployment refuses the hold, and each watch answers its rows and then reports the
+ *    refusal once, typed, and nothing after it.
  * 5. `heavy`: the device opens 15 queries of one 1 MB row each and a last of two, whose run is
  *    heavier than any before it and than the transaction has left once they are read: the read
  *    drops that open with no group, no query is refused, and the last answers both rows from the
@@ -82,8 +81,8 @@ export class WithheldCheck {
       },
     });
     await device.open(true);
-    // A fresh deployment grants no read before its first hold makes its key; one held query
-    // before the tamper is armed keeps that ungranted first open out of the refusal's counts.
+    // A fresh deployment's first hold makes its key; one held query before the tamper is armed
+    // keeps that first open out of the refusal's counts.
     const keyed = `${run}:key`;
     await hosted.mutation(seed, { run: keyed, count: 1 });
     await device.until<Row[]>(rows, { run: keyed }, (answer) => answer.length === 1);
@@ -98,7 +97,7 @@ export class WithheldCheck {
 
     taken();
     phase = "refusal";
-    await device.tamper("grant");
+    await device.tamper("registration");
     let refused = (): void => {};
     const refusal = new Promise<void>((resolve) => (refused = resolve));
     const stop = device.watch<Row[]>(
@@ -135,32 +134,25 @@ export class WithheldCheck {
     const afterFix = taken();
 
     phase = "batched";
-    const [lone, ...others] = ["x", "y", "z"].map((name) => `${run}-${name}`);
-    for (const batched of [lone, ...others])
-      await hosted.mutation(seed, { run: batched, count: 3 });
-    await device.tamper({ grant: lone });
+    const batched = ["x", "y", "z"].map((name) => `${run}-${name}`);
+    for (const name of batched) await hosted.mutation(seed, { run: name, count: 3 });
+    await device.tamper("registration");
     const batchedErrors: { run: string; code: string | undefined; after: number }[] = [];
     const answered = new Map<string, number>();
     let settled = (): void => {};
     const done = new Promise<void>((resolve) => (settled = resolve));
-    const check = () => {
-      if (batchedErrors.length > 0 && others.every((name) => answered.get(name) === 3)) settled();
-    };
-    const stops = [lone, ...others].map((name) =>
+    const stops = batched.map((name) =>
       device.watch<Row[]>(
         rows,
         { run: name },
-        (answer) => {
-          answered.set(name, answer.length);
-          check();
-        },
+        (answer) => answered.set(name, answer.length),
         (error) => {
           batchedErrors.push({
             run: name,
             code: error instanceof EmbeddedError ? error.code : undefined,
             after: answered.get(name) ?? 0,
           });
-          check();
+          if (batchedErrors.length === batched.length) settled();
         },
       ),
     );
@@ -235,12 +227,16 @@ export class WithheldCheck {
         ? []
         : [`the reconnect took ${JSON.stringify(afterFix)}, not one connection, read and hold`]),
       ...(fixed.length === scale ? [] : [`the fixed query answered ${fixed.length} rows`]),
-      ...(batchedErrors.length === 1 &&
-      batchedErrors[0]?.run === lone &&
-      batchedErrors[0]?.code === "EMBEDDED_INVALID_ARGUMENT" &&
-      batchedErrors[0]?.after === 3
+      ...(batchedErrors.length === batched.length &&
+      batched.every(
+        (name) =>
+          batchedErrors.filter(
+            (error) =>
+              error.run === name && error.code === "EMBEDDED_INVALID_ARGUMENT" && error.after === 3,
+          ).length === 1,
+      )
         ? []
-        : [`the batch reported ${JSON.stringify(batchedErrors)}, not the one refused query's`]),
+        : [`the batch reported ${JSON.stringify(batchedErrors)}, not each query's refusal once`]),
       ...(atBatch.reads === 1 && atBatch.holds === 1
         ? []
         : [`the batch took ${JSON.stringify(atBatch)}, not one read and one hold`]),

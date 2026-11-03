@@ -162,7 +162,7 @@ Snapshot:
     only once the disclosure is held. A disclosure that
     never lands lets the install go (LetGo).
   from: [Feed, principles.Cost]
-  checked: [open, paged]
+  checked: [paged]
 
 Carried:
   rule: >-
@@ -181,7 +181,7 @@ Carried:
     answer's, all of them in one LZ4 block, so a writer, key or page structure every snapshot
     spells again goes as a copy of its first spelling (docs/engineering/size.yaml, Blocks).
   from: [Snapshot, Install, sync/pages.Lean, principles.Authorization, principles.Cost]
-  checked: [paged, listed]
+  checked: [paged, listed, open]
 
 Install:
   rule: >-
