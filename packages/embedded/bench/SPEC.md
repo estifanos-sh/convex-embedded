@@ -290,7 +290,9 @@ timed;
 docs/spec/sync/pages.yaml, Order and Staged and docs/spec/fields/feeds.yaml, Snapshot, `bench/open.ts`),
 `listed` (a fresh device opens a paginated list of 64 collaborative titles as one page, and one of
 640, and the deployment edits each list's first title, then its second: the open's answer counted
-in bytes per row shown beside plain Convex's answer of the same query, and the bytes the device
+in bytes per row shown beside plain Convex's answer of the same query, with the runs of `embedded:pull`
+and the documents they read over the open, and the queries, bytes, runs and documents read of a
+reconnect right after it reported, and the bytes the device
 receives for each edit until it shows it and reads idle, counted by the answer that carried them,
 with the runs of `embedded:pull` and calls of `embedded:page` each edit costs reported; the gate
 holds each edit's bytes under plain Convex's answer of the query at both sizes, and the open's

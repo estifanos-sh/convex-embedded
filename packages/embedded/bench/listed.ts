@@ -163,6 +163,24 @@ export class ListedCheck {
       const opened = tally.take();
       tally.answered();
       const held = await ListedCheck.held(marks, since, hosted);
+      const openRuns = await ListedCheck.runs(marks, since, hosted);
+      stage = `reconnect ${rows}`;
+      frames.take();
+      const dropped = await marks.fence(hosted);
+      await device.online(false);
+      await device.replication((state) => state.status !== "online");
+      await device.online(true);
+      await bounded(
+        "the device to read idle once reconnected",
+        device.idle().then(() => true),
+      );
+      await bounded("every query the reconnect asked to answer", frames.quiet());
+      const reconnected = {
+        added: frames.take(),
+        bytes: tally.take(),
+        ...(await ListedCheck.runs(marks, dropped, hosted)),
+      };
+      tally.answered();
       stage = `change ${rows}`;
       const edits = (await hosted.query(ids, { run: list, count: 2 })) as { id: string }[];
       const changes = [];
@@ -193,6 +211,8 @@ export class ListedCheck {
         plainPerRow: Math.round(plain / rows),
         opened,
         openedPerRow: Math.round(opened.open / rows),
+        openRuns,
+        reconnected,
         changes,
         held,
       });

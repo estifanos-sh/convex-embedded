@@ -132,6 +132,8 @@ struct PageWatch {
     taken: Option<u64>,
     /// The console output the watch's answers last printed.
     printed: Option<Vec<String>>,
+    /// docs/spec/sync/hosted.yaml, Printed
+    opened: bool,
 }
 
 const PAGINATION: &str = "paginationOpts";
@@ -737,6 +739,8 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/hosted.yaml, Printed
     rereads: BTreeMap<QueryId, Arc<str>>,
     reprinted: BTreeMap<Arc<str>, Vec<String>>,
+    /// docs/spec/sync/hosted.yaml, Printed
+    printed: BTreeSet<Arc<str>>,
     /// Held pages not yet watched, and watched pages no longer held: what the next subscribe
     /// changes, so it costs the pages that came and went, never every page held.
     unwatched: BTreeSet<Arc<str>>,
@@ -839,7 +843,7 @@ impl RowsLane {
         if !same {
             watch.printed = Some(lines.to_vec());
         }
-        !(stands && same)
+        !(stands && (same || (watch.opened && watch.taken.is_none())))
     }
 
     /// The application function and retained result of each open the read `query` names.
@@ -997,6 +1001,7 @@ impl RowsLane {
             self.answered_order.remove(&(at, page_id));
         }
         self.current.remove(page_id);
+        self.printed.remove(page_id);
         let Some((page_id, held)) = self.pages.remove_entry(page_id) else {
             return false;
         };
@@ -1701,6 +1706,7 @@ impl RowsLane {
                 .get(&page.scope)
                 .is_some_and(|entry| entry.result_cache_key != page.result_key());
         self.hold(Arc::clone(&id), page);
+        self.printed.insert(Arc::clone(&id));
         if closing {
             self.closing.insert(Arc::clone(&id));
         }
@@ -1955,6 +1961,7 @@ impl RowsLane {
         self.opened.clear();
         self.rereads.clear();
         self.reprinted.clear();
+        self.printed.clear();
         self.unheld.clear();
         self.untaken.clear();
         self.parked.clear();
@@ -3512,12 +3519,14 @@ impl RowsLane {
             };
             self.watching
                 .insert(subscriber_id.query(), Arc::clone(&page_id));
+            let opened = self.printed.remove(&page_id);
             self.watches.insert(
                 page_id,
                 PageWatch {
                     subscriber_id,
                     taken: None,
                     printed: None,
+                    opened,
                 },
             );
         }

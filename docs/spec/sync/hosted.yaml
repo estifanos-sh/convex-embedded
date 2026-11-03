@@ -76,7 +76,9 @@ Printed:
     A held page prints the lines of each change once, as Convex prints a query's run once a change,
     its watch running the change and printing it; a watch's answer that arrives while its
     page awaits the run its `ack` causes (sync/pages.yaml, Await) prints nothing, since that run
-    answers the same change; and an answer that changes nothing of its page and repeats the lines
+    answers the same change; a watch's first answer that changes nothing of a page an open of the
+    session read prints nothing, since the open printed that run and Convex runs a query once until
+    a change; and an answer that changes nothing of its page and repeats the lines
     its watch, or a re-run of its page since, last printed prints nothing, as Convex sends no
     transition for a result and lines that hash alike, so the run an `ack` causes prints only lines
     that differ.
