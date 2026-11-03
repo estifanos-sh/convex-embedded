@@ -1468,7 +1468,7 @@ impl Shared {
         let opened = Text::open(CONTAINER, &staging, &roots, Default::default(), self.rich);
         let mut text = match opened {
             Ok(text) => text,
-            Err(sequence::Error::Mismatch(what) | sequence::Error::Store(what)) => {
+            Err(sequence::Error::Mismatch(what)) => {
                 prefix.clear(next, staged);
                 return Ok(Err(what));
             }

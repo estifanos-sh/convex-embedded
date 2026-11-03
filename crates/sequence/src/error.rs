@@ -17,7 +17,7 @@ pub enum Error {
     Limit(String),
     Mismatch(String),
     /// The page store failed to read or write.
-    Store(String),
+    Store(Box<dyn std::error::Error + Send + Sync>),
     /// A walk reached what the order or view tree of page container `.0` has not read yet: its
     /// owner reads it and walks again (`Text::reach`, `Field::reach`), so it never leaves the
     /// engine.

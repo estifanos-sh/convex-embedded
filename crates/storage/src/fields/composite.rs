@@ -1312,7 +1312,7 @@ impl Composite {
         let stage = self.stage.take().ok_or_else(|| broken("a stage"))?;
         let mut field = match Field::open(&self.meta.kind, &staging, tops) {
             Ok(field) => field,
-            Err(sequence::Error::Mismatch(what) | sequence::Error::Store(what)) => {
+            Err(sequence::Error::Mismatch(what)) => {
                 prefix.clear(next, staged);
                 return Ok(Err(what));
             }

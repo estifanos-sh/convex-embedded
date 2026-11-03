@@ -14,19 +14,19 @@ use crate::keyspace::Keys;
 #[cold]
 #[inline(never)]
 fn missing(key: &Key) -> sequence::Error {
-    sequence::Error::Store(format!("no page at {key:?}"))
+    sequence::Error::mismatch(format!("no page at {key:?}"))
 }
 
 #[cold]
 #[inline(never)]
 fn refused(refusal: &Refusal) -> sequence::Error {
-    sequence::Error::Store(format!("a field's page: {refusal}"))
+    sequence::Error::mismatch(format!("a field's page: {refusal}"))
 }
 
 #[cold]
 #[inline(never)]
-fn failed(error: &StorageError) -> sequence::Error {
-    sequence::Error::Store(error.to_string())
+fn failed(error: StorageError) -> sequence::Error {
+    sequence::Error::Store(Box::new(error))
 }
 
 /// The bit an overlay's page versions carry: a canonical version never reaches it, so a key
@@ -299,7 +299,7 @@ impl Nodes for Paged<'_, '_> {
         let bytes = self
             .keys
             .read(&self.row(key)?)
-            .map_err(|error| failed(&error))?
+            .map_err(failed)?
             .ok_or_else(|| missing(key))?;
         self.keys.pages.read(key.position.tree, bytes.len());
         decode(key.position.tree, &bytes)
@@ -377,7 +377,7 @@ impl Nodes for Paged<'_, '_> {
                         ControlFlow::Break(())
                     },
                 )
-                .map_err(|error| failed(&error))?;
+                .map_err(failed)?;
             let filed = found.and_then(|(last, leaf, parent): (u64, [u8; ID], [u8; ID])| {
                 Some((last, Id::decode(&leaf)?, Id::decode(&parent)?))
             });
@@ -406,7 +406,7 @@ impl Nodes for Paged<'_, '_> {
                         ControlFlow::Break(())
                     },
                 )
-                .map_err(|error| failed(&error))?;
+                .map_err(failed)?;
             if found.is_some() {
                 return Ok(found);
             }

@@ -125,7 +125,7 @@ impl Nodes for Inline {
         let held = self
             .pages
             .get(&name(key))
-            .ok_or_else(|| Error::Store(format!("an entry holds no page at {key:?}")))?;
+            .ok_or_else(|| Error::mismatch(format!("an entry holds no page at {key:?}")))?;
         if let Some(page) = held.page.get() {
             return Ok(Arc::clone(page));
         }

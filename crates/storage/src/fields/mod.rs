@@ -47,22 +47,24 @@ pub(crate) fn engine(error: sequence::Error) -> crate::error::StorageError {
             StorageError::Inadmissible(crate::types::Refusal::LimitExceeded, bound)
         }
         sequence::Error::Decode(refusal) => StorageError::Invariant(refusal.to_string()),
-        sequence::Error::Mismatch(what) | sequence::Error::Store(what) => {
-            StorageError::Invariant(what)
-        }
+        sequence::Error::Mismatch(what) => StorageError::Invariant(what),
+        sequence::Error::Store(source) => match source.downcast::<StorageError>() {
+            Ok(error) => *error,
+            Err(other) => StorageError::Invariant(other.to_string()),
+        },
         unreached @ sequence::Error::Unreached(..) => {
             StorageError::Invariant(unreached.to_string())
         }
     }
 }
 
-/// Whether an overlay step the fold could not take means the pending records fold again, a store
-/// failure passing through as itself (docs/spec/storage/fields/overlay.md, Refold).
+/// Whether an overlay step the fold could not take (`Mismatch`) means the pending records fold
+/// again, any other failure passing through as itself (docs/spec/storage/fields/overlay.md, Refold).
 pub(crate) fn refold<T>(step: Result<T, sequence::Error>) -> Result<bool, sequence::Error> {
     match step {
         Ok(_) => Ok(false),
-        Err(error @ sequence::Error::Store(_)) => Err(error),
-        Err(_) => Ok(true),
+        Err(sequence::Error::Mismatch(_)) => Ok(true),
+        Err(error) => Err(error),
     }
 }
 
