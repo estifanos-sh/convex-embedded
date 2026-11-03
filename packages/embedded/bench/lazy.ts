@@ -30,6 +30,7 @@ type Page = { page: { _id: string; plain: string }[]; isDone: boolean };
 interface Round {
   readonly round: string;
   readonly pulls: number;
+  readonly pages: number;
   readonly read: number;
   readonly answers: number;
 }
@@ -151,10 +152,11 @@ export class LazyCheck {
             await bounded("the fence to be answered past its push", frames.caught(sent));
           }),
         );
-        const { pulls, read } = await ListedCheck.runs(marks, since, hosted);
+        const { pulls, pages, read } = await ListedCheck.runs(marks, since, hosted);
         return {
           round: name,
           pulls,
+          pages,
           read,
           answers: devices.reduce((total, { answers }) => total + answers.count, 0),
         };

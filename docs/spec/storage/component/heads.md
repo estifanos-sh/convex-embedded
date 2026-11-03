@@ -40,25 +40,31 @@ the budget is read whole from its head.
 Beside each head is its field's manifest (`manifests`): its `fieldRef`, its row, name and lineage as
 the head keeps them, and whether the head stands past seq 0. It is written in the transaction that
 inserts the head, rewritten only by the placement first moving the head past seq 0, and deleted
-with the head, so it changes only when the field starts or goes, never as it moves.
+with the head, so it changes only when the field starts or goes, never as it moves. It is one a
+field, not one a row: a row's fields first move in placements of their own, which one document they
+shared would make conflict.
 
 ## Ranged
 
-A hosted read of a row reads the heads of the fields it shows (built, returned or outlined) and, if
-it is asked any it does not show, the row's manifests in one index range, which alone answer those
-(storage/component/rendered.md, Answers): a row asked every field of its table and showing them
-all reads its heads in one range, any other the heads it shows each by its name. So no head of a
-field it does not show is in its read set, and its page reruns when a field it shows moves or any
-field of the row starts or goes, never when one it does not show moves
-(storage/component/rendered.md, Rerun; fields/disclosure.yaml, Lazy). Above Convex's 4,096 ranges a
-transaction, a read stops on that limit.
+A hosted read of a row showing every field it is asked (built, returned or outlined) reads the
+row's heads in one index range; one asked a field it does not show reads the heads it shows each by
+its name and the row's manifests in one index range, which alone answer those
+(storage/component/rendered.md, Answers). There are two shapes because each answers a bound from
+outside: a head of a field the read does not show must stay out of its read set, so its edits
+rerun nothing (fields/disclosure.yaml, Lazy), and a row showing all it is asked must cost one range,
+for a read of more ranges than Convex's 4,096 a transaction stops where a plain Convex query would
+answer; heads keyed by name are adjacent only by name, so no one range covers the shown fields
+alone. So its page reruns when a field it shows moves or any field of the row starts or goes, never
+when one it does not show moves (storage/component/rendered.md, Rerun). Above Convex's 4,096
+ranges a transaction, a read stops on that limit.
 
 ## Twice
 
 A render of rows an earlier render in the same transaction read (a field only the run's result
 holds, fields/disclosure.yaml, Again) is asked only the fields it did not yet answer as now asked,
-on the lineage the earlier one answered, and reads as Ranged states: the heads of those it shows,
-each by its name, so a row costs the fields its result builds, not its heads again.
+on the lineage the earlier one answered, and reads the heads of those it shows, each by its name,
+and where it does not show one the row's manifests as Ranged states, so a row costs the fields its
+result builds, not its heads again.
 
 ## Tracks
 

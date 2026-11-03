@@ -169,6 +169,7 @@ export class Kept {
     write: Write,
     searched: boolean,
     shared: Shared | undefined,
+    manifest: Partial<Usage>,
   ): Partial<Usage> | undefined {
     const stored = head === null ? Kept.#none : head.stored;
     const { table, rowId, name } = header;
@@ -231,10 +232,12 @@ export class Kept {
           bytesWritten: 2 * value + 2 * mark,
         })
       : {};
-    const moved =
+    const moved = Meter.plus(
       head === null
         ? Meter.plus(Kept.#started(header, write.entries), Kept.#secret(shared))
-        : Kept.#head(head, write.entries);
+        : Kept.#head(head, write.entries),
+      head === null || head.seq === 0 ? manifest : {},
+    );
     return Meter.plus(
       Meter.plus(Meter.plus(read, written), Meter.plus(moved, Kept.#admission(writer))),
       Meter.plus(search, plan),
@@ -340,11 +343,16 @@ export class Kept {
     return { secret: await db.query("keys").first() };
   }
 
-  static starting(this: void, header: Header, shared: Shared | undefined): Partial<Usage> {
+  static starting(
+    this: void,
+    header: Header,
+    shared: Shared | undefined,
+    manifest: Partial<Usage>,
+  ): Partial<Usage> {
     const own = 3 * (Store.size(header) + BUDGET);
     const pages = Kept.#TREES + Segments.LEVELS;
     const started = { documentsWritten: 5 + pages, bytesWritten: own + pages * BUDGET };
-    return Meter.plus(started, Kept.#secret(shared));
+    return Meter.plus(Meter.plus(started, manifest), Kept.#secret(shared));
   }
 
   static #secret(this: void, shared: Shared | undefined): Partial<Usage> {

@@ -33,6 +33,7 @@ export interface Rendered {
   readonly fixed: number;
   readonly perField: number;
   readonly perRow: number;
+  readonly docsPerRow: number;
   readonly by: Record<string, number>;
 }
 
@@ -88,6 +89,10 @@ export class RenderCost {
       ),
       perRow: +(
         (spent.databaseQueries - none.databaseQueries) /
+        Math.max(1, result.rows.length)
+      ).toFixed(3),
+      docsPerRow: +(
+        (spent.documentsRead - none.documentsRead) /
         Math.max(1, result.rows.length)
       ).toFixed(3),
       by: RenderCost.#by(spent, none),

@@ -16,6 +16,7 @@ import type { declaredValidator } from "./schema";
 import { Bytes } from "./sequenced/bytes";
 import type { Head } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
+import { Manifests } from "./sequenced/manifests";
 import type { Handles } from "./sequenced/handles";
 import { Search } from "./sequenced/search";
 import { Store } from "./sequenced/store";
@@ -241,6 +242,7 @@ export class Reset {
         continue;
       }
       const search = target.searched ? { table, id: rowId, field: name } : undefined;
+      const manifest = Manifests.cost(table, rowId, name, header.ref, header.lineage);
       let head: Head | null | undefined = await kept.head(header);
       let planning: Planning | undefined;
       holding ??= await kept.holding();
@@ -261,7 +263,7 @@ export class Reset {
         await slice.begin();
         const changes = Bytes.buffer(unheld.changes);
         const write = { ...unheld, ref: header.ref, write: 0, changes };
-        const need = Kept.placing(header, null, write, search !== undefined, shared);
+        const need = Kept.placing(header, null, write, search !== undefined, shared, manifest);
         const work = Kept.work({ step: "create", write, searched: search !== undefined });
         if (need === undefined || !(await slice.admits(Meter.plus(need, dropping), work + drop))) {
           if (slice.moved)
@@ -288,7 +290,7 @@ export class Reset {
         const shared = doc === null ? await kept.shared() : undefined;
         await slice.begin();
         const changes = write.changes.byteLength;
-        const need = Kept.placing(header, doc, write, search !== undefined, shared);
+        const need = Kept.placing(header, doc, write, search !== undefined, shared, manifest);
         const work = Kept.work({
           step: doc === null ? "create" : "place",
           write,
@@ -310,7 +312,7 @@ export class Reset {
       if (head === null) {
         const shared = await kept.shared();
         await slice.begin();
-        const starting = Kept.starting(header, shared);
+        const starting = Kept.starting(header, shared, manifest);
         if (
           !(await slice.admits(Meter.plus(starting, dropping), Kept.work({ step: "start" }) + drop))
         )
