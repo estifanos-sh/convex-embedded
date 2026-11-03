@@ -54,6 +54,15 @@ impl Place {
             fields: vec![self.field.clone()],
         }
     }
+
+    /// docs/spec/fields/feeds.yaml, Arrives
+    fn started(&self) -> ChangedRow {
+        ChangedRow {
+            table: self.table.clone(),
+            id: self.row.clone(),
+            fields: Vec::new(),
+        }
+    }
 }
 
 /// One field the device holds: where, the seq it holds, the newest capability a disclosure or
@@ -552,8 +561,8 @@ impl Feeds {
             }
             carried.push((row, references));
         }
-        let (held, released) = Self::hold(session, merges)?;
-        for row in released {
+        let (held, moved) = Self::hold(session, merges)?;
+        for row in moved {
             tick.row(row);
         }
         for (
@@ -585,14 +594,15 @@ impl Feeds {
 
     /// Holds each field `merges` discloses in the store at the seq and under the capability
     /// disclosed, by the index of the row it is a field of, and releases each one disclosed lazily
-    /// that the store holds with no page behind it, answering its row.
+    /// that the store holds with no page behind it, answering its row, and the row of each field
+    /// the store held nothing of.
     fn hold(session: &Session, merges: Vec<(usize, PullMerge)>) -> RemoteResult<Holds> {
         if merges.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
         session.store.write(move |store| {
             let mut held = Vec::new();
-            let mut released = Vec::new();
+            let mut moved = Vec::new();
             for (index, merge) in merges {
                 let place = Place {
                     row: local_id_of(store, &merge.table, &merge.id)?,
@@ -608,7 +618,7 @@ impl Feeds {
                             && !store.fields().disclosed(&place.reference)?
                             && store.fields().release(&field)?
                         {
-                            released.push(place.changed());
+                            moved.push(place.changed());
                         }
                         continue;
                     }
@@ -618,8 +628,12 @@ impl Feeds {
                 let (at, cap) = capability
                     .as_ref()
                     .map_or((0, None), |capability| (capability.seq, capability.bytes()));
+                let started = !store.fields().held(&place.field())?;
                 let sealed = store.fields().sealed(&place.field())?;
                 let (seq, ready, mark) = store.fields().hold(&place.field(), at, cap)?;
+                if started {
+                    moved.push(place.started());
+                }
                 held.push((
                     index,
                     Held {
@@ -638,7 +652,7 @@ impl Feeds {
                     },
                 ));
             }
-            Ok((held, released))
+            Ok((held, moved))
         })
     }
 
