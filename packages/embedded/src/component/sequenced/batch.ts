@@ -82,7 +82,7 @@ export class Batch {
     for (const { _id, hex, released } of entries) {
       if (released === undefined || (await ctx.db.get(_id)) !== null) continue;
       const rest = await release.run(hex, released, meter);
-      if (rest !== undefined) await Release.hand(ctx, hex, { from: rest, to: released.to });
+      if (rest !== undefined) await Release.hand(ctx, hex, rest);
     }
   }
 

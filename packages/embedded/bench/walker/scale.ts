@@ -18,6 +18,7 @@ import { OverlapCost } from "./overlaps";
 import { type Largest, type Placed, PlannedCost } from "./planned";
 import { QueueCost } from "./queue";
 import { ReapedSweep } from "./reaped";
+import { type ReleaseCount, ReleaseCost } from "./released";
 import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
 import { StaleWriter } from "./stale";
@@ -175,6 +176,36 @@ export class Scale {
         small: (reaped[0] ?? []).reduce((sum, each) => sum + each[key], 0),
         large: (reaped[1] ?? []).reduce((sum, each) => sum + each[key], 0),
         bound: 0,
+      });
+    const [releaseFew, releaseMany] = [await ReleaseCost.run(200), await ReleaseCost.run(2_000)];
+    for (const [name, unit, count, bound] of [
+      [
+        "release reads again",
+        "record rows a release slice reads that a slice before it read",
+        (cost: ReleaseCount) => cost.again,
+        0,
+      ],
+      [
+        "release left",
+        "record and replaced rows a release job leaves",
+        (cost: ReleaseCount) => cost.left,
+        0,
+      ],
+      [
+        "release slices",
+        "slices per 100 rows released",
+        (cost: ReleaseCount) => Math.round((cost.slices * 100) / (cost.read + 1)),
+        2,
+      ],
+    ] as const)
+      gates.push({
+        item: "release",
+        name,
+        unit,
+        n: 200,
+        small: count(releaseFew),
+        large: count(releaseMany),
+        bound,
       });
     gates.push({
       item: "C2",

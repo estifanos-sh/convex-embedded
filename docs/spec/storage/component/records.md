@@ -51,5 +51,7 @@ row) carries the counters it moved across, from the point before, on its first q
 batch taking that row off the queue deletes the replica's records there as its meter allows, a job
 of its own taking the rest, so a push spends nothing on it but that point. Each move crosses
 counters no other did, so no two collections read the same rows. A record still queued there, which
-only a device naming its pending wrongly leaves, is kept. The Head entries kept for the replica's
-records there (`replaced`, fields/disclosure.yaml, Receipt) go with them.
+only a device naming its pending wrongly leaves, is kept. Each slice of a collection, the batch's
+and the job's after it, starts past the last record row the one before read, so a kept record is
+read once and the job ends once its range is read, whatever stays queued there. The Head entries
+kept for the replica's records there (`replaced`, fields/disclosure.yaml, Receipt) go with them.

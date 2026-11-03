@@ -582,12 +582,12 @@ export const floor = internalMutation({
 
 /** The rest of a replica's record rows a release point's move crossed (`Release`). */
 export const release = internalMutation({
-  args: { hex: v.string(), from: v.number(), to: v.number() },
+  args: { hex: v.string(), from: v.number(), to: v.number(), field: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { hex, from, to }) => {
+  handler: async (ctx, { hex, ...released }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    const rest = await new Release(ctx.db).run(hex, { from, to }, new Meter(ctx, Meter.LINE));
-    if (rest !== undefined) await Release.hand(ctx, hex, { from: rest, to });
+    const rest = await new Release(ctx.db).run(hex, released, new Meter(ctx, Meter.LINE));
+    if (rest !== undefined) await Release.hand(ctx, hex, rest);
     return null;
   },
 });
