@@ -15,7 +15,9 @@ Ordinal:
 Named:
   rule: >-
     In a text no queued record may name the tombstone (an insert's left origin, a range's ends); in a
-    list or tree its delete or retraction stands at or below the queue's oldest `needs`.
+    list or tree its delete or retraction stands at or below the queue's oldest `needs`, which a
+    batch reads only below its floor, the bound Drop holds it to already, so a record a push queues
+    at or past the floor meets no batch.
   from: [principles.NoLoss]
 
 Purge:

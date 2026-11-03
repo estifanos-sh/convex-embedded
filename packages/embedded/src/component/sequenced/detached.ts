@@ -45,6 +45,7 @@ type Held =
   | "sweeps"
   | "logPages"
   | "placements"
+  | "swept"
   | "versions"
   | "tracks"
   | "folds"
@@ -62,7 +63,7 @@ type Held =
  * mutation that deletes a row detaches each of its collaborative fields, and
  * a pass deletes what the field holds (a searched text's versions and marks, then its head, floor
  * and sweep, log, versions, standing tracks, fold cursors, id index and pages, placements and
- * rendered rope, its hosted writer's admission, and a value a reset kept unplaced) in bounded slices, each scheduling the next.
+ * their sweep marks, rendered rope, its hosted writer's admission, and a value a reset kept unplaced) in bounded slices, each scheduling the next.
  * The pass waits while a pin or a snapshot hold of the field stands, a record of it is queued or a
  * settlement of its search versions may still run, with nothing scheduled, until the event that
  * ends the last of them wakes it: a pin released, a hold closed, a batch placed, a `retire` run. A
@@ -375,6 +376,14 @@ export class Detached {
           db
             .query("placements")
             .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "swept",
+        (take) =>
+          db
+            .query("swept")
+            .withIndex("by_field_and_hex_and_counter", (q) => q.eq("field", field))
             .take(take),
       ],
       [

@@ -18,6 +18,7 @@ import type { Deployment } from "../../../../../docs/spec/fields/base.yaml";
 import type { Cursor as CursorLaw } from "../../../../../docs/spec/fields/cost.yaml";
 import type { Floored, RecordFloor } from "../../../../../docs/spec/fields/pins.yaml";
 import type { Meets } from "../../../../../docs/spec/fields/sequencer.yaml";
+import type { Placed } from "../../../../../docs/spec/storage/component/records.md";
 
 /**
  * A record's place among its writer's: the oldest it may fold (`since`) and its own counter; `head`
@@ -221,9 +222,9 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * The first counter of `from..to` from which every record of the writer's that wrote the field
    * is one canonical(`stand`) lacks: queued, or placed past `stand`. A writer's records of a field
    * are placed in counter order, so those placed at or below `stand` come first; the boundary is
-   * found by halving, a record, its queue entry and its placement read a step, each by its exact
-   * key, so a record standing below the floor reads no record it would not fold, however long its
-   * writer's backlog, and nothing a batch placing other records writes.
+   * found by halving, a record and whether it is placed at or below `stand` read a step
+   * ({@link Placed}), so a record standing below the floor reads no record it would not fold,
+   * however long its writer's backlog, and nothing a batch writes.
    */
   async #lacking(writer: Writer, from: number, to: number, stand: number): Promise<number> {
     const key = `${writer.hex}:${from}:${stand}`;
@@ -257,13 +258,27 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return low;
   }
 
+  /** {@link Placed} */
   async #lacked(writer: Writer, record: Doc<"records">, stand: number): Promise<boolean> {
-    const queued = await this.db
-      .query("queue")
-      .withIndex("by_record", (q) => q.eq("record", record._id))
+    if (stand === 0) return true;
+    const placed = await this.db
+      .query("placements")
+      .withIndex("by_field_and_hex_and_counter_and_seq", (q) =>
+        q
+          .eq("field", this.field)
+          .eq("hex", writer.hex)
+          .eq("counter", record.counter)
+          .lte("seq", stand),
+      )
       .first();
-    // Neither queued nor placed: placed past 0 and below the floor, its placement swept.
-    return queued !== null || ((await this.#placed(writer, record.counter)) ?? 1) > stand;
+    if (placed !== null) return false;
+    const swept = await this.db
+      .query("swept")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        q.eq("field", this.field).eq("hex", writer.hex).gte("counter", record.counter),
+      )
+      .first();
+    return swept === null;
   }
 
   /**
@@ -280,7 +295,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     for (const ancestor of ancestors)
       for await (const placed of this.db
         .query("placements")
-        .withIndex("by_field_and_hex_and_counter", (q) =>
+        .withIndex("by_field_and_hex_and_counter_and_seq", (q) =>
           q.eq("field", this.field).eq("hex", ancestor.hex),
         )
         .order("desc")) {
@@ -302,17 +317,6 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       });
     }
     return out;
-  }
-
-  /** The seq a batch placed the writer's record `counter` at, if it was placed and not swept. */
-  async #placed(writer: Writer, counter: number): Promise<number | undefined> {
-    const placed = await this.db
-      .query("placements")
-      .withIndex("by_field_and_hex_and_counter", (q) =>
-        q.eq("field", this.field).eq("hex", writer.hex).eq("counter", counter),
-      )
-      .unique();
-    return placed?.seq;
   }
 
   /**

@@ -912,14 +912,13 @@ export const placed = query({
   returns: v.union(v.null(), v.object({ heads: v.array(v.bytes()) }), v.literal("swept")),
   handler: async (ctx, { replicaId, field, counter }) => {
     const hex = Writer.replica(replicaId).hex;
-    const exact = (table: "placements" | "queue") =>
-      ctx.db
-        .query(table)
-        .withIndex("by_field_and_hex_and_counter", (q) =>
-          q.eq("field", field).eq("hex", hex).eq("counter", counter),
-        )
-        .first();
-    if ((await exact("queue")) !== null) return null;
+    const queued = await ctx.db
+      .query("queue")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        q.eq("field", field).eq("hex", hex).eq("counter", counter),
+      )
+      .first();
+    if (queued !== null) return null;
     const heads = await ctx.db
       .query("replaced")
       .withIndex("by_field_and_hex_and_counter", (q) =>
@@ -927,7 +926,13 @@ export const placed = query({
       )
       .collect();
     if (heads.length > 0) return { heads: heads.map(({ entry }) => entry) };
-    return (await exact("placements")) === null ? "swept" : { heads: [] };
+    const placed = await ctx.db
+      .query("placements")
+      .withIndex("by_field_and_hex_and_counter_and_seq", (q) =>
+        q.eq("field", field).eq("hex", hex).eq("counter", counter),
+      )
+      .first();
+    return placed === null ? "swept" : { heads: [] };
   },
 });
 

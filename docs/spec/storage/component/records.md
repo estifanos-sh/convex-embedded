@@ -26,6 +26,15 @@ What that read stands on and another commit can move is read again in the transa
 row (in each record's settle, or in `begin` with its pins when no record ran), and in each settle the
 oldest version its `B` stands on, which only a passing floor deletes, read once a call.
 
+## Placed
+
+A read asks whether a writer's record is one canonical at a seq holds by its placement at or below
+that seq, else by the newest record of the writer's in the field whose placement a sweep took
+(`swept`), read at or past the record's counter; canonical at 0 holds none. A batch places past
+every version a push reads, and a sweep marks only a writer's records placed below the floor, in
+counter order, so a push reading a queued record meets neither the batch that places it nor a sweep
+of the writer's older records, and reads no queue row.
+
 ## Hosted
 
 A hosted write's record has no row or queue entry.

@@ -40,6 +40,7 @@ export const CLEARED = [
   "queue",
   "records",
   "placements",
+  "swept",
   "replaced",
   "logPages",
   "versions",

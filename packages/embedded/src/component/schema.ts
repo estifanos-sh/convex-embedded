@@ -415,8 +415,8 @@ export default defineSchema({
   }).index("by_field_and_last", ["field", "last"]),
   /**
    * Where a batch placed each replica record's write of a field: its entry's seq, merged or the
-   * Head written for it. Only batches insert, and a push reads one by its exact record, never a
-   * range, so a batch placing other records meets no push; swept with the log below the floor.
+   * Head written for it. Only batches insert, and a push reads one by its exact record at or below
+   * a seq it holds, so no batch meets it; swept with the log below the floor.
    */
   placements: defineTable({
     field: v.string(),
@@ -424,8 +424,14 @@ export default defineSchema({
     counter: v.number(),
     seq: v.number(),
   })
-    .index("by_field_and_hex_and_counter", ["field", "hex", "counter"])
+    .index("by_field_and_hex_and_counter_and_seq", ["field", "hex", "counter", "seq"])
     .index("by_field_and_seq", ["field", "seq"]),
+  /** Each writer's newest record of a field whose placement a sweep took. */
+  swept: defineTable({
+    field: v.string(),
+    hex: v.string(),
+    counter: v.number(),
+  }).index("by_field_and_hex_and_counter", ["field", "hex", "counter"]),
   /**
    * The Head entry a batch wrote in place of a replica's record its push answered merged, kept
    * past the floor until the replica's release point passes the record (`Release`), so its

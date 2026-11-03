@@ -567,7 +567,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       await head.run((field) => Composite.expire(field, floor));
       const queued = await db
         .query("queue")
-        .withIndex("by_field_and_needs", (q) => q.eq("field", doc.field))
+        .withIndex("by_field_and_needs", (q) => q.eq("field", doc.field).lt("needs", floor))
         .first();
       const due = await head.run((field) =>
         field.drops(floor, queued?.needs ?? Number.POSITIVE_INFINITY),

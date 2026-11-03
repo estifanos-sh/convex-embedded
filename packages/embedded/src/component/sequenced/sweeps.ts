@@ -7,8 +7,9 @@ import { Tops } from "./tops";
 import type { Settle, Swept } from "../../../../../docs/spec/fields/floor.yaml";
 import type { Instead } from "../../../../../docs/spec/fields/detached.yaml";
 import type { First } from "../../../../../docs/spec/storage/component/versions.md";
+import type { Placed } from "../../../../../docs/spec/storage/component/records.md";
 
-type Ranged = "versions" | "logPages" | "placements";
+type Ranged = "versions" | "logPages";
 
 /**
  * Each field's one sweep ({@link Settle}): the metered slices that collect what falls below
@@ -88,9 +89,11 @@ export class Sweeps {
 
   /**
    * Collect what falls below the version `floor` stands on, as much as `meter` and work allow:
-   * the page rows retired at or below it, named by their retirement entries, then the versions
-   * and log pages below it, then the fold cursors standing below the floor. It reads no head, pin
-   * or queue, so no placement or push meets it. Answers whether any remains, for the next slice:
+   * the page rows retired at or below it, named by their retirement entries, then the versions,
+   * log pages and placements below it, each writer's newest placement taken marked
+   * ({@link Placed}), then the fold cursors standing below the floor. It reads no head, pin or
+   * queue, so no placement meets it, and a push only by reading a placement it takes. Answers
+   * whether any remains, for the next slice:
    * none of a field holding no version ({@link Instead}).
    */
   async collect(field: string, floor: number, meter: Meter): Promise<boolean> {
@@ -129,12 +132,39 @@ export class Sweeps {
         this.#spent(rows.length);
         if (rows.length < room) break;
       }
+    for (;;) {
+      const room = Math.floor((await this.#room(meter)) / 2);
+      if (room === 0) return true;
+      const placed = await db
+        .query("placements")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
+        .take(room);
+      const newest = new Map<string, number>();
+      for (const row of placed) {
+        await db.delete(row._id);
+        newest.set(row.hex, Math.max(newest.get(row.hex) ?? row.counter, row.counter));
+      }
+      for (const [hex, counter] of newest) await this.#mark(field, hex, counter);
+      this.#spent(placed.length + newest.size);
+      if (placed.length < room) break;
+    }
     return await this.#spaces(field, floor, meter);
   }
 
+  /** {@link Placed} */
+  async #mark(field: string, hex: string, counter: number): Promise<void> {
+    const db = this.ctx.db;
+    const held = await db
+      .query("swept")
+      .withIndex("by_field_and_hex_and_counter", (q) => q.eq("field", field).eq("hex", hex))
+      .unique();
+    if (held === null) await db.insert("swept", { field, hex, counter });
+    else if (held.counter < counter) await db.patch(held._id, { counter });
+  }
+
   /**
-   * The ranges of versions but version 0 ({@link First}), log pages and placements below `kept`, the
-   * version the floor stands on.
+   * The ranges of versions but version 0 ({@link First}) and log pages below `kept`, the version
+   * the floor stands on.
    */
   #swept(
     field: string,
@@ -151,11 +181,6 @@ export class Sweeps {
         db
           .query("logPages")
           .withIndex("by_field_and_last", (q) => q.eq("field", field).lte("last", kept))
-          .take(take),
-      (take) =>
-        db
-          .query("placements")
-          .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
           .take(take),
     ];
   }
