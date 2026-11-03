@@ -15,6 +15,7 @@ import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
 import { Fields } from "./sequenced/fields";
 import { type IdFields, idFieldsValidator, Lineage } from "./sequenced/lineage";
+import { Manifests } from "./sequenced/manifests";
 import { Opening } from "./sequenced/opening";
 import { Owed } from "./sequenced/owed";
 import { Pins } from "./sequenced/pins";
@@ -249,9 +250,10 @@ export const remove = mutation({
  * at 0, its kind's empty value, which discloses nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A
  * required field with no head yet stands at seq 0, and has a capability once the deployment holds a
  * secret, which the first field to start makes; an optional one no write has started is absent, and
- * left out ({@link Absent}). Each row reads all its heads in one index range ({@link Ranged}),
- * so a page reruns when any field of a row it read moves ({@link Rerun}), a row an earlier render
- * ranged only the heads of its `fields` ({@link Twice}), and for a page read's
+ * left out ({@link Absent}). A row reads the heads of the fields it shows and, for those it does
+ * not, its manifests ({@link Ranged}), so a page reruns when a field it shows moves or any field
+ * of the row starts or goes, never when one it does not show moves ({@link Rerun}), a row an
+ * earlier render answered only what its `fields` show ({@link Twice}); and for a page read's
  * replica (`carry`) each built field's open ({@link Carried}). It
  * renders the rows in waves ({@link Grown}), a wave's rows and a row's fields together, and
  * answers the prefix it took: past the first, it stops once the transaction cannot hold back its
@@ -307,26 +309,39 @@ export const render = query({
       carry === undefined || capabilities === undefined
         ? undefined
         : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids };
+    const manifested = new Manifests(ctx.db);
     const shownRow = async ({ table, rowId, fields, lineage: ranged }: (typeof rows)[number]) => {
-      const found =
-        ranged === undefined
-          ? await heads.named(table, rowId)
-          : await heads.each(
+      const unshown = fields.some(({ field }) => !shows.has(field));
+      const [found, manifests] = await Promise.all([
+        ranged === undefined && !unshown
+          ? heads.named(table, rowId)
+          : heads.each(
               table,
               rowId,
-              fields.map(({ field }) => field),
-            );
+              fields.flatMap(({ field }) => (shows.has(field) ? [field] : [])),
+            ),
+        unshown ? manifested.named(table, rowId) : new Map<string, Doc<"manifests">>(),
+      ]);
+      const kept = [...found.values(), ...manifests.values()][0];
       const lineage =
         ranged ??
-        (found.size === 0
+        (kept === undefined
           ? ((await lineages.of([{ table, id: rowId }]))[0] ?? rowId)
-          : ([...found.values()][0]?.lineage ?? rowId));
+          : (kept.lineage ?? rowId));
+      const capped = (ref: string, seq: number) =>
+        capabilities === undefined ? {} : { cap: capabilities.cap(identity, ref, seq) };
       const shown = (
         await Promise.all(
           fields.map(async ({ field, kind, optional }) => {
+            if (!shows.has(field)) {
+              const manifest = manifests.get(field);
+              if (manifest?.started === true) return { entry: { field, ref: manifest.field } };
+              if (manifest === undefined && optional === true) return undefined;
+              const ref = manifest?.field ?? Lineage.ref(table, lineage, field);
+              return { entry: { field, ref, seq: 0, ...capped(ref, 0) } };
+            }
             const head = found.get(field);
             const started = head !== undefined && head.seq > 0;
-            if (!shows.has(field) && started) return { entry: { field, ref: head.field } };
             const store =
               head === undefined
                 ? undefined
@@ -346,12 +361,7 @@ export const render = query({
                     : outlines.has(field)
                       ? await rendered.outline(head, kind)
                       : await rendered.shown(head);
-            if (
-              optional === true &&
-              !started &&
-              (shows.has(field) ? read === undefined : head === undefined)
-            )
-              return undefined;
+            if (optional === true && !started && read === undefined) return undefined;
             const ref = read?.ref ?? Lineage.ref(table, lineage, field);
             const seq = read?.seq ?? 0;
             return {
@@ -359,9 +369,7 @@ export const render = query({
                 field,
                 ref,
                 seq,
-                ...(capabilities === undefined
-                  ? {}
-                  : { cap: capabilities.cap(identity, ref, seq) }),
+                ...capped(ref, seq),
                 ...(read?.value === undefined || !builds.has(field) ? {} : { value: read.value }),
                 ...(read?.lazy === undefined ? {} : { lazy: [...read.lazy] }),
               },

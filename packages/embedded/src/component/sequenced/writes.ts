@@ -8,6 +8,7 @@ import { Bytes } from "./bytes";
 import { type Fresh, Fields, type Head } from "./fields";
 import { Floors } from "./floors";
 import { Kinds } from "./kinds";
+import { Manifests } from "./manifests";
 import { Rendered } from "./rendered";
 import type { Place } from "./shown";
 import type { Searched } from "./handles";
@@ -43,6 +44,7 @@ export class Writes extends Fields {
     lineage?: string,
   ): Promise<void> {
     const head = Writes.empty(field, kind, place, search, lineage);
+    await Manifests.insert(this.db, head, 0);
     if (kind === undefined || Texts.of(kind) !== undefined) {
       await this.db.insert("heads", head);
       await Writes.zero(this.db, field, kind);
@@ -143,8 +145,15 @@ export class Writes extends Fields {
     doc: Head | Fresh,
     moved: Partial<Fresh>,
   ): Promise<void> {
-    if (doc._id === undefined) await db.insert("heads", { ...doc, ...moved });
-    else await db.patch("heads", doc._id, moved);
+    const seq = moved.seq ?? doc.seq;
+    if (doc._id === undefined) {
+      const head = { ...doc, ...moved };
+      await db.insert("heads", head);
+      await Manifests.insert(db, head, seq);
+    } else {
+      await db.patch("heads", doc._id, moved);
+      if (doc.seq === 0 && seq > 0) await Manifests.start(db, doc.field);
+    }
   }
 
   /**

@@ -67,6 +67,7 @@ import { SpreadCheck } from "./spread";
 import { BlocksCheck } from "./blocks";
 import { MintedCheck } from "./minted";
 import { EditedCheck } from "./edited";
+import { LazyCheck } from "./lazy";
 import { ListedCheck } from "./listed";
 import { TouchedCheck } from "./touched";
 import { RelaunchCheck } from "./relaunch";
@@ -198,6 +199,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   change at 400 ids within twice those at 40 (`minted.ts`).
  * - `listed`: {@link Cost}: the bytes a one-row edit sends the device at 64 and 640 rows shown,
  *   each below plain Convex's answer of the query (`listed.ts`).
+ * - `lazy`: a keystroke in a field a held list never reads reruns none of its 1 or 10 observers'
+ *   pages (`lazy.ts`).
  * - `edited`: {@link Admitted}: a push of a record writing only plain fields makes one component
  *   call, and a second device holding the page receives at most two answers a change (`edited.ts`).
  * - `touched`: {@link Cost}: one change to 1,000 held pages, paged or asked at once, costs the
@@ -481,6 +484,7 @@ const SPECS: Record<string, Spec> = {
   priority: { devices: 1, notes: 0, into: one },
   open: { devices: 1, notes: 0, into: one },
   listed: { devices: 1, notes: 0, into: one },
+  lazy: { devices: 1, notes: 0, into: one },
   edited: { devices: 1, notes: 0, into: one },
   touched: { devices: 1, notes: 0, into: one },
   relaunch: { devices: 1, notes: 0, into: one },
@@ -825,6 +829,8 @@ if (workload === "search") {
   await new OpenCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "listed") {
   await new ListedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "lazy") {
+  await new LazyCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "edited") {
   await new EditedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "touched") {

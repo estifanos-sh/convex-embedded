@@ -4,7 +4,7 @@ An app row holds only its declared fields; every piece of protocol state lives i
 
 ## Protocol
 
-The component holds each collaborative field's head, log and versions by `fieldRef`, the lineage id of
+The component holds each collaborative field's head, manifest, log and versions by `fieldRef`, the lineage id of
 a row a replica inserted offline, each replica's admission row, and the pages each replica holds.
 
 ## Schema

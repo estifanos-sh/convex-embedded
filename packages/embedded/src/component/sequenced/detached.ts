@@ -40,6 +40,7 @@ const DELETE = {
 type Range = (take: number) => Promise<readonly { _id: Id<Held> }[]>;
 type Held =
   | "heads"
+  | "manifests"
   | "floors"
   | "sweeps"
   | "logPages"
@@ -333,6 +334,14 @@ export class Detached {
         (take) =>
           db
             .query("heads")
+            .withIndex("by_field", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "manifests",
+        (take) =>
+          db
+            .query("manifests")
             .withIndex("by_field", (q) => q.eq("field", field))
             .take(take),
       ],

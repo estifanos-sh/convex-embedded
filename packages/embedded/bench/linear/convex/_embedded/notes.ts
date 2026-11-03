@@ -26,6 +26,7 @@ export const { replicated, revisions } = new Module({
       seed: "mutation",
       set: "mutation",
       text: "query",
+      titled: "query",
       type: "mutation",
       typeAll: "mutation",
     },

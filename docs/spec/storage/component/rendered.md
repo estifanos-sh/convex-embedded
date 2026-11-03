@@ -43,11 +43,12 @@ never the value whole.
 
 ## Hosted
 
-A hosted read (a query, a page run) reads a batch of rows a call, each row's heads in one range
-(storage/component/heads.md, Ranged). Its lineage is the one its heads keep (storage/component/heads.md,
-Head), its hosted id where they keep none, and for a row holding no head the one its insertion
-carries (fields/lineage.yaml, Carried); a field it declares with no head has not started, and a head
-past seq 0 is a started field, its `field` the `fieldRef`.
+A hosted read (a query, a page run) reads a batch of rows a call, each row's heads and manifests as
+storage/component/heads.md, Ranged states. Its lineage is the one its heads and manifests keep
+(storage/component/heads.md, Head, Manifest), its hosted id where they keep none, and for a row
+holding no head the one its insertion carries (fields/lineage.yaml, Carried); a field it declares
+with no head has not started, and a head past seq 0 is a started field, its `field` the
+`fieldRef`, as its manifest also answers.
 
 ## Built
 
@@ -69,7 +70,7 @@ size (fields/disclosure.yaml, Outlined).
 
 A hosted read answers each field's `fieldRef`, and for a built one its seq, value and the page's
 capability; an unbuilt one answers seq 0 and its capability until its start, and from then its
-`fieldRef` alone, a manifest.
+`fieldRef` alone, a manifest, each read off its manifest where the read does not show it.
 
 ## Base
 
@@ -84,5 +85,7 @@ its head.
 
 ## Rerun
 
-A page whose run read a row reruns whenever any collaborative field of the row moves, as a Convex
-query reading a document reruns when any field of it changes.
+A page whose run read a row reruns whenever a collaborative field of the row that it shows (built,
+returned or outlined) moves, or any field of the row starts or goes; a field it neither read nor
+returned moves under it rerunning nothing (fields/disclosure.yaml, Lazy), its manifest the same at
+every seq (sync/pages.yaml, Hash).

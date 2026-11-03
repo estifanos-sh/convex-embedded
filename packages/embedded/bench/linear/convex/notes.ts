@@ -251,6 +251,18 @@ export const list = replicated.query({
   },
 });
 
+/** The notes of `run`, each by its plain text alone, a page at a time: its rich body never read. */
+export const titled = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("notes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map(({ _id, plain }) => ({ _id, plain })) };
+  },
+});
+
 /** The ids of the notes of `run`, a page at a time: a list that reads no collaborative field. */
 export const ids = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },

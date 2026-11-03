@@ -25,6 +25,7 @@ import type {
 export const CLEARED = [
   "detached",
   "heads",
+  "manifests",
   "plans",
   "searchDuties",
   "searchMarks",

@@ -35,6 +35,8 @@ export class Frames {
   private readonly mutating = new Set<number>();
   private readonly acks = new Set<number>();
   private acked = 0n;
+  private answered = 0n;
+  mutations = 0;
   private reached = 0n;
   private waiting: { reached: () => boolean; resolve: () => void }[] = [];
 
@@ -43,6 +45,8 @@ export class Frames {
     if (!record(frame)) return;
     if (frame.type === "Mutation") {
       this.mutating.add(Number(frame.requestId));
+      this.mutations += 1;
+      this.check();
       const [arg] = Array.isArray(frame.args) ? frame.args : [];
       const kind = record(arg) && record(arg.request) ? arg.request.kind : undefined;
       if (kind === "ack" || kind === "hold") this.acks.add(Number(frame.requestId));
@@ -67,12 +71,18 @@ export class Frames {
     if (frame.type === "MutationResponse") {
       const id = Number(frame.requestId);
       this.mutating.delete(id);
-      if (this.acks.delete(id)) this.acked = Frames.ts(frame.ts) ?? this.acked;
+      const ts = Frames.ts(frame.ts);
+      if (ts !== undefined && ts > this.answered) this.answered = ts;
+      if (this.acks.delete(id)) this.acked = ts ?? this.acked;
     } else if (frame.type === "Transition" && record(frame.endVersion)) {
       this.reached = Frames.ts(frame.endVersion.ts) ?? this.reached;
       for (const modification of Array.isArray(frame.modifications) ? frame.modifications : [])
         if (record(modification)) this.asking.delete(Number(modification.queryId));
     }
+    this.check();
+  }
+
+  private check(): void {
     this.waiting = this.waiting.filter((waiter) => {
       if (!waiter.reached()) return true;
       waiter.resolve();
@@ -86,6 +96,13 @@ export class Frames {
 
   settled(): Promise<true> {
     return this.until(() => this.acked > 0n && this.reached >= this.acked);
+  }
+
+  /** Past `sent` mutations, each answered and a transition reached past the last. */
+  caught(sent: number): Promise<true> {
+    return this.until(
+      () => this.mutations > sent && this.mutating.size === 0 && this.reached >= this.answered,
+    );
   }
 
   take(): Record<string, number> {

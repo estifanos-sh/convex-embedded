@@ -41,9 +41,12 @@ Lazy:
   rule: >-
     An unread field is never built, but where a run of the same query read it or the query's
     declared `returns` holds it beside `_id: v.id` of its table, a prediction (sync/pages.yaml,
-    Predicted), and, unless the result returns it (Returned), replicates as a lazy manifest, so its
-    edits rerun nothing and a page's work does not grow with it; no run counts a read field empty.
+    Predicted), and, unless the result returns it (Returned), replicates as a lazy manifest, read
+    off its manifest and never its head (storage/component/heads.md, Manifest), so its edits rerun
+    nothing, on the deployment or the device, and a page's work does not grow with it; no run
+    counts a read field empty.
   from: [principles.Cost, principles.Deterministic]
+  checked: [lazy]
 
 Capability:
   rule: >-

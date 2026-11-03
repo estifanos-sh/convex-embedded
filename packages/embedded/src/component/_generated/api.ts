@@ -62,6 +62,7 @@ import type * as sequenced_kinds from "../sequenced/kinds.js";
 import type * as sequenced_lineage from "../sequenced/lineage.js";
 import type * as sequenced_links from "../sequenced/links.js";
 import type * as sequenced_log from "../sequenced/log.js";
+import type * as sequenced_manifests from "../sequenced/manifests.js";
 import type * as sequenced_named from "../sequenced/named.js";
 import type * as sequenced_opening from "../sequenced/opening.js";
 import type * as sequenced_overlay from "../sequenced/overlay.js";
@@ -164,6 +165,7 @@ const fullApi: ApiFromModules<{
   "sequenced/lineage": typeof sequenced_lineage;
   "sequenced/links": typeof sequenced_links;
   "sequenced/log": typeof sequenced_log;
+  "sequenced/manifests": typeof sequenced_manifests;
   "sequenced/named": typeof sequenced_named;
   "sequenced/opening": typeof sequenced_opening;
   "sequenced/overlay": typeof sequenced_overlay;

@@ -35,19 +35,30 @@ store opened on a version's row (a branch's, a snapshot's later answer pages) re
 A head a hosted `B` hands through the application leaves them behind. So a text whose version fits
 the budget is read whole from its head.
 
+## Manifest
+
+Beside each head is its field's manifest (`manifests`): its `fieldRef`, its row, name and lineage as
+the head keeps them, and whether the head stands past seq 0. It is written in the transaction that
+inserts the head, rewritten only by the placement first moving the head past seq 0, and deleted
+with the head, so it changes only when the field starts or goes, never as it moves.
+
 ## Ranged
 
-A row's heads are adjacent on one index, and a hosted read takes all of them in one range whatever
-fields it shows, so it costs an index query a row and reruns when any field of the row moves, as a
-Convex query reading a document does (storage/component/rendered.md, Rerun). Above Convex's 4,096
-ranges a transaction, a read stops on that limit.
+A hosted read of a row reads the heads of the fields it shows (built, returned or outlined) and, if
+it is asked any it does not show, the row's manifests in one index range, which alone answer those
+(storage/component/rendered.md, Answers): a row asked every field of its table and showing them
+all reads its heads in one range, any other the heads it shows each by its name. So no head of a
+field it does not show is in its read set, and its page reruns when a field it shows moves or any
+field of the row starts or goes, never when one it does not show moves
+(storage/component/rendered.md, Rerun; fields/disclosure.yaml, Lazy). Above Convex's 4,096 ranges a
+transaction, a read stops on that limit.
 
 ## Twice
 
-A render of rows an earlier render in the same transaction ranged (a field only the run's result
-holds, fields/disclosure.yaml, Again) reads only the heads of the fields it builds, each by its name,
-on the lineage the earlier one answered: the transaction has read their range, so the page reruns
-as it would, and a row costs the fields its result builds, not its heads again.
+A render of rows an earlier render in the same transaction read (a field only the run's result
+holds, fields/disclosure.yaml, Again) is asked only the fields it did not yet answer as now asked,
+on the lineage the earlier one answered, and reads as Ranged states: the heads of those it shows,
+each by its name, so a row costs the fields its result builds, not its heads again.
 
 ## Tracks
 

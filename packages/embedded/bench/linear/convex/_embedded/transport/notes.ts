@@ -21,6 +21,7 @@ const $transports = Transport.of($app, "notes", [
   "seed",
   "set",
   "text",
+  "titled",
   "type",
   "typeAll",
 ]);
@@ -41,6 +42,7 @@ export const {
   seed,
   set,
   text,
+  titled,
   type,
   typeAll,
 } = $transports;

@@ -24,7 +24,7 @@ import type { Mark } from "../../../../docs/spec/search/versions.yaml";
 import type { Branches, Expiry } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Bound, Clock, Counter, Resend } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Head } from "../../../../docs/spec/storage/component/heads.md";
+import type { Head, Manifest } from "../../../../docs/spec/storage/component/heads.md";
 import type { Copy } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
 import type { Ids, Pages } from "../../../../docs/spec/storage/component/versions.md";
@@ -41,7 +41,8 @@ export const declaredValidator = v.array(
 );
 
 /**
- * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies ({@link Copy}),
+ * The component's tables ({@link Protocol}): heads ({@link Head}) and their manifests
+ * ({@link Manifest}), rendered copies ({@link Copy}),
  * the id index ({@link Ids}) and pages ({@link Pages}); overrides and floors ({@link Branches},
  * {@link Expiry}), each writer's admission ({@link Counter}, {@link Clock}, {@link Bound}) and receipts ({@link Resend}), the
  * rows replicas inserted offline ({@link Carried}), a text's fold cursors ({@link Cursor}) and
@@ -58,6 +59,16 @@ export default defineSchema({
    * a hosted write move a head row, so pushes never conflict; a push writes one only to start it.
    */
   heads: defineTable(headFields)
+    .index("by_field", ["field"])
+    .index("by_table_and_rowid_and_name", ["table", "rowId", "name"]),
+  manifests: defineTable({
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
+    field: v.string(),
+    lineage: v.optional(v.string()),
+    started: v.boolean(),
+  })
     .index("by_field", ["field"])
     .index("by_table_and_rowid_and_name", ["table", "rowId", "name"]),
   /**

@@ -300,7 +300,13 @@ bytes per row shown within 4x of plain Convex's at both, and the documents the o
 acks) write a row shown, counted from the function log, at 640 rows within 1.5x of those at 64
 (one first pin a field the open discloses, docs/spec/fields/pins.yaml, Held); docs/spec/sync/pages.yaml,
 Watch, Cost, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/pins.yaml, Held,
-`bench/listed.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
+`bench/listed.ts`), `lazy` (1 and then 10 devices hold a list of 64 notes that reads each note's
+plain text and never its rich body, and the deployment types 8 keystrokes into one body after the
+one that starts it, each followed by a write of every device it waits to see answered: the runs of
+`embedded:pull` a keystroke, counted from the backend's log, are 0, reported with the documents they read,
+a round of the devices' writes alone and the page answers each device receives,
+docs/spec/fields/disclosure.yaml, Lazy, docs/spec/storage/component/rendered.md, Rerun,
+`bench/lazy.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
 row's plain field 8 times, each once the other shows the last: each edit takes one push, which
 makes one component call, counted off the function log through a bench-only log of the bench
 application's calls into its component (`bench/linear/convex/calls.ts`), and the other device receives two
