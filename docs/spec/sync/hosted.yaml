@@ -37,12 +37,13 @@ Action:
 
 Missing:
   rule: >-
-    The pack names every query and mutation of the application, the device's and the deployment's,
-    so a call or watch of a path it names neither way, or of a `local/` path it does not register,
-    is refused at once, online or offline, as the deployment refuses it: `EMBEDDED_INVALID_ARGUMENT`
-    with Convex's text, `Could not find public function for '<path>'.`, never waiting for a session
-    to answer the same. An action of any other path is the deployment's (Action), since the pack never
-    names a `"use node"` action.
+    The pack names every function of the application, the device's and the deployment's, a `"use
+    node"` module's by the names it exports, read without running it, each an action, the one kind
+    Convex's Node runtime defines. So a call or watch of a path it names neither way, or of a
+    `local/` path it does not register, is refused at once, online or offline, as the deployment
+    refuses it: `EMBEDDED_INVALID_ARGUMENT` with Convex's text, `Could not find public function for
+    '<path>'.`, never waiting for a session to answer the same. A name a `"use node"` module exports
+    that holds no function is the deployment's to refuse.
   from: [principles.Convex, principles.Events, principles.Typed]
 
 Ids:

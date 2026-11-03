@@ -10,7 +10,7 @@ Named:
   rule: >-
     The pack names every hosted function by path and kind, so the device refuses a path no function
     has, or a query, `EMBEDDED_INVALID_ARGUMENT`, committing nothing.
-  from: [Any, principles.Convex, principles.Typed]
+  from: [Any, sync/hosted.Missing, principles.Convex, principles.Typed]
 
 Pending:
   rule: >-

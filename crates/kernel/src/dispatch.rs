@@ -133,7 +133,7 @@ impl Core {
             && self
                 .handlers
                 .as_ref()
-                .is_some_and(|handlers| handlers.remote(&request.name))
+                .is_some_and(|handlers| handlers.hosted(&request.name))
         {
             return self.hosted_action(call, request);
         }

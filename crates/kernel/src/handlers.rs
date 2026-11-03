@@ -46,9 +46,6 @@ pub(crate) use self::tracker::{Paged, ReadSet};
 
 pub(crate) use self::state::Pins;
 
-/// What every device-only function's path begins with (`local/registration.ts`).
-const LOCAL_PREFIX: &str = "local/";
-
 /// Convex's refusal of a call naming no function (`crates/udf/src/validation.rs`,
 /// `missing_or_internal_error`).
 #[cold]
@@ -609,11 +606,6 @@ impl Handlers {
     pub(crate) fn absent(&self, name: &str) -> bool {
         let name = canonical(name);
         self.registry.get(name).is_none() && self.registry.hosted(name).is_none()
-    }
-
-    /// docs/spec/sync/hosted.yaml, Missing
-    pub(crate) fn remote(&self, name: &str) -> bool {
-        !name.starts_with(LOCAL_PREFIX) && !self.local(name)
     }
 
     /// Whether `name` is a replicated mutation, which the deployment also runs as a client's call

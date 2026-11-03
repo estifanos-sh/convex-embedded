@@ -8,6 +8,7 @@
  *
  * @packageDocumentation
  */
+import type { Named } from "../../../../docs/spec/mutations/scheduler.yaml";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
@@ -43,10 +44,11 @@ interface Scan {
   manifest: EmbeddedFunctionManifest;
   /** Convex module IDs mapped to absolute source file paths. */
   modules: Record<string, string>;
+  /** What each `"use node"` module exports, by its Convex module ID ({@link Named}). */
+  node: Record<string, readonly string[]>;
 }
 
 const LOCAL_ENTRYPOINT = "@estifanos-sh/convex-embedded/local";
-const SYSTEM_MODULE_RE = /^(?:crons|http)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
 /**
  * The embedded bundle of one project: its schema and function modules, the device-only modules
@@ -93,6 +95,7 @@ export class Bundle {
   readonly generated: Generated;
   /** The virtual modules a platform entry imports. */
   readonly virtual: Virtual;
+  readonly #node: Scan["node"];
   #pack: Packed | undefined;
 
   constructor(
@@ -103,6 +106,7 @@ export class Bundle {
     this.modules = scan.modules;
     this.localModules = scan.localModules;
     this.manifest = scan.manifest;
+    this.#node = scan.node;
     this.files = new Set([project.schemaPath, ...graph.files]);
     this.reach = Object.fromEntries(
       Object.entries(this.modules).map(([moduleId, file]) => [
@@ -192,16 +196,12 @@ export class Bundle {
     }
 
     const scanned = new Set<string>();
+    const node: Scan["node"] = {};
     const seen = new Map<string, string>();
     for (const file of convexFiles) {
-      const name = path.basename(file);
-      if (file === project.generatedPath || SYSTEM_MODULE_RE.test(name)) continue;
+      if (file === project.generatedPath) continue;
       if (file === project.schemaPath || file === project.embeddedPath) continue;
       if (project.generates(file)) continue;
-      if (graph.source(file).node) {
-        graph.place(file, "node");
-        continue;
-      }
       const moduleId = Project.moduleId(project.convexDir, file);
       const existing = seen.get(moduleId);
       if (existing !== undefined) {
@@ -210,7 +210,10 @@ export class Bundle {
         );
       }
       seen.set(moduleId, file);
-      scanned.add(file);
+      if (graph.source(file).node) {
+        graph.place(file, "node");
+        node[moduleId] = await exported(resolver, graph, file);
+      } else scanned.add(file);
     }
     const evaluated = await Evaluator.open(project, resolver, [...scanned]);
     for (const [file, failure] of evaluated.failures) {
@@ -257,7 +260,7 @@ export class Bundle {
     ];
     for (const file of entrypoints) await graph.visit(file);
 
-    return new Bundle(project, graph, { localModules, manifest, modules });
+    return new Bundle(project, graph, { localModules, manifest, modules, node });
   }
 
   /** The device pack: the bundle's functions as the QuickJS bytecode the core runs. */
@@ -270,7 +273,7 @@ export class Bundle {
    * registry carries, its manifest signed with `signingKey` when one is given.
    */
   async compile(signingKey?: string, dir: string = this.generated.pack): Promise<this> {
-    this.#pack ??= await Packer.pack(this, dir, signingKey);
+    this.#pack ??= await Packer.pack(this, this.#node, dir, signingKey);
     return this;
   }
 
@@ -282,6 +285,26 @@ export class Bundle {
       ? moduleId
       : undefined;
   }
+}
+
+/** What a `"use node"` module exports, read unevaluated: its top level may need its deployment. */
+async function exported(resolver: Resolver, graph: ModuleGraph, file: string): Promise<string[]> {
+  const names = new Set(graph.source(file).exports);
+  const reached = new Set([file]);
+  for (const at of reached)
+    for (const specifier of (await graph.read(at)).stars) {
+      let target: string | undefined;
+      try {
+        target = resolver.resolve(at, specifier);
+      } catch {
+        continue;
+      }
+      if (target === undefined || reached.has(target)) continue;
+      reached.add(target);
+      for (const name of (await graph.read(target)).exports)
+        if (name !== "default") names.add(name);
+    }
+  return [...names].sort();
 }
 
 async function exists(file: string, message: string): Promise<void> {

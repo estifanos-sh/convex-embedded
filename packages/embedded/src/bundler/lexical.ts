@@ -15,6 +15,8 @@ export class Lexical {
   readonly exports: readonly string[];
   /** Whether the module re-exports another with `export *`. */
   readonly star: boolean;
+  /** The specifiers of the modules `export * from` re-exports every name of but the default. */
+  readonly stars: readonly string[];
   /**
    * The function references the module spells through `api` or `internal` from Convex's generated
    * `_generated/api`, each as the static path of its chain (`api.documents.read` is
@@ -63,12 +65,15 @@ export class Lexical {
       .map(({ specifier, type }) => ({ specifier, type }));
     const exports = new Set<string>();
     let star = false;
+    const stars: string[] = [];
     for (const statement of module.staticExports) {
       for (const entry of statement.entries) {
         if (entry.isType) continue;
         if (entry.importName.kind === "All" || entry.importName.kind === "AllButDefault") {
           star = true;
         }
+        if (entry.importName.kind === "AllButDefault" && entry.moduleRequest !== null)
+          stars.push(entry.moduleRequest.value);
         const exported = named(entry.exportName);
         if (exported === undefined) continue;
         exports.add(exported);
@@ -76,6 +81,7 @@ export class Lexical {
     }
     this.exports = [...exports].sort();
     this.star = star;
+    this.stars = stars;
     this.references = references(module, program);
   }
 

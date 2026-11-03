@@ -120,7 +120,12 @@ export class Packer {
    * The pack `bundle` compiles to, written to the directory `dir`, its manifest signed with
    * `signingKey` when one is given ({@link Signed}).
    */
-  static async pack(bundle: Bundle, dir: string, signingKey?: string): Promise<Packed> {
+  static async pack(
+    bundle: Bundle,
+    node: Readonly<Record<string, readonly string[]>>,
+    dir: string,
+    signingKey?: string,
+  ): Promise<Packed> {
     const signing = signingKey === undefined ? undefined : Packer.#signing(signingKey);
     const seed = signing?.seed;
     const schema = RuntimeSchema.join(bundle.project.analysis.storeSchema);
@@ -140,7 +145,7 @@ export class Packer {
       const js = path.join(out, "js");
       const plugins = [server(), rev(path.join(functions, REV_FILE))];
       const held = {
-        functions: hosted(bundle.manifest),
+        functions: hosted(bundle.manifest, node),
         tables: bundle.project.analysis.placements.remoteTables,
       };
       await new Device(root(), functions, files, plugins, held).write(js);
@@ -271,12 +276,18 @@ function common(files: readonly string[]): string {
   return held;
 }
 
-/** The manifest's hosted functions by the path Convex names each by: a default export by its module. */
-function hosted(manifest: EmbeddedFunctionManifest): Record<string, Registration["kind"]> {
+/** The deployment's functions by Convex path; a `"use node"` module defines actions alone. */
+function hosted(
+  manifest: EmbeddedFunctionManifest,
+  node: Readonly<Record<string, readonly string[]>>,
+): Record<string, Registration["kind"]> {
   const named: Record<string, Registration["kind"]> = {};
+  const spelled = (moduleId: string, name: string) =>
+    name === "default" ? moduleId : `${moduleId}:${name}`;
   for (const [moduleId, registrations] of Object.entries(manifest))
     for (const [name, { kind, placement }] of Object.entries(registrations))
-      if (placement === "remote")
-        named[name === "default" ? moduleId : `${moduleId}:${name}`] = kind;
+      if (placement === "remote") named[spelled(moduleId, name)] = kind;
+  for (const [moduleId, names] of Object.entries(node))
+    for (const name of names) named[spelled(moduleId, name)] = "action";
   return named;
 }
