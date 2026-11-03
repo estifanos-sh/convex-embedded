@@ -6,11 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use storage::AuthoritativeRow;
 
 use super::{dispatch::PushLane, feeds::Feeds, scope::Scope, session::Session, RemoteSubscription};
-use crate::{
-    codec, pull,
-    sync::{Timestamp, Value},
-    ChangedRow, RemoteError, RemoteResult, RemoteTick,
-};
+use crate::{pull, sync::Timestamp, ChangedRow, RemoteError, RemoteResult, RemoteTick};
 
 pub(crate) struct PendingRemoteWrite {
     pub pull_changes: usize,
@@ -237,63 +233,15 @@ impl PullLane {
         (write, pull_changes, disclosure)
     }
 
-    /// `value`'s encoding as a length-prefixed part of `hash`, streamed rather than built.
-    fn frame(hash: &mut value::Hasher, value: &Value) {
-        let mut size = value::Writer::measure();
-        value.write(&mut size);
-        let length = u32::try_from(size.size()).unwrap_or(u32::MAX);
-        hash.fixed(&length.to_be_bytes()).value(value);
-    }
-
     /// One page's part of the retained result `descriptor` names, at `position` among its
     /// query's pages: its skeleton, the rows it splices in, and the page whose membership holds
-    /// its rows (`page`, its subscription), with
-    /// `skeleton_hash` covering the skeleton and its rows so a change to the rows alone still
-    /// writes. The result is moved into the part, and the hash takes each encoding as it is made.
+    /// its rows (`page`, its subscription). The result is moved into the part.
     pub(crate) fn result_part(
         descriptor: &RemoteSubscription,
         position: String,
         payload: pull::PullResult,
         page: Option<String>,
     ) -> storage::ResultEntry {
-        let mut hash = value::Hasher::new(value::Domain::SKELETON);
-        Self::frame(&mut hash, &payload.skeleton);
-        let addresses = Value::Array(
-            payload
-                .rows
-                .iter()
-                .map(|row| {
-                    let address = codec::Object::default()
-                        .text("path", &row.path)
-                        .text("table", &row.table)
-                        .text("rowId", &row.row_id);
-                    if row.keys.is_empty() {
-                        address.finish()
-                    } else {
-                        address
-                            .value(
-                                "keys",
-                                Value::Array(row.keys.iter().cloned().map(Value::String).collect()),
-                            )
-                            .finish()
-                    }
-                })
-                .collect(),
-        );
-        Self::frame(&mut hash, &addresses);
-        drop(addresses);
-        for field in &payload.fields {
-            for text in [
-                &field.path,
-                &field.table,
-                &field.row_id,
-                &field.field,
-                &field.at,
-            ] {
-                hash.bytes(text.as_bytes());
-            }
-            hash.fixed(&field.seq.to_be_bytes());
-        }
         let rows = payload
             .rows
             .into_iter()
@@ -304,15 +252,14 @@ impl PullLane {
                 keys: row.keys,
             })
             .collect();
-        storage::ResultEntry {
-            key: descriptor.result_cache_key.clone(),
+        storage::ResultEntry::new(
+            descriptor.result_cache_key.clone(),
             position,
-            skeleton: payload.skeleton,
+            payload.skeleton,
             rows,
-            fields: payload.fields,
+            payload.fields,
             page,
-            skeleton_hash: hash.finish(),
-        }
+        )
     }
 
     /// Applies the next staged page write, unless a push is on the wire: a page write lands only

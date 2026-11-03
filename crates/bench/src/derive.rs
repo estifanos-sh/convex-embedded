@@ -55,9 +55,37 @@ fn rows(path: Option<&String>) -> ExitCode {
         eprintln!("the row fixture names no change");
         return ExitCode::FAILURE;
     };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the fixture's seqs are small whole numbers"
+    )]
+    let seq = |name: &str| match fixture.get("moved")?.get(name)? {
+        storage::Value::Float64(seq) => Some(*seq as u64),
+        _ => None,
+    };
+    let row = |name| change.get(name).and_then(storage::Value::as_str);
+    let (Some(table), Some(id), Some(field), Some(from), Some(to)) = (
+        row("table"),
+        row("rowId"),
+        fixture
+            .get("moved")
+            .and_then(|moved| moved.get("field"))
+            .and_then(storage::Value::as_str),
+        seq("from"),
+        seq("to"),
+    ) else {
+        eprintln!("the row fixture names no row or no move");
+        return ExitCode::FAILURE;
+    };
     match remote::pull::hashes(std::slice::from_ref(change), fixture.get("files")).as_deref() {
         Ok([(plain, print)]) => {
+            let Some(moved) = print.moved(table, id, field, (from, to)) else {
+                eprintln!("the row fixture's {field} is not at seq {from}");
+                return ExitCode::FAILURE;
+            };
             println!("ROW {plain} {}", Hex::encode(&print.print));
+            println!("MOVED {}", Hex::encode(&moved.print));
             ExitCode::SUCCESS
         }
         Ok(_) => ExitCode::FAILURE,

@@ -14,7 +14,8 @@
     },
     "merge": [
       { "field": "title", "seq": 3, "cap": "b7f1863cda4f0f0577002318f3525cbf" },
-      { "field": "body", "lazy": true, "ref": "r1" }
+      { "field": "body", "lazy": true, "ref": "r1" },
+      { "field": "summary", "seq": 9, "ref": "r2" }
     ],
     "files": ["kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5e", "kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5f"]
   },
@@ -25,5 +26,6 @@
     },
     { "storageId": "kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5f", "file": null }
   ],
-  "merged": ["title", "body"]
+  "merged": ["title", "body", "summary"],
+  "moved": { "field": "title", "from": 3, "to": 4 }
 }

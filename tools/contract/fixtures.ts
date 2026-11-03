@@ -43,6 +43,7 @@ interface Fixture {
   };
   files: { storageId: string; file: { sha256: string } | null }[];
   merged: string[];
+  moved: { field: string; from: number; to: number };
 }
 
 interface Registry {
@@ -66,7 +67,7 @@ const { Domain, Keyed } = await load<Registry>("src/lib/domain.ts");
 if (process.argv[3] !== undefined) {
   const { hashDocument, fingerprint } = await load<Hashes>("src/lib/hash.ts");
   const fixture: Fixture = JSON.parse(readFileSync(process.argv[3], "utf8"));
-  const { change, files, merged } = fixture;
+  const { change, files, merged, moved } = fixture;
   const fields: Record<string, unknown> = Object.fromEntries(
     Object.entries(change.fields).map(([name, value]) => [name, jsonToConvex(value)]),
   );
@@ -74,18 +75,18 @@ if (process.argv[3] !== undefined) {
   for (const field of merged) fields[field] = "merged";
   const plain = hashDocument(fields, merged);
   const digests = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
-  const print = fingerprint(
-    change.table,
-    change.rowId,
-    plain,
-    change.merge.map((manifest) =>
-      Object.fromEntries(
-        Object.entries(manifest).map(([key, value]) => [key, jsonToConvex(value)]),
-      ),
-    ),
-    change.files.map((id) => [id, digests.get(id) ?? null]),
+  const manifests = change.merge.map((manifest) =>
+    Object.fromEntries(Object.entries(manifest).map(([key, value]) => [key, jsonToConvex(value)])),
   );
-  process.stdout.write(`ROW ${plain} ${Hex.encode(print)}\n`);
+  const named = change.files.map((id) => [id, digests.get(id) ?? null] as const);
+  const print = fingerprint(change.table, change.rowId, plain, manifests, named);
+  const after = manifests.map((manifest) =>
+    manifest.field === moved.field && manifest.seq === moved.from
+      ? { ...manifest, seq: moved.to }
+      : manifest,
+  );
+  const shifted = fingerprint(change.table, change.rowId, plain, after, named);
+  process.stdout.write(`ROW ${plain} ${Hex.encode(print)}\nMOVED ${Hex.encode(shifted)}\n`);
   process.exit(0);
 }
 

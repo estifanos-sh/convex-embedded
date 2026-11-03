@@ -1496,9 +1496,9 @@ fn pending_row(dir: &Path, n: usize) -> Result<u64, StorageError> {
 }
 
 /// The bytes the store holds for each of `n` rows one held page lands, its retained result
-/// splicing each row in as a paginated query's page does.
-fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let store = open_notes(dir, &format!("scale-held-row-{n}"))?;
+/// splicing each row in as a paginated query's page does, `disclosed` its collaborative field.
+fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageError> {
+    let store = open_notes(dir, &format!("scale-held-row-{n}-{disclosed}"))?;
     let rows = (0..n)
         .map(|at| {
             let mut row = Object::new();
@@ -1546,21 +1546,56 @@ fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
         page: Some(subscription.clone()),
         skeleton_hash: [0; 32],
     };
+    let holdings = if disclosed {
+        rows.iter()
+            .enumerate()
+            .map(|(at, row)| storage::Holding {
+                fingerprint: Some(storage::Fingerprint::new(
+                    NOTES,
+                    &row.server_document_id,
+                    Object::from([
+                        ("files", Value::Array(Vec::new())),
+                        (
+                            "merge",
+                            Value::Array(vec![Value::Object(Object::from([
+                                ("field", Value::String(FIELD.to_owned())),
+                                ("seq", Value::Float64(5.0)),
+                            ]))]),
+                        ),
+                        ("plainHash", Value::String(row.plain_hash.clone())),
+                    ]),
+                )),
+                ..held_row(at)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let before = held(&store)?;
-    store.remote().page().write(RemotePageWrite {
-        subscription,
-        members: Membership::Whole(members),
-        projections: rows,
-        holdings: Vec::new(),
-        files: Vec::new(),
-        received_time: 1,
-        results: vec![result],
-        kept: false,
-        stands: false,
-        observed: None,
-    })?;
+    let (usage, written) = HEAP.measure(|| {
+        store.remote().page().write(RemotePageWrite {
+            subscription,
+            members: Membership::Whole(members),
+            projections: rows,
+            holdings,
+            files: Vec::new(),
+            received_time: 1,
+            results: vec![result],
+            kept: false,
+            stands: false,
+            observed: None,
+        })
+    });
+    written?;
     let n = u64::try_from(n).unwrap_or(u64::MAX);
-    Ok(held(&store)?.saturating_sub(before) / n)
+    let bytes = held(&store)?.saturating_sub(before) / n;
+    println!(
+        "held row{}: {bytes} bytes held, {} bytes allocated, {} peak heap bytes a row",
+        if disclosed { " disclosing a field" } else { "" },
+        usage.allocated / n,
+        usage.peak / n
+    );
+    Ok(bytes)
 }
 
 fn commit(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
@@ -1855,8 +1890,16 @@ pub(crate) fn bytes(dir: &Path) -> Result<bool, StorageError> {
         "held row",
         "bytes held a row",
         1_000,
-        holding(dir, 1_000)?,
-        holding(dir, 10_000)?,
+        holding(dir, 1_000, false)?,
+        holding(dir, 10_000, false)?,
+    );
+    flat &= super::flat(
+        "B4",
+        "held row disclosing a field",
+        "bytes held a row",
+        1_000,
+        holding(dir, 1_000, true)?,
+        holding(dir, 10_000, true)?,
     );
     flat &= super::flat(
         "B7",

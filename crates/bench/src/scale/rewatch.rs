@@ -24,6 +24,9 @@
 //! `piece`: a split's later piece the store refuses is read again whole, once
 //! (docs/spec/queries/watches.yaml, `StoreRefused`).
 //!
+//! `torn`: a crash between the write that carries a split's parts and the discard of a piece the
+//! store refused leaves the piece's part cleared and the piece to be read again.
+//!
 //! `untaken`: a `rows` answer the store takes nothing of, then the next; the page lands whole,
 //! held once, in the session and reopened (docs/spec/sync/pages.yaml, Untaken).
 //!
@@ -467,6 +470,200 @@ fn piece_gate(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+fn torn_page(
+    position: &str,
+    at: usize,
+    table: &str,
+) -> (storage::RemoteHeldPage, storage::RemotePageWrite) {
+    let subscription = format!("page:{at}");
+    let member = storage::RemoteMember {
+        table: table.to_owned(),
+        server_document_id: format!("r{at}"),
+    };
+    let holding = storage::Holding {
+        member: member.clone(),
+        fields: Vec::new(),
+        lazy: Vec::new(),
+        files: Vec::new(),
+        fingerprint: None,
+    };
+    let record = storage::RemoteHeldPage {
+        subscription: subscription.clone(),
+        scope: "notes:list:1".to_owned(),
+        function: "notes:list".to_owned(),
+        args: Value::Object(value::Object::new()),
+        position: position.to_owned(),
+        answered: true,
+        cursor: Some(format!("c{at}")),
+        last: Some(format!("r{at}")),
+        era: 0,
+        result_key: "notes:list:1".to_owned(),
+        prints: Vec::new().into(),
+        part: Some(format!("{at:064}")),
+        owed: false,
+        seam: Some(Value::Object(value::Object::new())),
+        closing: false,
+    };
+    let projection = storage::AuthoritativeRow {
+        table: table.to_owned(),
+        ..super::driver::disclosing(&holding)
+    };
+    let write = storage::RemotePageWrite {
+        subscription,
+        members: storage::Membership::Whole(vec![member]),
+        projections: vec![projection],
+        holdings: vec![holding],
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+    };
+    (record, write)
+}
+
+fn torn_part(record: &storage::RemoteHeldPage, at: usize, table: &str) -> storage::ResultEntry {
+    let mut skeleton = value::Object::new();
+    skeleton.insert("page", Value::Array(vec![Value::Null]));
+    skeleton.insert("isDone", Value::Boolean(false));
+    skeleton.insert("continueCursor", Value::String(format!("c{at}")));
+    storage::ResultEntry::new(
+        record.result_key.clone(),
+        record.position.clone(),
+        Value::Object(skeleton),
+        vec![storage::ResultRow {
+            path: "/page/0".to_owned(),
+            table: table.to_owned(),
+            row_id: format!("r{at}"),
+            keys: Vec::new(),
+        }],
+        Vec::new(),
+        Some(record.subscription.clone()),
+    )
+}
+
+type Torn = (storage::RemoteHeldPage, storage::RemotePageWrite);
+
+/// docs/spec/queries/watches.yaml, `StoreRefused`
+fn torn(dir: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let (store, _) = super::driver::store(dir, "torn")?;
+    let write = |(record, page): &Torn,
+                 carried: &[storage::RemoteHeldPage],
+                 results: Vec<storage::ResultEntry>| {
+        let receipt = storage::RemotePageReceipt {
+            page_id: value::Hex::encode(
+                &value::Domain::PAGE_ID.hash(record.subscription.as_bytes()),
+            ),
+        };
+        let attempt = store.remote().page().attempt();
+        attempt.write(&record.subscription, &receipt.page_id)?;
+        let mut page = page.clone();
+        page.results = results;
+        let written = store.remote().held().write(page, &receipt, record, carried);
+        if written.is_err() {
+            attempt.resolve(&record.subscription)?;
+        }
+        written
+    };
+    (|| {
+        super::driver::prepare(&store, &crate::fixture::device::schema())?;
+        let pages = [
+            ("", 1, "notes"),
+            ("0001", 10_001, "foreign"),
+            ("0002", 20_001, "notes"),
+        ];
+        let [first, piece, last] =
+            pages.map(|(position, at, table)| torn_page(position, at, table));
+        let mut own = last.0.clone();
+        own.part = None;
+        write(&(own, last.1.clone()), &[], Vec::new())?;
+        if write(&piece, &[], Vec::new()).is_ok() {
+            return Err(storage::StorageError::Invariant(
+                "the store took a piece naming a foreign table".to_owned(),
+            ));
+        }
+        let parts = [&first, &piece, &last]
+            .into_iter()
+            .zip(pages)
+            .map(|((record, _), (_, at, table))| torn_part(record, at, table))
+            .collect();
+        write(&first, &[piece.0, last.0], parts)?;
+        Ok(())
+    })()
+    .map_err(|error: storage::StorageError| error.to_string())?;
+    let held = store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?;
+    let unheld = rows(&store, "notes:list:1")?
+        .into_iter()
+        .filter(|row| {
+            !held
+                .iter()
+                .any(|page| page.answered && page.last.as_deref() == Some(row.as_str()))
+        })
+        .collect();
+    let unanswered = held
+        .into_iter()
+        .filter(|page| !page.answered && page.part.is_none())
+        .map(|page| page.subscription)
+        .collect();
+    Ok((unheld, unanswered))
+}
+
+fn restored(dir: &Path) -> Result<Vec<String>, String> {
+    let (store, entropy) = super::driver::store(dir, "restored")?;
+    super::driver::prepare(&store, &crate::fixture::device::schema())
+        .map_err(|error| error.to_string())?;
+    let mut deployment = super::driver::entered(store, entropy, 3)?;
+    deployment.pieced = 1..2;
+    deployment.pieces = 2;
+    deployment.tampered = Some(10_001);
+    deployment.rerunning = true;
+    deployment.stall = Some(0);
+    deployment.drain()?;
+    let (store, pages) = deployment.close();
+    let (driver, socket) = relaunch(&store, 3)?;
+    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
+    deployment.pieced = 1..2;
+    deployment.pieces = 2;
+    deployment.rerunning = true;
+    deployment.input(Input::Connected {
+        socket,
+        result: Ok(()),
+    });
+    deployment.drain()?;
+    rows(&store, "notes:list:1")
+}
+
+fn torn_gate(dir: &Path) -> Result<bool, String> {
+    let (unheld, unanswered) = torn(dir)?;
+    let landed = restored(dir)?;
+    println!(
+        "torn: result rows of no held page [{}]; pages read again at restore [{}]; landed after a relaunch [{}]",
+        unheld.join(","),
+        unanswered.join(","),
+        landed.join(",")
+    );
+    let whole = landed == ["r1", "r10001", "r20001"];
+    let held = unheld.is_empty() && unanswered == ["page:10001"] && whole;
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "torn: a crash before a refused piece's discard leaves it to be read again",
+            "result rows of no held page, pages read again at restore",
+            (0, 1),
+            (small(unheld.len()), small(unanswered.len())),
+            "= 0, 1, whole after a relaunch",
+            held
+        )
+    );
+    Ok(held)
+}
+
 /// The rows the page of `notes:list:0` fingerprints, its result names, and of `rows` the store
 /// holds.
 fn holding(store: &EmbeddedStore, rows: &[&str]) -> Result<[Vec<String>; 3], String> {
@@ -630,8 +827,7 @@ fn untaken_gate(dir: &Path) -> Result<bool, String> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let mut held = untaken_gate(dir)?;
-    held &= piece_gate(dir)?;
+    let mut held = untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)?;
     let (left, answered, ordered) = rekeyed(dir)?;
     let distinct = answered
         .iter()

@@ -6,7 +6,7 @@ use crate::store::{
     RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::{Holding, Membership, Origin, OriginKind};
+use crate::types::{Holding, Membership, Origin, OriginKind, ResultEntry};
 
 /// What a write that moves no row answers.
 fn unwritten() -> RemotePageWriteResult {
@@ -339,6 +339,34 @@ impl Envelope<'_> {
 }
 
 impl Txn<'_> {
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
+    fn held_unheld(
+        &self,
+        carried: &[RemoteHeldPage],
+        results: &mut [ResultEntry],
+    ) -> Result<Vec<bool>, StorageError> {
+        let identity = self.identity_key.read();
+        let mut unheld = Vec::with_capacity(carried.len());
+        for other in carried {
+            let held = self
+                .driver
+                .keys(&mut |keys| keys.held_page_read(&identity, &other.subscription))?
+                .is_some();
+            if !held {
+                for entry in results.iter_mut().filter(|entry| {
+                    entry.key == other.result_key && entry.position == other.position
+                }) {
+                    *entry = ResultEntry::pending(
+                        std::mem::take(&mut entry.key),
+                        std::mem::take(&mut entry.position),
+                    );
+                }
+            }
+            unheld.push(!held);
+        }
+        Ok(unheld)
+    }
+
     /// docs/spec/sync/pages.yaml, Attempt
     fn page_attempted(
         &self,
@@ -567,13 +595,17 @@ impl RemotePage<'_> {
                 receipt.decode()?;
             }
             txn.validate_remote_pull(&pull)?;
-            let results = std::mem::take(&mut pull.results);
+            let mut results = std::mem::take(&mut pull.results);
             let projections = std::mem::take(&mut pull.projections);
             let clock = EmbeddedStore::authoritative_clock(&projections);
             let result = txn.atomic(|| {
                 let attempted = match receipt {
                     Some(receipt) => txn.page_attempted(&pull.subscription, receipt)?,
                     None => false,
+                };
+                let unheld = match held {
+                    Some((_, carried)) => txn.held_unheld(carried, &mut results)?,
+                    None => Vec::new(),
                 };
                 let result = txn.remote_page_write(&pull, projections, &results, held.is_none())?;
                 if result.stale {
@@ -614,11 +646,10 @@ impl RemotePage<'_> {
                                 Membership::Whole(_) => None,
                             };
                             keys.held_page_write(&identity, held, over)?;
-                            for other in carried {
-                                if keys
-                                    .held_page_read(&identity, &other.subscription)?
-                                    .is_some()
-                                {
+                            for (other, unheld) in carried.iter().zip(&unheld) {
+                                if *unheld {
+                                    keys.held_record_write(&identity, &other.pending())?;
+                                } else {
                                     keys.held_record_write(&identity, other)?;
                                 }
                             }

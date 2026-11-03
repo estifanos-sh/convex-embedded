@@ -139,6 +139,89 @@ pub(crate) struct StoredPart {
 }
 
 impl ResultEntry {
+    /// Its `skeleton_hash` covers the rows and values it splices in, so a change to them alone writes.
+    #[must_use]
+    pub fn new(
+        key: String,
+        position: String,
+        skeleton: value::Value,
+        rows: Vec<ResultRow>,
+        fields: Vec<ResultField>,
+        page: Option<String>,
+    ) -> Self {
+        let skeleton_hash = Self::digest(&skeleton, &rows, &fields);
+        Self {
+            key,
+            position,
+            skeleton,
+            rows,
+            fields,
+            page,
+            skeleton_hash,
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
+    pub(crate) fn pending(key: String, position: String) -> Self {
+        Self::new(
+            key,
+            position,
+            value::Value::Null,
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[inline(never)]
+    fn digest(skeleton: &value::Value, rows: &[ResultRow], fields: &[ResultField]) -> Digest {
+        let mut hash = value::Hasher::new(value::Domain::SKELETON);
+        Self::frame(&mut hash, skeleton);
+        let addresses = value::Value::Array(
+            rows.iter()
+                .map(|row| {
+                    let mut address = value::Object::from([
+                        ("path", value::Value::String(row.path.clone())),
+                        ("rowId", value::Value::String(row.row_id.clone())),
+                        ("table", value::Value::String(row.table.clone())),
+                    ]);
+                    if !row.keys.is_empty() {
+                        address.insert(
+                            "keys",
+                            value::Value::Array(
+                                row.keys.iter().cloned().map(value::Value::String).collect(),
+                            ),
+                        );
+                    }
+                    value::Value::Object(address)
+                })
+                .collect(),
+        );
+        Self::frame(&mut hash, &addresses);
+        drop(addresses);
+        for field in fields {
+            for text in [
+                &field.path,
+                &field.table,
+                &field.row_id,
+                &field.field,
+                &field.at,
+            ] {
+                hash.bytes(text.as_bytes());
+            }
+            hash.fixed(&field.seq.to_be_bytes());
+        }
+        hash.finish()
+    }
+
+    /// `value`'s encoding as a length-prefixed part of `hash`, streamed rather than built.
+    fn frame(hash: &mut value::Hasher, value: &value::Value) {
+        let mut size = value::Writer::measure();
+        value.write(&mut size);
+        let length = u32::try_from(size.size()).unwrap_or(u32::MAX);
+        hash.fixed(&length.to_be_bytes()).value(value);
+    }
+
     /// The part's record, `held` saying of each row it splices in, in order, whether its page
     /// holds it.
     pub(crate) fn record(&self, mut record: Record, held: &[bool]) -> Record {
@@ -436,7 +519,8 @@ impl Fingerprint {
     }
 
     /// docs/spec/sync/pages.yaml, Moved
-    pub(crate) fn moved(
+    #[must_use]
+    pub fn moved(
         &self,
         table: &str,
         id: &str,
@@ -606,6 +690,21 @@ pub struct RemoteHeldPage {
     pub seam: Option<value::Value>,
     /// docs/spec/sync/pages.yaml, Held: the app dropped the page and the lane has yet to let it go.
     pub closing: bool,
+}
+
+impl RemoteHeldPage {
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
+    pub(crate) fn pending(&self) -> Self {
+        Self {
+            answered: false,
+            cursor: None,
+            last: None,
+            prints: std::sync::Arc::from([]),
+            part: None,
+            owed: false,
+            ..self.clone()
+        }
+    }
 }
 
 /// docs/spec/sync/pages.yaml, Fingerprint: one row a held page holds.
