@@ -197,6 +197,7 @@ Cut:
 Alone:
   rule: A refused open or group is refused alone, as Convex fails one query of many.
   from: [principles.Convex]
+  checked: [withheld]
 
 Held:
   rule: >-

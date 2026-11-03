@@ -11,10 +11,10 @@ import { Writer } from "../../src/lib/writer";
  *   membership contains a duplicate row", `validate_remote_pull` in
  *   `crates/storage/src/store/remote.rs`). Members are left whole: the device sends them back
  *   when it holds the page.
- * - `registration`: each read's registration names another replica (its scope's `replicaId` has
- *   its first character changed), which the device sends back in the `embedded:page` hold of what
- *   it read, so the deployment refuses the hold `EMBEDDED_INVALID_ARGUMENT`, while its pages stand
- *   whole for the store to land.
+ * - `registration`: each read's registration was read under another identity (its scope names
+ *   `forged`), as when the caller signs out or in between a read and its hold, which the device
+ *   sends back in the `embedded:page` hold of what it read, so the deployment refuses the hold
+ *   `EMBEDDED_INVALID_ARGUMENT`, while its pages stand whole for the store to land.
  * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
  *   with does: the device's session sends it again on its next connection (the `epochs` check).
  * - `unnamed`: nothing is broken; each `embedded:push` that writes and names no epoch is counted
@@ -77,8 +77,8 @@ export const FOREIGN = "0".repeat(64);
 /**
  * A fault in the frames the deployment sends, for the `refused` and `withheld` checks, and the
  * order of the `reset` check's (`late`, an order a deployment may send in). No
- * deployment answers so, and no value a deployment holds makes the store refuse a page or a
- * replica send another's registration, so only a fault reaches those paths. Shipped code never reaches this file.
+ * deployment answers so, and no value a deployment holds makes the store refuse a page, so only a
+ * fault reaches that path. Shipped code never reaches this file.
  */
 export class Tamper {
   breaks: Breaks | null = null;
@@ -443,9 +443,8 @@ export class Tamper {
       }
     } else {
       const scope = record(record(fields.registration)?.scope);
-      const replica = scope?.replicaId;
-      if (scope !== undefined && typeof replica === "string" && replica !== "") {
-        scope.replicaId = (replica.startsWith("0") ? "1" : "0") + replica.slice(1);
+      if (scope !== undefined && typeof scope.replicaId === "string") {
+        scope.identity = "forged";
         return true;
       }
     }

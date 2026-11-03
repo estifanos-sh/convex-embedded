@@ -8,7 +8,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Cut, Redeemed, Staged, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type { Alone, Cut, Redeemed, Staged, Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
@@ -20,9 +20,9 @@ type Counts = { connects: number; reads: number; holds: number };
 /**
  * The `withheld` product check: {@link Withheld} (a hold the deployment refuses), Principles 3,
  * 5 and 8 on one device. A hold redeems what the replica sends back ({@link Redeemed}) and refuses
- * only a registration of another replica, which no device sends honestly, so the bench's tamper
- * (`linear/tamper.ts`, `registration`) names another replica in each read's registration while
- * armed; the device sends it back in its `embedded:page` hold, which the deployment refuses.
+ * a registration read under another identity, as a caller signing out or in between a read and its
+ * hold sends, so the bench's tamper (`linear/tamper.ts`, `registration`) names another identity in
+ * each read's registration while armed; the device sends it back in its `embedded:page` hold, which the deployment refuses.
  *
  * 1. `refusal`: armed, the device opens a query: the watch answers every row its read answered,
  *    then the hold's refusal once, typed, after one read and one hold on one connection
@@ -38,6 +38,10 @@ type Counts = { connects: number; reads: number; holds: number };
  *    heavier than any before it and than the transaction has left once they are read: the read
  *    drops that open with no group, no query is refused, and the last answers both rows from the
  *    next read, which gives it the whole budget ({@link Cut}).
+ * 6. `alone`: the device opens a query whose run alone reads past the 16 MiB a Convex query may,
+ *    first, beside two small ones: the first is refused `limitExceeded`, typed, once and with no
+ *    rows, and the other two answer every row and no error, from a second read and hold, the
+ *    refused run having spent the first's budget ({@link Alone}, {@link Cut}).
  */
 export class WithheldCheck {
   constructor(private readonly setting: Setting) {}
@@ -197,6 +201,45 @@ export class WithheldCheck {
     await device.idle();
     const atHeavy = taken();
     for (const halt of heavyStops) halt();
+
+    phase = "alone";
+    const over = `${run}-over`;
+    const small = [`${run}-s0`, `${run}-s1`];
+    await hosted.mutation(seed, { run: over, count: 9, size: 1_000_000 });
+    await hosted.mutation(seed, { run: over, count: 8, from: 9, size: 1_000_000 });
+    for (const name of small) await hosted.mutation(seed, { run: name, count: 3 });
+    taken();
+    const aloneErrors: { run: string; code: string | undefined; refusal: string | undefined }[] =
+      [];
+    const aloneRows = new Map<string, number>();
+    let aloneSettled = (): void => {};
+    const aloneDone = new Promise<void>((resolve) => (aloneSettled = resolve));
+    const aloneCheck = () => {
+      if (aloneErrors.length > 0 && small.every((name) => aloneRows.get(name) === 3))
+        aloneSettled();
+    };
+    const aloneStops = [over, ...small].map((name) =>
+      device.watch<Row[]>(
+        rows,
+        { run: name },
+        (answer) => {
+          aloneRows.set(name, answer.length);
+          aloneCheck();
+        },
+        (error) => {
+          aloneErrors.push({
+            run: name,
+            code: error instanceof EmbeddedError ? error.code : undefined,
+            refusal: error instanceof EmbeddedError ? error.refusal : undefined,
+          });
+          aloneCheck();
+        },
+      ),
+    );
+    await aloneDone;
+    await device.idle();
+    const atAlone = taken();
+    for (const halt of aloneStops) halt();
     stop();
     await device.close();
     clearTimeout(guard);
@@ -245,6 +288,16 @@ export class WithheldCheck {
       ...(atHeavy.reads === atHeavy.holds && atHeavy.reads === 2
         ? []
         : [`the heavy batch took ${JSON.stringify(atHeavy)}, not two reads and two holds`]),
+      ...(aloneErrors.length === 1 &&
+      aloneErrors[0]?.run === over &&
+      aloneErrors[0]?.code === "EMBEDDED_INADMISSIBLE" &&
+      aloneErrors[0]?.refusal === "limitExceeded" &&
+      !aloneRows.has(over)
+        ? []
+        : [`the batch reported ${JSON.stringify(aloneErrors)}, not the first open's refusal once`]),
+      ...(atAlone.reads === 2 && atAlone.holds === 2
+        ? []
+        : [`the alone batch took ${JSON.stringify(atAlone)}, not two reads and two holds`]),
     ];
     const report = {
       browser: "node",
@@ -264,6 +317,8 @@ export class WithheldCheck {
       batchedErrors,
       atHeavy,
       heavyErrors,
+      atAlone,
+      aloneErrors,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {
