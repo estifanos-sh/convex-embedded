@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{
     clock::{Close, Silence},
     ops::{Host, OpId, Operations, Waiter},
-    server_ts_ms, Effect,
+    Effect,
 };
 use crate::{
     chunk::TransitionChunkDecoder,
@@ -18,8 +18,8 @@ use crate::{
     store::Store,
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
-        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, UdfPath,
-        Value,
+        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Timestamp,
+        UdfPath, Value,
     },
     ConvexArgs, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
@@ -186,7 +186,7 @@ pub(crate) struct Session {
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
-    pub results_ts: Option<f64>,
+    pub results_ts: Option<Timestamp>,
 }
 
 impl Session {
@@ -229,9 +229,7 @@ impl Session {
     /// The newest deployment timestamp a transition or mutation response carried, in
     /// nanoseconds: every row the session has received was committed at or before it.
     pub(crate) fn observed(&self) -> Option<i64> {
-        self.base
-            .max_observed_timestamp()
-            .map(|ts| i64::try_from(u64::from(ts)).unwrap_or(i64::MAX))
+        self.base.max_observed_timestamp().map(i64::from)
     }
 
     pub(crate) fn replica(&self) -> RemoteResult<ReplicaId> {
@@ -548,7 +546,7 @@ impl Session {
                 end_version,
                 ..
             } => {
-                self.results_ts = Some(server_ts_ms(end_version.ts));
+                self.results_ts = Some(end_version.ts);
                 self.drops = 0;
                 if end_version.identity > start_version.identity {
                     self.auth_rejections = 0;

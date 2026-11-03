@@ -176,7 +176,7 @@ pub(super) fn pulled(at: usize) -> AuthoritativeRow {
         server_document_id: convex_id(at + 1),
         plain_hash: format!("{at:064x}"),
         row: Some(Value::Object(row)),
-        logical_clock: Some(1.0),
+        logical_clock: Some(1),
         received_time: 1,
     }
 }
@@ -339,11 +339,11 @@ fn rekeyed(dir: &Path, k: usize, held: usize) -> Result<(u64, u64), StorageError
             server_document_id: hosted,
             plain_hash: "h".to_owned(),
             row: Some(Value::Object(row)),
-            logical_clock: Some(2.0),
+            logical_clock: Some(2),
             received_time: 2,
         }],
         revisions: std::sync::Arc::from(Vec::new()),
-        committed_at: Some(2.0),
+        committed_at: Some(2),
     };
     let operations = store.maintenance().counters().operations;
     let (usage, settled) = HEAP.measure(|| {
@@ -512,7 +512,7 @@ fn settled(
         schedules: Vec::new(),
         projections: Vec::new(),
         revisions: std::sync::Arc::from(Vec::new()),
-        committed_at: Some(2.0),
+        committed_at: Some(2),
     };
     let operations = store.maintenance().counters().operations;
     let (usage, written) = HEAP.measure(|| {

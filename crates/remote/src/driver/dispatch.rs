@@ -23,7 +23,7 @@ use crate::{
         Batch, Outcome, Pin, Pinned, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
         RuntimeWireIdentity,
     },
-    sync::FunctionResult,
+    sync::{FunctionResult, Timestamp},
     tick::ChangedRow,
     RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
@@ -46,7 +46,7 @@ struct Call {
     base: u64,
     pins: Vec<Pin>,
     /// The deployment's answer to the call, and the commit timestamp it named, once it came.
-    result: Option<(FunctionResult, Option<f64>)>,
+    result: Option<(FunctionResult, Option<Timestamp>)>,
     sent_at: u64,
     answers: Option<VecDeque<RecordAnswer>>,
 }
@@ -201,7 +201,7 @@ pub(crate) struct PushLane {
     /// The deployment time the feeds must reach before the next batch is authored: a record its
     /// answer refused or sequenced under the deployment's writer, or a snapshot installed, leaves
     /// the device's view behind what its next records would stand on until then.
-    wait: Option<f64>,
+    wait: Option<Timestamp>,
     /// The deployment failed the last call without a typed answer: the next waits for the
     /// reconnect clock.
     retry: Retry,
@@ -219,7 +219,7 @@ pub(crate) struct PushLane {
     /// ends.
     carried: RemoteTick,
     /// The commit timestamp the call's answer named, kept for its settlements.
-    committed_at: Option<f64>,
+    committed_at: Option<Timestamp>,
     /// The replica whose pins `pins` holds: a cleared store or a partition move takes on another,
     /// which holds none of them.
     replica: Option<ReplicaId>,
@@ -298,7 +298,7 @@ impl PushLane {
     }
 
     /// The deployment answered the call on the wire, committed at `at`.
-    pub(crate) fn answered(&mut self, result: FunctionResult, at: Option<f64>) {
+    pub(crate) fn answered(&mut self, result: FunctionResult, at: Option<Timestamp>) {
         if let Some(call) = self.call.as_mut() {
             call.result = Some((result, at));
         }
@@ -332,7 +332,7 @@ impl PushLane {
     }
 
     /// The next batch waits until the feeds reach the deployment's state at `at`.
-    pub(crate) fn wait_for(&mut self, at: Option<f64>) {
+    pub(crate) fn wait_for(&mut self, at: Option<Timestamp>) {
         if let Some(at) = at {
             self.wait = Some(self.wait.map_or(at, |wait| wait.max(at)));
         }

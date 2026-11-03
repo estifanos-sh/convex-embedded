@@ -46,6 +46,12 @@ impl From<Timestamp> for u64 {
     }
 }
 
+impl From<Timestamp> for i64 {
+    fn from(ts: Timestamp) -> Self {
+        ts.0.cast_signed()
+    }
+}
+
 /// The session state a transition moves between: the query set, the identity, and the snapshot.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StateVersion {

@@ -8,6 +8,7 @@ use storage::{AuthoritativeRow, EmbeddedStore};
 use super::{dispatch::hosted_id_of, feeds::Feeds, session::Session};
 use crate::{
     push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
+    sync::Timestamp,
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
 };
@@ -18,7 +19,7 @@ pub(super) struct Settlement<'a> {
     pub counter: u64,
     pub answer: &'a RecordAnswer,
     pub hosted_ms: u64,
-    pub committed_at: Option<f64>,
+    pub committed_at: Option<Timestamp>,
     pub feeds: &'a Feeds,
 }
 
@@ -64,7 +65,7 @@ impl Settlement<'_> {
                         schedules: schedules(queued, answer)?,
                         projections,
                         revisions: std::sync::Arc::clone(&answer.revisions),
-                        committed_at,
+                        committed_at: committed_at.map(i64::from),
                     }
                 }
                 Some(code) => {
@@ -179,7 +180,7 @@ fn authoritative_projections(
     queued: &PushEnvelope,
     answer: &RecordAnswer,
     now_ms: i64,
-    committed_at: Option<f64>,
+    committed_at: Option<Timestamp>,
 ) -> RemoteResult<Vec<AuthoritativeRow>> {
     let mut projections = Vec::with_capacity(answer.authoritative.len());
     if answer.authoritative.is_empty() {
@@ -209,7 +210,7 @@ fn authoritative_projections(
             plain_hash: plain_hash.clone(),
             server_document_id: server_id.clone(),
             row: fields.cloned(),
-            logical_clock: committed_at,
+            logical_clock: committed_at.map(i64::from),
             received_time: now_ms,
         });
     }

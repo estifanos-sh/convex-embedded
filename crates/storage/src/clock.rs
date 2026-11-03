@@ -87,3 +87,13 @@ pub(crate) fn millis(clock: f64) -> i64 {
 pub(crate) fn float(ms: i64) -> f64 {
     ms as f64
 }
+
+/// A deployment timestamp in nanoseconds as the milliseconds a creation time is counted in.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a creation time is Convex's f64 milliseconds; the clock only rises past it"
+)]
+#[must_use]
+pub(crate) fn creation(ts: i64) -> f64 {
+    ts as f64 / 1_000_000.0
+}

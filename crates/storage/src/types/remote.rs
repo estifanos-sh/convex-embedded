@@ -39,7 +39,7 @@ pub struct RowHead {
     /// in the row's origin record (`Origin::RemoteProjection`), which a rejection restores
     /// from; otherwise the documents hold it.
     pub server_base: Option<String>,
-    pub logical_clock: f64,
+    pub logical_clock: i64,
     pub updated_time: i64,
 }
 
@@ -62,7 +62,7 @@ pub struct AuthoritativeRow {
     pub plain_hash: String,
     /// The row as the deployment holds it, its id and creation time among its fields.
     pub row: Option<value::Value>,
-    pub logical_clock: Option<f64>,
+    pub logical_clock: Option<i64>,
     pub received_time: i64,
 }
 
@@ -704,7 +704,7 @@ pub enum RemoteSettlementOutcome {
         revisions: std::sync::Arc<[RemoteRevisionMapping]>,
         /// The deployment's commit timestamp, the clock its rows carry: a page read before it
         /// never takes back what the push wrote.
-        committed_at: Option<f64>,
+        committed_at: Option<i64>,
     },
     Rejected {
         rejection: Rejection,
@@ -816,17 +816,14 @@ impl AuthoritativeRow {
         }
     }
 
-    /// The clock a projection of this row carries: the row's own when it is finite, else the
-    /// existing head's, else zero.
-    pub(crate) fn clock(&self, existing: Option<&RowHead>) -> f64 {
+    /// The deployment time a projection of this row carries: the row's own, else the existing
+    /// head's, else zero.
+    pub(crate) fn clock(&self, existing: Option<&RowHead>) -> i64 {
         self.logical_clock
-            .filter(|clock| clock.is_finite())
-            .or_else(|| existing.map(|state| RowHead::finite_clock(state.logical_clock)))
-            .unwrap_or(0.0)
+            .or_else(|| existing.map(|state| state.logical_clock))
+            .unwrap_or(0)
     }
 
-    // Persisted logical clocks are bit-identical when they are the same clock, so a total order
-    // fits.
     pub(crate) fn order(&self, existing: Option<&RowHead>) -> RecordOrder {
         let Some(existing) = existing else {
             return RecordOrder::Adopt;
@@ -838,26 +835,16 @@ impl AuthoritativeRow {
                 RecordOrder::Adopt
             }
         };
-        let Some(clock) = self.logical_clock.filter(|clock| clock.is_finite()) else {
+        let Some(clock) = self.logical_clock else {
             return known();
         };
         if existing.server_base.is_none() {
             return RecordOrder::Adopt;
         }
-        match clock.total_cmp(&RowHead::finite_clock(existing.logical_clock)) {
+        match clock.cmp(&existing.logical_clock) {
             Ordering::Greater => RecordOrder::Adopt,
             Ordering::Equal => known(),
             Ordering::Less => RecordOrder::Stale,
-        }
-    }
-}
-
-impl RowHead {
-    fn finite_clock(clock: f64) -> f64 {
-        if clock.is_finite() {
-            clock
-        } else {
-            0.0
         }
     }
 }

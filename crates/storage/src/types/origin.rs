@@ -118,7 +118,7 @@ impl Origin {
             .flag(head.held)
             .opt_packed(head.server_base.as_deref());
         row(record)
-            .real(head.logical_clock)
+            .int(head.logical_clock)
             .int(head.updated_time)
             .into_bytes()
     }
@@ -171,7 +171,7 @@ impl Origin {
                 server_document_id,
                 held,
                 server_base,
-                logical_clock: values.real()?,
+                logical_clock: values.int()?,
                 updated_time: values.int()?,
             },
             row,

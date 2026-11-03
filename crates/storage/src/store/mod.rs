@@ -90,7 +90,7 @@ struct DirtyHead {
     change: RowChange,
     updated_commit_seq: i64,
     updated_time: i64,
-    logical_clock: f64,
+    committed_at: i64,
 }
 
 impl DirtyHead {
@@ -105,7 +105,7 @@ impl DirtyHead {
             row: dirty.row,
             updated_commit_seq: dirty.updated_commit_seq,
             updated_time: dirty.updated_time,
-            logical_clock: dirty.logical_clock,
+            committed_at: dirty.committed_at,
         }
     }
 }

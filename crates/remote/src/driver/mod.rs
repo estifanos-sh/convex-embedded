@@ -52,7 +52,7 @@ mod settle;
 mod subscription;
 pub(crate) mod uploads;
 
-use crate::sync::Asked;
+use crate::sync::{Asked, Timestamp};
 use clock::{Cause, Close, Wake};
 use dispatch::PushLane;
 use downloads::Downloads;
@@ -392,7 +392,7 @@ pub struct RemoteDriver {
     /// From `Command::Authenticate` until an identity read answers: the lanes are paused, and the
     /// answers their round trips receive are `held`, in order.
     authenticating: bool,
-    held: Vec<(Waiter, FunctionResult, Option<f64>)>,
+    held: Vec<(Waiter, FunctionResult, Option<Timestamp>)>,
     /// The deployment refused the reset this session sent, which nothing it wrote can answer:
     /// it is sent again on the identity read's next answer or the next connect
     /// (docs/spec/sync/reset.md, Begin).
@@ -1134,7 +1134,7 @@ impl RemoteDriver {
 
     /// Routes a mutation's answer to the lane whose round trip it answers.
     fn route(&mut self, answered: Response, tick: &mut RemoteTick) -> RemoteResult<()> {
-        let at = answered.ts.map(server_ts_ms);
+        let at = answered.ts;
         let Some(waiter) = self.session.ops.answered(answered.request_id) else {
             return Ok(());
         };
@@ -1237,7 +1237,7 @@ impl RemoteDriver {
         &mut self,
         waiter: Waiter,
         result: FunctionResult,
-        at: Option<f64>,
+        at: Option<Timestamp>,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         if self.authenticating
@@ -1610,6 +1610,7 @@ impl RemoteDriver {
         {
             return Ok(());
         }
+        let through = i64::from(through);
         let (released, remaining) = self
             .session
             .store
@@ -1749,11 +1750,4 @@ impl RemoteDriver {
         self.scope_written = true;
         self.rows.rescope(&released, &held, &mut self.pulls.scope);
     }
-}
-
-/// A Convex timestamp as the store's logical clock: milliseconds with sub-millisecond precision,
-/// which keeps every distinct commit distinct well within `f64`.
-fn server_ts_ms(ts: crate::sync::Timestamp) -> f64 {
-    let nanos = i64::try_from(u64::from(ts)).unwrap_or(i64::MAX);
-    crate::codec::Number::encode(nanos) / 1_000_000.0
 }

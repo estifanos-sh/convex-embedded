@@ -3,7 +3,11 @@ use std::collections::BTreeMap;
 use storage::{RowChange, RowChangeOp};
 use value::{Domain, Hasher, Hex};
 
-use crate::{fields::Fields, sync::Value, RemoteError, RemoteResult};
+use crate::{
+    fields::Fields,
+    sync::{Timestamp, Value},
+    RemoteError, RemoteResult,
+};
 
 /// One authoritative app-row change returned by the retained pull query.
 #[derive(Debug, Clone, PartialEq)]
@@ -402,9 +406,9 @@ pub struct PullPage {
     /// the page.
     pub files: Vec<storage::RemoteFile>,
     pub result: Option<PullPart>,
-    /// The deployment's snapshot these rows were read at, in server milliseconds: the transition
-    /// or mutation response that carried them, never one the turn reached afterwards.
-    pub read_at: Option<f64>,
+    /// The deployment's snapshot these rows were read at: the transition or mutation response that
+    /// carried them, never one the turn reached afterwards.
+    pub read_at: Option<Timestamp>,
     pub seam: Option<Value>,
 }
 

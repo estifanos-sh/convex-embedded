@@ -23,7 +23,8 @@ pub(crate) struct Dirty {
     pub(crate) updated_time: i64,
     pub(crate) server_document_id: Option<String>,
     pub(crate) base_projection_hash: Option<String>,
-    pub(crate) logical_clock: f64,
+    /// The deployment time a settled write waits for a page to answer at, zero until it settles.
+    pub(crate) committed_at: i64,
 }
 
 /// The server base a dirty head records, when a write takes it from the row's projection.
@@ -42,7 +43,7 @@ impl Dirty {
             .int(self.updated_time)
             .opt_packed(self.server_document_id.as_deref())
             .opt_packed(self.base_projection_hash.as_deref())
-            .real(self.logical_clock)
+            .int(self.committed_at)
             .into_bytes()
     }
 
@@ -62,7 +63,7 @@ impl Dirty {
             updated_time: values.int()?,
             server_document_id: values.opt_packed()?,
             base_projection_hash: values.opt_packed()?,
-            logical_clock: values.real()?,
+            committed_at: values.int()?,
         })
     }
 }
@@ -157,7 +158,7 @@ impl Keys<'_> {
         op: RowChangeOp,
         commit_seq: i64,
         now_ms: i64,
-        logical_clock: f64,
+        committed_at: i64,
         base: Option<Base>,
     ) -> Result<(), StorageError> {
         let held = self.dirty_read(identity, row)?;
@@ -174,12 +175,12 @@ impl Keys<'_> {
             updated_time: now_ms,
             server_document_id: None,
             base_projection_hash: None,
-            logical_clock,
+            committed_at,
         });
         dirty.op = op;
         dirty.updated_commit_seq = commit_seq;
         dirty.updated_time = now_ms;
-        dirty.logical_clock = logical_clock;
+        dirty.committed_at = committed_at;
         if let Some(base) = base {
             dirty.server_document_id = base.server_document_id;
             dirty.base_projection_hash = base.projection_hash;

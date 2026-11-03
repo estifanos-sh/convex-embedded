@@ -14,7 +14,7 @@ use crate::{
     fields::Fields,
     protocol,
     push::{count, ReplicaId},
-    sync::{FunctionResult, SubscriberId, Value},
+    sync::{FunctionResult, SubscriberId, Timestamp, Value},
     RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -26,7 +26,7 @@ struct Wait {
 /// The device counter of each record the batch Head'ed in place of a merged one, with its refusal.
 pub(crate) type Heads = Vec<(u64, Option<Failure>)>;
 
-type Placed = (u64, Heads, f64);
+type Placed = (u64, Heads, Timestamp);
 
 /// A field's reference, and whether it holds the record's write (docs/spec/fields/disclosure.yaml,
 /// Follow): otherwise only the record's Head waits there.
@@ -238,7 +238,7 @@ impl Receipts {
         &mut self,
         session: &mut Session,
         feeds: &mut Feeds,
-        through: Option<f64>,
+        through: Option<Timestamp>,
     ) -> RemoteResult<Option<RemoteTick>> {
         let Some(through) = through else {
             return Ok(None);

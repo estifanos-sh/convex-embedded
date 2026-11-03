@@ -419,7 +419,7 @@ enum Asked {
     /// under `install` for what the hold lands.
     Hold {
         read: Option<PageRead>,
-        snapshot: Option<f64>,
+        snapshot: Option<Timestamp>,
         seen: Option<Timestamp>,
         install: Option<u64>,
     },
@@ -709,8 +709,8 @@ pub(crate) struct RowsLane {
     refusing: BTreeMap<Arc<str>, Option<i64>>,
     /// The deployment time each held page's landed answer was read at, by page, and the same
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
-    answered: BTreeMap<Arc<str>, u64>,
-    answered_order: BTreeSet<(u64, Arc<str>)>,
+    answered: BTreeMap<Arc<str>, Timestamp>,
+    answered_order: BTreeSet<(Timestamp, Arc<str>)>,
     /// Held pages whose watch's latest answer is taken up, which `answered_order` leaves out: each
     /// stands at every transition since, however long ago it last changed, since Convex sends a
     /// query's result only when it changes.
@@ -1825,7 +1825,7 @@ impl RowsLane {
     }
 
     /// A page write committed: the write staged as `generation`.
-    pub(crate) fn landed(&mut self, key: &str, read_at: Option<f64>, generation: u64) {
+    pub(crate) fn landed(&mut self, key: &str, read_at: Option<Timestamp>, generation: u64) {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
@@ -1847,12 +1847,11 @@ impl RowsLane {
 
     /// `page_id` holds what its watch answered at `read_at`: the page has landed, and has
     /// answered at that deployment time.
-    fn stood(&mut self, page_id: &str, read_at: Option<f64>) {
+    fn stood(&mut self, page_id: &str, read_at: Option<Timestamp>) {
         let Some(page) = self.pages.get(page_id) else {
             return;
         };
-        if let Some(at) = read_at.filter(|at| at.is_finite() && !self.dormant.contains(page_id)) {
-            let at = at.max(0.0).to_bits();
+        if let Some(at) = read_at.filter(|_| !self.dormant.contains(page_id)) {
             let id = self.page_key(page_id);
             if let Some(before) = self.answered.insert(Arc::clone(&id), at) {
                 self.answered_order.remove(&(before, Arc::clone(&id)));
@@ -2037,7 +2036,7 @@ impl RowsLane {
     /// no page is held, or when every held page's watch has its latest answer taken up
     /// (docs/spec/sync/pages.yaml, Applied).
     #[must_use]
-    pub(crate) fn answered_through(&self, latest: f64) -> Option<f64> {
+    pub(crate) fn answered_through(&self, latest: Timestamp) -> Option<Timestamp> {
         if self.pages.is_empty() {
             return Some(latest);
         }
@@ -2054,7 +2053,7 @@ impl RowsLane {
         Some(
             self.answered_order
                 .first()
-                .map_or(latest, |(at, _)| f64::from_bits(*at).min(latest)),
+                .map_or(latest, |(at, _)| (*at).min(latest)),
         )
     }
 
@@ -2759,7 +2758,7 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
         result: FunctionResult,
-        at: Option<f64>,
+        at: Option<Timestamp>,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
@@ -2887,7 +2886,7 @@ impl RowsLane {
         pulls: &mut PullLane,
         asking: Asking,
         read: Value,
-        snapshot: Option<f64>,
+        snapshot: Option<Timestamp>,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
         let read = match PageRead::decode(read)? {
@@ -2906,7 +2905,7 @@ impl RowsLane {
         pulls: &mut PullLane,
         asking: Asking,
         mut read: PageRead,
-        snapshot: Option<f64>,
+        snapshot: Option<Timestamp>,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
         let mut asking = asking;
@@ -2960,7 +2959,7 @@ impl RowsLane {
         pulls: &mut PullLane,
         asking: Asking,
         mut read: PageRead,
-        snapshot: Option<f64>,
+        snapshot: Option<Timestamp>,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
         let Asking {
@@ -3062,7 +3061,7 @@ impl RowsLane {
         &mut self,
         then: &Then,
         answers: Vec<PageAnswer>,
-        snapshot: Option<f64>,
+        snapshot: Option<Timestamp>,
         seen: Option<Timestamp>,
     ) -> Option<Vec<PageAnswer>> {
         if seen.is_none_or(|seen| self.pushed <= Some(seen)) {
@@ -3705,7 +3704,7 @@ impl RowsLane {
     }
 
     /// `page_id`'s watch answered what the store holds (docs/spec/sync/pages.yaml, Applied).
-    fn stands(&mut self, page_id: &Arc<str>, read_at: Option<f64>) {
+    fn stands(&mut self, page_id: &Arc<str>, read_at: Option<Timestamp>) {
         if self.current.insert(Arc::clone(page_id)) {
             if let Some(at) = self.answered.get(page_id) {
                 self.answered_order.remove(&(*at, Arc::clone(page_id)));

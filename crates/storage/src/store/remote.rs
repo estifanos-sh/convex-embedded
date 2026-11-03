@@ -165,18 +165,17 @@ impl EmbeddedStore {
         self.observe_clock(Self::authoritative_clock(records));
     }
 
-    /// The latest logical clock among `records`.
-    pub(super) fn authoritative_clock(records: &[AuthoritativeRow]) -> Option<f64> {
+    /// The latest deployment time among `records`.
+    pub(super) fn authoritative_clock(records: &[AuthoritativeRow]) -> Option<i64> {
         records
             .iter()
             .filter_map(|record| record.logical_clock)
-            .filter(|value| value.is_finite())
-            .reduce(f64::max)
+            .max()
     }
 
-    pub(super) fn observe_clock(&self, value: Option<f64>) {
+    pub(super) fn observe_clock(&self, value: Option<i64>) {
         if let Some(value) = value {
-            self.clock.lock().observe(value);
+            self.clock.lock().observe(crate::clock::creation(value));
         }
     }
 }
@@ -1370,7 +1369,7 @@ impl Txn<'_> {
             .iter()
             .filter(|projection| projection.row.is_some())
         {
-            let Some(at) = projection.logical_clock.and_then(Self::settled_at) else {
+            let Some(at) = projection.logical_clock else {
                 continue;
             };
             self.driver.keys(&mut |keys| {
@@ -1386,26 +1385,17 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// A deployment time in milliseconds as the key a settled row is ordered by: its bits, which
-    /// order as the times do for every time at or after zero, so no two distinct times share one.
-    fn settled_at(at: f64) -> Option<i64> {
-        at.is_finite().then(|| at.max(0.0).to_bits().cast_signed())
-    }
-
     /// Releases the settled rows written at or before `through`, the deployment time every held
     /// page has answered at or after: one a held query lists, or the device's own pending write
     /// still holds, stays; every other leaves the device. A release reads at most `limit` of
     /// them; whether any wait still is returned beside what it changed.
     pub(super) fn remote_settled_release(
         &self,
-        through: f64,
+        through: i64,
         limit: usize,
     ) -> Result<(AuthoritativeApplyResult, bool), StorageError> {
         let mut projection = AuthoritativeApplyResult::default();
         let identity = self.identity_key.read();
-        let Some(through) = Self::settled_at(through) else {
-            return Ok((projection, true));
-        };
         let due = self
             .driver
             .keys(&mut |keys| keys.settled_through(&identity, through, limit))?;
@@ -1979,7 +1969,7 @@ impl Txn<'_> {
         server_document_id: &str,
         proposed_local_document_id: Option<&str>,
         now_ms: i64,
-        at: Option<f64>,
+        at: Option<i64>,
     ) -> Result<ProjectionRemoteIdMapping, StorageError> {
         Ident::decode(table)?;
         if let (Some(at), Some(hosted)) = (at, value::Hosted::decode(server_document_id)) {

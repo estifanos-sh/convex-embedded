@@ -415,7 +415,7 @@ pub(super) fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRo
         server_document_id: id,
         plain_hash: "h".to_owned(),
         row: Some(Value::Object(row)),
-        logical_clock: Some(1.0),
+        logical_clock: Some(1),
         received_time: 1,
     }
 }
@@ -1235,6 +1235,11 @@ impl Deployment {
     }
 
     pub(super) fn transition(&mut self, query_set: u32, updates: &[(u64, String)]) {
+        self.transition_to(query_set, updates, self.version.1 + 1);
+    }
+
+    /// A transition ending at the deployment time `end`.
+    pub(super) fn transition_to(&mut self, query_set: u32, updates: &[(u64, String)], end: u64) {
         let (set, ts) = self.version;
         let modifications = updates
             .iter()
@@ -1249,9 +1254,9 @@ impl Deployment {
         let text = format!(
             r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{query_set},"identity":0,"ts":"{}"}},"modifications":[{modifications}]}}"#,
             timestamp(ts),
-            timestamp(ts + 1)
+            timestamp(end)
         );
-        self.version = (query_set, ts + 1);
+        self.version = (query_set, end);
         self.feed(&text);
     }
 
@@ -1297,7 +1302,11 @@ impl Deployment {
 
     /// Answers every push on the wire with `record`, committed at the next transition's time.
     pub(super) fn commit(&mut self, record: &str) {
-        let at = self.version.1 + 1;
+        self.commit_at(record, self.version.1 + 1);
+    }
+
+    /// Answers every push on the wire with `record`, committed at `at`.
+    pub(super) fn commit_at(&mut self, record: &str, at: u64) {
         for (request, pins) in std::mem::take(&mut self.pushes) {
             let pinned = vec!["null"; pins].join(",");
             self.feed(&format!(
@@ -2775,6 +2784,7 @@ pub(crate) fn run() -> ExitCode {
         let launched = super::launch::run(&dir)?;
         let headed = super::headwait::run(&dir)?;
         let refused = super::refusal::run(&dir)?;
+        let committed = super::commits::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -2784,7 +2794,8 @@ pub(crate) fn run() -> ExitCode {
             && rewatched
             && launched
             && headed
-            && refused)
+            && refused
+            && committed)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

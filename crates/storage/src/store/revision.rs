@@ -353,7 +353,7 @@ impl Txn<'_> {
 
     /// Keeps a settled write of a revision pending until a page read at or after `committed_at`
     /// discloses the deployment's copy: its head moves off every queued sequence, to `SETTLED`.
-    fn rev_await(&self, row: &RowKey, committed_at: f64, now_ms: i64) -> Result<(), StorageError> {
+    fn rev_await(&self, row: &RowKey, committed_at: i64, now_ms: i64) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             let Some(held) = keys.dirty_read(&identity, row)? else {
@@ -375,9 +375,10 @@ impl Txn<'_> {
         let Some(dirty) = self.read_dirty_head(REVISIONS, local_id)? else {
             return Ok(false);
         };
-        let read_at = record.logical_clock.filter(|clock| clock.is_finite());
         if dirty.updated_commit_seq == SETTLED
-            && read_at.is_some_and(|at| at >= dirty.logical_clock)
+            && record
+                .logical_clock
+                .is_some_and(|at| at >= dirty.committed_at)
         {
             self.clear_pending_row(REVISIONS, local_id)?;
             return Ok(false);

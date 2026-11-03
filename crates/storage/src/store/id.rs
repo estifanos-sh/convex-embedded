@@ -34,11 +34,8 @@ impl Txn<'_> {
         &self,
         table: &str,
         number: u32,
-        at: f64,
+        at: i64,
     ) -> Result<(), StorageError> {
-        if !at.is_finite() {
-            return Ok(());
-        }
         let key = format!("{HOSTED_TABLE_META}{table}");
         let held = self
             .read_meta(&key)?
@@ -47,7 +44,7 @@ impl Txn<'_> {
                 let (held, seen) = bytes.split_at(4);
                 (
                     u32::from_le_bytes(held.try_into().unwrap_or_default()),
-                    f64::from_le_bytes(seen.try_into().unwrap_or_default()),
+                    i64::from_le_bytes(seen.try_into().unwrap_or_default()),
                 )
             });
         if held.is_some_and(|(_, seen)| at <= seen) {
@@ -69,9 +66,9 @@ impl Txn<'_> {
         &self,
         records: &[std::borrow::Cow<'_, AuthoritativeRow>],
     ) -> Result<(), StorageError> {
-        let mut newest: FxHashMap<&str, (u32, f64)> = FxHashMap::default();
+        let mut newest: FxHashMap<&str, (u32, i64)> = FxHashMap::default();
         for record in records {
-            let Some(at) = record.logical_clock.filter(|at| at.is_finite()) else {
+            let Some(at) = record.logical_clock else {
                 continue;
             };
             let Some(number) = value::Hosted::decode(&record.server_document_id) else {

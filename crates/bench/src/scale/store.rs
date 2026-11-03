@@ -1191,7 +1191,7 @@ fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
         server_document_id: hosted(at),
         plain_hash: "h".to_owned(),
         row: Some(Value::Object(row)),
-        logical_clock: Some(1.0),
+        logical_clock: Some(1),
         received_time: 1,
     }
 }
@@ -1293,7 +1293,7 @@ fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
                 server_document_id: convex_id(at),
                 plain_hash: "h".to_owned(),
                 row: Some(Value::Object(row)),
-                logical_clock: Some(1.0),
+                logical_clock: Some(1),
                 received_time: 1,
             }
         })
@@ -1476,7 +1476,7 @@ fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
                 server_document_id: convex_id(at),
                 plain_hash: format!("{at:064x}"),
                 row: Some(Value::Object(row)),
-                logical_clock: Some(1.0),
+                logical_clock: Some(1),
                 received_time: 1,
             }
         })

@@ -24,7 +24,7 @@ use crate::{
     pull::{Capability, Disclosed, PullMerge},
     push::{Pin, Pinned, RecordAnswer, ReplicaId},
     snapshot::{Opened, Snapshot, SnapshotPage},
-    sync::{FunctionResult, QueryId, SubscriberId, Value},
+    sync::{FunctionResult, QueryId, SubscriberId, Timestamp, Value},
     ChangedRow, ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -197,7 +197,10 @@ enum Step {
     /// `open`.
     Opening,
     /// `open` answered, at `at`, before the disclosure was held: its answer waits for it.
-    Parked { opened: Value, at: Option<f64> },
+    Parked {
+        opened: Value,
+        at: Option<Timestamp>,
+    },
     /// A page `read` under `hold`, from `after`.
     Reading {
         opened: Opened,
@@ -1559,7 +1562,7 @@ impl Feeds {
         session: &mut Session,
         merges: &[PullMerge],
         mut carried: BTreeMap<String, Value>,
-        at: Option<f64>,
+        at: Option<Timestamp>,
         read: u64,
     ) -> RemoteResult<Vec<Pin>> {
         if !self.restored() || session.epoch()?.is_none() {
@@ -1975,7 +1978,7 @@ impl Feeds {
         pushes: &mut PushLane,
         number: u32,
         result: FunctionResult,
-        at: Option<f64>,
+        at: Option<Timestamp>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let Some((endpoint, key, named)) = self.asking.remove(&number) else {
@@ -2048,7 +2051,7 @@ impl Feeds {
         pushes: &mut PushLane,
         install: Install,
         result: FunctionResult,
-        at: Option<f64>,
+        at: Option<Timestamp>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let opened = match result {
@@ -2136,7 +2139,7 @@ impl Feeds {
         hold: Option<String>,
         after: &[u8],
         result: FunctionResult,
-        at: Option<f64>,
+        at: Option<Timestamp>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let staged = match result {
@@ -2223,7 +2226,7 @@ impl Feeds {
         opened: Opened,
         staged: Option<Result<Option<Vec<u64>>, String>>,
         result: FunctionResult,
-        at: Option<f64>,
+        at: Option<Timestamp>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let Install {

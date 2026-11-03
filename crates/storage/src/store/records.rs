@@ -272,7 +272,7 @@ fn head(full: bool) -> RowHead {
         server_document_id: format!("hosted:{full}"),
         held: full,
         server_base: text(full, "base"),
-        logical_clock: 1.5,
+        logical_clock: 3,
         updated_time: 2,
     }
 }
@@ -732,7 +732,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 &format!("{HOSTED_TABLE_META}{TABLE}"),
                 &[
                     32_u32.to_le_bytes().as_slice(),
-                    7.5_f64.to_le_bytes().as_slice(),
+                    7_i64.to_le_bytes().as_slice(),
                 ]
                 .concat(),
             )?;
@@ -789,7 +789,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     op,
                     7,
                     3,
-                    1.5,
+                    5,
                     full.then(|| Base {
                         server_document_id: Some("hosted".to_owned()),
                         projection_hash: Some("projection".to_owned()),

@@ -381,7 +381,6 @@ impl Txn<'_> {
                 op,
                 commit_seq,
                 millis(push.mutation_time),
-                push.mutation_time,
                 local_inserts.contains(document_id.as_str()),
             )?;
         }

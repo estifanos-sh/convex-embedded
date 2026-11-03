@@ -15,7 +15,7 @@ use crate::{
         Capability, Disclosed, PullChange, PullMember, PullMembers, PullMerge, PullPage, PullPart,
     },
     push::{count, Pinned, RuntimeWireIdentity},
-    sync::{SerializedArgs, SyncClient, Value},
+    sync::{SerializedArgs, SyncClient, Timestamp, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
 
@@ -852,7 +852,7 @@ pub enum PageAnswer {
 impl PageAnswer {
     /// The answer with its rows read at `snapshot`.
     #[must_use]
-    pub fn at(mut self, snapshot: Option<f64>) -> Self {
+    pub fn at(mut self, snapshot: Option<Timestamp>) -> Self {
         if let Self::Rows { page, .. } = &mut self {
             page.read_at = snapshot;
         }

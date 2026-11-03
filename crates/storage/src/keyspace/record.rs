@@ -61,12 +61,6 @@ impl Record {
     }
 
     #[must_use]
-    pub(crate) fn real(mut self, value: f64) -> Self {
-        self.0.f64(value);
-        self
-    }
-
-    #[must_use]
     pub(crate) fn bytes(mut self, value: &[u8]) -> Self {
         // A column at least as long as the record so far is reserved exactly: growing to fit it
         // would double a large payload.
@@ -214,10 +208,6 @@ impl<'a> Values<'a> {
 
     pub(crate) fn int(&mut self) -> Result<i64, StorageError> {
         self.0.i64().map_err(corrupt)
-    }
-
-    pub(crate) fn real(&mut self) -> Result<f64, StorageError> {
-        self.0.f64().map_err(corrupt)
     }
 
     pub(crate) fn bytes(&mut self) -> Result<&'a [u8], StorageError> {

@@ -234,7 +234,8 @@ Swap:
 Applied:
   rule: >-
     An applied write's rows, collaborative-only writes included, are released once every held page
-    a scope of this session names has answered at or after its commit, the row taking the
+    a scope of this session names has answered at or after its commit, both the deployment's
+    nanosecond timestamps compared exactly, the row taking the
     deployment's last answer; until then the write answers over a held result read before its
     commit, as a pending one does. A page no scope names yet (CatchUp) waits on nothing, and keeps
     the rows it lists.

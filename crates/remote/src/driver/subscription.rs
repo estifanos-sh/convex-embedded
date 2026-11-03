@@ -6,12 +6,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use storage::AuthoritativeRow;
 
 use super::{dispatch::PushLane, feeds::Feeds, scope::Scope, session::Session, RemoteSubscription};
-use crate::{codec, pull, sync::Value, ChangedRow, RemoteError, RemoteResult, RemoteTick};
+use crate::{
+    codec, pull,
+    sync::{Timestamp, Value},
+    ChangedRow, RemoteError, RemoteResult, RemoteTick,
+};
 
 pub(crate) struct PendingRemoteWrite {
     pub pull_changes: usize,
     /// The deployment time the page it writes was read at, when it writes an answered page.
-    pub read_at: Option<f64>,
+    pub read_at: Option<Timestamp>,
     pub subscription: String,
     pub write: RemoteWrite,
     /// What the write changes of the collaborative fields the page discloses, which the device
@@ -73,7 +77,7 @@ pub(crate) struct HeldWrite {
 pub(crate) struct Applied {
     pub result: Result<storage::RemotePageWriteResult, storage::StorageError>,
     pub pull_changes: usize,
-    pub read_at: Option<f64>,
+    pub read_at: Option<Timestamp>,
     pub subscription: String,
     /// The generation it was staged as.
     pub generation: u64,
@@ -219,7 +223,7 @@ impl PullLane {
                 plain_hash: change.plain_hash,
                 row: change.row.row,
                 local_document_id: change.lineage,
-                logical_clock: authoritative_at,
+                logical_clock: authoritative_at.map(i64::from),
                 received_time: pulled_at,
             })
             .collect::<Vec<_>>();

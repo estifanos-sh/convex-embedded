@@ -117,7 +117,7 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
         .flag(head.held)
         .opt_packed(head.server_base.as_deref())
         .int(head.updated_time)
-        .real(head.logical_clock)
+        .int(head.logical_clock)
         .into_bytes()
 }
 
@@ -135,7 +135,7 @@ fn head_decode(mapping: IdMapping, bytes: &[u8]) -> Result<RowHead, StorageError
         held: values.flag()?,
         server_base: values.opt_packed()?,
         updated_time: values.int()?,
-        logical_clock: values.real()?,
+        logical_clock: values.int()?,
     })
 }
 

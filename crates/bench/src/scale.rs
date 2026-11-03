@@ -16,8 +16,9 @@
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a field the
 //!   device let go of, asked for again (`reopened.rs`), a reopened store's held pages
 //!   watched again (`rewatch.rs`), a reopened store's first turns (`launch.rs`), a write applied
-//!   beside a page the store refused (`refusal.rs`), and a record Head'ed in a field it does not
-//!   write (`headwait.rs`);
+//!   beside a page the store refused (`refusal.rs`), a write committed nanoseconds after the time
+//!   every page answered at (`commits.rs`), and a record Head'ed in a field it does not write
+//!   (`headwait.rs`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
@@ -47,6 +48,8 @@ mod auth;
 #[cfg(not(target_arch = "wasm32"))]
 mod block;
 mod chains;
+#[cfg(not(target_arch = "wasm32"))]
+mod commits;
 #[cfg(not(target_arch = "wasm32"))]
 mod composite;
 #[cfg(not(target_arch = "wasm32"))]

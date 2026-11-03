@@ -65,8 +65,7 @@ impl Txn<'_> {
         batch: &WriteBatch,
         rows: &super::batch::BatchRows<'_>,
     ) -> Result<(), StorageError> {
-        let logical_clock = self.store().clock.lock().next();
-        let now_ms = millis(logical_clock);
+        let now_ms = millis(self.store().clock.lock().next());
         for doc_write in &batch.doc_writes {
             self.write_dirty_head(
                 &RowKey {
@@ -76,7 +75,6 @@ impl Txn<'_> {
                 RowChangeOp::Write,
                 commit_seq,
                 now_ms,
-                logical_clock,
                 rows.fresh(&doc_write.table, &doc_write.id),
             )?;
         }
@@ -89,7 +87,6 @@ impl Txn<'_> {
                 RowChangeOp::Delete,
                 commit_seq,
                 now_ms,
-                logical_clock,
                 false,
             )?;
         }
@@ -102,7 +99,6 @@ impl Txn<'_> {
         op: RowChangeOp,
         commit_seq: i64,
         now_ms: i64,
-        logical_clock: f64,
         fresh: bool,
     ) -> Result<(), StorageError> {
         self.commit_seq_note(commit_seq);
@@ -117,15 +113,7 @@ impl Txn<'_> {
             })
         };
         self.driver.keys(&mut |keys| {
-            keys.dirty_write(
-                &identity,
-                row,
-                op,
-                commit_seq,
-                now_ms,
-                logical_clock,
-                base.take(),
-            )
+            keys.dirty_write(&identity, row, op, commit_seq, now_ms, 0, base.take())
         })
     }
 
