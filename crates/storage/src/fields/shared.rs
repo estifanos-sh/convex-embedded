@@ -20,7 +20,7 @@ use rustc_hash::FxHashSet;
 use sequence::v2::lane::Lane;
 use sequence::v2::rope::Rope;
 use sequence::v2::text::Lists;
-use sequence::v2::{Hashes, Key, Mint, Nodes, OpForm, Placing, Roots, Tag, Text, TextOp, FOLD};
+use sequence::v2::{Hashes, Key, Mint, Nodes, OpForm, Placing, Roots, Tag, Text, FOLD};
 use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
@@ -1389,7 +1389,7 @@ impl Shared {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
             let apply = |text: &mut Text| text.apply(&op.form, tag, owner);
             self.canonical.reach(pages, apply)?;
-            if kept && self.overridden(&op.form) {
+            if kept && self.overlay.reach(reader, |text| text.splits(&op.form))? {
                 self.fold(author);
                 kept = false;
             }
@@ -1403,16 +1403,6 @@ impl Shared {
             ops: entry.resolved.clone(),
         });
         Ok(())
-    }
-
-    /// docs/spec/fields/conflicts.yaml, Commutes
-    fn overridden(&self, op: &OpForm) -> bool {
-        matches!(op, OpForm::Text(TextOp::Insert { .. }))
-            && self
-                .overlay
-                .overrides
-                .iter()
-                .any(|held| held.placed.seq >= FOLD)
     }
 
     /// Stage one page of snapshot answer `answer` at `seq`: each item is a page's key and

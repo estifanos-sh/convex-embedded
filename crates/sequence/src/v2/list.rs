@@ -1577,6 +1577,18 @@ impl List {
         Ok(left.map(|spot| spot.id()))
     }
 
+    /// docs/spec/fields/conflicts.yaml, Commutes
+    pub fn splits(&self, op: &ListOp) -> Result<bool, Error> {
+        let ListOp::Place { parent, left, .. } = op else {
+            return Ok(false);
+        };
+        let Some(slot) = self.find(*parent)? else {
+            return Ok(false);
+        };
+        let sibling = &self.lists[slot];
+        Lane::splits(&sibling.order, &sibling.overrides, left.as_ref())
+    }
+
     /// Apply another writer's canonical op, on the head or on a version with pending records
     /// folded on (docs/spec/fields/base.yaml, Device). `owner` is the writer a Head entry
     /// was written for, whose own its placements are. Answers the fresh items it placed with

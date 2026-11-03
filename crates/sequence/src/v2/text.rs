@@ -752,6 +752,16 @@ impl Text {
         Ok(lists)
     }
 
+    /// docs/spec/fields/conflicts.yaml, Commutes
+    pub fn splits(&self, op: &OpForm) -> Result<bool, Error> {
+        match op {
+            OpForm::Text(TextOp::Insert { left, .. }) => {
+                Lane::splits(&self.order, &self.overrides, left.as_ref())
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Apply another writer's canonical op: an insert right after its left, a delete interval,
     /// a mark over an interval, a drop. `owner` is the writer a Head entry was written for,
     /// whose own its items are.

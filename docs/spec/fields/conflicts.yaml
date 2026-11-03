@@ -36,9 +36,11 @@ Commutes:
   rule: >-
     A placement never reads a later item's origins, so an entry placed before a record but applied
     after lands where the record would have passed it: a fold is the same either way, and an overlay
-    is kept by applying each entry to it. A text's scalar a pending record placed under an override
-    stands where the shared order around its tombstone puts it, which another writer's insert
-    applied after may move, so that insert folds the text's overlay again.
+    is kept by applying each entry to it. A run a pending record placed under an override renders
+    right after the item the override names, away from its place in the shared order; another
+    writer's insert after an item a pending record took out, between the two, renders on one side
+    of that run applied and on the other folded, so that insert, in a text or a list, folds the
+    overlay again.
   from: [Positions, Pass, Branches]
 
 Claimed:

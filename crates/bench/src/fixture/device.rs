@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use sequence::{Answer, Edits, Kind, Writer};
 use storage::{EmbeddedStore, Fed, Field, FieldAt, MergeFieldDef, MergeFieldKind, StoreSchema};
+use storage::{IndexDef, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
 use storage::{StorageError, TableDef, TablePlacement, Value};
 
 use super::deployment::{Deployment, Intent};
@@ -118,6 +119,73 @@ impl Device {
         Ok(Self {
             path: path.to_owned(),
             field: field(),
+            store,
+            writer,
+            intents: BTreeMap::new(),
+            inflight: 0,
+            pinned: true,
+            shown: BTreeMap::new(),
+            diverge: 0,
+            empty: 0,
+        })
+    }
+
+    /// A device whose field is the text of a row its table's search index holds, which a
+    /// replicated mutation inserted.
+    pub(crate) fn searched(path: &str) -> Result<Self, StorageError> {
+        let inputs = crate::fixture::inputs::Inputs::open(path)?;
+        let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
+        let mut schema = schema();
+        let mut table = (*schema.tables[0]).clone();
+        table.search_indexes = vec![IndexDef {
+            name: "search_body".to_owned(),
+            fields: vec![FIELD.to_owned()],
+            columns: None,
+        }];
+        schema.tables = vec![std::sync::Arc::new(table)];
+        store.migration().prepare(&schema)?;
+        let writer = writer(&store)?;
+        store.fields().bind(writer)?;
+        let row: &'static str = Box::leak(crate::fixture::minted(TABLE, 1).into_boxed_str());
+        let field = Field::new(
+            FieldAt::new(TABLE, row, FIELD),
+            NAME,
+            if rich() { &RICH } else { &TEXT },
+        );
+        store.fields().hold(&field, 0, Some([1; 16]))?;
+        store.run().start(RunStart {
+            device: false,
+            args: Some(Value::Object(value::Object::new())),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: "insert".to_owned(),
+                function: "notes:insert".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+            }),
+        })?;
+        let insert = RunWrite::Insert {
+            table: TABLE.to_owned(),
+            id: row.to_owned(),
+            root: true,
+        };
+        let room = RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        };
+        store
+            .run()
+            .write(&insert, room, &Value::Object(value::Object::new()).encode())?;
+        store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+        Ok(Self {
+            path: path.to_owned(),
+            field,
             store,
             writer,
             intents: BTreeMap::new(),

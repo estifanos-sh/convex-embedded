@@ -240,6 +240,52 @@ impl Lane<'_> {
         Ok((intervals, passed))
     }
 
+    /// docs/spec/fields/conflicts.yaml, Commutes
+    pub fn splits(
+        order: &Order,
+        overrides: &Held<Override>,
+        left: Option<&Id>,
+    ) -> Result<bool, Error> {
+        let mut pending = overrides
+            .iter()
+            .filter(|held| held.placed.seq >= FOLD)
+            .peekable();
+        if pending.peek().is_none() {
+            return Ok(false);
+        }
+        let at = |id: &Id| {
+            order
+                .locate(id)?
+                .ok_or_else(|| Error::mismatch("an override the order does not hold"))
+        };
+        let left = match left {
+            Some(id) => {
+                let spot = at(id)?;
+                if spot.run.visible() {
+                    return Ok(false);
+                }
+                Some(spot.total)
+            }
+            None => None,
+        };
+        for held in pending {
+            let run = at(&held.first)?;
+            let under = match held.under {
+                Under::After(id) => Some(at(&id)?.total),
+                Under::Start => None,
+            };
+            let gap = if under < Some(run.total) {
+                under..Some(run.total)
+            } else {
+                Some(order.end(&run)?)..under
+            };
+            if gap.contains(&left) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether the placement at `spot` rendered when the entry at `tag` was placed: a pending
     /// record folded on after it may have taken it out since.
     #[must_use]

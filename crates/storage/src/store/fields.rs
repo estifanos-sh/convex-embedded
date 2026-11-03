@@ -787,6 +787,35 @@ impl Txn<'_> {
     }
 
     #[cfg(feature = "bench")]
+    pub(crate) fn fields_audit(&self, field: &Field<'_>) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        let place = Self::place(field);
+        let runtime = self.store().runtime(place.0)?;
+        self.texts_run(place.0, &mut |keys, texts| {
+            let mut documents = keys.documents(place.0, &identity, &runtime.layout);
+            for index in runtime
+                .layout
+                .search
+                .iter()
+                .filter(|index| index.merged && index.field == place.2)
+            {
+                let Some((number, terms)) = documents.indexed(&index.name, place.1, texts)? else {
+                    continue;
+                };
+                let mut held = true;
+                documents.search(&index.name, &mut |search| {
+                    held = search.holds(number, &terms)?;
+                    Ok(())
+                })?;
+                if !held {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    #[cfg(feature = "bench")]
     pub(crate) fn fields_parity(
         &self,
         field: &Field<'_>,

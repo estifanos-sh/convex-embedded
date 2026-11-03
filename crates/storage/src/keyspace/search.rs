@@ -719,6 +719,31 @@ impl<'k, 't> Search<'k, 't> {
         Ok(())
     }
 
+    /// Whether the index holds `terms` for the row `number`, each at its frequency, and no
+    /// other: its head's length is their sum. The bench's audit, never shipped.
+    #[cfg(feature = "bench")]
+    pub(crate) fn holds(
+        &mut self,
+        number: u64,
+        terms: &[(String, u32)],
+    ) -> Result<bool, StorageError> {
+        let length = terms.iter().map(|(_, count)| *count).sum::<u32>();
+        if self.head(number)?.map(|head| head.length) != Some(length) {
+            return Ok(false);
+        }
+        for (term, count) in terms {
+            let mut held = None;
+            self.keys
+                .read_with(self.posting_key(term, number), &mut |value| {
+                    held = Some(frequency(value));
+                })?;
+            if held.transpose()?.unwrap_or(0) != *count {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Counts one more row holding `term`, or one fewer.
     fn hold(&mut self, term: &str, more: bool) -> Result<(), StorageError> {
         let held = self.documents(term)?;

@@ -586,6 +586,15 @@ impl Field {
         })
     }
 
+    /// docs/spec/fields/conflicts.yaml, Commutes
+    pub fn splits(&self, op: &Op) -> Result<bool, Error> {
+        match (&self.held(self.handle(&op.path)?).body, &op.form) {
+            (Container::Text(text), form) => text.splits(form),
+            (Container::List(list), OpForm::List(form)) => list.splits(form),
+            _ => Ok(false),
+        }
+    }
+
     /// Apply another writer's canonical op under `tag`. `owner` is the writer a Head entry was
     /// written for, whose own its items are.
     pub fn apply(&mut self, op: &Op, tag: Tag, owner: Option<Writer>) -> Result<(), Error> {

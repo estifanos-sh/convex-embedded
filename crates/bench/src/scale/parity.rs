@@ -14,8 +14,11 @@
 //! with short writes; with wide ones, whose snapshots install under records an earlier install
 //! kept with no after-image; and with long ones, mostly offline, whose records soon weigh as much
 //! as the overlay's pages, so opens read kept pages. A list of maps (a field of containers) runs
-//! on the device alone. Each line counts the checks, those whose overlay was opened from the
-//! pages the store keeps it in, and the overlays apart, which must be none.
+//! on the device alone. A searched text, scripted, takes another writer's insert after an item a
+//! pending record took out, between an overridden run and the item its override names, and
+//! audits its index against its text after each answer. Each line counts the checks, those whose
+//! overlay was opened from the pages the store keeps it in, and the overlays apart, which must be
+//! none.
 
 use std::path::Path;
 
@@ -128,8 +131,8 @@ fn settle(store: &EmbeddedStore, random: &mut Random, clock: bool) -> Result<(),
     })
 }
 
-fn feed(device: &mut Device, deployment: &mut Deployment) -> Result<(), StorageError> {
-    match device.feed(deployment, 4)? {
+fn feed(device: &mut Device, deployment: &mut Deployment, page: usize) -> Result<(), StorageError> {
+    match device.feed(deployment, page)? {
         storage::Fed::Gap { .. } | storage::Fed::Mismatch(_) => {
             device.snapshot(deployment, b"repair")?;
         }
@@ -166,7 +169,7 @@ fn text(
                 let room = pick(&mut random, 4) + 1;
                 device.push(&mut deployment, room)?;
             }
-            7 | 8 => feed(&mut device, &mut deployment)?,
+            7 | 8 => feed(&mut device, &mut deployment, 4)?,
             9 => crate::fixture::catch_up(&mut other, &mut deployment, &mut run, 16)?,
             10 => {
                 let clock = random.next() % 2 == 0;
@@ -240,10 +243,63 @@ fn list(dir: &Path, steps: usize) -> Result<Tally, StorageError> {
     Ok(tally)
 }
 
+/// docs/spec/fields/conflicts.yaml, Commutes
+fn split(dir: &Path) -> Result<bool, StorageError> {
+    let mut deployment = Deployment::new();
+    let mut device = Device::searched(&fresh(dir, "parity-split"))?;
+    let mut other = Device::open(&fresh(dir, "parity-split-other"))?;
+    let mut third = Device::open(&fresh(dir, "parity-split-third"))?;
+    let mut run = Run::default();
+    let mut tally = Tally::default();
+    let typed = |rank: usize, text: &str, remove: usize| Intent {
+        rank,
+        remove,
+        text: text.to_owned(),
+        ..Intent::default()
+    };
+    for (rank, text) in [(0, "a"), (1, "l"), (2, "b")] {
+        other.write(typed(rank, text, 0))?;
+    }
+    other.push(&mut deployment, usize::MAX)?;
+    crate::fixture::catch_up(&mut device, &mut deployment, &mut run, 1)?;
+    crate::fixture::catch_up(&mut other, &mut deployment, &mut run, 16)?;
+    device.write(typed(1, "", 1))?;
+    device.write(typed(2, "p", 0))?;
+    other.write(typed(3, "u", 0))?;
+    other.write(typed(3, "", 1))?;
+    other.write(typed(2, "", 1))?;
+    other.push(&mut deployment, usize::MAX)?;
+    crate::fixture::catch_up(&mut third, &mut deployment, &mut run, 16)?;
+    third.write(typed(2, "x", 0))?;
+    third.push(&mut deployment, usize::MAX)?;
+    let (mut audits, mut drifted) = (0, 0);
+    while device.seq()? < deployment.seq {
+        feed(&mut device, &mut deployment, 1)?;
+        tally.check(&device.store, &device.field)?;
+        audits += 1;
+        drifted += u64::from(!device.store.fields().audit(&device.field)?);
+    }
+    let pass = audits > 0 && drifted == 0 && tally.apart == 0;
+    println!(
+        "{}",
+        super::gate(
+            "overlay",
+            "overlay index split",
+            "index apart from the text, overlays apart (N audits)",
+            (audits, audits),
+            (drifted, tally.apart),
+            "0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
     let mut pass = text(dir, 600, ("short", 3, 12))?.report("overlay parity text");
     pass &= text(dir, 1200, ("wide", 48, 12))?.report("overlay parity wide text");
     pass &= text(dir, 600, ("long", 200, 36))?.report("overlay parity long text");
     pass &= list(dir, 400)?.report("overlay parity list");
+    pass &= split(dir)?;
     Ok(pass)
 }
