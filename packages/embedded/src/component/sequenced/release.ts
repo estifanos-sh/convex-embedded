@@ -1,6 +1,6 @@
 import { internal } from "../_generated/api";
 import type { Meter } from "../meter";
-import type { Doc, MutationCtx } from "../server";
+import type { MutationCtx } from "../server";
 import type { Release as ReleaseLaw } from "../../../../../docs/spec/storage/component/records.md";
 
 /**
@@ -28,58 +28,38 @@ export class Release {
    */
   async run(hex: string, released: Released, meter: Meter): Promise<Released | undefined> {
     const { from, to } = released;
-    const room = await meter.room(Number.POSITIVE_INFINITY);
-    if (room === 0) return released;
-    const replaced = await this.db
+    if (await meter.spent()) return released;
+    for await (const row of this.db
       .query("replaced")
       .withIndex("by_hex_and_counter", (q) =>
         q.eq("hex", hex).gte("counter", from).lt("counter", to),
-      )
-      .take(room);
-    await Promise.all(replaced.map((row) => this.db.delete(row._id)));
-    const below = replaced.length < room ? to : (replaced.at(-1)?.counter ?? to);
-    const left = await meter.room(Number.POSITIVE_INFINITY);
-    const records = left === 0 ? [] : await this.#records(hex, released, below, left);
-    const queued = await Promise.all(
-      records.map((record) =>
-        this.db
+      )) {
+      await this.db.delete(row._id);
+      if (await meter.spent()) return released;
+    }
+    for (const range of this.#records(hex, released)) {
+      for await (const record of range) {
+        const queued = await this.db
           .query("queue")
           .withIndex("by_record", (q) => q.eq("record", record._id))
-          .first(),
-      ),
-    );
-    await Promise.all(
-      records.flatMap((record, at) => (queued[at] === null ? [this.db.delete(record._id)] : [])),
-    );
-    const last = records.at(-1);
-    if (last !== undefined && records.length === left)
-      return { from: last.counter, to, field: last.field };
-    if (left === 0 || below === from) return released;
-    return below < to ? { from: below, to } : undefined;
+          .first();
+        if (queued === null) await this.db.delete(record._id);
+        if (await meter.spent()) return { from: record.counter, to, field: record.field };
+      }
+    }
+    return undefined;
   }
 
-  async #records(
-    hex: string,
-    { from, field }: Released,
-    below: number,
-    limit: number,
-  ): Promise<Doc<"records">[]> {
+  #records(hex: string, { from, to, field }: Released) {
     const index = "by_hex_and_counter_and_field";
+    const records = () => this.db.query("records");
     if (field === undefined)
-      return await this.db
-        .query("records")
-        .withIndex(index, (q) => q.eq("hex", hex).gte("counter", from).lt("counter", below))
-        .take(limit);
-    if (below === from) return [];
-    const rest = await this.db
-      .query("records")
-      .withIndex(index, (q) => q.eq("hex", hex).eq("counter", from).gt("field", field))
-      .take(limit);
-    if (rest.length === limit) return rest;
-    const after = await this.db
-      .query("records")
-      .withIndex(index, (q) => q.eq("hex", hex).gt("counter", from).lt("counter", below))
-      .take(limit - rest.length);
-    return [...rest, ...after];
+      return [
+        records().withIndex(index, (q) => q.eq("hex", hex).gte("counter", from).lt("counter", to)),
+      ];
+    return [
+      records().withIndex(index, (q) => q.eq("hex", hex).eq("counter", from).gt("field", field)),
+      records().withIndex(index, (q) => q.eq("hex", hex).gt("counter", from).lt("counter", to)),
+    ];
   }
 }
