@@ -1345,6 +1345,8 @@ pub(super) struct Deployment {
     pub(super) reruns: usize,
     /// Whether a re-run is answered with its page whole, as an open's is.
     pub(super) rerunning: bool,
+    /// Whether a re-run serves the page as the deployment holds it, rather than a fresh one.
+    pub(super) serving: bool,
     /// The entries (by `n`) whose open answers `pieces` more pages after the first, as a split
     /// does, each page `10000` past the one before it.
     pub(super) pieced: std::ops::Range<usize>,
@@ -1387,6 +1389,7 @@ impl Deployment {
             opened_pins: Vec::new(),
             reruns: 0,
             rerunning: false,
+            serving: false,
             pieced: 0..0,
             pieces: 0,
             offset: 0,
@@ -1665,11 +1668,31 @@ impl Deployment {
         }
         let id = request["pageId"].as_str().unwrap_or("");
         let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
-        let page = Self::page(None, at, "h", "x");
-        self.keep(at, &page);
+        let page = if self.serving {
+            Self::served(self.pages.get(id)?, request).ok()?
+        } else {
+            let page = Self::page(None, at, "h", "x");
+            self.keep(at, &page);
+            page
+        };
         Some(format!(
             r#"{{"pages":[{page}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}}}}"#
         ))
+    }
+
+    fn served(page: &serde_json::Value, request: &serde_json::Value) -> Result<String, String> {
+        let mut served: serde_json::Value =
+            serde_json::from_str(&fetched(page, request)?).map_err(|error| error.to_string())?;
+        served["members"] = page["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| serde_json::json!({ "table": row["table"], "rowId": row["rowId"] }))
+            .collect();
+        if let Some(served) = served.as_object_mut() {
+            served.remove("fingerprints");
+        }
+        Ok(served.to_string())
     }
 
     fn answer(&mut self, frame: &serde_json::Value) -> Result<(), String> {

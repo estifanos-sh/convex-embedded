@@ -97,6 +97,15 @@ Unchanged:
     holds. A write landing another page's part leaves that page's fingerprints to its own write.
   from: [Watch, principles.Cost]
 
+Untaken:
+  rule: >-
+    A page write the store takes nothing of, its answer read before a delete this replica has
+    settled since, leaves the page named by what the store holds: its fingerprints, part and refused
+    rows go back to the store's, and its re-run, and any `rows` read before that lands, names its
+    rows against them, so the deployment carries every row the store lacks and no write enters a row
+    the store does not hold.
+  from: [Unchanged, Watch, principles.Deterministic]
+
 Attempt:
   rule: >-
     A page write whose receipt names a page other than the one the store holds is first recorded as

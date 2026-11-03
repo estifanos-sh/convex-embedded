@@ -1732,7 +1732,7 @@ impl RemoteDriver {
             self.rows.landed(&subscription, read_at, generation);
             self.rows_fence_release();
         } else if stale {
-            self.rows.stale(&subscription);
+            self.rows.stale(&subscription, generation);
         }
         Ok(tick)
     }

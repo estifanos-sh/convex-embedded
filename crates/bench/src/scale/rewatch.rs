@@ -22,6 +22,9 @@
 //! `unread`: a retained result whose last page left while its entry still read it is deleted
 //! once the entry is released or reads another key, as one a page left is.
 //!
+//! `untaken`: a `rows` answer the store takes nothing of, then the next; the page lands whole,
+//! held once, in the session and reopened (docs/spec/sync/pages.yaml, Untaken).
+//!
 //! docs/spec/sync/pages.yaml, Unchanged
 //! docs/spec/sync/pages.yaml, Held
 //! docs/spec/sync/pages.yaml, `CatchUp`
@@ -32,7 +35,7 @@ use std::sync::Arc;
 use remote::{Command, Input, RemoteScope, RemoteSubscription};
 use storage::{EmbeddedStore, Value};
 
-use super::driver::{connected, open, split, watching, Deployment};
+use super::driver::{connected, open, queue, split, watching, Deployment};
 
 /// What a reopened store's first run cost: the store's commits and the bytes its files grew by,
 /// and the driver's allocations and bytes allocated.
@@ -411,8 +414,169 @@ fn unread(dir: &Path) -> Result<usize, String> {
     )
 }
 
+/// The rows `pg0`'s fingerprints name, its result names, and of `rows` the store holds.
+fn holding(store: &EmbeddedStore, rows: &[&str]) -> Result<[Vec<String>; 3], String> {
+    let mut printed = store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|page| page.subscription == "page:pg0")
+        .flat_map(|page| {
+            page.prints
+                .iter()
+                .map(|print| print.id.to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    printed.sort();
+    let mut listed = self::rows(store, "notes:list:0")?;
+    listed.sort();
+    let mut documents = Vec::new();
+    for row in rows {
+        if store
+            .doc()
+            .image("notes", row)
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            documents.push((*row).to_owned());
+        }
+    }
+    documents.sort();
+    Ok([printed, listed, documents])
+}
+
+fn change(put: &[&str], gone: &[&str], rows: &[&str], hash: &str) -> String {
+    let named = |row: &&str| format!(r#"{{"table":"notes","rowId":"{row}"}}"#);
+    let puts = put
+        .iter()
+        .map(|row| format!(r#"{{"table":"notes","rowId":"{row}","fields":{{"body":"{hash}"}}}}"#))
+        .collect::<Vec<_>>();
+    let listed = rows
+        .iter()
+        .enumerate()
+        .map(|(at, row)| format!(r#"{{"path":"/page/{at}","table":"notes","rowId":"{row}"}}"#))
+        .collect::<Vec<_>>();
+    format!(
+        r#"{{"pageId":"pg0","removed":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":true,"continueCursor":"c"}},"resultRows":[{}],"resultFields":[],"resultHash":"{hash}"}}"#,
+        gone.iter().map(named).collect::<Vec<_>>().join(","),
+        puts.join(","),
+        vec!["null"; rows.len()].join(","),
+        listed.join(",")
+    )
+}
+
+struct Untaken {
+    reruns: usize,
+    holds: usize,
+    session: [Vec<String>; 3],
+    reopened: [Vec<String>; 3],
+}
+
+fn untaken(dir: &Path) -> Result<Untaken, String> {
+    let (one, three) = (
+        super::store::convex_id(900_001),
+        super::store::convex_id(900_003),
+    );
+    let (one, three) = (one.as_str(), three.as_str());
+    let mut deployment = watching(dir, "untaken", 1, None)?;
+    let (query, _) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let query_set = deployment.version.0;
+    deployment.transition(
+        query_set,
+        &[(query, change(&[one], &[], &["r0", one], "z"))],
+    );
+    deployment.drain()?;
+    queue(&deployment.store, "pushed", None).map_err(|error| error.to_string())?;
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    if deployment.pushes.is_empty() {
+        return Err("the driver sent no push".to_owned());
+    }
+    for answer in [
+        change(&[one, three], &[], &["r0", one, three], "a"),
+        change(&[], &[one], &["r0", three], "b"),
+    ] {
+        deployment.transition(query_set, &[(query, answer)]);
+        deployment.drain()?;
+    }
+    deployment.rerunning = true;
+    deployment.serving = true;
+    deployment.answered.clear();
+    deployment.reruns = 0;
+    deployment.commit(&format!(
+        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"del","table":"notes","rowId":"{one}","plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+    ));
+    deployment.drain()?;
+    deployment.transition(query_set, &[]);
+    deployment.drain()?;
+    let rows = ["r0", one, three];
+    let session = holding(&deployment.store, &rows)?;
+    let (reruns, holds) = (deployment.reruns, deployment.answered.len());
+    let (store, pages) = deployment.close();
+    let (driver, socket) = relaunch(&store, 1)?;
+    let mut reopened = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
+    reopened.rerunning = true;
+    reopened.serving = true;
+    reopened.input(Input::Connected {
+        socket,
+        result: Ok(()),
+    });
+    reopened.drain()?;
+    Ok(Untaken {
+        reruns,
+        holds,
+        session,
+        reopened: holding(&store, &rows)?,
+    })
+}
+
+fn untaken_gate(dir: &Path) -> Result<bool, String> {
+    let Untaken {
+        reruns,
+        holds,
+        session,
+        reopened,
+    } = untaken(dir)?;
+    let mut whole = vec!["r0".to_owned(), super::store::convex_id(900_003)];
+    whole.sort();
+    let lands = |held: &[Vec<String>; 3]| held.iter().all(|rows| *rows == whole);
+    let [printed, listed, documents] =
+        [0, 1, 2].map(|at| format!("{} then {}", session[at].join(","), reopened[at].join(",")));
+    println!(
+        "untaken: {reruns} re-runs, {holds} holds; prints {printed}; result {listed}; documents {documents}"
+    );
+    let whole = lands(&session) && lands(&reopened);
+    let holds_whole = reruns == 1 && holds == 1 && whole;
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "untaken: the page lands whole after a write the store took nothing of",
+            "holds after it, pages holding both rows",
+            (1, 1),
+            (small(holds), small(usize::from(whole))),
+            "= 1",
+            holds_whole
+        )
+    );
+    Ok(holds_whole)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
+    let mut held = untaken_gate(dir)?;
     let (left, answered, ordered) = rekeyed(dir)?;
     let distinct = answered
         .iter()
@@ -445,7 +609,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             answered.len() == 8 && distinct == 8 && ordered
         )
     );
-    let mut held = left == 10 && answered.len() == 8 && distinct == 8 && ordered;
+    held &= left == 10 && answered.len() == 8 && distinct == 8 && ordered;
     let (landed, reruns) = repacked(dir)?;
     println!(
         "{}",

@@ -246,7 +246,11 @@ struct Fresh {
     result: Option<pull::PullResult>,
     stands: bool,
     generation: Option<u64>,
+    /// docs/spec/sync/pages.yaml, Untaken
+    stored: Option<Stored>,
 }
+
+type Stored = (Arc<[storage::RemotePrint]>, Option<String>, Vec<[u8; 8]>);
 
 impl HeldPage {
     /// Whether the scope entry opened it, rather than a split of the page it opened.
@@ -315,6 +319,7 @@ impl HeldPage {
             result,
             stands: false,
             generation: None,
+            stored: None,
         }));
     }
 
@@ -365,13 +370,19 @@ impl HeldPage {
                 .collect()
         };
         prints.sort_unstable_by_key(|print| print.print);
-        self.prints = prints.into();
+        let stored = (
+            std::mem::replace(&mut self.prints, prints.into()),
+            self.part.clone(),
+            std::mem::take(&mut self.stale),
+        );
         self.owed = false;
-        self.stale.clear();
         match page.result.take() {
             Some(pull::PullPart::Stands) => self.stand(),
             Some(pull::PullPart::Whole(result)) => self.answer(Some(result)),
             None => self.answer(None),
+        }
+        if let Some(fresh) = &mut self.fresh {
+            fresh.stored = Some(stored);
         }
     }
 
@@ -434,6 +445,7 @@ impl HeldPage {
             result: None,
             stands: true,
             generation: None,
+            stored: None,
         }));
     }
 
@@ -2020,12 +2032,22 @@ impl RowsLane {
     }
 
     /// A page write the store took nothing of: its answer was read before a delete this replica
-    /// has settled since, so the page is read again.
-    pub(crate) fn stale(&mut self, key: &str) {
+    /// has settled since, so the page is read again (docs/spec/sync/pages.yaml, Untaken).
+    pub(crate) fn stale(&mut self, key: &str, generation: u64) {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
         let page_id = &self.current(page_id);
+        if let Some(page) = self.pages.get_mut(page_id) {
+            if let Some((prints, part, stale)) = page
+                .fresh
+                .as_mut()
+                .filter(|fresh| fresh.generation == Some(generation))
+                .and_then(|fresh| fresh.stored.take())
+            {
+                (page.prints, page.part, page.stale) = (prints, part, stale);
+            }
+        }
         if PageRead::staged(page_id) {
             if self.pages.contains_key(page_id) {
                 self.unlanded.insert(page_id.to_owned());
