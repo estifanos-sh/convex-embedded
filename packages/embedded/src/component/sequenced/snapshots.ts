@@ -2,15 +2,12 @@ import type { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Capabilities } from "./capabilities";
 import { Detached } from "./detached";
-import type { Head } from "./fields";
+import type { Version } from "./opening";
 import { Retention } from "./retention";
 import { Retired } from "./retired";
 import type { Handles } from "./handles";
 import type { Install } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Retired as RetiredLaw } from "../../../../../docs/spec/fields/pins.yaml";
-
-/** A version of a field's head a snapshot reads: a hold's fields, written or not. */
-export type Version = Omit<Doc<"snapshots">, "_id" | "_creationTime">;
 
 /**
  * The snapshot holds a device pages through ({@link Install}), each under its own capability:
@@ -31,18 +28,6 @@ export class Snapshots {
     if (hold !== null)
       (await Capabilities.open(this.db)).check(args.identity, hold.field, hold.seq, args.cap);
     return hold;
-  }
-
-  /** The version of `doc`'s head a snapshot of it for `writer` reads, held or not. */
-  static version(this: void, doc: Head, writer: string): Version {
-    return {
-      field: doc.field,
-      writer,
-      seq: doc.seq,
-      ...(doc.roots === undefined ? {} : { roots: doc.roots }),
-      ...(doc.tops === undefined ? {} : { tops: doc.tops }),
-      count: doc.count,
-    };
   }
 
   /**

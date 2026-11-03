@@ -3,7 +3,6 @@ import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { Writer as Codec } from "../lib/writer";
 import { Writer } from "../sequence/id";
 import { encodeHead, recordCommands } from "../sequence/op";
 import { decodeRoots } from "../sequence/v2/roots";
@@ -27,7 +26,6 @@ import {
   linkedReadValidator,
   readValidator,
   type Refused,
-  renderedRowsValidator,
   rowsValidator,
   stoodValidator,
 } from "./sequenced/answers";
@@ -53,8 +51,7 @@ import { Log } from "./sequenced/log";
 import { Rows } from "./sequenced/rows";
 import { Owns } from "./sequenced/owns";
 import { Pins } from "./sequenced/pins";
-import { Rendered, type Shown } from "./sequenced/rendered";
-import type { Lazy } from "./sequenced/rope";
+import type { Shown } from "./sequenced/rendered";
 import { Reads } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
@@ -68,7 +65,8 @@ import {
   runValidator,
   snapshotPageValidator,
 } from "./sequenced/shown";
-import { Snapshots, type Version } from "./sequenced/snapshots";
+import { Snapshots } from "./sequenced/snapshots";
+import { Opening } from "./sequenced/opening";
 import { Store } from "./sequenced/store";
 import { Sweeps } from "./sequenced/sweeps";
 import { Texts } from "./sequenced/texts";
@@ -85,34 +83,20 @@ import {
   query,
   type QueryCtx,
 } from "./server";
-import type {
-  Carried,
-  Disclose,
-  Feed,
-  Install,
-  Quiet,
-} from "../../../../docs/spec/fields/feeds.yaml";
+import type { Feed, Install, Quiet } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/base.yaml";
 import type { Cursor } from "../../../../docs/spec/fields/cost.yaml";
 import type { Pass as PassLaw, Settle, Swept } from "../../../../docs/spec/fields/floor.yaml";
 import type { Lookup } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Head as HeadLaw, Reads as ReadsLaw } from "../../../../docs/spec/fields/merge.yaml";
 import type { Driver as DriverLaw, Reject } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Marked } from "../../../../docs/spec/sync/drift.yaml";
 import type { Based, Bound } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Install as InstallLaw } from "../../../../docs/spec/storage/fields/checkpoints.md";
-import type {
-  Absent,
-  Capability,
-  Receipt,
-  Returned,
-} from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Capability, Receipt } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 import type { Ahead, Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Ranged, Twice } from "../../../../docs/spec/storage/component/heads.md";
-import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md";
 
 // The sequencer's functions: the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
@@ -807,275 +791,6 @@ export const disclose = query({
   },
 });
 
-/**
- * The collaborative fields of `rows` as a hosted read renders them: each row's lineage, and each
- * field's `fieldRef` with, for each field `built` names, its head's seq, its value and the
- * capability for `identity` a page that reads it discloses ({@link Disclose}), `returned` without
- * its value ({@link Returned}). A field it does not build answers its seq only while it stands
- * at 0, its kind's empty value, which discloses nothing the schema does not; once it has started it answers its `fieldRef` alone, a manifest. A
- * required field with no head yet stands at seq 0, and has a capability once the deployment holds a
- * secret, which the first field to start makes; an optional one no write has started is absent, and
- * left out ({@link Absent}). Each row reads all its heads in one index range ({@link Ranged}),
- * so a page reruns when any field of a row it read moves ({@link Rerun}), a row an earlier render
- * ranged only the heads of its `fields` ({@link Twice}), and for a page read's
- * replica (`carry`) each built field's open ({@link Carried}). It
- * renders the rows in waves ({@link Grown}), a wave's rows and a row's fields together, and
- * answers the prefix it took: past the first, it stops once the transaction cannot hold back its
- * costliest row so far (`short`, Convex's text for the limit that row would cross), or before the row
- * that would carry its result past Convex's limit on a function's result ({@link Whole}), where
- * its caller asks again from there.
- */
-export const render = query({
-  args: {
-    rows: renderedRowsValidator,
-    built: v.array(v.string()),
-    outlined: v.optional(v.array(v.string())),
-    returned: v.optional(v.array(v.string())),
-    identity: v.optional(v.string()),
-    carry: v.optional(v.object({ writer: v.bytes(), ids: idFieldsValidator })),
-  },
-  returns: v.object({
-    rows: v.array(
-      v.object({
-        lineage: v.string(),
-        fields: v.array(
-          v.object({
-            field: v.string(),
-            ref: v.string(),
-            seq: v.optional(v.number()),
-            cap: v.optional(v.string()),
-            value: v.optional(v.any()),
-            /** {@link Carried} */
-            opened: v.optional(v.bytes()),
-            lazy: v.optional(v.array(v.object({ at: v.string(), list: v.boolean() }))),
-          }),
-        ),
-      }),
-    ),
-    short: v.optional(v.string()),
-    used: v.record(v.string(), v.number()),
-  }),
-  handler: async (ctx, { rows, built, outlined, returned, identity, carry }) => {
-    const meter = new Meter(ctx);
-    const [, secret, first] = await Promise.all([
-      new Stamp(ctx.db).ensure(),
-      Secret.find(ctx.db),
-      meter.metrics(),
-    ]);
-    const rendered = new Rendered(ctx.db);
-    const heads = new Fields(ctx.db);
-    const lineages = new Lineage(ctx.db);
-    const capabilities = secret === undefined ? undefined : new Capabilities(secret);
-    const builds = new Set(built);
-    const outlines = new Set(outlined);
-    const shows = new Set([...built, ...(returned ?? [])]);
-    const opener =
-      carry === undefined || capabilities === undefined
-        ? undefined
-        : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids };
-    const shownRow = async ({ table, rowId, fields, lineage: ranged }: (typeof rows)[number]) => {
-      const found =
-        ranged === undefined
-          ? await heads.named(table, rowId)
-          : await heads.each(
-              table,
-              rowId,
-              fields.map(({ field }) => field),
-            );
-      const lineage =
-        ranged ??
-        (found.size === 0
-          ? ((await lineages.of([{ table, id: rowId }]))[0] ?? rowId)
-          : ([...found.values()][0]?.lineage ?? rowId));
-      const shown = (
-        await Promise.all(
-          fields.map(async ({ field, kind, optional }) => {
-            const head = found.get(field);
-            const started = head !== undefined && head.seq > 0;
-            if (!shows.has(field) && started) return { entry: { field, ref: head.field } };
-            const store =
-              head === undefined
-                ? undefined
-                : new Store(ctx.db, head.field, "", head.seq, undefined, Store.carried(head));
-            const text = Texts.of(kind) !== undefined;
-            const read:
-              | { ref: string; seq: number; value?: Shown["value"]; lazy?: readonly Lazy[] }
-              | undefined =
-              head === undefined ||
-              store === undefined ||
-              (text ? head.roots === undefined : head.rendered === undefined)
-                ? undefined
-                : !builds.has(field)
-                  ? { ref: head.field, seq: head.seq }
-                  : text
-                    ? await Texts.shown(ctx.db, head, store)
-                    : outlines.has(field)
-                      ? await rendered.outline(head, kind)
-                      : await rendered.shown(head);
-            if (
-              optional === true &&
-              !started &&
-              (shows.has(field) ? read === undefined : head === undefined)
-            )
-              return undefined;
-            const ref = read?.ref ?? Lineage.ref(table, lineage, field);
-            const seq = read?.seq ?? 0;
-            return {
-              entry: {
-                field,
-                ref,
-                seq,
-                ...(capabilities === undefined
-                  ? {}
-                  : { cap: capabilities.cap(identity, ref, seq) }),
-                ...(read?.value === undefined || !builds.has(field) ? {} : { value: read.value }),
-                ...(read?.lazy === undefined ? {} : { lazy: [...read.lazy] }),
-              },
-              carry:
-                read === undefined || seq === 0 || head === undefined
-                  ? undefined
-                  : { read: read.lazy === undefined ? read : { ref, seq }, head, store },
-            };
-          }),
-        )
-      ).filter((field) => field !== undefined);
-      return { lineage, shown };
-    };
-    const answered = [];
-    let most: Partial<Usage> = {};
-    let widest = 0;
-    let metrics = first;
-    const empty = DocumentSize.value({ rows: [], used: Meter.usage(metrics) });
-    let bytes = empty;
-    let at = 0;
-    while (at < rows.length) {
-      const before = Meter.usage(metrics);
-      const room = Math.max(
-        1,
-        Math.floor((LIMITS.functionResultBytes - bytes) / Math.max(1, widest)),
-      );
-      const wave = rows.slice(at, at + Math.max(1, Math.min(at, Meter.many(metrics, most), room)));
-      at += wave.length;
-      const read = await Promise.all(wave.map(shownRow));
-      const carrying = read.map(
-        ({ shown }) =>
-          shown.filter((field) => "carry" in field && field.carry !== undefined).length,
-      );
-      const opened: (ArrayBuffer | undefined)[][] = read.map(() => []);
-      let next = opener === undefined ? read.length : 0;
-      while (next < read.length) {
-        if (carrying[next] === 0) {
-          next += 1;
-          continue;
-        }
-        const mid = await meter.metrics();
-        const spent = Meter.most(most, before, Meter.usage(mid));
-        let reserved = 0;
-        let end = next;
-        while (end < read.length) {
-          reserved += carrying[end] ?? 0;
-          const reserve = Meter.plus(Meter.STEP, Meter.times(PAGE, reserved));
-          if (Meter.short(mid, Meter.plus(spent, reserve)) !== undefined) break;
-          end += 1;
-        }
-        if (end === next) break;
-        const taken = await Promise.all(
-          read
-            .slice(next, end)
-            .map(({ shown }) =>
-              Promise.all(
-                shown.map(async (field) =>
-                  opener === undefined ||
-                  !("carry" in field) ||
-                  field.carry === undefined ||
-                  field.entry.cap === undefined
-                    ? undefined
-                    : await carried(
-                        ctx,
-                        opener,
-                        field.carry.head,
-                        field.carry.store,
-                        field.carry.read,
-                      ),
-                ),
-              ),
-            ),
-        );
-        for (const [row, open] of taken.entries()) opened[next + row] = open;
-        next = end;
-      }
-      metrics = await meter.metrics();
-      most = Meter.most(most, before, Meter.usage(metrics));
-      const short = at < rows.length ? Meter.short(metrics, most) : undefined;
-      const tail =
-        short === undefined
-          ? 0
-          : DocumentSize.value({ rows: [], short, used: Meter.usage(metrics) }) - empty;
-      for (const [row, { lineage, shown }] of read.entries()) {
-        const bare = { lineage, fields: shown.map(({ entry }) => entry) };
-        const full = {
-          lineage,
-          fields: shown.map(({ entry }, field) => {
-            const open = opened[row]?.[field];
-            return open === undefined ? entry : { ...entry, opened: open };
-          }),
-        };
-        const last = row === read.length - 1 ? tail : 0;
-        let answer = opened[row]?.some((open) => open !== undefined) === true ? full : bare;
-        let size = DocumentSize.value(answer);
-        if (answer !== bare && bytes + size + last > LIMITS.functionResultBytes) {
-          answer = bare;
-          size = DocumentSize.value(answer);
-        }
-        if (answered.length > 0 && bytes + size + last > LIMITS.functionResultBytes)
-          return { rows: answered, used: Meter.usage(metrics) };
-        bytes += size;
-        widest = Math.max(widest, size);
-        answered.push(answer);
-      }
-      if (short !== undefined) return { rows: answered, short, used: Meter.usage(metrics) };
-    }
-    return { rows: answered, used: Meter.usage(metrics) };
-  },
-});
-
-/** {@link Carried}: `opt(mark) root tops count(pages) page* count(named) (table id lineage)*`. */
-async function carried(
-  ctx: QueryCtx,
-  opener: { hex: string; ids: IdFields },
-  doc: Doc<"heads">,
-  store: Store | undefined,
-  shown: { ref: string; seq: number; value?: Shown["value"] },
-): Promise<ArrayBuffer | undefined> {
-  const { hex, ids } = opener;
-  const page = await snapshotPage(ctx.db, Snapshots.version(doc, hex), new Uint8Array(), store);
-  if (!page.done) return undefined;
-  const { value } = shown;
-  const { root, tops } = rooted(doc);
-  const named = await shownNamed(
-    ctx.db,
-    doc,
-    ids,
-    value === undefined ? undefined : { ...shown, value },
-  );
-  return Bytes.buffer(
-    Codec.encode((out) => {
-      out.bool(doc.mark !== undefined);
-      if (doc.mark !== undefined) out.bytes(Bytes.of(doc.mark));
-      out.bytes(root);
-      out.bytes(tops);
-      out.count(page.pages.length);
-      for (const bytes of page.pages) out.bytes(Bytes.of(bytes));
-      out.count(named.length);
-      for (const pair of named) {
-        out.str(pair.table);
-        out.str(pair.id);
-        out.str(pair.lineage);
-      }
-    }, 256),
-  );
-}
-
 const tailValidator = v.object({
   entries: v.array(v.bytes()),
   heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
@@ -1214,72 +929,6 @@ export const placed = query({
  * its visible tree, `close` releases it, each under the capability of the field's caller.
  */
 
-/**
- * One answer page of the snapshot `hold` holds from `after`, and where to go on: the pinned
- * version's pages in depth-first order, a text's trees' or any other kind's directory and the
- * trees it names, at most `snapshotPages` of them and stopping past `snapshotBytes`.
- */
-async function snapshotPage(
-  db: QueryCtx["db"],
-  hold: Version,
-  after: Uint8Array,
-  store?: Store,
-): Promise<{ pages: ArrayBuffer[]; next: ArrayBuffer; done: boolean }> {
-  let page: { pages: Uint8Array[]; next: Uint8Array; done: boolean };
-  if (hold.tops !== undefined)
-    page = await Kinds.snapshot(
-      db,
-      hold.field,
-      { seq: hold.seq, tops: Bytes.of(hold.tops) },
-      hold.writer,
-      after,
-      store,
-    );
-  else {
-    if (hold.roots === undefined)
-      throw new EmbeddedInvariantError("sequencer: a snapshot with no tops");
-    const roots = decodeRoots(Bytes.of(hold.roots));
-    page = await Texts.snapshot(
-      db,
-      hold.field,
-      hold.seq,
-      Store.tops(roots).map((key) => ({ key, aliases: roots.aliases })),
-      hold.writer,
-      after,
-      Texts.below,
-      store,
-    );
-  }
-  return {
-    pages: page.pages.map((bytes) => Bytes.buffer(bytes)),
-    next: Bytes.buffer(page.next),
-    done: page.done,
-  };
-}
-
-/**
- * The pairs the field's value at its head names: the snapshot an open pins is that value. A field
- * that writes a rope (every kind but a text) has one at its head's seq; its value is read only for
- * a field whose validator types `v.id`, since no other names a pair.
- */
-async function shownNamed(
-  db: QueryCtx["db"],
-  doc: Doc<"heads">,
-  ids: IdFields,
-  rendered: Shown | undefined,
-) {
-  const { table, rowId, name } = doc;
-  if (doc.roots !== undefined || table === undefined || rowId === undefined || name === undefined)
-    return [];
-  if (!Lineage.typed(ids, doc)) return [];
-  const shown = rendered ?? (await new Rendered(db).shown(doc));
-  if (shown === undefined)
-    throw new EmbeddedInvariantError(
-      `sequencer: ${doc.field} at seq ${doc.seq} has no rendered value`,
-    );
-  return Lineage.named(ids, doc, await new Lineage(db).pairs([shown.value]));
-}
-
 async function opening(
   db: QueryCtx["db"],
   doc: Doc<"heads">,
@@ -1289,7 +938,7 @@ async function opening(
   ids: IdFields,
   rendered?: Shown,
 ): Promise<Infer<typeof shownValidator>> {
-  const { root, tops } = rooted(doc);
+  const { root, tops } = Opening.rooted(doc);
   return {
     seq: doc.seq,
     ...(doc.mark === undefined ? {} : { mark: doc.mark }),
@@ -1298,14 +947,8 @@ async function opening(
     held,
     capability,
     page,
-    named: await shownNamed(db, doc, ids, rendered),
+    named: await Opening.named(db, doc, ids, rendered),
   };
-}
-
-function rooted(doc: Doc<"heads">): { root: Uint8Array; tops: Uint8Array } {
-  if (doc.roots === undefined) return { root: Kinds.root(doc), tops: Kinds.head(doc).tops };
-  const tops = Bytes.of(doc.roots);
-  return { root: Texts.root(decodeRoots(tops), Texts.of(doc.kind) === "rich"), tops };
 }
 
 const openedValidator = v.object({ hold: v.optional(v.string()), ...shownValidator.fields });
@@ -1346,8 +989,8 @@ export const opened = internalQuery({
       // discloses it at any seq: only a feed read past the floor is stale.
       capabilities.check(identity, field, seq, cap);
       if (doc === null) throw Capabilities.gone(field, seq);
-      const version = Snapshots.version(doc, hex);
-      const page = await snapshotPage(
+      const version = Opening.version(doc, hex);
+      const page = await Opening.page(
         ctx.db,
         version,
         new Uint8Array(),
@@ -1406,13 +1049,6 @@ export const open = mutation({
   },
 });
 
-/** A first answer page's most: `snapshotPages` ranges, and `snapshotBytes` past one page. */
-const PAGE: Partial<Usage> = {
-  databaseQueries: LIMITS.snapshotPages,
-  documentsRead: LIMITS.snapshotPages,
-  bytesRead: LIMITS.snapshotBytes + LIMITS.documentBytes,
-};
-
 /**
  * One answer page of a held snapshot from `after`, and where to go on: the pinned version's pages
  * in depth-first order, a text's trees' or any other kind's directory and the trees it names, at
@@ -1432,7 +1068,7 @@ export const read = query({
       const hold = await snapshots.held({ ...args, identity });
       if (hold === null)
         throw new EmbeddedInvariantError("sequencer: a snapshot read after its close");
-      return await snapshotPage(ctx.db, hold, Bytes.of(args.after));
+      return await Opening.page(ctx.db, hold, Bytes.of(args.after));
     });
   },
 });

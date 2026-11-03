@@ -977,6 +977,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      render: FunctionReference<
+        "query",
+        "internal",
+        {
+          built: Array<string>;
+          carry?: {
+            ids: Array<{ field: string; table: string; tables: Array<string> }>;
+            writer: ArrayBuffer;
+          };
+          identity?: string;
+          outlined?: Array<string>;
+          returned?: Array<string>;
+          rows: Array<{
+            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
+            lineage?: string;
+            rowId: string;
+            table: string;
+          }>;
+        },
+        {
+          rows: Array<{
+            fields: Array<{
+              cap?: string;
+              field: string;
+              lazy?: Array<{ at: string; list: boolean }>;
+              opened?: ArrayBuffer;
+              ref: string;
+              seq?: number;
+              value?: any;
+            }>;
+            lineage: string;
+          }>;
+          short?: string;
+          used: Record<string, number>;
+        },
+        Name
+      >;
       rotate: FunctionReference<"mutation", "internal", {}, number, Name>;
     };
     sequencer: {
@@ -1726,43 +1763,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           | { done: boolean; next: ArrayBuffer; pages: Array<ArrayBuffer> }
           | { refused: { data: any; message: string } }
         >,
-        Name
-      >;
-      render: FunctionReference<
-        "query",
-        "internal",
-        {
-          built: Array<string>;
-          carry?: {
-            ids: Array<{ field: string; table: string; tables: Array<string> }>;
-            writer: ArrayBuffer;
-          };
-          identity?: string;
-          outlined?: Array<string>;
-          returned?: Array<string>;
-          rows: Array<{
-            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
-            lineage?: string;
-            rowId: string;
-            table: string;
-          }>;
-        },
-        {
-          rows: Array<{
-            fields: Array<{
-              cap?: string;
-              field: string;
-              lazy?: Array<{ at: string; list: boolean }>;
-              opened?: ArrayBuffer;
-              ref: string;
-              seq?: number;
-              value?: any;
-            }>;
-            lineage: string;
-          }>;
-          short?: string;
-          used: Record<string, number>;
-        },
         Name
       >;
       searched: FunctionReference<

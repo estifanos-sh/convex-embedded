@@ -312,7 +312,7 @@ export class ProjectedQuery implements HostedQuery {
    * what it asks or, pinned at `end`, until a row passes it. A full page hands on its last row's
    * key; a pinned one its pin, or, once its transaction could not take another row, its last
    * row's key: the page's tiling takes the rest as the next piece, so a held page that grew
-   * between two runs splits rather than carry its run past Convex's limits (`sequencer.render`).
+   * between two runs splits rather than carry its run past Convex's limits (`rows.render`).
    *
    * An unpinned page stops where Convex's `queryPage` stops one (`Scan`): its rows are read
    * unfiltered, so each is counted before the read's filters test it.

@@ -1,5 +1,5 @@
 /**
- * The index ranges `sequencer.render` reads a row of `n` and `10n` rows a replica inserted, past a
+ * The index ranges `rows.render` reads a row of `n` and `10n` rows a replica inserted, past a
  * render of none, by index (docs/spec/storage/component/heads.md, Ranged), and the documents a
  * list page's rerun over them reads (Twice).
  */
@@ -11,7 +11,7 @@ import { Hosted } from "../../src/component/sequenced/hosted";
 import { Insertions } from "../../src/component/sequenced/insertions";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Writes } from "../../src/component/sequenced/writes";
-import { render } from "../../src/component/sequencer";
+import { render } from "../../src/component/rows";
 import type { MutationCtx } from "../../src/component/server";
 import type { Kind } from "../../src/sequence/schema";
 import { Deployment, type Spent } from "./deployment";

@@ -1,6 +1,6 @@
 /**
  * A query's collaborative rows read one at a time (the audit's C5): the nested
- * `sequencer.render` calls a run makes for `rows` rows of a table with a collaborative field, read
+ * `rows.render` calls a run makes for `rows` rows of a table with a collaborative field, read
  * by `Promise.all` over `ctx.db.get`, past the fewest calls the rows fit in, `LIMITS.arrayItems`
  * rows a call. A `for await` over the table
  * is not gated: it stays one call a row, since Convex's read set covers only the rows a stream has
@@ -26,7 +26,7 @@ export class RowsCost {
       mergeFields: new Map([["notes", new Map([["body", { kind: "text" }]])]]),
       kinds: new Map([["notes", new Map([["body", "text"]])]]),
       walks: new Map(),
-      component: { sequencer: { render } },
+      component: { rows: { render } },
     } as unknown as Installation;
     let calls = 0;
     const spent = new Spent();

@@ -116,7 +116,7 @@ interface Ask {
  * every other read of the same table and fields made meanwhile: `Promise.all` over `ctx.db.get`
  * costs a call per batch of rows, not one a row. The call's answer is the event that sends the next
  * one; no read waits for anything else, and one made with nothing in flight is sent at once. One
- * call renders every row it can (`sequencer.render`); where the transaction could take no more
+ * call renders every row it can (`rows.render`); where the transaction could take no more
  * rows a `partial` read answers the prefix rendered, and any other is refused with Convex's text.
  *
  * What the render calls spend is the deployment's own work for the rows a run read, which the
@@ -309,7 +309,7 @@ export class Heads implements Source {
     while (rows.length > 0) {
       const asked = rows.slice(0, LIMITS.arrayItems);
       before ??= await this.#meter.used();
-      const answered = await this.ctx.runQuery(this.installation.component.sequencer.render, {
+      const answered = await this.ctx.runQuery(this.installation.component.rows.render, {
         rows: asked,
         built: [...built],
         ...(outlined.length === 0 ? {} : { outlined: [...outlined] }),

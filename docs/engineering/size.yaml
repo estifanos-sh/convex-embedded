@@ -114,6 +114,9 @@ Component:
     sequencer's store: a scheduled no-op spends 30 ms of isolate time in the sequencer's module
     (447 KB minified), 18 in `jobs.ts` (92 KB) and 7 in a 34 KB module (cloud, interleaved), and a
     request's first call into `receipts.ts` (154 KB) 34 ms against 72 into the sequencer's (483 KB).
+    A page's read and watch render their rows' collaborative fields (`render`) in
+    `component/rows.ts`, beside the `read` they call first, so a watch evaluates one module (394 KB
+    with its shared chunks) where it evaluated `rows.ts` (240 KB) and the sequencer's (499 KB).
   from: [Deployment, principles.Cost]
 
 Pack:

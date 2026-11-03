@@ -735,7 +735,7 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
 }
 
 function componentIdentity(component: EmbeddedComponent): string {
-  const path = referencePath(component.sequencer.render);
+  const path = referencePath(component.rows.render);
   if (path === undefined) {
     throw hostedError(
       "EMBEDDED_INVARIANT",
