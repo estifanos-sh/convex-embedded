@@ -63,7 +63,12 @@ export class Backend {
   }
 
   /** Start a backend named `name`; `cwd` is where the Convex CLI `convex` runs if it must fetch one. */
-  static async open(name: string, convex: string, cwd: string): Promise<Backend> {
+  static async open(
+    name: string,
+    convex: string,
+    cwd: string,
+    ports?: readonly [number, number],
+  ): Promise<Backend> {
     const binary = cached().at(-1) ?? (await Backend.download(convex, cwd));
     const secret = randomBytes(32).toString("hex");
     const key = execFileSync(binary, [
@@ -76,7 +81,7 @@ export class Backend {
     ])
       .toString()
       .trim();
-    const [cloud, site] = [await port(), await port()];
+    const [cloud, site] = ports ?? [await port(), await port()];
     const scratch = mkdtempSync(join(tmpdir(), `convex-backend-${name}-`));
     const log = openSync(join(scratch, "backend.log"), "w");
     const start = () =>

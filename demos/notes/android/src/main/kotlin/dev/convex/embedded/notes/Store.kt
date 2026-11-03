@@ -329,6 +329,7 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
 class Perf {
     enum class Kind(val label: String) {
         List("list"),
+        Online("online"),
         Open("open"),
         Keystroke("key→commit"),
         Search("search"),

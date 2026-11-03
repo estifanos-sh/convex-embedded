@@ -6,6 +6,7 @@ const MARK = "convex-embedded-diagnostics";
 // A hang guard, deciding no outcome: the app logs a line per workload and the slowest takes
 // minutes, so this long a silence is an app that died, never started its JavaScript, or hung.
 const SILENCE_MS = 15 * 60_000;
+const FIRST_MS = 120_000;
 
 export interface Logged {
   rows: Array<Record<string, unknown>>;
@@ -74,6 +75,38 @@ export class Log {
         }
       });
       lines.on("close", () => end(new Error("the device's log ended first")));
+    });
+  }
+
+  first<T>(stream: ChildProcess, read: (message: string) => T | undefined): Promise<T> {
+    const out = stream.stdout;
+    if (out === null) return Promise.reject(new Error("the device's log is not piped"));
+    return new Promise((resolve, reject) => {
+      const lines = createInterface({ input: out });
+      let settled = false;
+      const end = (value: { found: T } | { error: Error }): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(guard);
+        if ("found" in value) resolve(value.found);
+        else reject(value.error);
+        lines.close();
+      };
+      const guard = setTimeout(
+        () => end({ error: new Error(`${this.#device} logged no launch line in ${FIRST_MS} ms`) }),
+        FIRST_MS,
+      );
+      lines.on("line", (line) => {
+        if (this.#crash(line)) return end({ error: new Error(`the app crashed: ${line}`) });
+        const message = this.#message(line);
+        try {
+          const found = message === undefined ? undefined : read(message);
+          if (found !== undefined) end({ found });
+        } catch (error) {
+          end({ error: error instanceof Error ? error : new Error(String(error)) });
+        }
+      });
+      lines.on("close", () => end({ error: new Error("the device's log ended first") }));
     });
   }
 

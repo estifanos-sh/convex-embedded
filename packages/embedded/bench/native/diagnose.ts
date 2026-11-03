@@ -5,8 +5,11 @@
 // `--reconnect` instead runs the reconnect check (`reconnect.ts`) against a private local backend
 // the bench's application is deployed to, and writes its steps to `target/bench/reconnect.<os>.json`;
 // `--ab` runs the A/B harness (`../ab`, `EMBEDDED_AB_ROUNDS` rounds) and writes `target/bench/ab.<os>.json`.
+// `--launch` times the notes demo's launch to its first deployment answer and its parts (the
+// libraries' debug-level `launch` marks), fresh and relaunched, interleaved with the build
+// `EMBEDDED_LAUNCH_BASE` names, and writes `target/bench/launch.<os>.json`.
 //
-//   node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab]
+//   node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab|--launch]
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -35,15 +38,16 @@ const SIZES = [
 const [platform, ...flags] = process.argv.slice(2);
 if (
   (platform !== "ios" && platform !== "android") ||
-  flags.some((flag) => flag !== "--reconnect" && flag !== "--ab") ||
+  flags.some((flag) => flag !== "--reconnect" && flag !== "--ab" && flag !== "--launch") ||
   flags.length > 1
 ) {
   throw new Error(
-    "usage: node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab]",
+    "usage: node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab|--launch]",
   );
 }
 const reconnect = flags.includes("--reconnect");
 const ab = flags.includes("--ab");
+const launching = flags.includes("--launch");
 const root = resolve(import.meta.dirname, "../../../..");
 const expo = join(root, "demos/notes/native");
 const entry = join(import.meta.dirname, "index.tsx");
@@ -234,10 +238,10 @@ const android = (android: string, bench: Record<string, string>): string => {
 };
 
 /**
- * Deploy the bench's application to `backend` from a throwaway project in the package's build
- * cache, whose `convex.json` names the bench's functions.
+ * Deploy the application at `functions` to `backend` from a throwaway project in the package's
+ * build cache, whose `convex.json` names them.
  */
-const deploy = (backend: Backend): void => {
+const deploy = (backend: Backend, functions: string): void => {
   const package_ = join(root, "packages/embedded");
   const project = join(package_, "node_modules/.cache/expo-reconnect-app");
   rmSync(project, { recursive: true, force: true });
@@ -248,7 +252,7 @@ const deploy = (backend: Backend): void => {
   );
   writeFileSync(
     join(project, "convex.json"),
-    JSON.stringify({ functions: relative(project, join(package_, "bench/linear/convex")) }),
+    JSON.stringify({ functions: relative(project, functions) }),
   );
   try {
     run(
@@ -315,7 +319,7 @@ const measure = async (): Promise<Logged> => {
     process.once(signal, () => void backend.close().finally(() => process.exit(130)));
   }
   try {
-    deploy(backend);
+    deploy(backend, join(root, "packages/embedded/bench/linear/convex"));
     // A simulator reaches the host's loopback; an emulator's is its own, so its port is reversed.
     return await device(
       { EXPO_PUBLIC_EMBEDDED_BENCH_URL: backend.url },
@@ -325,6 +329,256 @@ const measure = async (): Promise<Logged> => {
     await backend.close();
   }
 };
+
+const DEMO = "dev.convex.embedded.notes";
+// Fixed, so a build kept from an earlier run reaches the backend this run starts.
+const LAUNCH_PORTS = [3301, 3302] as const;
+
+const swiftDemo = (url: string): string => {
+  run("node", [join(root, "tools/build.ts"), "mobile", "ios"], { cwd: root });
+  const derived = join(outside, "swift-launch");
+  run(
+    "xcodebuild",
+    [
+      "-project",
+      join(root, "demos/notes/swift/Notes.xcodeproj"),
+      "-scheme",
+      "Notes",
+      "-configuration",
+      "Release",
+      "-sdk",
+      "iphonesimulator",
+      "-destination",
+      "generic/platform=iOS Simulator",
+      "-derivedDataPath",
+      derived,
+      "ARCHS=arm64",
+      "CODE_SIGNING_ALLOWED=NO",
+      "build",
+    ],
+    { cwd: root },
+  );
+  const app = join(derived, "Build/Products/Release-iphonesimulator/Notes.app");
+  writeFileSync(join(app, "deployment.txt"), url);
+  return app;
+};
+
+const kotlinDemo = (home: string, url: string): string => {
+  const env = { ...java(), ANDROID_HOME: home };
+  run("node", [join(root, "tools/build.ts"), "mobile", "android"], { cwd: root, env });
+  const project = join(root, "demos/notes/android");
+  run("gradle", ["-p", project, "assembleRelease", `-PdeploymentUrl=${url}`], { env });
+  const outputs = join(project, "build/outputs/apk/release");
+  const apk = readdirSync(outputs).find((name) => name.endsWith(".apk"));
+  if (apk === undefined) throw new Error(`the Kotlin demo's build left no APK in ${outputs}`);
+  return join(outputs, apk);
+};
+
+const MARKS = ["open", "opened", "mapped", "installed", "connect", "connected", "frame"] as const;
+type Mark = (typeof MARKS)[number];
+type Launched = Record<"list" | "online" | Mark, number>;
+
+/** Each line's time, from the demo's launch: the list's line logs it as many ms after that. */
+class Marks {
+  readonly #at = new Map<string, number>();
+  #list: number | undefined;
+  #online: number | undefined;
+
+  read(message: string, at: number): Launched | undefined {
+    const span = /perf (list|online) ([\d.]+) ms/.exec(message);
+    if (span?.[1] === "list" && this.#list === undefined) {
+      this.#list = Number(span[2]);
+      this.#at.set("list", at);
+    }
+    if (span?.[1] === "online") this.#online ??= Number(span[2]);
+    const mark = /^launch (\w+)$/.exec(message)?.[1];
+    if (mark !== undefined && !this.#at.has(mark)) this.#at.set(mark, at);
+    const listed = this.#at.get("list");
+    if (
+      this.#list === undefined ||
+      this.#online === undefined ||
+      listed === undefined ||
+      MARKS.some((name) => !this.#at.has(name))
+    )
+      return undefined;
+    const launched = listed - this.#list;
+    const since = (name: Mark): number =>
+      Math.round(((this.#at.get(name) ?? 0) - launched) * 100) / 100;
+    return {
+      list: this.#list,
+      online: this.#online,
+      open: since("open"),
+      opened: since("opened"),
+      mapped: since("mapped"),
+      installed: since("installed"),
+      connect: since("connect"),
+      connected: since("connected"),
+      frame: since("frame"),
+    };
+  }
+}
+
+/** Each part of a launch to its first answer, in ms; the pack is mapped beside the store's open. */
+const PARTS = [
+  "before open",
+  "store open",
+  "pack map",
+  "install",
+  "dial after install",
+  "handshake",
+  "first frame after open",
+  "online after first frame",
+  "list after online",
+] as const;
+
+const parts = (launched: Launched): Record<(typeof PARTS)[number], number> => ({
+  "before open": launched.open,
+  "store open": launched.opened - launched.open,
+  "pack map": launched.mapped - launched.open,
+  install: launched.installed - Math.max(launched.opened, launched.mapped),
+  "dial after install": launched.connect - launched.installed,
+  handshake: launched.connected - launched.connect,
+  "first frame after open": launched.frame - launched.connected,
+  "online after first frame": launched.online - launched.frame,
+  "list after online": launched.list - launched.online,
+});
+
+const median = (values: number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 === 1
+    ? (sorted[middle] ?? 0)
+    : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
+};
+
+const avd = (): string => {
+  const name = process.env.EMBEDDED_LAUNCH_AVD?.trim();
+  if (!name) throw new Error("--launch on Android boots the AVD EMBEDDED_LAUNCH_AVD names");
+  return name;
+};
+
+const launches = async (): Promise<void> => {
+  const rounds = Number(process.env.EMBEDDED_LAUNCH_ROUNDS ?? 10);
+  const base = process.env.EMBEDDED_LAUNCH_BASE?.trim() || undefined;
+  mkdirSync(outside, { recursive: true });
+  run(vp, ["run", "build:ts"], { cwd: join(root, "packages/embedded") });
+  for (const artifact of ["icu", "packer"])
+    run("node", [join(root, "tools/build.ts"), artifact], { cwd: root });
+  const backend = await Backend.open(
+    `launch-${process.pid}`,
+    join(root, "packages/embedded/node_modules/.bin/convex"),
+    join(root, "packages/embedded"),
+    LAUNCH_PORTS,
+  );
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => void backend.close().finally(() => process.exit(130)));
+  }
+  try {
+    deploy(backend, join(root, "demos/notes/convex"));
+    const home = platform === "android" ? sdk() : "";
+    const built = platform === "ios" ? swiftDemo(backend.url) : kotlinDemo(home, backend.url);
+    const kept = join(root, "target/bench/launch", basename(built));
+    rmSync(kept, { recursive: true, force: true });
+    mkdirSync(join(root, "target/bench/launch"), { recursive: true });
+    run("cp", ["-R", built, kept]);
+    const variants: Array<[string, string]> =
+      base === undefined
+        ? [["lane", kept]]
+        : [
+            ["base", base],
+            ["lane", kept],
+          ];
+    const device =
+      platform === "ios"
+        ? await Simulator.open(
+            `convex-embedded ${basename(root)} ${key.slice(0, 8)}`,
+            key,
+            "launch",
+          )
+        : Emulator.boot(home, avd(), 5600, join(outside, "emulator.log"));
+    const samples: Record<string, { fresh: Launched[]; relaunched: Launched[] }> = {};
+    try {
+      const install = (app: string): void =>
+        device instanceof Simulator ? device.reinstall(app, DEMO) : device.reinstall(app, DEMO);
+      const launch = (): Promise<Launched> => {
+        const marks = new Marks();
+        return device instanceof Simulator
+          ? device.launch(
+              DEMO,
+              '(subsystem == "dev.convex.embedded.notes" AND category == "perf") OR (subsystem == "dev.convex.embedded" AND category == "launch")',
+              (message, at) => marks.read(message, at),
+            )
+          : device.launch(
+              DEMO,
+              ".NotesActivity",
+              { perf: "I", ConvexEmbedded: "D" },
+              (message, at) => marks.read(message, at),
+            );
+      };
+      install(kept);
+      await launch();
+      for (let round = 0; round < rounds; round++) {
+        for (const [name, app] of round % 2 === 0 ? variants : [...variants].reverse()) {
+          install(app);
+          const fresh = await launch();
+          const relaunched = await launch();
+          const held = (samples[name] ??= { fresh: [], relaunched: [] });
+          held.fresh.push(fresh);
+          held.relaunched.push(relaunched);
+          console.log(
+            `round ${round} ${name}: fresh list ${fresh.list} online ${fresh.online}; relaunched list ${relaunched.list} online ${relaunched.online} ms`,
+          );
+        }
+      }
+    } finally {
+      device.close();
+    }
+    const summary = Object.fromEntries(
+      Object.entries(samples).map(([name, { fresh, relaunched }]) => [
+        name,
+        Object.fromEntries(
+          (
+            [
+              ["fresh", fresh],
+              ["relaunched", relaunched],
+            ] as const
+          ).flatMap(([kind, list]) =>
+            ["list", "online", ...PARTS].map((span) => {
+              const values = list.map(
+                (launched) =>
+                  ({ list: launched.list, online: launched.online, ...parts(launched) })[span] ?? 0,
+              );
+              return [
+                `${kind} ${span}`,
+                { median: median(values), min: Math.min(...values), max: Math.max(...values) },
+              ];
+            }),
+          ),
+        ),
+      ]),
+    );
+    const report = join(root, `target/bench/launch.${platform}.json`);
+    writeFileSync(report, JSON.stringify({ platform, rounds, samples, summary }, null, 2));
+    console.table(
+      Object.fromEntries(
+        Object.entries(summary).flatMap(([name, spans]) =>
+          Object.entries(spans).map(([span, { median, min, max }]) => [
+            `${name} ${span}`,
+            { median: median.toFixed(1), min: min.toFixed(1), max: max.toFixed(1) },
+          ]),
+        ),
+      ),
+    );
+    console.log(report);
+  } finally {
+    await backend.close();
+  }
+};
+
+if (launching) {
+  await launches();
+  process.exit(0);
+}
 
 const { rows, errors, steps } = await measure();
 if (ab) {

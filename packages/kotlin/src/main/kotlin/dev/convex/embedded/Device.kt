@@ -302,7 +302,10 @@ internal class Device private constructor(
         }
         settled.add { settle() }
       }
-      is CoreEffect.Connect -> sockets.connect(effect.socket, effect.url, effect.convexClientHeader)
+      is CoreEffect.Connect -> {
+        mark("connect")
+        sockets.connect(effect.socket, effect.url, effect.convexClientHeader)
+      }
       is CoreEffect.Send -> sockets.send(effect.socket, effect.message)
       is CoreEffect.Taken -> Unit
       is CoreEffect.Cancel -> transfers.cancel(effect.op)
@@ -403,9 +406,9 @@ internal class Device private constructor(
         },
       )
     }
-    val answers = calls.map { (call, answered) ->
+    val answers = calls.mapIndexed { index, (call, answered) ->
       try {
-        runCatching { answered.await() }
+        runCatching { answered.await() }.also { if (index == 0) mark("installed") }
       } finally {
         withContext(NonCancellable + host) { settled(call) }
       }
@@ -423,17 +426,19 @@ internal class Device private constructor(
      * read while the store opens.
      */
     suspend fun open(store: EmbeddedStore, deployment: Deployment?): Device = coroutineScope {
+      mark("open")
       try {
         Native.admit(Contract.BRIDGE, Contract.WIRE, Contract.STORAGE)
       } catch (error: IllegalStateException) {
         throw StoreFailure.bridge(error.message ?: "the native library was not admitted")
       }
       // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
-      val placing = async { runCatching { Native.mapped(store.root) } }
+      val placing = async { runCatching { Native.mapped(store.root) }.also { mark("mapped") } }
       val device = Device(deployment)
       device.cache = store.cache
       try {
         device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, device.performer)
+        mark("opened")
       } catch (error: Exception) {
         placing.cancel()
         device.release()
@@ -455,6 +460,11 @@ internal class Device private constructor(
       device
     }
 
+    internal fun mark(name: String) {
+      if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "launch $name")
+    }
+
+    private const val TAG = "ConvexEmbedded"
     private const val UNAUTHENTICATED = "unauthenticated"
     private val ENDED = Failure(code = "EMBEDDED_CLOSED", message = "method called after shutdown began")
   }

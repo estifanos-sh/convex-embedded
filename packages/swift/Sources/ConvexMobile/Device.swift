@@ -34,6 +34,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   }
 
   static let log = Logger(subsystem: "dev.convex.embedded", category: "store")
+  private static let launch = Logger(subsystem: "dev.convex.embedded", category: "launch")
   private static let ended = Wire.Failure(code: "EMBEDDED_CLOSED", message: "method called after shutdown began")
   private static let unauthenticated = "unauthenticated"
 
@@ -71,6 +72,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// Opens the store `store` names and installs the application's functions in its core, its pack
   /// read while the store opens.
   static func open(store: EmbeddedStore, deployment: Deployment?) async throws -> Device {
+    Self.mark("open")
     try Core.admit()
     try store.prepare()
     async let placing = Self.map(store)
@@ -81,6 +83,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     }
     let opening: Result<Void, Error> = await withCheckedContinuation { continuation in
       Core.open(path: store.path, identity: unauthenticated, performer: device) { result in
+        Self.mark("opened")
         device.queue.async {
           switch result {
           case .success(let core):
@@ -108,9 +111,16 @@ final class Device: CorePerformer, @unchecked Sendable {
     return device
   }
 
+  static func mark(_ name: String) {
+    launch.debug("launch \(name, privacy: .public)")
+  }
+
   private static func map(_ store: EmbeddedStore) async throws -> Placed {
     try await withCheckedThrowingContinuation { continuation in
-      Core.map(root: store.root) { continuation.resume(with: $0) }
+      Core.map(root: store.root) {
+        Self.mark("mapped")
+        continuation.resume(with: $0)
+      }
     }
   }
 
@@ -129,7 +139,10 @@ final class Device: CorePerformer, @unchecked Sendable {
             if waiting == 0 { continuation.resume(returning: results.compactMap { $0 }) }
           }
         }
-        self.open({ .install(call: $0, root: placed.root, files: [], key: self.key, cache: self.cache) }, answered: settle(0))
+        self.open({ .install(call: $0, root: placed.root, files: [], key: self.key, cache: self.cache) }, answered: {
+          Self.mark("installed")
+          settle(0)($0)
+        })
         self.open({ .arrive(call: $0, hosted: hosted) }, answered: settle(1))
         self.give(.jobs(local: hosted))
         if let deployment = self.deployment {
@@ -386,7 +399,9 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   private func platform(_ effect: Wire.CoreEffect) {
     switch effect {
-    case .connect(let socket, let url, let client): sockets.connect(socket: socket, url: url, client: client)
+    case .connect(let socket, let url, let client):
+      Self.mark("connect")
+      sockets.connect(socket: socket, url: url, client: client)
     case .send(let socket, let message): sockets.send(socket: socket, message: message)
     case .close(let socket): sockets.close(socket: socket)
     case .auth(let op, _, let refresh): token(op: op, refresh: refresh)

@@ -70,6 +70,47 @@ export class Emulator {
     return emulator;
   }
 
+  static boot(sdk: string, avd: string, port: number, log: string): Emulator {
+    const adb = join(sdk, "platform-tools/adb");
+    const serial = `emulator-${port}`;
+    if (Emulator.#serials(adb).includes(serial)) return new Emulator(adb, serial, undefined);
+    const output = openSync(log, "w");
+    const child = spawn(
+      join(sdk, "emulator/emulator"),
+      [
+        "-avd",
+        avd,
+        "-port",
+        String(port),
+        "-no-window",
+        "-no-audio",
+        "-no-boot-anim",
+        "-no-snapshot-save",
+        "-gpu",
+        "host",
+      ],
+      { stdio: ["ignore", output, output] },
+    );
+    const emulator = new Emulator(adb, serial, child);
+    try {
+      execFileSync(
+        adb,
+        [
+          "-s",
+          serial,
+          "wait-for-device",
+          "shell",
+          'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done',
+        ],
+        { stdio: "inherit" },
+      );
+    } catch (error) {
+      emulator.close();
+      throw error;
+    }
+    return emulator;
+  }
+
   static #serials(adb: string): string[] {
     return execFileSync(adb, ["devices"], { encoding: "utf8" })
       .split("\n")
@@ -88,7 +129,6 @@ export class Emulator {
     this.#adbRun("reverse", `tcp:${port}`, `tcp:${port}`);
   }
 
-  /** Install `apk`, launch it, and return what it logs until it is done. */
   async diagnose(apk: string, bundle: string): Promise<Logged> {
     this.#adbRun("install", "-r", apk);
     this.#adbRun("logcat", "-c");
@@ -107,6 +147,60 @@ export class Emulator {
       ).read(stream);
       this.#adbRun("shell", "am", "start", "-W", "-n", `${bundle}/.MainActivity`);
       return await logged;
+    } finally {
+      stream.kill();
+      try {
+        this.#adbRun("shell", "am", "force-stop", bundle);
+      } catch {}
+    }
+  }
+
+  reinstall(apk: string, bundle: string): void {
+    try {
+      this.#adbRun("uninstall", bundle);
+    } catch {}
+    this.#adbRun("install", apk);
+  }
+
+  async launch<T>(
+    bundle: string,
+    activity: string,
+    tags: Record<string, "D" | "I">,
+    read: (message: string, at: number) => T | undefined,
+  ): Promise<T> {
+    this.#adbRun("shell", "am", "force-stop", bundle);
+    for (const [tag, level] of Object.entries(tags)) {
+      if (level === "D") this.#adbRun("shell", "setprop", `log.tag.${tag}`, "DEBUG");
+    }
+    this.#adbRun("logcat", "-c");
+    const filters = Object.entries(tags).map(([tag, level]) => `${tag}:${level}`);
+    const stream = spawn(
+      this.#adb,
+      [
+        "-s",
+        this.serial,
+        "logcat",
+        "-v",
+        "epoch",
+        "-v",
+        "usec",
+        ...filters,
+        "AndroidRuntime:E",
+        "*:S",
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    try {
+      const found = new Log(
+        this.serial,
+        (line) => line,
+        (line) => line.includes("FATAL EXCEPTION"),
+      ).first(stream, (line) => {
+        const parts = /^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[VDIWEF]\s+[^:]*?:\s?(.*)$/.exec(line);
+        return parts === null ? undefined : read(parts[2] ?? "", Number(parts[1]) * 1000);
+      });
+      this.#adbRun("shell", "am", "start", "-n", `${bundle}/${activity}`);
+      return await found;
     } finally {
       stream.kill();
       try {

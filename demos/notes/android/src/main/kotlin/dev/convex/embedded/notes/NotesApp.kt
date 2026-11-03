@@ -81,7 +81,10 @@ class AppModel(val client: ConvexClient, deployed: Boolean) {
 
     init {
         list.changed = { listChanged() }
-        connection.opened = { reopen() }
+        connection.opened = {
+            if (perf.last(Perf.Kind.Online) == null) perf.record(Perf.Kind.Online, perf.launched)
+            reopen()
+        }
     }
 
     /** Holds every failed query again, as the link that may have made it fail comes back. */

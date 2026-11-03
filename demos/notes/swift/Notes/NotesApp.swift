@@ -85,7 +85,12 @@ final class AppModel {
     list = Pages(client, "documents:list", numItems: Self.pageSize)
     pinned = Live(client, "local/pins:pinned")
     list.changed = { [weak self] in self?.listChanged() }
-    connection.opened = { [weak self] in self?.reopen() }
+    connection.opened = { [weak self] in self?.opened() }
+  }
+
+  private func opened() {
+    if perf.last(.online) == nil { perf.record(.online, since: perf.launched) }
+    reopen()
   }
 
   /// Holds every failed query again, as the link that may have made it fail comes back.

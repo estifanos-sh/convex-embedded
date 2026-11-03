@@ -30,6 +30,7 @@ internal class Sockets(private val device: Device) {
   private inner class Line(val socket: Long) : WebSocketListener() {
     var web: WebSocket? = null
     var opened = false
+    var framed = false
 
     /** Whether the host still holds this line: a superseded line's events reach nothing. */
     val live: Boolean get() = line === this
@@ -37,12 +38,17 @@ internal class Sockets(private val device: Device) {
     override fun onOpen(webSocket: WebSocket, response: Response) {
       device.scope.launch {
         if (!live) return@launch
+        Device.mark("connected")
         opened = true
         device.give(CoreInput.Connected(socket))
       }
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
+      if (!framed) {
+        framed = true
+        Device.mark("frame")
+      }
       val unread = Native.frame(device.handle, socket, text) ?: return
       device.scope.launch {
         if (!live) return@launch

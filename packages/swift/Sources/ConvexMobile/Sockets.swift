@@ -64,6 +64,7 @@ final class Sockets {
   fileprivate func opened(_ held: Line) {
     device.run {
       guard self.line === held else { return }
+      Device.mark("connected")
       held.opened = true
       self.device.give(.connected(socket: held.socket))
     }
@@ -73,6 +74,10 @@ final class Sockets {
   /// line's own delegate queue, never the device's.
   fileprivate func frame(_ held: Line, _ text: String) -> Bool {
     guard let core = device.core else { return false }
+    if !held.framed {
+      held.framed = true
+      Device.mark("frame")
+    }
     do {
       guard let unread = try core.frame(socket: held.socket, text: text) else { return true }
       device.run {
@@ -130,6 +135,7 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
   private(set) var task: URLSessionWebSocketTask!
   /// Read and written on the device's queue alone.
   var opened = false
+  var framed = false
 
   init(socket: UInt32, request: URLRequest, sockets: Sockets) {
     self.socket = socket

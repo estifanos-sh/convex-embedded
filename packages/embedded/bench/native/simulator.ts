@@ -10,6 +10,28 @@ interface Device {
   deviceTypeIdentifier?: string;
 }
 
+const ndjson = (line: string): string | undefined => {
+  try {
+    const event = JSON.parse(line);
+    return typeof event?.eventMessage === "string" ? event.eventMessage : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const stamped = (line: string): { message: string; at: number } | undefined => {
+  try {
+    const event = JSON.parse(line);
+    const parts = /^(\S+) (\S+?)\.(\d+)([+-]\d\d)(\d\d)$/.exec(event?.timestamp ?? "");
+    if (typeof event?.eventMessage !== "string" || parts === null) return undefined;
+    const [, day, time, fraction, hours, minutes] = parts;
+    const at = Date.parse(`${day}T${time}${hours}:${minutes}`) + Number(`0.${fraction}`) * 1000;
+    return { message: event.eventMessage, at };
+  } catch {
+    return undefined;
+  }
+};
+
 const simctl = (...args: string[]): string =>
   execFileSync("xcrun", ["simctl", ...args], {
     encoding: "utf8",
@@ -77,7 +99,6 @@ export class Simulator {
     return [simctl("create", name, kind, template.runtime).trim(), true];
   }
 
-  /** Install `app`, launch it, and return what it logs until it is done. */
   async diagnose(app: string, bundle: string): Promise<Logged> {
     simctl("install", this.udid, app);
     const stream = spawn(
@@ -98,16 +119,55 @@ export class Simulator {
       { stdio: ["ignore", "pipe", "inherit"] },
     );
     try {
-      const logged = new Log(this.name, (line) => {
-        try {
-          const event = JSON.parse(line);
-          return typeof event?.eventMessage === "string" ? event.eventMessage : undefined;
-        } catch {
-          return undefined;
-        }
-      }).read(stream);
+      const logged = new Log(this.name, ndjson).read(stream);
       simctl("launch", "--terminate-running-process", this.udid, bundle);
       return await logged;
+    } finally {
+      stream.kill();
+      try {
+        simctl("terminate", this.udid, bundle);
+      } catch {}
+    }
+  }
+
+  reinstall(app: string, bundle: string): void {
+    try {
+      simctl("uninstall", this.udid, bundle);
+    } catch {}
+    simctl("install", this.udid, app);
+  }
+
+  async launch<T>(
+    bundle: string,
+    predicate: string,
+    read: (message: string, at: number) => T | undefined,
+  ): Promise<T> {
+    const stream = spawn(
+      "xcrun",
+      [
+        "simctl",
+        "spawn",
+        this.udid,
+        "log",
+        "stream",
+        "--style",
+        "ndjson",
+        "--level",
+        "debug",
+        "--predicate",
+        predicate,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    try {
+      const attached = new Promise((resolve) => stream.stdout?.once("data", resolve));
+      const found = new Log(this.name, (line) => line).first(stream, (line) => {
+        const event = stamped(line);
+        return event === undefined ? undefined : read(event.message, event.at);
+      });
+      await attached;
+      simctl("launch", "--terminate-running-process", this.udid, bundle);
+      return await found;
     } finally {
       stream.kill();
       try {

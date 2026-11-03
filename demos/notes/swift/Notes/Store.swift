@@ -334,6 +334,7 @@ final class Connection {
 final class Perf {
   enum Kind: String, CaseIterable {
     case list = "list"
+    case online = "online"
     case open = "open"
     case keystroke = "key→commit"
     case search = "search"
