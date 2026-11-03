@@ -9,7 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Bound } from "../../../docs/spec/storage/ids.md";
+import type { Bound, Held } from "../../../docs/spec/storage/ids.md";
 import type { Inflight } from "../../../docs/spec/sync/status.yaml";
 
 const insert = makeFunctionReference<"mutation">("refs:insert");
@@ -22,7 +22,8 @@ type Ref = { _id: string; n: number; ref?: string };
  * The `refs` product check: {@link Bound} for an id a device minted offline
  * held in a plain string position, an argument validated `v.string()` and a field that stores it.
  * One device on the addon, its network cut and raised, against the private backend `run.ts
- * --venue backend` deployed the bench's application to (`linear/convex/refs.ts`).
+ * --venue backend` deployed the bench's application to (`linear/convex/refs.ts`), holding a watch of
+ * the run's rows throughout, as an app naming a row holds it ({@link Held}).
  *
  * 1. `settled`: offline the device inserts row 0; online it settles; offline again `refs:keep`
  *    writes row 1 naming row 0 by the minted id the insert answered, then the network comes back.
@@ -69,6 +70,7 @@ export class RefsCheck {
       return text;
     };
     await bounded("the device to come online", device.idle());
+    const stop = device.watch<Ref[]>(list, { run }, () => undefined);
 
     stage = "settled";
     device.network.cut();
@@ -101,6 +103,7 @@ export class RefsCheck {
     stage = "landed";
     const there = (await hosted.query(list, { run })) as Ref[];
     const here = (await device.query(list, { run })) as Ref[];
+    stop();
     const named = (rows: readonly Ref[], n: number) =>
       rows.find((row) => row.n === n + 1)?.ref === rows.find((row) => row.n === n)?._id;
     const hostedNamed = [0, 2].filter((n) => named(there, n)).length;

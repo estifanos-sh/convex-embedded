@@ -126,9 +126,10 @@ Localizing a row costs the references it holds, never a table's size.
 
 ## Held
 
-A row the device wrote is held until it settles, then until every held page answered after the
-deployment committed it (an answer at the same time does not count), then only while a held query
-lists it; a row another device deletes before this device's pages list it still leaves.
+A row the device wrote is held until it settles, then until every held page answered at or after
+the deployment committed it (docs/spec/sync/pages.yaml, Applied), then only while a held query lists
+it, so a settled row no held query lists leaves at once and a later run naming it reads it missing
+(Missing); a row another device deletes before this device's pages list it still leaves.
 
 ## Kept
 
