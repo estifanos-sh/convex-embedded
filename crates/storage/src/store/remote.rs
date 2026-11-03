@@ -694,7 +694,7 @@ impl Txn<'_> {
         settling: &super::revision::Settling<'_>,
     ) -> Result<Vec<crate::types::RetainedRevision>, StorageError> {
         let push = settling.push.ok_or_else(|| {
-            StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
+            StorageError::Invariant("settled push envelope is missing".to_owned())
         })?;
         let mut retained = Vec::new();
         for image in &push.after_images {

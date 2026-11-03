@@ -123,7 +123,7 @@ impl Txn<'_> {
             return Ok(None);
         }
         let push = settling.push.ok_or_else(|| {
-            StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
+            StorageError::Invariant("rejected push envelope is missing".to_owned())
         })?;
         let archive = Archive {
             refused,

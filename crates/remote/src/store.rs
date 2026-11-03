@@ -31,9 +31,7 @@ fn terminated() -> StorageError {
 #[cold]
 #[inline(never)]
 fn left() -> StorageError {
-    StorageError::Unsatisfiable(
-        "store job did not run: the store left the session's identity partition".to_owned(),
-    )
+    StorageError::Closed
 }
 
 impl Store {

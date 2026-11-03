@@ -978,7 +978,7 @@ impl Txn<'_> {
             }
             let writer = replica
                 .writer
-                .ok_or_else(|| StorageError::Unsatisfiable("the replica has no writer".into()))?;
+                .ok_or_else(|| StorageError::Invariant("the replica has no writer".into()))?;
             let mut record = Record {
                 counter,
                 clock: replica.clock,
@@ -2128,7 +2128,7 @@ impl Txn<'_> {
         let mut replica = keys.field_replica_read(identity)?;
         let writer = replica
             .writer
-            .ok_or_else(|| StorageError::Unsatisfiable("the replica has no writer".into()))?;
+            .ok_or_else(|| StorageError::Invariant("the replica has no writer".into()))?;
         let mut suffix = keys.field_records(identity, counter)?;
         let mut renames = Renames::new(writer, writer);
         let mut next = replica.clock.max(clock);

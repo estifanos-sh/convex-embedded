@@ -62,7 +62,7 @@ fn print_corrupt() -> StorageError {
 #[cold]
 #[inline(never)]
 fn prints_unordered() -> StorageError {
-    StorageError::Unsatisfiable("a held page's fingerprints are not in order".to_owned())
+    StorageError::Invariant("a held page's fingerprints are not in order".to_owned())
 }
 
 #[cold]

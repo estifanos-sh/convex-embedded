@@ -21,7 +21,8 @@ pub enum StorageError {
     #[error("method called after shutdown began")]
     Closed,
 
-    /// An engine or binding assumption broke: a store job panicked, and the instance ended.
+    /// An engine or binding assumption broke (docs/spec/errors/codes.yaml, Invariant); a store
+    /// job that panicked also ended the instance.
     #[error("invariant broke: {0}")]
     Invariant(String),
 

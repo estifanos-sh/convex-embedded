@@ -1137,15 +1137,7 @@ impl RowsLane {
             self.opening.remove(key);
             self.front.remove(key);
             self.orphans.remove(key);
-            let reread = self
-                .rereading
-                .range((Arc::clone(key), String::new())..)
-                .take_while(|(entry, _)| entry == key)
-                .cloned()
-                .collect::<Vec<_>>();
-            for page in reread {
-                self.rereading.remove(&page);
-            }
+            self.unreread(key);
             self.pins.remove(key);
             self.repinning.remove(key);
             // The key stays named: pages of it that restore finds later are let go of there.
@@ -1614,6 +1606,19 @@ impl RowsLane {
             .is_some_and(|standing| standing.back == Some(Mark::Reasked));
         if self.mark(&scope, Mark::Withheld, true) && !reasked {
             self.refusals.insert(scope, Some(why));
+        }
+    }
+
+    /// Lets go of the entry's first refusals: a page opened again at their positions is another.
+    fn unreread(&mut self, entry: &Arc<str>) {
+        let reread = self
+            .rereading
+            .range((Arc::clone(entry), String::new())..)
+            .take_while(|(held, _)| held == entry)
+            .cloned()
+            .collect::<Vec<_>>();
+        for page in reread {
+            self.rereading.remove(&page);
         }
     }
 
@@ -2807,6 +2812,7 @@ impl RowsLane {
                 self.pins.insert(key, wanted);
                 continue;
             }
+            self.unreread(&key);
             for page_id in pages {
                 self.forget(&page_id);
                 self.superseding.push(Self::key(&page_id));

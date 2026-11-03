@@ -118,7 +118,7 @@ impl HeldPage<'_> {
         carried: &[RemoteHeldPage],
     ) -> Result<RemotePageWriteResult, StorageError> {
         if page.subscription != pull.subscription {
-            return Err(StorageError::Unsatisfiable(
+            return Err(StorageError::Invariant(
                 "a held page's record names another subscription".to_owned(),
             ));
         }
