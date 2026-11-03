@@ -41,7 +41,9 @@ Caller:
     whose capability seals the identity (fields/disclosure.yaml, Capability), so a run that does
     neither answers every caller Convex would answer alike, and Convex caches it so. A span renders
     every field unsealed, reading no secret, so only its handler's own read of identity keys it per
-    caller and no secret's rotation runs it again; `rows` seals.
+    caller and no secret's rotation runs it again; `rows` seals. A plain call of a replicated query
+    (a Convex client's, or any function's `runQuery`) answers its handler's value alone, which
+    holds no capability, so it renders unsealed as a span does.
   from: [principles.Cost, principles.Authorization]
   source:
     - name: Convex query cache

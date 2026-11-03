@@ -427,6 +427,7 @@ class QueryRun {
     return into;
   }
 
+  /** {@link Caller} */
   hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {
     return this.#run(ctx, authored, undefined, []);
   }
@@ -450,7 +451,12 @@ class QueryRun {
     let capture: Capture | undefined;
     const asked = new Asked(new Lineages(ctx, installation));
     const paged: Capture["paged"] = { documentsRead: 0, bytesRead: 0 };
-    const heads = new Heads(ctx, installation, transport?.carry, transport?.unsealed === true);
+    const heads = new Heads(
+      ctx,
+      installation,
+      transport?.carry,
+      transport === undefined || transport.unsealed === true,
+    );
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
     const returned = new Set(transport?.returned);
