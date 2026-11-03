@@ -652,13 +652,17 @@ impl RemotePage<'_> {
                             keys.page_attempt_delete(&identity, &pull.subscription)?;
                         }
                         if let Some((held, carried)) = held {
-                            keys.held_page_write(&identity, held)?;
+                            let over = match &pull.members {
+                                Membership::Changed { over, .. } => Some(&**over),
+                                Membership::Whole(_) => None,
+                            };
+                            keys.held_page_write(&identity, held, over)?;
                             for other in carried {
                                 if keys
                                     .held_page_read(&identity, &other.subscription)?
                                     .is_some()
                                 {
-                                    keys.held_page_write(&identity, other)?;
+                                    keys.held_record_write(&identity, other)?;
                                 }
                             }
                         }

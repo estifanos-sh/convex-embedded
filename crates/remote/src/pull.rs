@@ -405,7 +405,7 @@ fn result_fields(value: Value) -> RemoteResult<Vec<storage::ResultField>> {
 pub(crate) enum Listed<'a> {
     Members(Option<Vec<PullMember>>),
     /// The answer's fingerprints, and the rows the device holds, by fingerprint.
-    Prints(Vec<u8>, &'a [storage::RemotePrint]),
+    Prints(Vec<u8>, &'a std::sync::Arc<[storage::RemotePrint]>),
 }
 
 /// One complete authorized result from the app-defined retained pull query.
@@ -413,9 +413,10 @@ pub(crate) enum Listed<'a> {
 pub struct PullPage {
     /// Every row the page holds, in its order.
     pub members: Vec<PullMember>,
-    /// A `rows` answer's rows the device held that the page holds no longer; None for an open's
-    /// or a re-run's page, which names its rows whole.
-    pub removed: Option<Vec<PullMember>>,
+    /// A `rows` answer's rows the device held that the page holds no longer, and the page's
+    /// prints it named its rows against; None for an open's or a re-run's page, which names its
+    /// rows whole.
+    pub removed: Option<(Vec<PullMember>, std::sync::Arc<[storage::RemotePrint]>)>,
     /// A `rows` answer's fingerprints, one a member in its order.
     pub prints: Option<Vec<u8>>,
     pub changes: Vec<PullChange>,
@@ -523,7 +524,11 @@ impl PullPage {
             Listed::Members(None) => (changes.iter().map(carried).collect(), None, None),
             Listed::Prints(prints, held) => {
                 let (members, removed) = Self::listed(&changes, &prints, held)?;
-                (members, Some(removed), Some(prints))
+                (
+                    members,
+                    Some((removed, std::sync::Arc::clone(held))),
+                    Some(prints),
+                )
             }
         };
         let files = each(fields.array("files")?, PullFile::decode)?;

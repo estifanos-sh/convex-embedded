@@ -92,7 +92,9 @@ Unchanged:
     store's first run costs the pages that changed while it was closed, never every page it holds.
     The store holds a page's fingerprints as a set, one key a row, and the result hash names their
     order: an answer is matched to them in any order, and a page's write puts and deletes only the
-    fingerprints it changes, never the page's.
+    fingerprints it changes, never the page's: a `rows` answer's from those it named its rows
+    against, as its membership changes, reading none; an open's or a re-run's from those the store
+    holds. A write landing another page's part leaves that page's fingerprints to its own write.
   from: [Watch, principles.Cost]
 
 Attempt:

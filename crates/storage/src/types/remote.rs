@@ -382,8 +382,12 @@ impl ResultEntry {
 pub enum Membership {
     /// An open or a re-run, which reads the page whole: every row it holds.
     Whole(Vec<RemoteMember>),
-    /// A `rows` answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer.
-    Changed { removed: Vec<RemoteMember> },
+    /// A `rows` answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer, and
+    /// `over` the page's prints it named its rows against.
+    Changed {
+        removed: Vec<RemoteMember>,
+        over: std::sync::Arc<[RemotePrint]>,
+    },
 }
 
 /// A row a page write carries, with the `fieldRef` of each field its page discloses of it

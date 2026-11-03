@@ -965,6 +965,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         seam: full.then(value),
                         closing: full,
                     },
+                    None,
                 )?;
             }
         }

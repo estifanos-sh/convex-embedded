@@ -172,8 +172,9 @@ impl PullLane {
                 .collect()
         };
         let members = match &page.removed {
-            Some(removed) => storage::Membership::Changed {
+            Some((removed, over)) => storage::Membership::Changed {
                 removed: rows(removed),
+                over: std::sync::Arc::clone(over),
             },
             None => storage::Membership::Whole(rows(&page.members)),
         };

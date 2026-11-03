@@ -550,7 +550,7 @@ impl Span {
     pub(crate) fn fetched(
         value: Value,
         page_id: &str,
-        held: &[storage::RemotePrint],
+        held: &std::sync::Arc<[storage::RemotePrint]>,
     ) -> RemoteResult<Spanned> {
         let mut fields = match Self::other(value, page_id, "embedded:pull rows")? {
             Ok(spanned) => return Ok(spanned),

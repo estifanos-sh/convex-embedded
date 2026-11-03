@@ -372,56 +372,78 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         page: &RemoteHeldPage,
+        over: Option<&[RemotePrint]>,
     ) -> Result<(), StorageError> {
-        if !page
-            .prints
-            .is_sorted_by(|before, after| before.print < after.print)
-        {
+        let sorted = |prints: &[RemotePrint]| {
+            prints.is_sorted_by(|before, after| before.print < after.print)
+        };
+        if !sorted(&page.prints) || !over.is_none_or(sorted) {
             return Err(prints_unordered());
         }
         self.held_record_write(identity, page)?;
         let prefix = self.prints_key(identity, &page.subscription)?;
-        let (mut next, mut gone, mut fresh) = (0, Vec::new(), Vec::new());
+        let held;
+        let before: &mut dyn Iterator<Item = [u8; 8]> = if let Some(over) = over {
+            &mut over.iter().map(|print| print.print)
+        } else {
+            held = self.fingerprints(&prefix)?;
+            &mut held.iter().copied()
+        };
+        self.held_prints_write(prefix.as_bytes(), before, &page.prints);
+        self.done(prefix.into());
+        Ok(())
+    }
+
+    fn fingerprints(&self, prefix: &Key) -> Result<Vec<[u8; 8]>, StorageError> {
+        let mut prints = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, _| {
-                let held = fields.fixed(8)?;
-                while let Some(print) = page
-                    .prints
-                    .get(next)
-                    .filter(|print| print.print.as_slice() < held)
-                {
-                    fresh.push(print);
-                    next += 1;
-                }
-                if page
-                    .prints
-                    .get(next)
-                    .is_some_and(|print| print.print.as_slice() == held)
-                {
-                    next += 1;
-                } else {
-                    gone.push(prefix.clone().fixed(held));
-                }
+                prints.push(fields.fixed(8)?.try_into().map_err(|_| print_corrupt())?);
                 Ok(true)
             },
         )?;
-        fresh.extend(page.prints.get(next..).unwrap_or_default());
-        for key in gone {
-            self.delete(key);
-        }
-        for print in fresh {
-            let key = prefix.clone().fixed(&print.print);
-            let record = Record::default().text(&print.table).text(&print.id);
-            self.write(key, record.into_bytes());
-        }
-        Ok(())
+        Ok(prints)
     }
 
-    fn held_record_write(
+    /// `before` and `after` sorted by fingerprint.
+    fn held_prints_write(
+        &mut self,
+        prefix: &[u8],
+        before: &mut dyn Iterator<Item = [u8; 8]>,
+        after: &[RemotePrint],
+    ) {
+        let key = |print: &[u8; 8]| {
+            let mut key = Vec::with_capacity(prefix.len() + print.len());
+            key.extend_from_slice(prefix);
+            key.extend_from_slice(print);
+            key
+        };
+        let mut after = after.iter().peekable();
+        let put = |keys: &mut Self, print: &RemotePrint| {
+            let size = |text: &str| value::Writer::width(text.len() as u64) + text.len();
+            let record = Record::with_capacity(size(&print.table) + size(&print.id))
+                .text(&print.table)
+                .text(&print.id);
+            keys.write(key(&print.print), record.into_bytes());
+        };
+        for held in before {
+            while let Some(print) = after.next_if(|print| print.print < held) {
+                put(self, print);
+            }
+            if after.next_if(|print| print.print == held).is_none() {
+                self.delete(key(&held));
+            }
+        }
+        for print in after {
+            put(self, print);
+        }
+    }
+
+    pub(crate) fn held_record_write(
         &mut self,
         identity: &str,
         page: &RemoteHeldPage,
@@ -634,6 +656,7 @@ impl Keys<'_> {
                 subscription: to.to_owned(),
                 ..page
             },
+            None,
         )?;
         self.membership_rename(identity, from, to)?;
         for (member, file) in self.file_holdings(identity, from)? {

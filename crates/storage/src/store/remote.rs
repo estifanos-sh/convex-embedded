@@ -1153,7 +1153,7 @@ impl Txn<'_> {
         let mut held = Vec::new();
         match members {
             None => {}
-            Some((Membership::Changed { removed }, carried)) => {
+            Some((Membership::Changed { removed, .. }, carried)) => {
                 held.extend(carried);
                 (entered, exited) =
                     self.membership_changed(&identity, subscription, carried, removed)?;
@@ -1464,7 +1464,10 @@ impl Txn<'_> {
     pub(super) fn validate_remote_pull(&self, pull: &RemotePageWrite) -> Result<(), StorageError> {
         let mut members = FxHashSet::default();
         let named = match &pull.members {
-            Membership::Whole(members) | Membership::Changed { removed: members } => members,
+            Membership::Whole(members)
+            | Membership::Changed {
+                removed: members, ..
+            } => members,
         };
         for member in named {
             self.store().replicated_def(&member.table)?;
