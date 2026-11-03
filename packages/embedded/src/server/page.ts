@@ -1141,10 +1141,10 @@ export class Page {
     { run, named }: { run: Run; named: Named },
     known: ReadonlySet<string>,
   ): Promise<Map<string, { seq: number; opened: Opened }>> {
-    const heads = new Heads(ctx, this.installation, Page.#nobody.bytes.slice().buffer);
-    const reads = run.rows.flatMap((row, index) => {
+    const asked = new Map<string, { rowId: string; fields: string[]; lineage: string }[]>();
+    for (const [index, row] of run.rows.entries()) {
       const held = named.rows[index];
-      if (held === undefined || known.has(held.print)) return [];
+      if (held === undefined || known.has(held.print)) continue;
       const wired = wireManifests(row, held.merge);
       const fields = held.merge.flatMap(({ field, seq, cap }, at) =>
         seq !== undefined &&
@@ -1164,19 +1164,20 @@ export class Page {
           ? [field]
           : [],
       );
-      return fields.length === 0
-        ? []
-        : [
-            heads
-              .read(row.table, [row.rowId], fields, true)
-              .then((read) => ({ row, fields, read })),
-          ];
-    });
+      if (fields.length === 0) continue;
+      const rows = asked.get(row.table) ?? [];
+      rows.push({ rowId: row.rowId, fields, lineage: row.sync?.lineage ?? row.rowId });
+      asked.set(row.table, rows);
+    }
+    const heads = new Heads(ctx, this.installation, Page.#nobody.bytes.slice().buffer);
     const carried = new Map<string, { seq: number; opened: Opened }>();
-    for (const { row, fields, read } of await Promise.all(reads))
-      for (const { field, seq, opened } of read.get(row.rowId)?.fields ?? [])
-        if (seq !== undefined && opened !== undefined && fields.includes(field))
-          carried.set(Page.#field(row.table, row.rowId, field), { seq, opened });
+    for (const [table, rows] of asked) {
+      const read = await heads.opened(table, rows);
+      for (const { rowId, fields } of rows)
+        for (const { field, seq, opened } of read.get(rowId)?.fields ?? [])
+          if (seq !== undefined && opened !== undefined && fields.includes(field))
+            carried.set(Page.#field(table, rowId, field), { seq, opened });
+    }
     return carried;
   }
 

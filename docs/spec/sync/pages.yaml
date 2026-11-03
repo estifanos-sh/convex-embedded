@@ -40,8 +40,8 @@ Caller:
     A page's run reads the caller's identity only where its handler does or it renders a field,
     whose capability seals the identity (fields/disclosure.yaml, Capability), so a run that does
     neither answers every caller Convex would answer alike, and Convex caches it so. A span renders
-    every field unsealed, so only its handler's own read of identity keys it per caller; `rows`
-    seals.
+    every field unsealed, reading no secret, so only its handler's own read of identity keys it per
+    caller and no secret's rotation runs it again; `rows` seals.
   from: [principles.Cost, principles.Authorization]
   source:
     - name: Convex query cache

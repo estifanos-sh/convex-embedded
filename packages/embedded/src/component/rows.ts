@@ -263,14 +263,13 @@ export const render = query({
     const meter = new Meter(ctx);
     const [, secret, first] = await Promise.all([
       new Stamp(ctx.db).ensure(),
-      Secret.find(ctx.db),
+      unsealed === true ? undefined : Secret.find(ctx.db),
       meter.metrics(),
     ]);
     const rendered = new Rendered(ctx.db);
     const heads = new Fields(ctx.db);
     const lineages = new Lineage(ctx.db);
-    const capabilities =
-      secret === undefined || unsealed === true ? undefined : new Capabilities(secret);
+    const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const builds = new Set(built);
     const outlines = new Set(outlined);
     const shows = new Set([...built, ...(returned ?? [])]);
@@ -280,16 +279,20 @@ export const render = query({
         : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids };
     const manifested = new Manifests(ctx.db);
     const shownRow = async ({ table, rowId, fields, lineage: ranged }: (typeof rows)[number]) => {
-      const unshown = fields.some(({ field }) => !shows.has(field));
+      const unshown = fields.flatMap(({ field }) => (shows.has(field) ? [] : [field])).sort();
+      const [first] = unshown;
+      const last = unshown.at(-1);
       const [found, manifests] = await Promise.all([
-        ranged === undefined && !unshown
+        ranged === undefined && first === undefined
           ? heads.named(table, rowId)
           : heads.each(
               table,
               rowId,
               fields.flatMap(({ field }) => (shows.has(field) ? [field] : [])),
             ),
-        unshown ? manifested.named(table, rowId) : new Map<string, Doc<"manifests">>(),
+        first === undefined || last === undefined
+          ? new Map<string, Doc<"manifests">>()
+          : manifested.named(table, rowId, first, last),
       ]);
       const kept = [...found.values(), ...manifests.values()][0];
       const lineage =

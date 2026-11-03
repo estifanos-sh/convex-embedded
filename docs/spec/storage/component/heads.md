@@ -48,8 +48,9 @@ shared would make conflict.
 
 A hosted read of a row showing every field it is asked (built, returned or outlined) reads the
 row's heads in one index range; one asked a field it does not show reads the heads it shows each by
-its name and the row's manifests in one index range, which alone answer those
-(storage/component/rendered.md, Answers). There are two shapes because each answers a bound from
+its name and the row's manifests from the first name it does not show to the last in one index
+range, which alone answer those (storage/component/rendered.md, Answers), so a shown field's manifest
+outside them is not read. There are two shapes because each answers a bound from
 outside: a head of a field the read does not show must stay out of its read set, so its edits
 rerun nothing (fields/disclosure.yaml, Lazy), and a row showing all it is asked must cost one range,
 for a read of more ranges than Convex's 4,096 a transaction stops where a plain Convex query would

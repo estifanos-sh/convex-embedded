@@ -192,7 +192,9 @@ Carried:
     field costs each device holding its row that pin's call, never an open. The
     render that builds a field's value for the read reads its open's answer from the same head and
     pages, the pages its head carries read from it (storage/component/heads.md, Carried), so a
-    carried field's head and pages are read once a read, and nothing of the replica's pins or snapshots is read for it. The device takes such an answer as the
+    carried field's head and pages are read once an open, a `rows` answer reading again only the
+    heads of the fields it carries, each by its name on the lineage its run answered
+    (storage/component/heads.md, Twice), and nothing of the replica's pins or snapshots is read for it. The device takes such an answer as the
     open's, at the read's time, for a field it holds nothing of with no record pending in it, while
     no record of the replica awaits its answer; the rest open as Snapshot states. A carried answer
     names only what its manifest does not: its seq and capability are its manifest's, its page

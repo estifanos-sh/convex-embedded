@@ -2,16 +2,24 @@ import type { Usage } from "../../lib/limit";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Fresh, Head } from "./fields";
 import { Store } from "./store";
-import type { Manifest } from "../../../../../docs/spec/storage/component/heads.md";
+import type { Manifest, Ranged } from "../../../../../docs/spec/storage/component/heads.md";
 
 /** {@link Manifest}: what a read that does not show a field answers of it. */
 export class Manifests {
   constructor(private readonly db: QueryCtx["db"]) {}
 
-  async named(table: string, rowId: string): Promise<Map<string, Doc<"manifests">>> {
+  /** {@link Ranged}: a row's manifests from the name `from` to `to`, in one index range. */
+  async named(
+    table: string,
+    rowId: string,
+    from: string,
+    to: string,
+  ): Promise<Map<string, Doc<"manifests">>> {
     const rows = await this.db
       .query("manifests")
-      .withIndex("by_table_and_rowid_and_name", (q) => q.eq("table", table).eq("rowId", rowId))
+      .withIndex("by_table_and_rowid_and_name", (q) =>
+        q.eq("table", table).eq("rowId", rowId).gte("name", from).lte("name", to),
+      )
       .collect();
     return new Map(rows.map((row) => [row.name, row]));
   }

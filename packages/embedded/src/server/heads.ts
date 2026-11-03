@@ -164,6 +164,15 @@ export class Heads implements Source {
     return answer.promise;
   }
 
+  /** {@link Carried}: of each of `rows`, on the lineage a run answered it, the fields it names built. */
+  async opened(
+    table: string,
+    rows: readonly { rowId: string; fields: readonly string[]; lineage: string }[],
+  ): Promise<ReadonlyMap<string, Row>> {
+    const built = [...new Set(rows.flatMap(({ fields }) => fields))];
+    return await this.#render(table, rows, built, [], [], true);
+  }
+
   async #fly(): Promise<void> {
     this.#flying = true;
     while (this.#asks.length > 0) {
