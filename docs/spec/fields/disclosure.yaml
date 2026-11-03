@@ -114,10 +114,11 @@ Zero:
   rule: >-
     A required seq-0 field, unstarted included, is its kind's empty value (a field starts in its
     first write's transaction), so every page of its row discloses it, read or not, sealed only once the
-    first field to start makes the deployment's secret. The device holds it empty, pins it at 0 once
-    sealed (a base-0 record reads version 0, fields/base.Empty), and follows no feed of it: the field's
-    start reruns every page of its row, which discloses the seq it reached.
-  from: [Capability, Absent, fields/feeds.HeldFields, fields/base.Empty]
+    first field to start makes the deployment's secret. The device holds it empty, takes no pin of it
+    while it stands at seq 0, sealed or not, since a base-0 record reads the same past any floor
+    (fields/base.Empty, fields/pins.Disclosed), and follows no feed of it: the field's start reruns
+    every page of its row, which discloses the seq it reached.
+  from: [Capability, Absent, fields/feeds.HeldFields, fields/base.Empty, fields/pins.Disclosed]
   checked: [unread]
 
 Started:

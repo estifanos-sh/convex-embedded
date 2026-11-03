@@ -88,10 +88,7 @@ impl Session<'_, '_> {
             _ => Kind::Query,
         };
         let Some(function) = self.env.registry.get(&name) else {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("not a registered function: {name}"),
-            ));
+            return Err(super::missing(&name));
         };
         self.admit(&name, function.kind, function.placement, kind)?;
         let stale = argument.get("useStaleSnapshot").and_then(Value::as_bool) == Some(true);

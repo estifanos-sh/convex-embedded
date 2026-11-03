@@ -49,6 +49,17 @@ pub(crate) use self::state::Pins;
 /// What every device-only function's path begins with (`local/registration.ts`).
 const LOCAL_PREFIX: &str = "local/";
 
+/// Convex's refusal of a call naming no function (`crates/udf/src/validation.rs`,
+/// `missing_or_internal_error`).
+#[cold]
+#[inline(never)]
+pub(crate) fn missing(name: &str) -> Fault {
+    fault(
+        "EMBEDDED_INVALID_ARGUMENT",
+        &format!("Could not find public function for '{}'.", canonical(name)),
+    )
+}
+
 /// A replicated mutation's push: the function it names and the runtime it runs under. Its
 /// mutation id is the seed its runs draw from.
 pub(crate) struct Push {
@@ -589,12 +600,20 @@ impl Handlers {
         self.registry.described()
     }
 
-    /// Whether the pack registers `name` as a local function, which the device runs; any other
-    /// action is the deployment's.
-    /// Whether `name` is the deployment's alone: the pack holds no function of that name, and it
-    /// does not name a device-only one, which the device runs or refuses.
+    /// Whether `name` is a deployment's function the pack names, which the device never runs.
     pub(crate) fn hosted(&self, name: &str) -> bool {
-        !name.starts_with(LOCAL_PREFIX) && self.registry.get(canonical(name)).is_none()
+        self.registry.hosted(canonical(name)).is_some()
+    }
+
+    /// docs/spec/sync/hosted.yaml, Missing
+    pub(crate) fn absent(&self, name: &str) -> bool {
+        let name = canonical(name);
+        self.registry.get(name).is_none() && self.registry.hosted(name).is_none()
+    }
+
+    /// docs/spec/sync/hosted.yaml, Missing
+    pub(crate) fn remote(&self, name: &str) -> bool {
+        !name.starts_with(LOCAL_PREFIX) && !self.local(name)
     }
 
     /// Whether `name` is a replicated mutation, which the deployment also runs as a client's call
@@ -748,10 +767,7 @@ impl Handlers {
     fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>) -> Ran {
         let name = canonical(call.name).to_owned();
         let Some(function) = self.registry.get(&name) else {
-            return Ran::failed(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("not a registered function: {name}"),
-            ));
+            return Ran::failed(missing(&name));
         };
         if let Err(message) = Self::callable(&name, function, call) {
             return Ran::failed(message);
@@ -1258,10 +1274,7 @@ impl Handlers {
     fn start_action(&mut self, cx: &mut Context<'_>, id: u32, call: &Call<'_>, out: &mut Advanced) {
         let name = canonical(call.name).to_owned();
         let prepared = match self.registry.get(&name) {
-            None => Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("not a registered function: {name}"),
-            )),
+            None => Err(missing(&name)),
             Some(function) => Self::callable(&name, function, call)
                 .and_then(|()| {
                     if function.placement == Placement::Local {
@@ -1641,10 +1654,7 @@ impl Handlers {
         })?;
         let function = self.registry.get(canonical(name));
         if function.is_none() && self.registry.hosted(canonical(name)).is_none() {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("not a registered function: {name}"),
-            ));
+            return Err(missing(name));
         }
         let Some(function) = function.filter(|function| function.placement == Placement::Local)
         else {

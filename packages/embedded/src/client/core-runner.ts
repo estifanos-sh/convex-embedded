@@ -170,7 +170,7 @@ export class CoreRunner implements Runner {
     return this.store.identity;
   }
 
-  /** Whether `name` is the deployment's alone: the pack holds no function of it (`Handlers::hosted`). */
+  /** Whether `name` is not the device's: the deployment runs it, or the core refuses it (`Handlers::absent`). */
   async hosted(name: string): Promise<boolean> {
     return !name.startsWith(LOCAL_FUNCTION_PREFIX) && !this.core.functions.has(name);
   }

@@ -1156,6 +1156,16 @@ impl Core {
                 if self
                     .handlers
                     .as_ref()
+                    .is_some_and(|handlers| handlers.absent(&request.name)) =>
+            {
+                let at = self.watches.at();
+                let refused = failed(&crate::handlers::missing(&request.name));
+                self.outbox.publish(watch, at, Some(refused));
+            }
+            CoreInput::Watch { watch, request, .. }
+                if self
+                    .handlers
+                    .as_ref()
                     .is_some_and(|handlers| handlers.hosted(&request.name)) =>
             {
                 self.hosted_watch(watch, request);

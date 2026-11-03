@@ -533,10 +533,11 @@ fn seeded(pack: &str, dir: &Path) -> Result<(), String> {
         ("count", Value::Float64(0.0)),
         ("bytes", Value::Float64(64.0)),
     ]);
-    match driven.call(CallKind::Mutation, SEED, &args)? {
-        Some(_) => Ok(()),
-        None => Err(format!(
-            "the pack {pack} has no {SEED}: build the bench application's pack with `vp build --config bench/node.config.ts` in packages/embedded and pass bench/linear/convex/embedded.generated.pack"
+    match driven.call(CallKind::Mutation, SEED, &args) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(format!("{SEED} never settled over the pack {pack}")),
+        Err(failure) => Err(format!(
+            "{failure}: build the bench application's pack with `vp build --config bench/node.config.ts` in packages/embedded and pass bench/linear/convex/embedded.generated.pack"
         )),
     }
 }

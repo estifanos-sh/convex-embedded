@@ -1347,12 +1347,9 @@ impl<'a, 'e> Session<'a, 'e> {
         let (kind, placement) = match registry.get(canonical(name)) {
             Some(function) => (function.kind, Some(function.placement)),
             None => (
-                registry.hosted(canonical(name)).ok_or_else(|| {
-                    fault(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        &format!("not a registered function: {name}"),
-                    )
-                })?,
+                registry
+                    .hosted(canonical(name))
+                    .ok_or_else(|| super::missing(name))?,
                 None,
             ),
         };

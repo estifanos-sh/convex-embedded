@@ -192,9 +192,7 @@ export class Registry {
   private found(name: string): Registered {
     const found = this.functions.get(name);
     if (found === undefined) {
-      throw new Error(
-        `Could not find public function for '${name}'. Did you forget to run \`npx convex dev\` or \`npx convex deploy\`?`,
-      );
+      throw new Error(`Could not find public function for '${name}'.`);
     }
     return found;
   }
