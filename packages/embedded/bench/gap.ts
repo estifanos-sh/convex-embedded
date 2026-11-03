@@ -58,6 +58,14 @@ const MEASURES = [
   [`one-row change to ${LARGE} held rows: deployment runs`, "runs"],
   [`one-row change to ${SMALL} held rows: documents read`, "documents"],
   [`one-row change to ${LARGE} held rows: documents read`, "documents"],
+  [`steady change to ${SMALL} held rows: shown`, "ms"],
+  [`steady change to ${LARGE} held rows: shown`, "ms"],
+  [`steady change to ${SMALL} held rows: bytes received`, "bytes"],
+  [`steady change to ${LARGE} held rows: bytes received`, "bytes"],
+  [`steady change to ${SMALL} held rows: deployment runs`, "runs"],
+  [`steady change to ${LARGE} held rows: deployment runs`, "runs"],
+  [`steady change to ${SMALL} held rows: documents read`, "documents"],
+  [`steady change to ${LARGE} held rows: documents read`, "documents"],
   [`rich-text keystroke beside ${SMALL} held rows: list reruns`, "runs"],
   [`rich-text keystroke beside ${SMALL} held rows: documents read`, "documents"],
   [`string-field keystroke beside ${SMALL} held rows: list reruns`, "runs"],
@@ -255,13 +263,14 @@ class Work {
   async since(
     since: number,
     only?: readonly string[],
+    scheduled = false,
   ): Promise<{ runs: number; documents: number; by: Record<string, Spent> }> {
     await this.marks.fence(this.hosted);
     const events = this.marks
       .lines(since)
       .filter(
         (event) =>
-          event.componentPath == null &&
+          (scheduled || event.componentPath == null) &&
           event.identifier !== "sequencer:mark" &&
           event.error == null &&
           event.cachedResult !== true &&
@@ -273,8 +282,11 @@ class Work {
       const read = Number(
         record(event.usageStats) ? (event.usageStats.databaseReadDocuments ?? 0) : 0,
       );
-      const held = by[String(event.identifier)] ?? { runs: 0, documents: 0, ms: 0 };
-      by[String(event.identifier)] = {
+      const path = event.componentPath;
+      const identifier =
+        typeof path === "string" ? `${path}/${String(event.identifier)}` : String(event.identifier);
+      const held = by[identifier] ?? { runs: 0, documents: 0, ms: 0 };
+      by[identifier] = {
         runs: held.runs + 1,
         documents: held.documents + read,
         ms: held.ms + 1000 * Number(event.executionTime ?? 0),
@@ -384,6 +396,25 @@ export class GapCheck {
       if (held === undefined) throw new Error("gap: the list holds no row");
       return held;
     };
+    const change = async (
+      viewer: Device | Client,
+      id: string,
+      value: string,
+      scheduled: boolean,
+    ) => {
+      const since = await work.mark();
+      viewer.wire.clear();
+      const from = performance.now();
+      await hosted.mutation(set, { id, plain: value });
+      const { ms } = await bounded("the change to show", viewer.shows(id, value, from));
+      if (viewer instanceof Device) await bounded("the device to settle", viewer.settle());
+      const bytes = viewer.wire.received;
+      return { ms, bytes, cost: await work.since(since, undefined, scheduled) };
+    };
+    const sizes = [
+      [SMALL, solo, { ours: narrow, plain: plainNarrow }],
+      [LARGE, large, { ours: wide, plain: plainWide }],
+    ] as const;
     try {
       stage = "open";
       await bounded(
@@ -405,6 +436,9 @@ export class GapCheck {
         ]),
       );
       stage = "start";
+      for (const [, lists, viewers] of sizes)
+        for (const side of ["ours", "plain"] as const)
+          await change(viewers[side], row(lists[side].ids, 0), `steady ${side} start`, false);
       const keystroke = async (rich: boolean) => {
         stage = `keystroke ${rich ? "rich" : "string"}`;
         const since = await work.mark();
@@ -559,28 +593,38 @@ export class GapCheck {
           samples.add(measure("documents read until idle"), "plain", plainCost.documents);
         }
 
-        for (const [rows, lists, viewers] of [
-          [SMALL, solo, { ours: narrow, plain: plainNarrow }],
-          [LARGE, large, { ours: wide, plain: plainWide }],
-        ] as const) {
+        for (const [rows, lists, viewers] of sizes) {
           for (const side of ["ours", "plain"] as const) {
             stage = `change ${side} ${rows} ${round}`;
             const id = row(lists[side].ids, round + 1);
-            const value = `hosted ${side} ${round}`;
-            const viewer = viewers[side];
-            const since = await work.mark();
-            viewer.wire.clear();
-            const from = performance.now();
-            await hosted.mutation(set, { id, plain: value });
-            await bounded("the change to show", viewer.shows(id, value, from));
-            if (viewer instanceof Device) await bounded("the device to settle", viewer.settle());
-            const bytes = viewer.wire.received;
-            const cost = await work.since(since);
-            const at = rows === SMALL ? SMALL : LARGE;
-            samples.add(`one-row change to ${at} held rows: bytes received`, side, bytes);
-            samples.add(`one-row change to ${at} held rows: deployment runs`, side, cost.runs);
-            samples.tally(`one-row change to ${at} held rows: deployment runs`, side, cost.by);
-            samples.add(`one-row change to ${at} held rows: documents read`, side, cost.documents);
+            const { bytes, cost } = await change(
+              viewers[side],
+              id,
+              `hosted ${side} ${round}`,
+              false,
+            );
+            samples.add(`one-row change to ${rows} held rows: bytes received`, side, bytes);
+            samples.add(`one-row change to ${rows} held rows: deployment runs`, side, cost.runs);
+            samples.tally(`one-row change to ${rows} held rows: deployment runs`, side, cost.by);
+            samples.add(
+              `one-row change to ${rows} held rows: documents read`,
+              side,
+              cost.documents,
+            );
+          }
+        }
+
+        for (const [rows, lists, viewers] of sizes) {
+          for (const side of ["ours", "plain"] as const) {
+            stage = `steady ${side} ${rows} ${round}`;
+            const id = row(lists[side].ids, 0);
+            const value = `steady ${side} ${round}`;
+            const { ms, bytes, cost } = await change(viewers[side], id, value, side === "ours");
+            samples.add(`steady change to ${rows} held rows: shown`, side, ms);
+            samples.add(`steady change to ${rows} held rows: bytes received`, side, bytes);
+            samples.add(`steady change to ${rows} held rows: deployment runs`, side, cost.runs);
+            samples.tally(`steady change to ${rows} held rows: deployment runs`, side, cost.by);
+            samples.add(`steady change to ${rows} held rows: documents read`, side, cost.documents);
           }
         }
 

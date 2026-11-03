@@ -338,7 +338,11 @@ holding the list of 64 and one holding a list of 640, or builds a new client, th
 since it last closed (none in the first round of 640) included, and times the rows shown and that
 row's value shown, and counts the bytes received before the rows show and the runs and documents
 read until idle; has a hosted writer change one row of a held list of 64 and of 640
-and counts the bytes the holder receives and the runs and documents read; and types into a note's rich
+and counts the bytes the holder receives and the runs and documents read; changes again, in the same
+way, a row of each held list whose field the run started before its first round (seq 0 to 1), so
+every round moves a started field on (s to s+1), and times its show on the holder beside the bytes,
+runs and documents, the device's runs counting the component's scheduled jobs the window logged
+(plain Convex's client has none to count); and types into a note's rich
 text beside 64 held ids (ours, which reads no collaborative field) and, in the same transaction, into a
 plain string field of a row in plain Convex's held list of 64 (a list that reads no `body`), and
 then into a string field on both sides, counting `embedded:pull` runs and documents they read
@@ -346,7 +350,7 @@ against plain Convex's reruns of its list query; the deployment's flush of a com
 log: the window ends once the plain list's rerun of that commit is logged, the string typist's
 `rows` fetch of its changed row lands and the typist devices read idle. Last, the writer reads the list offline 20 times, where plain Convex has no answer;
 below the table, each function's runs, documents read and execution ms per round in the edit, the
-reopen and the one-row changes, from the same log,
+reopen, the one-row and the steady changes, from the same log,
 docs/spec/queries/watches.yaml, OwnWrites, docs/spec/sync/pages.yaml, Cost,
 docs/spec/fields/disclosure.yaml, Lazy, `bench/gap.ts`), `relaunch` (a device
 holds 64 and then 640 queries of a page each, as plain rows 64 a page and as collaborative titles
@@ -572,5 +576,9 @@ the device ahead). A measure plain Convex cannot answer prints `not available`.
 | one-row change to 64 and to 640 held rows: bytes received               | bytes           | bytes           |       |
 | one-row change to 64 and to 640 held rows: deployment runs              | runs            | runs            |       |
 | one-row change to 64 and to 640 held rows: documents read               | documents       | documents       |       |
+| steady change to 64 and to 640 held rows: shown                         | ms              | ms              |       |
+| steady change to 64 and to 640 held rows: bytes received                | bytes           | bytes           |       |
+| steady change to 64 and to 640 held rows: deployment runs               | runs            | runs            |       |
+| steady change to 64 and to 640 held rows: documents read                | documents       | documents       |       |
 | rich-text keystroke beside 64 held rows: list reruns, documents read    | runs, documents | runs, documents |       |
 | string-field keystroke beside 64 held rows: list reruns, documents read | runs, documents | runs, documents |       |
