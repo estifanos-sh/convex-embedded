@@ -297,7 +297,6 @@ plain Convex's answer of the query, and the open's bytes per row shown within 4x
 at both, and the documents the open's `embedded:page` calls (its holds and
 acks) write a row shown, counted from the function log, at 640 rows within 1.5x of those at 64
 (one first pin a field the open discloses, docs/spec/fields/pins.yaml, Held); docs/spec/sync/pages.yaml,
-+++++++ mtsxzuvs e259be1b "review114: plain pushes fold only what a record wrote" (rebase destination)
 Detected, Cost, Lean and Hold, docs/spec/fields/feeds.yaml, Carried, docs/spec/fields/pins.yaml, Held,
 `bench/listed.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
 row's plain field 8 times, each once the other shows the last: each edit takes one push, which

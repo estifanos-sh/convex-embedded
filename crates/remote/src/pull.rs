@@ -90,10 +90,6 @@ impl PullChange {
 }
 
 /// docs/spec/sync/pages.yaml, Lean
-///
-/// # Errors
-///
-/// A change holding no fields, or a file named by other than its id.
 pub fn hashes(
     changes: &[Value],
     files: Option<&Value>,

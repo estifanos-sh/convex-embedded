@@ -912,6 +912,8 @@ class Wire {
   /** The feeds the device held when it last closed, by request. */
   private held = new Set<string>();
   private readonly watched = new Set<string>();
+  /** Each query on the connection, by query id: its function and request kind. */
+  private readonly kinds = new Map<number, string>();
 
   /**
    * The page requests sent, by kind (a read's by its function): each one the lane's round trip.
@@ -1024,6 +1026,7 @@ class Wire {
         this.feeds.delete(change.queryId);
       if (!record(change) || change.type !== "Add" || typeof change.queryId !== "number") continue;
       const kind = Wire.kind(change.args);
+      this.kinds.set(change.queryId, `${String(change.udfPath)} ${kind}`.trim());
       if (change.udfPath === "embedded:pull" && kind === "feed") {
         const request = Wire.request(change.args);
         const fields = record(request) && Array.isArray(request.fields) ? request.fields.length : 0;
@@ -1098,6 +1101,11 @@ class Wire {
       }
     }
     if (frame.type !== "Transition" || !Array.isArray(frame.modifications)) return;
+    const updated = new Set<string>();
+    for (const change of frame.modifications)
+      if (record(change) && typeof change.queryId === "number")
+        updated.add(this.kinds.get(change.queryId) ?? "?");
+    this.note(`received Transition ${[...updated].sort().join(", ") || "nothing"}`, 1);
     for (const change of frame.modifications) {
       if (!record(change) || typeof change.queryId !== "number") continue;
       const value = record(change.value) ? change.value : {};

@@ -26,9 +26,11 @@ Connected:
 
 Reconnected:
   rule: >-
-    A hosted watch that answered from the store while not connected keeps that answer once
-    connected until the deployment's copy of what it reads answers, never `undefined` between, as
-    Convex's client keeps a query's result across a reconnect until the first transition after it.
+    A hosted watch whose last answer, given while not connected, is a value from the store keeps
+    that value once connected until the deployment's copy of what it reads answers, never
+    `undefined` between, as Convex's client keeps a query's result across a reconnect until the
+    first transition after it; one whose last answer then was an error, and one first opened once
+    connected, loads (Online).
   from: [Online, Connected, principles.Convex, principles.Deterministic]
 
 Mismatch:
