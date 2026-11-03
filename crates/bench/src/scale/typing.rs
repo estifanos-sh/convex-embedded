@@ -307,7 +307,7 @@ fn typed(
         driven.drive(vec![CoreInput::Network { online: false }])?;
         driven.call(
             CallKind::Mutation,
-            "watch:seed",
+            SEED,
             &object(vec![
                 ("run", Value::String(RUN.to_owned())),
                 ("count", Value::Float64(f64::from(count))),
@@ -523,7 +523,26 @@ fn outboxed() -> Result<bool, String> {
     Ok(pass)
 }
 
+const SEED: &str = "watch:seed";
+
+fn seeded(pack: &str, dir: &Path) -> Result<(), String> {
+    let mut driven = Driven::opened(pack, &dir.join("probe"), false, &|_| Ok(()))?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    let args = object(vec![
+        ("run", Value::String(RUN.to_owned())),
+        ("count", Value::Float64(0.0)),
+        ("bytes", Value::Float64(64.0)),
+    ]);
+    match driven.call(CallKind::Mutation, SEED, &args)? {
+        Some(_) => Ok(()),
+        None => Err(format!(
+            "the pack {pack} has no {SEED}: build the bench application's pack with `vp build --config bench/node.config.ts` in packages/embedded and pass bench/linear/convex/embedded.generated.pack"
+        )),
+    }
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
+    seeded(pack, dir)?;
     let ids = 10_000;
     let (few, many) = (keyed(ids)?, keyed(10 * ids)?);
     let mut pass = super::none(
