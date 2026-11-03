@@ -1659,14 +1659,19 @@ impl Feeds {
     }
 
     /// docs/spec/fields/pins.yaml, Acked
-    pub(crate) fn acking(&self, disclosed: &BTreeSet<String>) -> Vec<Pin> {
+    pub(crate) fn acking(
+        &self,
+        disclosed: &BTreeSet<String>,
+        owing: &BTreeMap<String, Pin>,
+    ) -> Vec<Pin> {
         if !self.restored() {
             return Vec::new();
         }
         disclosed
             .iter()
             .filter(|reference| {
-                self.due.contains(*reference)
+                !owing.contains_key(*reference)
+                    && self.due.contains(*reference)
                     && !self.ridden.contains(*reference)
                     && !self.redisclosing.contains_key(*reference)
             })
@@ -1687,26 +1692,24 @@ impl Feeds {
         &mut self,
         session: &Session,
         token: &str,
-        owing: Vec<Pin>,
+        owing: BTreeMap<String, Pin>,
     ) -> RemoteResult<Vec<Pin>> {
         let fresh = owing
-            .into_iter()
-            .filter_map(|pin| {
-                let place = self.held.get(pin.field.as_str())?.place.clone();
-                Some((pin.field.clone(), (place, pin)))
-            })
-            .collect::<BTreeMap<_, _>>();
+            .into_values()
+            .filter_map(|pin| Some((self.held.get(pin.field.as_str())?.place.clone(), pin)))
+            .collect::<Vec<_>>();
         if fresh.is_empty() || session.epoch()?.is_none() {
             return Ok(Vec::new());
         }
         let pins = session.store.read(move |store| {
             let fields = store.fields();
             let mut pins = Vec::new();
-            for (name, (place, pin)) in fresh {
+            for (place, pin) in fresh {
+                let name = &pin.field;
                 if fields.pending(&place.field())?.is_empty()
-                    && fields.pin_of(&name)?.is_none()
+                    && fields.pin_of(name)?.is_none()
                     && fields
-                        .floors(std::slice::from_ref(&name))?
+                        .floors(std::slice::from_ref(name))?
                         .first()
                         .is_none_or(Option::is_none)
                 {

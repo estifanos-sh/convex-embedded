@@ -2572,7 +2572,7 @@ impl RowsLane {
         let mut used = 0;
         let mut pages = Vec::new();
         let mut named = Vec::new();
-        let mut owing = Vec::new();
+        let mut owing = BTreeMap::new();
         let mut owed = std::mem::take(&mut self.acks).into_iter();
         while let Some((page_id, taken)) = owed.next() {
             if !self.pages.contains_key(page_id.as_str()) {
@@ -2580,15 +2580,18 @@ impl RowsLane {
                 continue;
             }
             let page = taken.page(&page_id);
-            let pins = pulls.feeds.acking(&taken.disclosed);
+            let pins = pulls.feeds.acking(&taken.disclosed, &owing);
             used += page.size() + pins.iter().map(|pin| pin.value().size()).sum::<usize>();
-            if !named.is_empty() && (named.len() == Limits::ARRAY_ITEMS || used > room) {
+            let full = named.len() == Limits::ARRAY_ITEMS
+                || owing.len() + pins.len() > Limits::ARRAY_ITEMS
+                || used > room;
+            if !named.is_empty() && full {
                 self.acks.insert(page_id, taken);
                 self.acks.extend(owed);
                 break;
             }
             self.unpark(&page_id);
-            owing.extend(pins);
+            owing.extend(pins.into_iter().map(|pin| (pin.field.clone(), pin)));
             named.push(page);
             pages.push((page_id, taken));
         }
