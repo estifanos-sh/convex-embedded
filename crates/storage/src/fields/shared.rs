@@ -20,7 +20,7 @@ use rustc_hash::FxHashSet;
 use sequence::v2::lane::Lane;
 use sequence::v2::rope::Rope;
 use sequence::v2::text::Lists;
-use sequence::v2::{Hashes, Key, Mint, Nodes, OpForm, Placing, Roots, Tag, Text, FOLD};
+use sequence::v2::{Hashes, Key, Mint, Nodes, OpForm, Placing, Roots, Tag, Text, TextOp, FOLD};
 use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
@@ -1231,7 +1231,12 @@ impl Shared {
         (own, items): (&mut Vec<u64>, &mut Vec<Item>),
     ) -> Result<(), sequence::Error> {
         let Some(writer) = author else {
-            return self.apply(pages, entry, entry.head_of.map(|(of, _)| of), items);
+            return self.apply(
+                pages,
+                entry,
+                (author, entry.head_of.map(|(of, _)| of)),
+                items,
+            );
         };
         if entry.writer == writer {
             if let Some(held) = self.records.holding(entry.counter) {
@@ -1284,7 +1289,12 @@ impl Shared {
                 return Ok(());
             }
         }
-        self.apply(pages, entry, entry.head_of.map(|(of, _)| of), items)
+        self.apply(
+            pages,
+            entry,
+            (author, entry.head_of.map(|(of, _)| of)),
+            items,
+        )
     }
 
     /// This writer's own record or Head placed on its branch, which must give the entry's ops.
@@ -1371,14 +1381,18 @@ impl Shared {
         &mut self,
         (pages, reader): (&dyn Nodes, &dyn Nodes),
         entry: &Entry,
-        owner: Option<Writer>,
+        (author, owner): (Option<Writer>, Option<Writer>),
         items: &mut Vec<Item>,
     ) -> Result<(), sequence::Error> {
-        let kept = matches!(self.folding, Folding::Folded);
+        let mut kept = matches!(self.folding, Folding::Folded);
         for (index, op) in entry.resolved.iter().enumerate() {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
             let apply = |text: &mut Text| text.apply(&op.form, tag, owner);
             self.canonical.reach(pages, apply)?;
+            if kept && self.overridden(&op.form) {
+                self.fold(author);
+                kept = false;
+            }
             if kept {
                 self.overlay.reach(reader, apply)?;
             }
@@ -1389,6 +1403,16 @@ impl Shared {
             ops: entry.resolved.clone(),
         });
         Ok(())
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Commutes
+    fn overridden(&self, op: &OpForm) -> bool {
+        matches!(op, OpForm::Text(TextOp::Insert { .. }))
+            && self
+                .overlay
+                .overrides
+                .iter()
+                .any(|held| held.placed.seq >= FOLD)
     }
 
     /// Stage one page of snapshot answer `answer` at `seq`: each item is a page's key and
