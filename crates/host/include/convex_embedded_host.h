@@ -158,6 +158,8 @@ struct CemBuffer cem_transfer_append(uint64_t handle,
                                      const uint8_t *bytes,
                                      uintptr_t len);
 
+struct CemBuffer cem_dial(const char *deployment, const char *header);
+
 struct CemBuffer cem_json_read(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
 
 struct CemBuffer cem_json_write(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);

@@ -50,6 +50,9 @@ internal object Native {
    */
   external fun admit(bridge: String, wire: String, storage: String)
 
+  /** docs/spec/sync/driver.yaml, Early: the URL, a NUL, then the header; null for a refusal. */
+  external fun dial(deployment: String, header: String): String?
+
   /** The value encoding of the Convex value the Convex JSON `text` spells. */
   external fun jsonRead(text: String): ByteArray
 

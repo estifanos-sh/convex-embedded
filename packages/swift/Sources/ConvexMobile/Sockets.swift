@@ -4,8 +4,10 @@ import Foundation
 /// framework converts to milliseconds stands for none, so a transfer or a socket ends on its event.
 let unbounded = TimeInterval(Int32.max)
 
+/// Ephemeral and uncached: a default session opens the URL cache and HTTP service databases first.
 func unboundedConfiguration() -> URLSessionConfiguration {
-  let configuration = URLSessionConfiguration.default
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.urlCache = nil
   configuration.timeoutIntervalForRequest = unbounded
   configuration.timeoutIntervalForResource = unbounded
   return configuration
@@ -19,23 +21,51 @@ func unboundedConfiguration() -> URLSessionConfiguration {
 final class Sockets {
   private unowned let device: Device
   private var line: Line?
+  private var early: Line?
+  private var dialed = false
 
   init(device: Device) {
     self.device = device
   }
 
+  /// docs/spec/sync/driver.yaml, Early
+  func prime(url: String, client: String) {
+    guard !dialed, early == nil, let request = Self.request(url, client) else { return }
+    let made = Line(socket: 0, request: request, sockets: self)
+    early = made
+    made.task.resume()
+  }
+
   func connect(socket: UInt32, url: String, client: String) {
     if let line { drop(line, code: .normalClosure, reason: nil) }
-    guard let target = URL(string: url) else {
+    dialed = true
+    if let primed = early {
+      early = nil
+      if primed.request.url?.absoluteString == url, primed.request.value(forHTTPHeaderField: Self.header) == client {
+        primed.socket = socket
+        line = primed
+        if primed.opened { open(primed) }
+        return
+      }
+      drop(primed, code: .normalClosure, reason: nil)
+    }
+    guard let request = Self.request(url, client) else {
       return device.give(
         .connected(socket: socket, failure: Wire.HostFailure(kind: .network, message: "The websocket URL is invalid.")))
     }
-    var request = URLRequest(url: target)
-    request.timeoutInterval = unbounded
-    request.setValue(client, forHTTPHeaderField: "Convex-Client")
     let made = Line(socket: socket, request: request, sockets: self)
     line = made
     made.task.resume()
+  }
+
+  private static let header = "Convex-Client"
+
+  private static func request(_ url: String, _ client: String) -> URLRequest? {
+    guard let target = URL(string: url) else { return nil }
+    var request = URLRequest(url: target)
+    request.timeoutInterval = unbounded
+    request.setValue(client, forHTTPHeaderField: header)
+    return request
   }
 
   /// Sends `message` on `socket`. A socket that cannot take it is let go of and its end reported,
@@ -58,16 +88,25 @@ final class Sockets {
   }
 
   func closeAll() {
+    if let early { drop(early, code: .goingAway, reason: "the store closed") }
     if let line { drop(line, code: .goingAway, reason: "the store closed") }
   }
 
   fileprivate func opened(_ held: Line) {
     device.run {
-      guard self.line === held else { return }
-      Device.mark("connected")
-      held.opened = true
-      self.device.give(.connected(socket: held.socket))
+      if self.early === held {
+        held.opened = true
+      } else if self.line === held {
+        self.open(held)
+      }
     }
+  }
+
+  private func open(_ held: Line) {
+    Device.mark("connected")
+    held.opened = true
+    device.give(.connected(socket: held.socket))
+    held.receive()
   }
 
   /// Hands the core one frame, waiting until it took it; whether the line reads on. Called on the
@@ -99,6 +138,7 @@ final class Sockets {
   /// `held` ended by its own event: its end is reported once, if the host still holds it.
   private func ended(_ held: Line, _ reason: String) {
     held.session.finishTasksAndInvalidate()
+    if early === held { early = nil }
     guard line === held else { return }
     line = nil
     gone(held, reason)
@@ -117,6 +157,7 @@ final class Sockets {
   /// close to send and is cancelled, so a handshake that never answers keeps no connection.
   private func drop(_ held: Line, code: URLSessionWebSocketTask.CloseCode, reason: String?) {
     if line === held { line = nil }
+    if early === held { early = nil }
     if held.opened {
       held.task.cancel(with: code, reason: reason.map { Data($0.utf8) })
     } else {
@@ -129,7 +170,9 @@ final class Sockets {
 /// One socket's session and its delegate, on a delegate queue of its own: its receive handler
 /// waits until the core takes each frame.
 private final class Line: NSObject, URLSessionWebSocketDelegate {
-  let socket: UInt32
+  /// Written on the device's queue alone, and read by `frame` only once a dial holds the line.
+  var socket: UInt32
+  let request: URLRequest
   private weak var sockets: Sockets?
   private(set) var session: URLSession!
   private(set) var task: URLSessionWebSocketTask!
@@ -139,6 +182,7 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
 
   init(socket: UInt32, request: URLRequest, sockets: Sockets) {
     self.socket = socket
+    self.request = request
     self.sockets = sockets
     super.init()
     let queue = OperationQueue()
@@ -154,7 +198,6 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
     didOpenWithProtocol protocol: String?
   ) {
     sockets?.opened(self)
-    receive()
   }
 
   func urlSession(
@@ -169,7 +212,7 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
     finish(error.map { "websocket error: \($0.localizedDescription)" } ?? "websocket closed")
   }
 
-  private func receive() {
+  func receive() {
     task.receive { [weak self] result in
       guard let self, let sockets = self.sockets else { return }
       switch result {

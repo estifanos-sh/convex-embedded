@@ -99,6 +99,11 @@ fn open(
     );
 }
 
+/// docs/spec/sync/driver.yaml, Early: the URL and header, a NUL between them.
+fn dial(deployment: &str, header: String) -> Option<String> {
+    kernel::dial(deployment, Some(header)).map(|(url, header)| format!("{url}\0{header}"))
+}
+
 /// The value encoding of the Convex value the Convex JSON `text` spells: how a native SDK's
 /// arguments, JSON text as Convex's own clients hand them over, reach a call.
 fn json_read(text: &str) -> BridgeResult<Vec<u8>> {

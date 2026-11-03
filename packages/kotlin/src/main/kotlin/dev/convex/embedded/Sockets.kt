@@ -4,6 +4,7 @@ import dev.convex.embedded.host.Native
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.HostFailure
 import dev.convex.embedded.wire.HostFailureKind
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -26,8 +27,15 @@ internal class Sockets(private val device: Device) {
     .writeTimeout(0, TimeUnit.MILLISECONDS)
     .build()
   private var line: Line? = null
+  private var early: Line? = null
+  private var dialed = false
 
-  private inner class Line(val socket: Long) : WebSocketListener() {
+  private inner class Line(socket: Long, val url: String, val header: String, primed: Boolean) :
+    WebSocketListener() {
+    @Volatile var socket = socket
+    @Volatile var dropped = false
+    /** Open once a dial holds this line or the host let go of it; `onMessage` waits for it. */
+    val adopted = CountDownLatch(if (primed) 1 else 0)
     var web: WebSocket? = null
     var opened = false
     var framed = false
@@ -37,14 +45,13 @@ internal class Sockets(private val device: Device) {
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
       device.scope.launch {
-        if (!live) return@launch
-        Device.mark("connected")
-        opened = true
-        device.give(CoreInput.Connected(socket))
+        if (early === this@Line) opened = true else if (live) open(this@Line)
       }
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
+      adopted.await()
+      if (dropped) return
       if (!framed) {
         framed = true
         Device.mark("frame")
@@ -72,6 +79,7 @@ internal class Sockets(private val device: Device) {
 
     private fun gone(reason: String) {
       device.scope.launch {
+        if (early === this@Line) early = null
         if (!live) return@launch
         line = null
         if (opened) {
@@ -83,12 +91,40 @@ internal class Sockets(private val device: Device) {
     }
   }
 
+  /** docs/spec/sync/driver.yaml, Early */
+  fun prime(url: String, convexClientHeader: String) {
+    if (dialed || early != null) return
+    val made = Line(0, url, convexClientHeader, primed = true)
+    early = made
+    made.web = client.newWebSocket(request(url, convexClientHeader), made)
+  }
+
   fun connect(socket: Long, url: String, convexClientHeader: String) {
     line?.let { drop(it, null, null) }
-    val made = Line(socket)
+    dialed = true
+    early?.let { primed ->
+      early = null
+      if (primed.url == url && primed.header == convexClientHeader) {
+        primed.socket = socket
+        line = primed
+        primed.adopted.countDown()
+        if (primed.opened) open(primed)
+        return
+      }
+      drop(primed, null, null)
+    }
+    val made = Line(socket, url, convexClientHeader, primed = false)
     line = made
-    val request = Request.Builder().url(url).header("Convex-Client", convexClientHeader).build()
-    made.web = client.newWebSocket(request, made)
+    made.web = client.newWebSocket(request(url, convexClientHeader), made)
+  }
+
+  private fun request(url: String, convexClientHeader: String): Request =
+    Request.Builder().url(url).header("Convex-Client", convexClientHeader).build()
+
+  private fun open(held: Line) {
+    Device.mark("connected")
+    held.opened = true
+    device.give(CoreInput.Connected(held.socket))
   }
 
   /**
@@ -114,6 +150,7 @@ internal class Sockets(private val device: Device) {
   }
 
   fun closeAll() {
+    early?.let { drop(it, 1001, "the store closed") }
     line?.let { drop(it, 1001, "the store closed") }
   }
 
@@ -124,6 +161,9 @@ internal class Sockets(private val device: Device) {
    */
   private fun drop(held: Line, code: Int?, reason: String?) {
     if (line === held) line = null
+    if (early === held) early = null
+    held.dropped = true
+    held.adopted.countDown()
     if (held.opened) held.web?.close(code ?: 1000, reason) else held.web?.cancel()
   }
 }

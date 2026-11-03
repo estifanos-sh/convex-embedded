@@ -77,6 +77,9 @@ final class Device: CorePerformer, @unchecked Sendable {
     try store.prepare()
     async let placing = Self.map(store)
     let device = Device(deployment: deployment)
+    if let deployment, let dial = Core.dial(deployment: deployment.url, client: deployment.clientId) {
+      device.run { device.sockets.prime(url: dial.url, client: dial.client) }
+    }
     device.cache = store.cache
     if FileManager.default.fileExists(atPath: store.key) {
       device.key = try String(contentsOfFile: store.key, encoding: .utf8)
@@ -98,6 +101,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     do {
       try opening.get()
     } catch {
+      device.run { device.sockets.closeAll() }
       _ = try? await placing
       throw error
     }

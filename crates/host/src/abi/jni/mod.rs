@@ -20,7 +20,7 @@ pub use android::*;
 #[cfg(target_os = "android")]
 pub(crate) use assets::Assets;
 
-use super::{json_read, json_write, open, BridgeError};
+use super::{dial, json_read, json_write, open, BridgeError};
 use crate::{Answer, Host, Once, Performer, Settled, Turn};
 
 /// Admits this library for a platform whose generated contracts are `bridge`, `wire` and
@@ -48,6 +48,35 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_admit<'local>(
         .map_err(|error| error.marker())?;
         super::admit(&read.0, &read.1, &read.2).map_err(|failure| failure.bridge())
     });
+}
+
+/// docs/spec/sync/driver.yaml, Early: the URL, a NUL, then the header; null for a refusal.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_host_Native_dial<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    deployment: JString<'local>,
+    header: JString<'local>,
+) -> jstring {
+    bridge(&mut env, "dial", &mut |env| {
+        let dialed = match (
+            java_string(env, &deployment, "deployment"),
+            java_string(env, &header, "header"),
+        ) {
+            (Ok(Some(deployment)), Ok(Some(header))) => dial(&deployment, header),
+            _ => None,
+        };
+        dialed.map_or_else(
+            || Ok(std::ptr::null_mut()),
+            |dialed| {
+                env.new_string(dialed)
+                    .map(JString::into_raw)
+                    .map_err(|error| {
+                        host_error(format!("text allocation failed: {error}")).marker()
+                    })
+            },
+        )
+    })
 }
 
 /// The value encoding of the Convex value the Convex JSON `text` spells.

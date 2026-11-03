@@ -11,7 +11,7 @@ use pack::Renamed;
 
 pub use performer::CemPerformer;
 
-use super::{json_read, json_write, open, BridgeError};
+use super::{dial, json_read, json_write, open, BridgeError};
 use crate::{Answer, Host, Settled as Settle};
 
 /// Owned byte buffer returned across the C ABI.
@@ -599,6 +599,25 @@ pub unsafe extern "C" fn cem_transfer_append(
                 .bridge()
                 .into_bytes(),
         ),
+    }
+}
+
+/// docs/spec/sync/driver.yaml, Early: the URL, a NUL, then the header, freed with
+/// `cem_buffer_free`; empty for a deployment the core refuses.
+///
+/// # Safety
+///
+/// Each must be a valid NUL-terminated C string for this synchronous call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_dial(deployment: *const c_char, header: *const c_char) -> CemBuffer {
+    // SAFETY: the caller's contract above.
+    let dialed = unsafe { (optional_string(deployment), optional_string(header)) };
+    match dialed {
+        (Ok(Some(deployment)), Ok(Some(header))) => dial(&deployment, header)
+            .map_or_else(CemBuffer::empty, |dialed| {
+                CemBuffer::from_vec(dialed.into_bytes())
+            }),
+        _ => CemBuffer::empty(),
     }
 }
 

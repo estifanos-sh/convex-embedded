@@ -78,6 +78,16 @@ final class Core: Wire.Transport, Sendable {
       })
   }
 
+  /// docs/spec/sync/driver.yaml, Early
+  static func dial(deployment: String, client: String) -> (url: String, client: String)? {
+    let dialed = owned(cem_dial(deployment, client))
+    guard let split = dialed.firstIndex(of: 0) else { return nil }
+    return (
+      String(decoding: dialed[..<split], as: UTF8.self),
+      String(decoding: dialed[(split + 1)...], as: UTF8.self)
+    )
+  }
+
   /// Posts one encoded call to the core's thread; the reply settles on that thread.
   func call(_ request: [UInt8]) async throws -> [UInt8] {
     await withCheckedContinuation { continuation in

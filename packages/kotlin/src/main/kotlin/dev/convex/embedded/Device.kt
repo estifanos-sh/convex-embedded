@@ -435,12 +435,15 @@ internal class Device private constructor(
       // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
       val placing = async { runCatching { Native.mapped(store.root) }.also { mark("mapped") } }
       val device = Device(deployment)
+      val dialed = deployment?.let { Native.dial(it.url, it.clientId) }?.split('\u0000', limit = 2)
+      if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
       try {
         device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, device.performer)
         mark("opened")
       } catch (error: Exception) {
         placing.cancel()
+        withContext(NonCancellable + device.host) { device.sockets.closeAll() }
         device.release()
         throw error
       }
