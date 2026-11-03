@@ -1137,6 +1137,8 @@ pub(super) struct Deployment {
     /// The session's `embedded:pull identity` read, once it asks.
     identity: Option<u64>,
     pub(super) acks: usize,
+    /// The pins the last `ack` carried.
+    acked_pins: usize,
     /// The re-runs the driver asked for.
     pub(super) reruns: usize,
     /// Whether a re-run is answered with its page whole, as an open's is.
@@ -1181,6 +1183,7 @@ impl Deployment {
             latest: BTreeMap::new(),
             identity: None,
             acks: 0,
+            acked_pins: 0,
             reruns: 0,
             rerunning: false,
             pieced: 0..0,
@@ -1495,6 +1498,7 @@ impl Deployment {
                         let pages = request["pages"].as_array().map_or(&[][..], Vec::as_slice);
                         self.acks += pages.len();
                         self.acked = frame.to_string().len();
+                        self.acked_pins = request["pins"].as_array().map_or(0, Vec::len);
                         for page in pages {
                             let id = page["pageId"].as_str().unwrap_or("").to_owned();
                             let hash = page["changed"][0]["hash"].as_str().unwrap_or("");
@@ -1719,6 +1723,35 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
         decode: (decoded.blocks, decoded.allocated),
         written,
     })
+}
+
+/// The pins the first ack of a watched page carries when its answer discloses `n` fields.
+fn capped(dir: &Path, n: usize) -> Result<usize, String> {
+    let mut deployment = watching(dir, &format!("capped-{n}"), 1, None)?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let query_set = deployment.version.0;
+    deployment.transition(
+        query_set,
+        &[(
+            query,
+            watch_answer(&id, n, (n, n), "g", true).replace(
+                r#""seq":0}"#,
+                &format!(r#""seq":1,"cap":"{}"}}"#, "ab".repeat(16)),
+            ),
+        )],
+    );
+    deployment.drain()?;
+    if deployment.acks != 1 {
+        return Err(format!(
+            "{} of 1 answers were acknowledged",
+            deployment.acks
+        ));
+    }
+    Ok(deployment.acked_pins)
 }
 
 /// The changed pages taken up while `n` held pages all change during an in-place authentication:
@@ -2420,6 +2453,17 @@ fn watched(dir: &Path) -> Result<bool, String> {
             5 * at_m <= 6 * at,
         );
     }
+    let limit = value::Limits::ARRAY_ITEMS;
+    let pins = capped(dir, limit + 8)?;
+    held &= report(
+        "ack: a page disclosing past the array limit",
+        "pins",
+        limit,
+        as_i64(limit),
+        as_i64(pins),
+        "<= array limit",
+        pins <= limit,
+    );
     Ok(held)
 }
 

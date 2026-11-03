@@ -2580,7 +2580,21 @@ impl RowsLane {
                 continue;
             }
             let page = taken.page(&page_id);
-            let pins = pulls.feeds.acking(&taken.disclosed, &owing);
+            let mut pins = pulls.feeds.acking(&taken.disclosed, &owing);
+            if named.is_empty() {
+                let mut left = room.saturating_sub(page.size());
+                let fits = pins
+                    .iter()
+                    .take(Limits::ARRAY_ITEMS)
+                    .take_while(|pin| {
+                        let size = pin.value().size();
+                        let fit = size <= left;
+                        left = left.saturating_sub(size);
+                        fit
+                    })
+                    .count();
+                pins.truncate(fits);
+            }
             used += page.size() + pins.iter().map(|pin| pin.value().size()).sum::<usize>();
             let full = named.len() == Limits::ARRAY_ITEMS
                 || owing.len() + pins.len() > Limits::ARRAY_ITEMS

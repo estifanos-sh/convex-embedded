@@ -80,7 +80,8 @@ Acked:
     while the ack is on the wire, and the rest once it answers. The device looks only at the fields
     the acknowledged answers disclosed, each once, in that ack. So a watch's answer that discloses
     a field afresh costs its snapshot's open alone, never a call of pins or a feed (fields/feeds.yaml,
-    Parked).
+    Parked). The first page's pins that pass the array limit or the argument bytes ride no ack and
+    the push lane carries them, as it does a field whose page closed before its ack.
   from: [Held, Disclosed, sync/pages.Ack, principles.Cost]
   checked: [gap, edited]
 
