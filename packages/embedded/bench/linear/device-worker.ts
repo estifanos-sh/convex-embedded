@@ -9,7 +9,7 @@ import { WsDialer } from "../../src/node/socket";
 import { Thread, type ThreadHost, type ThreadPort } from "../../src/node/thread";
 import { NodeTransfer } from "../../src/node/transfer";
 import { NativeStore } from "../../src/storage/native";
-import { Artifact } from "../../src/storage/artifact";
+import { Artifact, type Dialed } from "../../src/storage/artifact";
 import type { Dialer } from "../../src/storage/socket";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { record, text } from "../../src/lib/record";
@@ -152,6 +152,10 @@ class DeviceHost implements ThreadHost {
 
   application(): Promise<Application> {
     return Promise.resolve(benchApplication());
+  }
+
+  dial(deployment: string, header?: string): Dialed | undefined {
+    return this.artifact.dial(deployment, header);
   }
 
   async open(path: string): Promise<NativeStore> {

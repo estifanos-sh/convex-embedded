@@ -58,7 +58,7 @@ class AbWorker {
       wasm.instance,
     );
     const store = await NativeStore.open(
-      wasm.module.Store,
+      wasm.artifact.module.Store,
       path,
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

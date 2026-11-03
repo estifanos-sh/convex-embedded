@@ -78,13 +78,17 @@ pub enum Step {
 
 const IDLE: Step = Step::Idle { wake: None };
 
-/// The URL the replication client dials for `deployment`, or none for one it refuses: a host may
-/// dial it while the store opens, for the client's first dial to adopt.
+/// docs/spec/sync/driver.yaml, Early
 #[must_use]
-pub fn sync_url(deployment: &str) -> Option<String> {
-    remote::DeploymentUrl::parse(deployment)
-        .ok()
-        .map(|url| url.sync_url())
+pub fn dial(deployment: &str, header: Option<String>) -> Option<(String, String)> {
+    let mut config = remote::RemoteConfig::new(remote::DeploymentUrl::parse(deployment).ok()?);
+    if let Some(header) = header {
+        config.convex_client_header = remote::ConvexClientHeader::new(header).ok()?;
+    }
+    Some((
+        config.deployment_url.sync_url(),
+        config.convex_client_header.as_ref().to_owned(),
+    ))
 }
 
 /// How many edits turn the answer `previous` into `next`, as a publish computes them, for the

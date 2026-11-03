@@ -3,11 +3,19 @@ import { EmbeddedError, errorMessage } from "../lib/error";
 import { record } from "../lib/record";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "./contract";
 import type { NativeArtifactStore } from "./native";
+import type { Early } from "../../../../docs/spec/sync/driver.yaml";
 
 export interface ArtifactModule {
   bindingContractId(): string;
   contractId(): string;
+  dial(deployment: string, header?: string): readonly string[] | null;
   Store: NativeArtifactStore;
+}
+
+/** Where the core's replication client dials its deployment, and with which `Convex-Client` header. */
+export interface Dialed {
+  readonly url: string;
+  readonly header: string;
 }
 
 /** The process loading a packaged addon: what names its target and how it requires a module. */
@@ -24,6 +32,12 @@ export interface ArtifactHost {
 /** A loaded native or WASM artifact: the module both compiled-in contracts vouch for. */
 export class Artifact {
   constructor(readonly module: ArtifactModule) {}
+
+  /** Where the core dials `deployment` under `header` ({@link Early}), or none for one it refuses. */
+  dial(deployment: string, header?: string): Dialed | undefined {
+    const [url, named] = this.module.dial(deployment, header) ?? [];
+    return url === undefined || named === undefined ? undefined : { url, header: named };
+  }
 
   /** The artifact `value` loaded from `source`, or the first contract it fails to speak. */
   static decode(value: unknown, source: string): Artifact {

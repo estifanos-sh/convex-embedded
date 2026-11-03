@@ -23,6 +23,13 @@ pub fn contract_id() -> String {
     storage::CURRENT_WIRE_CONTRACT_ID.to_owned()
 }
 
+/// docs/spec/sync/driver.yaml, Early
+#[napi]
+#[must_use]
+pub fn dial(deployment: String, header: Option<String>) -> Option<Vec<String>> {
+    kernel::dial(&deployment, header).map(|(url, header)| vec![url, header])
+}
+
 /// One open store's core, until `close` takes it. A store the application drops without `close`
 /// closes as `close` would, when its finalizer runs.
 #[napi]

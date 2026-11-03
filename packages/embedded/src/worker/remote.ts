@@ -1,11 +1,12 @@
 import { UploadToken } from "../client/upload-token";
 import { gather, type Incoming, type Outgoing, type Transfer } from "../storage/transfer";
-import type { Dialer, Line } from "../storage/socket";
+import type { Line } from "../storage/socket";
 import type { ConnectionFrame } from "../client/connection";
 import { EmbeddedError } from "../lib/error";
 import type { RemoteTransportHost, RemoteTransportIngress } from "../storage/types";
 import type { RemoteInit, WorkerFrame } from "./protocol";
-import type { Performers, Worker } from "./runtime";
+import type { PrimedDialer } from "./dialer";
+import type { Primed, Worker } from "./runtime";
 import type { Derived } from "../../../../docs/spec/sync/status.yaml";
 
 /** The driver reading this socket's frames has ended, so nothing reads them any more. */
@@ -40,13 +41,13 @@ export class WorkerRemote {
    */
   private readonly downloads = new Map<number, AbortController>();
 
-  private readonly dialer: Dialer;
+  private readonly dialer: PrimedDialer;
   private readonly transfer: Transfer;
   private readonly ingress: RemoteTransportIngress;
 
   constructor(
     private readonly host: Worker,
-    { dialer, transfer }: Performers,
+    { dialer, transfer }: Primed,
   ) {
     this.dialer = dialer;
     this.transfer = transfer;
@@ -91,6 +92,7 @@ export class WorkerRemote {
     this.key = undefined;
     if (closeRemote) await this.host.store.remote.close().catch(() => undefined);
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
+    this.dialer.close();
   }
 
   /**

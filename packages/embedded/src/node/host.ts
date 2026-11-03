@@ -2,7 +2,7 @@ import { WsDialer } from "./socket";
 import { NodeTransfer } from "./transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedInvariantError, storageError } from "../lib/error";
-import { Artifact } from "../storage/artifact";
+import { Artifact, type Dialed } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
 import { Application } from "./application";
 import type { ThreadHost } from "./thread";
@@ -47,6 +47,10 @@ export class NativeHost implements ThreadHost {
 
   application(): Promise<Application> {
     return Application.open(this.data.application);
+  }
+
+  dial(deployment: string, header?: string): Dialed | undefined {
+    return this.artifact.dial(deployment, header);
   }
 
   async open(path: string): Promise<NativeStore> {

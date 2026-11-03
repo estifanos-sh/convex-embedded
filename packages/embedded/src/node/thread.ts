@@ -18,7 +18,9 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "../worker/protocol";
-import { Worker, type Performers, type WorkerPage } from "../worker/runtime";
+import { PrimedDialer } from "../worker/dialer";
+import { Worker, type Performers, type Primed, type WorkerPage } from "../worker/runtime";
+import type { Dialed } from "../storage/artifact";
 import type { Application } from "./application";
 import type { Worker as WorkerLaw } from "../../../../docs/spec/runtime/thread.yaml";
 
@@ -32,6 +34,8 @@ export interface ThreadHost {
   open(path: string): Promise<NativeStore>;
   /** Deletes the store at `path`, which no store of this thread holds open. */
   delete(path: string): Promise<void>;
+  /** Where the core dials `deployment` under `header`, or none for one it refuses. */
+  dial(deployment: string, header?: string): Dialed | undefined;
   readonly performers: Performers;
 }
 
@@ -79,11 +83,16 @@ export class Thread {
   private fence: string | undefined;
   private readonly closing = new Once();
   private closeRequestId: number | undefined;
+  private readonly performers: Primed;
 
   constructor(
     private readonly port: ThreadPort,
     private readonly host: ThreadHost,
   ) {
+    this.performers = {
+      dialer: new PrimedDialer(host.performers.dialer),
+      transfer: host.performers.transfer,
+    };
     port.on("message", (request) => this.handle(request));
   }
 
@@ -152,6 +161,13 @@ export class Thread {
   }
 
   private async start(init: InitRequest): Promise<void> {
+    const { remote } = init;
+    const dialed =
+      remote === undefined || remote.offline === true
+        ? undefined
+        : this.host.dial(remote.url, remote.convexClientHeader);
+    if (dialed !== undefined)
+      this.performers.dialer.prime(dialed.url, { "Convex-Client": dialed.header });
     const post = (response: WorkerResponse) => this.post(response);
     this.runner = {
       gone: new AbortController(),
@@ -217,7 +233,7 @@ export class Thread {
         throw new EmbeddedInvariantError("The store returned a non-canonical leader fence.");
       this.fence = fence;
       await local.local.ready;
-      worker = new Worker(trace, page, local, opened, host.performers, () => undefined);
+      worker = new Worker(trace, page, local, opened, this.performers, () => undefined);
       opening.event("ready");
       trace.close(opening);
       page.frame({ local: { status: "ready" } });
@@ -245,6 +261,7 @@ export class Thread {
         opening.event("degraded", { kind: "failed", error: errorMessage(error) });
         trace.close(opening, error);
         page.frame(failed(error));
+        if (worker === undefined) this.performers.dialer.close();
         await (worker?.close() ?? store?.close())?.catch(() => undefined);
       }
       throw error;

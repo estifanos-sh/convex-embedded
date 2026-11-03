@@ -6,6 +6,7 @@ import type { NativeStore } from "../storage/native";
 import type { Transfer } from "../storage/transfer";
 import type { StoreSchema } from "../storage/types";
 import { Once } from "../lib/once";
+import type { PrimedDialer } from "./dialer";
 import type { WorkerFrame } from "./protocol";
 import { WorkerRemote } from "./remote";
 import type { Turn } from "../../../../docs/spec/storage/end.md";
@@ -40,6 +41,8 @@ export interface Performers {
   readonly transfer: Transfer;
 }
 
+export type Primed = Performers & { readonly dialer: PrimedDialer };
+
 /**
  * The worker's runtime over one opened store, on every host that runs the device in a worker (the
  * browser's dedicated worker, Node's and Bun's `worker_threads` Worker): its runner, its trace,
@@ -60,7 +63,7 @@ export class Worker {
     public page: WorkerPage | undefined,
     readonly runner: Runner,
     readonly store: NativeStore,
-    performers: Performers,
+    performers: Primed,
     private readonly release: () => void,
   ) {
     this.remote = new WorkerRemote(this, performers);

@@ -76,6 +76,16 @@ Installed:
     whose install failed never dials: the install's typed failure is what its host hears.
   from: [principles.Events]
 
+Early:
+  rule: >-
+    A worker that knows its deployment as it starts, its network hint up, opens a socket to the URL
+    and with the header the core names for it before its store opens, and sends nothing on it; the
+    session's first dial of that URL adopts it, with what it said since in the order it said it,
+    and a first dial of another URL, or one after the socket went, lets it go and dials afresh. A
+    socket no dial adopted goes with the remote's close, so the handshake overlaps the store's open
+    and install and never moves when the session dials (Installed).
+  from: [Installed, DownAtStart, Released, principles.Events]
+
 Modified:
   rule: >-
     Query-set modifications a turn queues go out as one `ModifyQuerySet`, joining the last queued

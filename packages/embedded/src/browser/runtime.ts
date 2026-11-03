@@ -14,21 +14,16 @@ import { Program } from "./program";
 import { BrowserDialer } from "./dialer";
 import { BrowserTransfer } from "./transfer";
 import { NativeStore } from "../storage/native";
-import type { InitRequest, WorkerResponse } from "../worker/protocol";
+import { PrimedDialer } from "../worker/dialer";
+import type { InitRequest, RemoteInit, WorkerResponse } from "../worker/protocol";
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
 import type { DownAtStart } from "../../../../docs/spec/sync/driver.yaml";
 
 /** Where the runtime's store lives, what it runs on, and the page it reports to. */
 export interface WorkerStorage {
   page?: WorkerPage;
-  /** The deployment's URL, the empty one when the page configured none. */
-  deployment: string;
-  /**
-   * The page's network hint was down as it started the worker, so the worker dials nothing early:
-   * a dial the network cannot carry holds the core's first connect behind it once the network
-   * returns ({@link DownAtStart}).
-   */
-  offline?: boolean;
+  /** The deployment the page replicates with, dialed early only while its hint is up ({@link DownAtStart}). */
+  remote?: RemoteInit;
   storagePath: string;
   /** The artifact's module, which the worker started compiling before this runtime loaded. */
   program: Promise<Program>;
@@ -93,8 +88,7 @@ export class BrowserWorker {
         program: preload.program,
         cell: preload.cell,
         storagePath: request.storagePath,
-        deployment: request.remote?.url ?? "",
-        offline: request.remote?.offline === true,
+        ...(request.remote === undefined ? {} : { remote: request.remote }),
       },
       bundle,
     );
@@ -165,7 +159,11 @@ export class BrowserWorker {
     };
     const opfs = options.cell.opfs;
     opfs.debug = phase;
-    const performers = { dialer: new BrowserDialer(), transfer: new BrowserTransfer() };
+    const { remote } = options;
+    const performers = {
+      dialer: new PrimedDialer(new BrowserDialer()),
+      transfer: new BrowserTransfer(),
+    };
     let store: NativeStore | undefined;
     let installing: Promise<void> | undefined;
     try {
@@ -184,18 +182,19 @@ export class BrowserWorker {
         opfs,
         program: await program,
       });
-      const sync =
-        options.deployment === "" || options.offline === true
+      const dialed =
+        remote === undefined || remote.offline === true
           ? undefined
-          : wasm.sync(options.deployment);
-      if (sync !== undefined) performers.dialer.prime(sync);
+          : wasm.artifact.dial(remote.url, remote.convexClientHeader);
+      if (dialed !== undefined)
+        performers.dialer.prime(dialed.url, { "Convex-Client": dialed.header });
       installing = loading.then((bundle) =>
         opfs.install(options.storagePath, bundle.pack, wasm.instance),
       );
       installing.catch(() => undefined);
       phase("worker:store:open:start");
       const opened = await NativeStore.open(
-        wasm.module.Store,
+        wasm.artifact.module.Store,
         storagePath,
         storagePath,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -205,7 +204,7 @@ export class BrowserWorker {
       progress({ name: "store-setup" });
       const bundle = await loading;
       await installing;
-      const runner = await Worker.runner(opened, bundle, trace, options.deployment !== "", () =>
+      const runner = await Worker.runner(opened, bundle, trace, remote !== undefined, () =>
         progress({ name: "store-setup" }),
       );
       opening.event("ready");

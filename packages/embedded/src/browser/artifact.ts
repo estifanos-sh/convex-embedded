@@ -1,5 +1,5 @@
 import { Opfs, type OpfsDebug } from "./opfs";
-import { Artifact, type ArtifactModule } from "../storage/artifact";
+import { Artifact } from "../storage/artifact";
 import { EmbeddedError } from "../lib/error";
 import { WasmAddon } from "./addon";
 import { WasmInstance } from "./instance";
@@ -21,21 +21,9 @@ const STDERR_LINES = 8;
 /** The packaged WASM store instantiated in this worker, on its one thread, called through its own exports. */
 export class WasmArtifact {
   constructor(
-    readonly module: ArtifactModule,
+    readonly artifact: Artifact,
     readonly instance: WasmInstance,
   ) {}
-
-  /** The URL the core's replication client dials for `deployment`, or none for one it refuses. */
-  sync(deployment: string): string | undefined {
-    const { instance } = this;
-    const request = new Writer();
-    request.str(deployment);
-    const bytes = request.finish();
-    return reply(
-      instance.reply(instance.exports.sync_url(instance.put(bytes), bytes.length)),
-      (input) => (input.bool() ? input.str() : undefined),
-    );
-  }
 
   static async open(options: WasmOpenOptions): Promise<WasmArtifact> {
     const { debug, opfs } = options;
@@ -78,10 +66,21 @@ export class WasmArtifact {
     if (typeof initialize === "function") Reflect.apply(initialize, undefined, []);
     const loaded = WasmInstance.decode(raw, memory, () => lines.join("\n"));
     debug?.("worker:wasm:instantiate:done");
-    const module = Artifact.decode(
+    const artifact = Artifact.decode(
       {
         bindingContractId: () => loaded.text(loaded.exports.binding_contract_id()),
         contractId: () => loaded.text(loaded.exports.contract_id()),
+        dial: (deployment: string, header?: string) => {
+          const request = new Writer();
+          request.str(deployment);
+          request.bool(header !== undefined);
+          if (header !== undefined) request.str(header);
+          const bytes = request.finish();
+          return reply(
+            loaded.reply(loaded.exports.dial(loaded.put(bytes), bytes.length)),
+            (input) => (input.bool() ? [input.str(), input.str()] : null),
+          );
+        },
         Store: {
           open: (
             name: string,
@@ -95,8 +94,8 @@ export class WasmArtifact {
         },
       },
       "browser WASM artifact",
-    ).module;
-    return new WasmArtifact(module, loaded);
+    );
+    return new WasmArtifact(artifact, loaded);
   }
 }
 

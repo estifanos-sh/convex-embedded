@@ -67,24 +67,29 @@ pub extern "C" fn contract_id() -> *mut u8 {
     text(storage::CURRENT_WIRE_CONTRACT_ID)
 }
 
-/// The URL the replication client dials for the deployment a request names (its URL), or none
-/// for one the client refuses.
+/// docs/spec/sync/driver.yaml, Early: a request names the deployment's URL, then its header if one.
 ///
 /// # Safety
 ///
 /// `request` and `len` must name a block `binding_alloc` returned, handed over once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sync_url(request: *mut u8, len: usize) -> *mut u8 {
+pub unsafe extern "C" fn dial(request: *mut u8, len: usize) -> *mut u8 {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let request = unsafe { memory::request(request, len) };
-    let url = Reader::new(&request)
-        .str()
-        .ok()
-        .and_then(|deployment| kernel::sync_url(&deployment));
-    let mut out = Reply::ok(11 + url.as_ref().map_or(0, String::len));
-    out.bool(url.is_some());
-    if let Some(url) = &url {
+    let mut input = Reader::new(&request);
+    let dialed = input.str().ok().and_then(|deployment| {
+        let header = input.option(&mut Reader::str).ok()?;
+        kernel::dial(&deployment, header)
+    });
+    let mut out = Reply::ok(
+        16 + dialed
+            .as_ref()
+            .map_or(0, |(url, header)| url.len() + header.len()),
+    );
+    out.bool(dialed.is_some());
+    if let Some((url, header)) = &dialed {
         out.str(url);
+        out.str(header);
     }
     memory::reply(out.message())
 }
