@@ -290,5 +290,9 @@ Cost:
     as a bound on the acks a run reads. Convex gives a query no such stamp (no commit or snapshot
     timestamp, `_creationTime` only for inserts, the wall clock barred by principles.Events), and
     a watch's arguments are fixed, so the device's holding reaches a run only through a write; an
-    answer against the hold's members alone would resend every row changed since, K(K+1)/2 bodies.
-  from: [principles.Cost, principles.Events]
+    answer against the hold's members alone would resend every row changed since, K(K+1)/2 bodies. So
+    a one-row change to a held page costs the deployment its mutation, the page's two runs, the
+    `ack`, and the open of the snapshot of the field the answer discloses afresh
+    (fields/pins.yaml, Acked; fields/feeds.yaml, Snapshot): one run each, and nothing that grows
+    with the rows the page holds.
+  from: [principles.Cost, principles.Events, fields/pins.Acked, fields/feeds.Snapshot]

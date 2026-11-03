@@ -77,7 +77,8 @@ Acked:
     past seq 0 that the device holds nothing of, no record of which is pending and no queued
     mutation's read folds, at the seq and under the capability disclosed; the deployment takes and
     answers them as a hold's, in the ack's transaction, and the push lane carries none of them
-    while the ack is on the wire, and the rest once it answers. So a watch's answer that discloses
+    while the ack is on the wire, and the rest once it answers. The device looks only at the fields
+    the acknowledged answers disclosed, each once, in that ack. So a watch's answer that discloses
     a field afresh costs its snapshot's open alone, never a call of pins or a feed (fields/feeds.yaml,
     Parked).
   from: [Held, Disclosed, sync/pages.Ack, principles.Cost]

@@ -126,6 +126,7 @@ pub struct Taken {
     pub changed: BTreeMap<(String, String), String>,
     pub removed: BTreeSet<(String, String)>,
     pub result: Option<String>,
+    pub disclosed: BTreeSet<String>,
 }
 
 impl Taken {
@@ -134,6 +135,7 @@ impl Taken {
         if later.result.is_some() {
             self.result = later.result;
         }
+        self.disclosed.extend(later.disclosed);
         for key in later.removed {
             self.changed.remove(&key);
             self.removed.insert(key);

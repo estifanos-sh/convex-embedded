@@ -16,6 +16,7 @@ import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { Cost } from "../../../docs/spec/sync/pages.yaml";
+import type { Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 import type { Acked } from "../../../docs/spec/fields/pins.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -257,8 +258,20 @@ class Work {
  * plain Convex's own edit is its mutation's round trip.
  */
 export class GapCheck {
-  /** The runs a one-row change may cost ({@link Cost}, {@link Acked}). */
-  static readonly CHANGE_RUNS = 5;
+  /** {@link Cost}: the mutation. */
+  private static readonly MUTATION = 1;
+
+  /** {@link Cost}: the runs of the one page a viewer holds. */
+  private static readonly PAGE_RUNS = 2;
+
+  /** {@link Acked} */
+  private static readonly ACK = 1;
+
+  /** {@link Snapshot} */
+  private static readonly OPEN = 1;
+
+  static readonly CHANGE_RUNS =
+    GapCheck.MUTATION + GapCheck.PAGE_RUNS + GapCheck.ACK + GapCheck.OPEN;
 
   constructor(private readonly setting: Setting) {}
 

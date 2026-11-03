@@ -1659,30 +1659,50 @@ impl Feeds {
     }
 
     /// docs/spec/fields/pins.yaml, Acked
-    pub(crate) fn acked(&mut self, session: &Session, token: &str) -> RemoteResult<Vec<Pin>> {
-        if !self.restored() || session.epoch()?.is_none() {
-            return Ok(Vec::new());
+    pub(crate) fn acking(&self, disclosed: &BTreeSet<String>) -> Vec<Pin> {
+        if !self.restored() {
+            return Vec::new();
         }
-        let fresh = self
-            .due
+        disclosed
             .iter()
             .filter(|reference| {
-                !self.ridden.contains(*reference) && !self.redisclosing.contains_key(*reference)
+                self.due.contains(*reference)
+                    && !self.ridden.contains(*reference)
+                    && !self.redisclosing.contains_key(*reference)
             })
             .filter_map(|reference| {
                 let feed = self.held.get(reference.as_str())?;
                 let capability = feed.capability.as_ref().filter(|shown| shown.seq > 0)?;
-                (feed.seq == 0).then(|| (feed.place.clone(), capability.clone()))
+                (feed.seq == 0).then(|| Pin {
+                    field: reference.clone(),
+                    seq: Some(capability.seq),
+                    capability: Some(capability.clone()),
+                })
             })
-            .collect::<Vec<_>>();
-        if fresh.is_empty() {
+            .collect()
+    }
+
+    /// docs/spec/fields/pins.yaml, Acked
+    pub(crate) fn acked(
+        &mut self,
+        session: &Session,
+        token: &str,
+        owing: Vec<Pin>,
+    ) -> RemoteResult<Vec<Pin>> {
+        let fresh = owing
+            .into_iter()
+            .filter_map(|pin| {
+                let place = self.held.get(pin.field.as_str())?.place.clone();
+                Some((pin.field.clone(), (place, pin)))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if fresh.is_empty() || session.epoch()?.is_none() {
             return Ok(Vec::new());
         }
         let pins = session.store.read(move |store| {
             let fields = store.fields();
             let mut pins = Vec::new();
-            for (place, capability) in fresh {
-                let name = place.reference.to_string();
+            for (name, (place, pin)) in fresh {
                 if fields.pending(&place.field())?.is_empty()
                     && fields.pin_of(&name)?.is_none()
                     && fields
@@ -1690,11 +1710,7 @@ impl Feeds {
                         .first()
                         .is_none_or(Option::is_none)
                 {
-                    pins.push(Pin {
-                        field: name,
-                        seq: Some(capability.seq),
-                        capability: Some(capability),
-                    });
+                    pins.push(pin);
                 }
             }
             Ok(pins)

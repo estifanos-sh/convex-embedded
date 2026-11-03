@@ -2562,23 +2562,9 @@ impl RowsLane {
         // arguments; the rest stay owed for the next.
         let replica = session.replica()?;
         let token = value::Hex::encode(&session.entropy.read()[..16]);
-        let pins = if self
-            .acks
-            .keys()
-            .any(|page_id| self.pages.contains_key(page_id.as_str()))
-        {
-            pulls
-                .feeds
-                .acked(session, &token)?
-                .iter()
-                .map(Pin::value)
-                .collect()
-        } else {
-            Vec::new()
-        };
         let frame = PageRequest::Ack {
             pages: Vec::new(),
-            pins: pins.clone(),
+            pins: Vec::new(),
         }
         .args(&session.config.runtime, replica.as_str(), self.era)?;
         let room = Limits::FUNCTION_ARGUMENT_BYTES
@@ -2586,6 +2572,7 @@ impl RowsLane {
         let mut used = 0;
         let mut pages = Vec::new();
         let mut named = Vec::new();
+        let mut owing = Vec::new();
         let mut owed = std::mem::take(&mut self.acks).into_iter();
         while let Some((page_id, taken)) = owed.next() {
             if !self.pages.contains_key(page_id.as_str()) {
@@ -2593,17 +2580,20 @@ impl RowsLane {
                 continue;
             }
             let page = taken.page(&page_id);
-            used += page.size();
+            let pins = pulls.feeds.acking(&taken.disclosed);
+            used += page.size() + pins.iter().map(|pin| pin.value().size()).sum::<usize>();
             if !named.is_empty() && (named.len() == Limits::ARRAY_ITEMS || used > room) {
                 self.acks.insert(page_id, taken);
                 self.acks.extend(owed);
                 break;
             }
             self.unpark(&page_id);
+            owing.extend(pins);
             named.push(page);
             pages.push((page_id, taken));
         }
         if !pages.is_empty() {
+            let pins = pulls.feeds.acked(session, &token, owing)?;
             let then = Then::Ack {
                 pages,
                 acknowledged: 0,
@@ -2611,6 +2601,7 @@ impl RowsLane {
                 replica,
                 pinned: Vec::new(),
             };
+            let pins = pins.iter().map(Pin::value).collect();
             self.request(session, &PageRequest::Ack { pages: named, pins }, then)?;
             return Ok(None);
         }
@@ -3791,6 +3782,14 @@ impl RowsLane {
                     removed: removed
                         .iter()
                         .map(|row| (row.table.clone(), row.id.clone()))
+                        .collect(),
+                    disclosed: page
+                        .merge
+                        .iter()
+                        .filter(|merge| {
+                            matches!(&merge.disclosed, pull::Disclosed::Sealed(shown) if shown.seq > 0)
+                        })
+                        .map(|merge| merge.reference.clone())
                         .collect(),
                 };
                 Some((page_id.clone(), taken))
