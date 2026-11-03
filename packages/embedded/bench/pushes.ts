@@ -11,7 +11,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Carried, Disclosed } from "../../../docs/spec/fields/pins.yaml";
-import type { Lead, Seeded } from "../../../docs/spec/fields/sequencer.yaml";
+import type { Seeded } from "../../../docs/spec/fields/sequencer.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
@@ -37,9 +37,8 @@ type Session = {
  * The `pushes` product check: `scale` notes, half typed into, so half the bodies a page discloses
  * stand at seq 0 ({@link Disclosed}). Device `rest` pages every note, goes idle and types once: its
  * pushes write nothing before the keystroke. Device `backlog` types as its last page lands: the
- * keystroke's call writes no more than `rest`'s ({@link Carried}), and `rest`'s keystroke is placed
- * by its wake alone, from the listing its stale view read, with no term ({@link Seeded},
- * {@link Lead}). Counted off the function log.
+ * keystroke's call writes no more than `rest`'s ({@link Carried}), and the term `rest`'s keystroke
+ * wakes starts its batch with no listing of its own ({@link Seeded}). Counted off the function log.
  */
 export class PushesCheck {
   constructor(private readonly setting: Setting) {}
@@ -128,7 +127,8 @@ export class PushesCheck {
         const name = String(event.identifier);
         sequencer[name] = (sequencer[name] ?? 0) + 1;
       }
-      const placed = runs.findIndex((event) => event.identifier === "jobs:wake");
+      const placed = runs.findIndex((event) => event.identifier === "sequencer:sequence");
+      const listed = runs.slice(0, placed).filter((event) => event.identifier === "jobs:queued");
       const before = pushes.filter((push) => push.at < asked);
       const edit = pushes.filter((push) => push.at >= asked && push.at <= settled).at(-1);
       sessions[name] = {
@@ -149,10 +149,9 @@ export class PushesCheck {
           );
       }
       if (edit === undefined) failures.push(`${name}: no push answered the keystroke`);
-      const termed = sequencer["jobs:drive"] ?? sequencer["jobs:queued"] ?? 0;
-      if (name === "rest" && (placed < 0 || termed > 0))
+      if (name === "rest" && (placed < 0 || listed.length > 0))
         failures.push(
-          `rest: the keystroke's wake did not place it alone: ${JSON.stringify(sequencer)}`,
+          `rest: the keystroke's batch ran after ${listed.length} listings of its term: ${JSON.stringify(sequencer)}`,
         );
     }
     clearTimeout(guard);

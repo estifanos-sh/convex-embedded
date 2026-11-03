@@ -11,8 +11,6 @@ import type { Handles } from "./handles";
 import { Search } from "./search";
 import type { Failure } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
-  Halve,
-  Lead,
   Overload,
   Reject,
   Row,
@@ -130,9 +128,8 @@ export class Driver {
    * Starts the next term with `handles` unless one runs with them. It reads only the driver's
    * row and job, never a queue, in its own transaction, so no push's enqueue meets it: a push's
    * wake follows the record it queued, and a revive follows a stale view that found one (`due`); a
-   * term that finds every queue empty lists, stops and ends ({@link Wake}). The queues as the
-   * stale view lists them ({@link Seeded}) go first to the wake's own batch, the rest to the term
-   * ({@link Lead}).
+   * term that finds every queue empty lists, stops and ends ({@link Wake}). The term takes the
+   * queues as the stale view lists them for its first batches ({@link Seeded}).
    */
   static async wake(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
     const carried = handles === undefined ? {} : { handles };
@@ -141,10 +138,8 @@ export class Driver {
     if (seen.live && current) return;
     const starting = await Driver.#starting(ctx.db, handles);
     if (starting === null) return;
-    const listing = current ? await Driver.#lead(ctx, seen.listing, handles) : undefined;
-    if (listing?.length === 0) return;
     const term = starting.term + 1;
-    const seeded = listing === undefined ? {} : { listing };
+    const seeded = current && seen.listing !== undefined ? { listing: seen.listing } : {};
     const fits = await new Meter(ctx).reserve(
       Meter.plus(Meter.STEP, {
         functionsScheduled: 1,
@@ -159,34 +154,6 @@ export class Driver {
     const driver = { running: true, job, term, ...(handles === undefined ? {} : { handles }) };
     if (starting.row === undefined) await ctx.db.insert("sequencers", driver);
     else await ctx.db.replace(starting.row, driver);
-  }
-
-  /**
-   * The wake's own batch ({@link Lead}, {@link Halve}): what a term still owes of `listing`, or
-   * `undefined` for a term that lists for itself.
-   */
-  static async #lead(
-    this: void,
-    ctx: MutationCtx,
-    listing: Listing | undefined,
-    handles: Handles | undefined,
-  ): Promise<Listing | undefined> {
-    const [first, ...rest] = listing ?? [];
-    if (first === undefined) return listing;
-    const { field, ids } = first;
-    try {
-      await ctx.runMutation(internal.sequencer.sequence, {
-        field,
-        ids,
-        ...(handles === undefined ? {} : { handles }),
-      });
-    } catch {
-      return [{ field, ids: ids.slice(0, Math.max(1, Math.floor(ids.length / 2))) }, ...rest];
-    }
-    const left = await Promise.all(ids.map((id) => ctx.db.get(id)));
-    if (left.some((entry) => entry !== null)) return [first, ...rest];
-    if (rest.length > 0 || ids.length < LIMITS.sequencerBatch) return rest;
-    return undefined;
   }
 
   /**

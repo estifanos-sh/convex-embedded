@@ -3,10 +3,10 @@
 Driver:
   rule: >-
     One driver term at a time starts a batch for each field with queued records and none running,
-    each field apart and in turn (Window), so a hot backlog hides no other field, past the first
-    field the wake that starts it placed (Lead); it stops only by clearing its row under its term
-    and listing once more, and a record queued after wakes a fresh driver, so no queued record waits
-    on a wake that never comes; a push that queues no record wakes none.
+    each field apart and in turn (Window), so a hot backlog hides no other field; it stops only by
+    clearing its row under its term and listing once more, and a record queued after wakes a fresh
+    driver, so no queued record waits on a wake that never comes; a push that queues no record
+    wakes none.
   from: [principles.Events, principles.NoLoss]
 
 Window:
@@ -29,10 +29,9 @@ Overload:
 
 Row:
   rule: >-
-    Only the driver's own mutations read its row, the first wake to start a term inserting it: no
-    push, seed or batch reads it, so a wake, stop, resume or relay never meets a push, which would
-    lose its retries to the driver's churn and refuse a valid record as its own untyped failure
-    (sync/push.yaml, Untyped).
+    Only the driver's own mutations read its row, the first wake inserting it: no push, seed or batch
+    reads it, so a wake, stop, resume or relay never meets a push, which would lose its retries to
+    the driver's churn and refuse a valid record as its own untyped failure (sync/push.yaml, Untyped).
   from: [Driver, principles.NoLoss]
 
 Wake:
@@ -46,32 +45,13 @@ Wake:
 Seeded:
   rule: >-
     A wake that starts a term hands it the queues as the wake's snapshot lists them, read in the
-    query that found no term live, and the wake and then the term start their first batches from
-    that listing (Lead): it is the listing a term reads, taken earlier, and a record queued after it
-    has a wake of its own, which finds the term live, and is in the term's next listing. A listing
-    that does not fit what the wake may still schedule is not handed: the term lists for itself.
-    Batches place by queue entry, so a record an older term placed since is skipped, never placed
-    twice.
+    query that found no term live, and the term starts its first batches from that listing: it is
+    the listing a term reads, taken earlier, and a record queued after it has a wake of its own,
+    which finds the term live, and is in the term's next listing. A listing that does not fit what
+    the wake may still schedule is not handed: the term lists for itself. Batches place by queue
+    entry, so a record an older term placed since is skipped, never placed twice.
   from: [Wake, Driver]
   checked: [pushes]
-
-Lead:
-  rule: >-
-    A wake that finds no term live on a listing it may hand places the listing's first field as a
-    batch of its own, a nested mutation of its transaction, and hands a term only what that leaves:
-    the listing's other fields, that field again where the batch left records of it, or at half the
-    failed batch's size where it failed (Halve), the failure then the term's to decide. A listing of
-    that one field, under `sequencerBatch` of its records, every one placed, leaves nothing: the wake
-    starts no term and writes no row, as a listing that names no field starts none, since every
-    record queued after it has a wake of its own. A scheduled mutation retries a conflict until it
-    commits, so the wake's batch never loses to contention; wakes placing one field meet on its
-    head, and a later one places what an earlier left.
-  from: [Seeded, Batch, Halve, principles.Events, principles.Cost]
-  checked: [pushes]
-  source:
-    - name: Convex scheduled mutations
-      what: a scheduled mutation's commit conflict retried with backoff until it commits
-      url: https://github.com/get-convex/convex-backend/blob/033f6739d3145c053774331e208c21a9cb105ee7/crates/application/src/scheduled_jobs/mod.rs
 
 Batch:
   rule: >-
@@ -134,20 +114,27 @@ Lag:
     without them; a device that pushed the record reads idle only once they are placed in each
     field its answer follows (sync/push.yaml, Settles), and in each other shows its own write until
     a page or feed it holds reaches the placement its receipt names (fields/disclosure.yaml, Receipt),
-    never the field without it. Placement follows the push by one scheduled job, its wake, which
-    places the first field it lists (Lead), and a term's action places what the wake leaves: a push
-    neither places at the head, which every push of the field would contend for, nor reads the
-    driver's row (Row), and its snapshot precedes its own commit (Wake).
+    never the field without it. Placement follows the push by two scheduled jobs, its wake and the
+    term's action: a push neither places at the head, which every push of the field would contend
+    for, nor reads the driver's row (Row), and its snapshot precedes its own commit (Wake). Nor does
+    a wake place: concurrent wakes and pushes would meet on the field's head, records and pins, and
+    a batch past Convex's time limit, which no caller in a mutation catches, would end the wake with
+    no term to halve it (Halve, Reject).
   from:
     [
       Driver,
       Row,
       Wake,
-      Lead,
+      Halve,
+      Reject,
       sync/push.Settles,
       fields/disclosure.Follow,
       fields/disclosure.Receipt,
     ]
+  source:
+    - name: Convex isolate termination
+      what: a user timeout ends the whole stack of nested calls, which no caller catches
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/termination.rs
 
 Bounds:
   rule: >-
