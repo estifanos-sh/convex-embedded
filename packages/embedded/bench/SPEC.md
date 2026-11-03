@@ -338,7 +338,9 @@ plain string field of a row in plain Convex's held list of 64 (a list that reads
 then into a string field on both sides, counting `embedded:pull` runs and documents they read
 against plain Convex's reruns of its list query; the deployment's flush of a commit is taken from the
 log: the window ends once the plain list's rerun of that commit is logged, the string typist's
-`ack` of its changed row is answered and the typist devices read idle. Last, the writer reads the list offline 20 times, where plain Convex has no answer,
+`ack` of its changed row is answered and the typist devices read idle. Last, the writer reads the list offline 20 times, where plain Convex has no answer;
+below the table, each function's runs, documents read and execution ms per round in the edit, the
+reopen and the one-row changes, from the same log,
 docs/spec/queries/watches.yaml, OwnWrites, docs/spec/sync/pages.yaml, Cost,
 docs/spec/fields/disclosure.yaml, Lazy, `bench/gap.ts`), `relaunch` (a device
 holds 64 and then 640 queries of a page each, as plain rows 64 a page and as collaborative titles

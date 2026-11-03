@@ -60,9 +60,12 @@ const MEASURES = [
 
 type Measure = (typeof MEASURES)[number][0];
 
+/** What one function's runs over a measure cost the deployment, summed over the rounds. */
+type Spent = { runs: number; documents: number; ms: number };
+
 class Samples {
   readonly #values = new Map<string, number[]>();
-  readonly #by = new Map<string, Record<string, number>>();
+  readonly #by = new Map<string, Record<string, Spent>>();
 
   add(measure: Measure, side: Side, value: number): void {
     const key = `${measure}|${side}`;
@@ -82,15 +85,21 @@ class Samples {
     return sorted.length % 2 === 1 || low === undefined ? high : (low + high) / 2;
   }
 
-  raw(): { values: Record<string, number[]>; runsBy: Record<string, Record<string, number>> } {
-    return { values: Object.fromEntries(this.#values), runsBy: Object.fromEntries(this.#by) };
+  raw(): { values: Record<string, number[]>; by: Record<string, Record<string, Spent>> } {
+    return { values: Object.fromEntries(this.#values), by: Object.fromEntries(this.#by) };
   }
 
-  tally(measure: Measure, side: Side, by: Record<string, number>): void {
+  tally(measure: Measure, side: Side, by: Record<string, Spent>): void {
     const key = `${measure}|${side}`;
     const total = this.#by.get(key) ?? {};
-    for (const [identifier, runs] of Object.entries(by))
-      total[identifier] = (total[identifier] ?? 0) + runs;
+    for (const [identifier, spent] of Object.entries(by)) {
+      const held = total[identifier] ?? { runs: 0, documents: 0, ms: 0 };
+      total[identifier] = {
+        runs: held.runs + spent.runs,
+        documents: held.documents + spent.documents,
+        ms: held.ms + spent.ms,
+      };
+    }
     this.#by.set(key, total);
   }
 }
@@ -223,7 +232,7 @@ class Work {
   async since(
     since: number,
     only?: readonly string[],
-  ): Promise<{ runs: number; documents: number; by: Record<string, number> }> {
+  ): Promise<{ runs: number; documents: number; by: Record<string, Spent> }> {
     await this.marks.fence(this.hosted);
     const events = this.marks
       .lines(since)
@@ -235,19 +244,21 @@ class Work {
           event.cachedResult !== true &&
           (only === undefined || only.includes(String(event.identifier))),
       );
-    const by: Record<string, number> = {};
-    for (const event of events)
-      by[String(event.identifier)] = (by[String(event.identifier)] ?? 0) + 1;
-    return {
-      runs: events.length,
-      documents: events.reduce(
-        (total, event) =>
-          total +
-          Number(record(event.usageStats) ? (event.usageStats.databaseReadDocuments ?? 0) : 0),
-        0,
-      ),
-      by,
-    };
+    const by: Record<string, Spent> = {};
+    let documents = 0;
+    for (const event of events) {
+      const read = Number(
+        record(event.usageStats) ? (event.usageStats.databaseReadDocuments ?? 0) : 0,
+      );
+      const held = by[String(event.identifier)] ?? { runs: 0, documents: 0, ms: 0 };
+      by[String(event.identifier)] = {
+        runs: held.runs + 1,
+        documents: held.documents + read,
+        ms: held.ms + 1000 * Number(event.executionTime ?? 0),
+      };
+      documents += read;
+    }
+    return { runs: events.length, documents, by };
   }
 }
 
@@ -567,6 +578,7 @@ export class GapCheck {
             `${measure}: ${side} measured ${samples.count(measure, side)} of ${ROUNDS} rounds`,
           );
     console.log(GapCheck.render(table));
+    console.log(GapCheck.spent(samples.raw().by));
     for (const failure of failures) console.error(`gap: ${failure}`);
     const row0: Row = {
       browser: "node",
@@ -598,6 +610,18 @@ export class GapCheck {
     if (ours === undefined || plain === undefined) return "n/a";
     if (plain === 0) return ours === 0 ? "-" : "inf";
     return `${(ours / plain).toFixed(2)}x`;
+  }
+
+  /** Each function's runs, documents and execution ms in a measure, per round. */
+  static spent(by: Record<string, Record<string, Spent>>): string {
+    const lines = Object.entries(by).flatMap(([key, functions]) =>
+      Object.entries(functions).map(
+        ([identifier, { runs, documents, ms }]) =>
+          `${key.replace("|", " (")}) ${identifier}: ${(runs / ROUNDS).toFixed(1)} runs, ` +
+          `${(documents / ROUNDS).toFixed(0)} documents, ${(ms / ROUNDS).toFixed(1)} ms`,
+      ),
+    );
+    return ["per round, by function:", ...lines].join("\n");
   }
 
   static render(
