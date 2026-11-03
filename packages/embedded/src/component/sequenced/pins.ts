@@ -15,7 +15,7 @@ import type {
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /** What one first pin spends: its own row read and written, and its field's floor read. */
-const PIN = { databaseQueries: 3, documentsRead: 3, documentsWritten: 1 };
+const PIN = { databaseQueries: 2, documentsRead: 2, documentsWritten: 1 };
 
 /**
  * Each replica's pin of each field its device holds (`pins`, {@link Carried}): the lowest
@@ -61,8 +61,7 @@ export class Pins {
         .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
         .unique();
       if (held !== null) continue;
-      const floor = (await floors.above(field, seq)) ? await floors.of(field) : seq;
-      await db.insert("pins", { field, writer, seq: floor });
+      await db.insert("pins", { field, writer, seq: await floors.past(field, seq) });
     }
   }
 
@@ -119,7 +118,7 @@ export class Pins {
       taking.map(async ({ field, seq }, at) => {
         const own = held[at];
         if (own !== null && own !== undefined) return own.seq;
-        const pinned = (await floors.above(field, seq)) ? await floors.of(field) : seq;
+        const pinned = await floors.past(field, seq);
         await ctx.db.insert("pins", { field, writer, seq: pinned });
         return pinned;
       }),
