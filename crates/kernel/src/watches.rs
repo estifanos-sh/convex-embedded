@@ -394,19 +394,25 @@ impl Watches {
             tables: Vec::new(),
             rows: Vec::new(),
         };
+        let mut ahead = WatchChange {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        };
         let mut reported: BTreeSet<(&str, &str)> = BTreeSet::new();
         for event in &tick.events {
-            let TickEvent::Row(ChangedRow { table, id, fields }) = event else {
-                continue;
+            let (into, ChangedRow { table, id, fields }) = match event {
+                TickEvent::Row(row) => (&mut change, row),
+                TickEvent::Ahead(row) => (&mut ahead, row),
+                _ => continue,
             };
             if table == "_storage" {
-                wholesale(&mut change, table);
+                wholesale(into, table);
             } else if fields.is_empty() {
                 if reported.insert((table, id)) {
-                    self.moved(&mut change, table, id);
+                    self.moved(into, table, id);
                 }
             } else {
-                change.rows.push(WatchedDoc {
+                into.rows.push(WatchedDoc {
                     table: table.clone(),
                     id: id.clone(),
                     doc: None,
@@ -423,8 +429,15 @@ impl Watches {
                 }
             }
         }
-        if !change.tables.is_empty() || !change.rows.is_empty() {
-            self.reach(&change, outbox);
+        let mut hit: BTreeSet<Reader> = BTreeSet::new();
+        self.readers.reach(&ahead, &mut hit);
+        hit.retain(|watch| self.loading(*watch));
+        let changed = !change.tables.is_empty() || !change.rows.is_empty();
+        if changed {
+            self.readers.reach(&change, &mut hit);
+        }
+        if changed || !hit.is_empty() {
+            self.owe(hit, outbox);
         }
     }
 

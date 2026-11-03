@@ -596,7 +596,7 @@ impl Feeds {
             }
             // docs/spec/fields/feeds.yaml, Ahead
             if !feed.ready && followed {
-                tick.row(feed.place.changed());
+                tick.ahead(feed.place.changed());
             }
             self.held_again(reference, feed);
         }

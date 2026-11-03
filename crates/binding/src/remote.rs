@@ -109,7 +109,7 @@ impl TickEvent {
     /// its table and counts it on the tick.
     fn wire(event: remote::TickEvent) -> Option<Self> {
         Some(match event {
-            remote::TickEvent::Row(_) => return None,
+            remote::TickEvent::Row(_) | remote::TickEvent::Ahead(_) => return None,
             remote::TickEvent::Result(key) => Self::Result { key },
             remote::TickEvent::Refusal(refusal) => Self::Refusal {
                 refusal: QueryRefusal {
@@ -143,7 +143,7 @@ impl From<RemoteTick> for Tick {
         let mut rows = 0_usize;
         for event in &tick.events {
             match event {
-                remote::TickEvent::Row(row) => {
+                remote::TickEvent::Row(row) | remote::TickEvent::Ahead(row) => {
                     rows += 1;
                     tables.insert(row.table.as_str());
                 }

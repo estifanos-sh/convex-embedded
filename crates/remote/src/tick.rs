@@ -157,6 +157,8 @@ impl ChangedRow {
 pub enum TickEvent {
     /// A row the turn changed, named so a reader of others is not run again.
     Row(ChangedRow),
+    /// docs/spec/fields/feeds.yaml, Ahead
+    Ahead(ChangedRow),
     /// A retained result's cache key whose entry the turn durably rewrote. These watches are
     /// table-invisible by construction (a scalar, aggregate or transformed result changed
     /// server-side with no member or projection row), so the runtime reruns them by key.
@@ -231,6 +233,10 @@ impl RemoteTick {
     /// A row the turn changed.
     pub(crate) fn row(&mut self, row: ChangedRow) {
         self.events.push(TickEvent::Row(row));
+    }
+
+    pub(crate) fn ahead(&mut self, row: ChangedRow) {
+        self.events.push(TickEvent::Ahead(row));
     }
 
     /// Each collaborative field filed at `places` (table, row, field), changed alone.

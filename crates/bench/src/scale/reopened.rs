@@ -172,7 +172,9 @@ impl Played {
                     Effect::Tick(tick) => {
                         self.rows
                             .extend(tick.events.into_iter().filter_map(|event| match event {
-                                remote::TickEvent::Row(row) => Some(row),
+                                remote::TickEvent::Row(row) | remote::TickEvent::Ahead(row) => {
+                                    Some(row)
+                                }
                                 _ => None,
                             }));
                     }

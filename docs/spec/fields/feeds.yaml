@@ -12,10 +12,18 @@ Ahead:
     its feed answer or snapshot installs that seq, as one never installed does: online a read of it
     loads, offline it is refused `EMBEDDED_FIELD_PENDING`, and its value at the seq it holds is no
     stand-in for the deployment's, a store reopened since included. A disclosure that leaves a field
-    the device follows so names its row changed by the field in the turn that holds it, so a run
-    that read the field at the seq it held, a kept one among them (queries/watches.yaml, Kept), runs
-    again.
-  from: [References, fields/disclosure.Manifest, queries/watches.Kept, principles.Deterministic]
+    the device follows so names its row changed by the field in the turn that holds it, so a run of
+    a watch still loading that read the field at the seq it held, a kept one among them
+    (queries/watches.yaml, Kept), runs again; a watch that answered keeps its answer
+    (queries/watches.yaml, Holds) until the field lands.
+  from:
+    [
+      References,
+      fields/disclosure.Manifest,
+      queries/watches.Kept,
+      queries/watches.Holds,
+      principles.Deterministic,
+    ]
 
 Batch:
   rule: >-
