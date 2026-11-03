@@ -66,22 +66,23 @@ export class Batch {
       writes.row(field),
       Promise.all(entries.map((entry) => ctx.db.get(entry.record))),
     ]);
-    if (doc === null) return await this.#absent(entries, records);
-    const waiting = entries.map((entry, at) => {
-      const record = records[at];
-      if (record === undefined || record === null)
-        throw new EmbeddedInvariantError("sequencer: a queued record");
-      return { record, entry: entry._id, refused };
-    });
-    if (Batch.text(doc)) await new Place(ctx, this.handles).batch(doc, waiting);
-    else await Composite.place(ctx, doc, Batch.#kind(doc), waiting, false);
+    if (doc === null) await this.#absent(entries, records);
+    else {
+      const waiting = entries.map((entry, at) => {
+        const record = records[at];
+        if (record === undefined || record === null)
+          throw new EmbeddedInvariantError("sequencer: a queued record");
+        return { record, entry: entry._id, refused };
+      });
+      if (Batch.text(doc)) await new Place(ctx, this.handles).batch(doc, waiting);
+      else await Composite.place(ctx, doc, Batch.#kind(doc), waiting, false);
+    }
     const meter = new Meter(ctx, Meter.LINE);
     const release = new Release(ctx.db);
-    for (const [at, { record }] of waiting.entries()) {
-      const released = entries[at]?.released;
-      if (released === undefined) continue;
-      const rest = await release.run(record.hex, released, meter);
-      if (rest !== undefined) await Release.hand(ctx, record.hex, { from: rest, to: released.to });
+    for (const { _id, hex, released } of entries) {
+      if (released === undefined || (await ctx.db.get(_id)) !== null) continue;
+      const rest = await release.run(hex, released, meter);
+      if (rest !== undefined) await Release.hand(ctx, hex, { from: rest, to: released.to });
     }
   }
 

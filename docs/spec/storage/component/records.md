@@ -46,10 +46,10 @@ on it.
 
 ## Release
 
-A push moving its replica's release point (the lowest counter the device names, on the admission row)
-carries the counters it moved across, from the point before, on its first queue row, and the batch
-placing that row deletes the replica's records there as its meter allows, a job of its own taking the
-rest, so a push spends nothing on it but that point. Each move crosses counters no other did, so no two
-collections read the same rows. A record still queued there, which only a device naming its pending
-wrongly leaves, is kept. The Head entries kept for the replica's records there (`replaced`,
-fields/disclosure.yaml, Receipt) go with them.
+A push moving its replica's release point (the lowest counter the device names, on the admission
+row) carries the counters it moved across, from the point before, on its first queue row, and the
+batch taking that row off the queue deletes the replica's records there as its meter allows, a job
+of its own taking the rest, so a push spends nothing on it but that point. Each move crosses
+counters no other did, so no two collections read the same rows. A record still queued there, which
+only a device naming its pending wrongly leaves, is kept. The Head entries kept for the replica's
+records there (`replaced`, fields/disclosure.yaml, Receipt) go with them.

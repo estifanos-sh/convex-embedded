@@ -2,11 +2,9 @@ import { Aliases } from "../../sequence/v2/aliases";
 import { Held, OWN } from "../../sequence/v2/held";
 import { encodeRoots } from "../../sequence/v2/roots";
 import type { Kind } from "../../sequence/schema";
-import type { Meter } from "../meter";
 import type { Doc, MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { type Fresh, Fields, type Head } from "./fields";
-import { Floors } from "./floors";
 import { Kinds } from "./kinds";
 import { Manifests } from "./manifests";
 import { Rendered } from "./rendered";
@@ -154,23 +152,5 @@ export class Writes extends Fields {
       await db.patch("heads", doc._id, moved);
       if (doc.seq === 0 && seq > 0) await Manifests.start(db, doc.field);
     }
-  }
-
-  /**
-   * Raise the log's floor to `floor` and drop the pages wholly below it, as many as `meter` leaves
-   * room for: what the batch has not spent pays the dead log down.
-   */
-  async drop(doc: Head, floor: number, meter: Meter): Promise<Partial<Head>> {
-    const dead = await this.db
-      .query("logPages")
-      .withIndex("by_field_and_last", (q) => q.eq("field", doc.field).lt("last", floor))
-      .take(await meter.room(Number.POSITIVE_INFINITY));
-    let rows = 0;
-    for (const page of dead) {
-      rows += page.rows.length;
-      await this.db.delete(page._id);
-    }
-    await Floors.move(this.db, doc.field, floor);
-    return { dropped: doc.dropped + rows };
   }
 }
