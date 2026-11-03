@@ -280,19 +280,19 @@ export const render = query({
     const manifested = new Manifests(ctx.db);
     const shownRow = async ({ table, rowId, fields, lineage: ranged }: (typeof rows)[number]) => {
       const unshown = fields.flatMap(({ field }) => (shows.has(field) ? [] : [field])).sort();
-      const [first] = unshown;
-      const last = unshown.at(-1);
+      const from = unshown[0];
+      const to = unshown.at(-1);
       const [found, manifests] = await Promise.all([
-        ranged === undefined && first === undefined
+        ranged === undefined && from === undefined
           ? heads.named(table, rowId)
           : heads.each(
               table,
               rowId,
               fields.flatMap(({ field }) => (shows.has(field) ? [field] : [])),
             ),
-        first === undefined || last === undefined
+        from === undefined || to === undefined
           ? new Map<string, Doc<"manifests">>()
-          : manifested.named(table, rowId, first, last),
+          : manifested.named(table, rowId, from, to),
       ]);
       const kept = [...found.values(), ...manifests.values()][0];
       const lineage =

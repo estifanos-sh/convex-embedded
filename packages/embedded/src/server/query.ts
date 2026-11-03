@@ -885,7 +885,7 @@ export function unplaced(
         ? undefined
         : {
             code: "EMBEDDED_INVALID_ARGUMENT",
-            message: `Could not find public function for '${name}'. Did you forget to run \`npx convex dev\` or \`npx convex deploy\`?`,
+            message: `Could not find public function for '${name}'.`,
           };
     return {
       code: "EMBEDDED_UNSUPPORTED",

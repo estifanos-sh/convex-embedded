@@ -50,7 +50,10 @@ A hosted read of a row showing every field it is asked (built, returned or outli
 row's heads in one index range; one asked a field it does not show reads the heads it shows each by
 its name and the row's manifests from the first name it does not show to the last in one index
 range, which alone answer those (storage/component/rendered.md, Answers), so a shown field's manifest
-outside them is not read. There are two shapes because each answers a bound from
+outside them is not read: its start and end reach the read through its head, read by its name
+whether it stands or not, which the field's start and end write (Manifest). A field name is
+non-control ASCII (Convex's field names), so its order by UTF-16 code unit is the index's by UTF-8
+byte. There are two shapes because each answers a bound from
 outside: a head of a field the read does not show must stay out of its read set, so its edits
 rerun nothing (fields/disclosure.yaml, Lazy), and a row showing all it is asked must cost one range,
 for a read of more ranges than Convex's 4,096 a transaction stops where a plain Convex query would
