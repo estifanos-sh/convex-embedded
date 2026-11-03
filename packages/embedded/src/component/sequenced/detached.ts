@@ -279,6 +279,15 @@ export class Detached {
     });
   }
 
+  /** Whether `field` is detached: its pass alone collects it ({@link Instead}). */
+  static async marked(this: void, db: QueryCtx["db"], field: string): Promise<boolean> {
+    const marker = await db
+      .query("detached")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .unique();
+    return marker !== null;
+  }
+
   async #marker(field: string) {
     return await this.ctx.db
       .query("detached")

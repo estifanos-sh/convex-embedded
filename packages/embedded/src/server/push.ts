@@ -560,7 +560,7 @@ export class Push {
   ): Promise<Settled> {
     const identity = await Identities.of(ctx);
     const { admitted, ...refused } = await ctx.runMutation(
-      this.installation.component.sequencer.refuse,
+      this.installation.component.receipts.refuse,
       {
         writer,
         ...(identity === undefined ? {} : { identity }),

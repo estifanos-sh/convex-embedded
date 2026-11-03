@@ -32,7 +32,8 @@ Slices:
 Instead:
   rule: >-
     A pin or hold released of a detached field wakes its pass and no floor pass: the pass deletes all
-    the floor pass would collect, and both would read and contend on the same log.
+    the floor pass would collect, and both would read and contend on the same log. A floor or
+    collect pass scheduled before the field detached finds its marker, one read a field, and skips it.
   from: [Order, principles.Cost]
   checked: [reap]
 

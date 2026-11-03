@@ -14,7 +14,6 @@ import { Meter } from "./meter";
 import { Slice } from "./slice";
 import {
   type Answered,
-  admittedValidator,
   answerValidator,
   enqueuedValidator,
   epochValidator,
@@ -512,47 +511,6 @@ export const enqueue = mutation({
 });
 
 /**
- * Settle a record whose handler threw, or that crossed a Convex limit alone: its counter is spent
- * and its receipt answers `outcome` with why, so its replica's later records are admitted in
- * order. Nothing is queued. A record its replica's admission row does not admit is answered from it
- * instead, writing nothing, `admitted` false ({@link Admitted}). A handler that threw read the `B`
- * its read-ahead read on the push's snapshot, whose oldest version it reads again (`stood`), as
- * `enqueue` does.
- */
-export const refuse = mutation({
-  args: {
-    writer: v.bytes(),
-    identity: v.optional(v.string()),
-    record: v.bytes(),
-    /** The root the replica was first minted as, under which its first settle files its writer. */
-    root: v.string(),
-    push: envelopeValidator,
-    acked: v.number(),
-    error: errorValidator,
-    stood: stoodValidator,
-    epoch: epochValidator,
-  },
-  returns: admittedValidator,
-  handler: async (ctx, args) => {
-    const replicas = await Replicas.open(ctx, args);
-    const answered = replicas.answer();
-    if (answered !== undefined)
-      return {
-        ...Replicas.follow(
-          new Capabilities(replicas.secret),
-          args.identity,
-          replicas.record,
-          answered,
-          replicas.started,
-        ),
-        admitted: false,
-      };
-    const outcome = args.error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
-    return { ...(await replicas.settle(outcome, undefined, args.error)), admitted: true };
-  },
-});
-
-/**
  * A replica's batch ends: its pins (`Pins`), as its push carries them, as many as the call holds
  * room for, each raising or releasing the replica's own or starting one a page disclosed the field
  * for, answered taken or refused in order, the device carrying the rest again. Beside them it reads
@@ -622,6 +580,7 @@ export const floor = internalMutation({
         await Retention.wake(ctx, fields.slice(at));
         break;
       }
+      if (await Detached.marked(ctx.db, field)) continue;
       const doc = await new Fields(ctx.db).row(field);
       if (doc !== null) await retention.pass(doc, at === 0 ? new Meter(ctx) : lined);
     }
@@ -636,6 +595,7 @@ export const owe = internalMutation({
   returns: v.null(),
   handler: async (ctx, { field, floor }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
+    if (await Detached.marked(ctx.db, field)) return null;
     const sweeps = new Sweeps(ctx);
     await sweeps.owe(field, floor);
     await sweeps.hand();

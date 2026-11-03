@@ -126,6 +126,8 @@ export class ReapCheck {
       console.log(`reap: ${name} ${JSON.stringify(result)}`);
       if (result.empty > 0)
         failures.push(`${name}: ${result.empty} of ${result.runs} reap runs deleted nothing`);
+      if (name.startsWith("held-") && result.retried > 0)
+        failures.push(`${name}: ${result.retried} reap attempts retried against another pass`);
       return result;
     };
 

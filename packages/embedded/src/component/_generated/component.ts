@@ -504,6 +504,74 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     receipts: {
+      refuse: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          epoch: string | null;
+          error: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          identity?: string;
+          push: {
+            args: any;
+            deployment: string;
+            functionName: string;
+            idPaths: any;
+            inserts: any;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          record: ArrayBuffer;
+          root: string;
+          stood: Array<{ field: string; needs: number }>;
+          writer: ArrayBuffer;
+        },
+        {
+          admitted: boolean;
+          clock?: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          follow?: Array<{ cap: string; field: string; seq: number }>;
+          handle?: string;
+          heads?: Array<{ field: string; seq: number }>;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock"
+            | "unbound";
+          readyThrough: number;
+          seq: number;
+        },
+        Name
+      >;
       settle: FunctionReference<
         "mutation",
         "internal",
@@ -1658,74 +1726,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           | { done: boolean; next: ArrayBuffer; pages: Array<ArrayBuffer> }
           | { refused: { data: any; message: string } }
         >,
-        Name
-      >;
-      refuse: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          acked: number;
-          epoch: string | null;
-          error: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          identity?: string;
-          push: {
-            args: any;
-            deployment: string;
-            functionName: string;
-            idPaths: any;
-            inserts: any;
-            localSchedules: any;
-            logicalFingerprint: string;
-            mutationId: number;
-            mutationTime: number;
-            randomSeed: ArrayBuffer;
-            replicaId: string;
-            revisionCheckpoints: any;
-            runtime: string;
-            uploads: any;
-          };
-          record: ArrayBuffer;
-          root: string;
-          stood: Array<{ field: string; needs: number }>;
-          writer: ArrayBuffer;
-        },
-        {
-          admitted: boolean;
-          clock?: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          error?: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          follow?: Array<{ cap: string; field: string; seq: number }>;
-          handle?: string;
-          heads?: Array<{ field: string; seq: number }>;
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock"
-            | "unbound";
-          readyThrough: number;
-          seq: number;
-        },
         Name
       >;
       render: FunctionReference<

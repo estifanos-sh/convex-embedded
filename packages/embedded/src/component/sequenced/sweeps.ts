@@ -2,6 +2,7 @@ import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import { Slice } from "../slice";
 import type { Id, MutationCtx } from "../server";
+import { Detached } from "./detached";
 import { Floors } from "./floors";
 import { Tops } from "./tops";
 import type { Settle, Swept } from "../../../../../docs/spec/fields/floor.yaml";
@@ -49,6 +50,7 @@ export class Sweeps {
     const ctx = this.ctx;
     const meter = new Meter(ctx, Meter.LINE);
     for (const [at, field] of fields.entries()) {
+      if (await Detached.marked(ctx.db, field)) continue;
       const row = await this.#row(field);
       if (row === null) continue;
       let floor = row.floor;
