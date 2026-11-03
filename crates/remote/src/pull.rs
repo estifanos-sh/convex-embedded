@@ -429,6 +429,8 @@ pub struct PullPage {
     /// carried them, never one the turn reached afterwards.
     pub read_at: Option<Timestamp>,
     pub seam: Option<Value>,
+    /// docs/spec/fields/feeds.yaml, Carried
+    pub opened: BTreeMap<String, Value>,
 }
 
 impl PullPage {
@@ -560,6 +562,7 @@ impl PullPage {
             result: Some(result),
             read_at: None,
             seam,
+            opened: BTreeMap::new(),
         })
     }
 }

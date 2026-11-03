@@ -78,7 +78,7 @@ Joined:
 Parked:
   rule: >-
     A field whose first pin its page's hold or its snapshot's open took (fields/pins.yaml, Held,
-    Opened) parks
+    Opened), or whose snapshot a `rows` answer carried (Carried), parks
     behind its page's watch (sync/pages.yaml, Watch), through its snapshot's install too, which
     reads its head and answers its row again once the head moves: until then its feed would answer
     nothing, since the field's floor never passes its head, and the pin keeps every entry past the
@@ -90,6 +90,7 @@ Parked:
     [
       Joined,
       Quiet,
+      Carried,
       fields/pins.Held,
       fields/pins.Opened,
       sync/pages.Watch,
@@ -157,8 +158,9 @@ Snapshot:
     Head it names may be placed before the open lands, which only its answer tells. A record a call
     carried that its answer did not admit (rolled back, cut or out of order) is not waited for. A read
     that discloses the field carries its open's answer (Carried), else it is asked for as soon as
-    the read answers, beside the page's hold, and a `rows` answer's as its page's write lands,
-    carrying the field's first pin (fields/pins.yaml, Opened); either is staged
+    the read answers, beside the page's hold, and a `rows` answer's, where the answer does not
+    carry it (Carried), as its page's write lands, carrying the field's first pin
+    (fields/pins.yaml, Opened); either is staged
     only once the disclosure is held. A disclosure that
     never lands lets the install go (LetGo).
   from: [Feed, principles.Cost]
@@ -170,7 +172,15 @@ Carried:
     open takes no hold, in the order the pages disclose them and as many as its result and
     transaction hold (runtime/limits/transactions.yaml, Whole): so a page whose fields' snapshots
     each answer in one page lands whole in one round trip. A re-run, whose rows its replica holds,
-    carries none. The
+    carries none. A `rows` answer carries, under no replica's writer, the open's answer of each
+    field a row it sends discloses past seq 0 where the device holds that row with the field at
+    seq 0 (the row's fingerprint with that field's manifest at seq 0 is among those it names), as
+    many as its result and transaction hold: a device holding a field at seq 0, following none of
+    it and with no record pending in it, holds no entry of its writer there, so that answer is its
+    own open's, and every device in that state shares the run (sync/pages.yaml, Watch). The device
+    takes it once the answer's write holds the disclosure, under those conditions, and the
+    field's first pin goes in the push lane (fields/pins.yaml, Carried), so a change that starts a
+    field costs each device holding its row that pin's call, never an open. The
     render that builds a field's value for the read reads its open's answer from the same head and
     pages, the pages its head carries read from it (storage/component/heads.md, Carried), so a
     carried field's head and pages are read once a read, and nothing of the replica's pins or snapshots is read for it. The device takes such an answer as the
@@ -180,8 +190,17 @@ Carried:
     whole, and it holds none of the replica's records; it goes by its manifest's place among the
     answer's, all of them in one LZ4 block, so a writer, key or page structure every snapshot
     spells again goes as a copy of its first spelling (docs/engineering/size.yaml, Blocks).
-  from: [Snapshot, Install, sync/pages.Lean, principles.Authorization, principles.Cost]
-  checked: [paged, listed, open]
+  from:
+    [
+      Snapshot,
+      Install,
+      sync/pages.Lean,
+      sync/pages.Watch,
+      fields/pins.Carried,
+      principles.Authorization,
+      principles.Cost,
+    ]
+  checked: [paged, listed, open, gap]
 
 Install:
   rule: >-

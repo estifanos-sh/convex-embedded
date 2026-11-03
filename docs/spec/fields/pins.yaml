@@ -80,10 +80,20 @@ Opened:
     answers the seq of each it took beside the field's open, none once its replica is retired
     (Retired); the push lane carries none of those pins while the open is on the wire, and the
     rest once it answers. The device opens such a field's snapshot whenever a page's
-    answer discloses it afresh (fields/feeds.yaml, Snapshot), so a `rows` answer that discloses a
-    field afresh costs its snapshot's open alone, never a call of pins or a feed (fields/feeds.yaml,
-    Parked).
-  from: [Held, Disclosed, Retired, fields/feeds.Snapshot, principles.Cost]
+    answer discloses it afresh and carries no open's answer of it (fields/feeds.yaml, Snapshot,
+    Carried), so a `rows` answer that discloses a field afresh costs its snapshot's open alone, or,
+    where it carries that open's answer, the push lane's call of its pin alone (Carried), never a
+    feed (fields/feeds.yaml, Parked).
+  from:
+    [
+      Held,
+      Disclosed,
+      Retired,
+      Carried,
+      fields/feeds.Snapshot,
+      fields/feeds.Carried,
+      principles.Cost,
+    ]
   checked: [gap, edited]
 
 Written:

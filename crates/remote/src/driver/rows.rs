@@ -2689,8 +2689,24 @@ impl RowsLane {
             return Ok(None);
         }
         self.sweep(session, pulls)?;
-        let ((watched, results), fault) = self.watch_answers(session);
+        let ((mut watched, results), fault) = self.watch_answers(session);
         if !watched.is_empty() {
+            let first = self.reads;
+            for (answer, _) in &mut watched {
+                if let PageAnswer::Rows { page, .. } = answer {
+                    if !page.opened.is_empty() {
+                        self.reads += 1;
+                        let opened = std::mem::take(&mut page.opened);
+                        pulls.feeds.carried(
+                            session,
+                            &page.merge,
+                            opened,
+                            page.read_at,
+                            self.reads,
+                        )?;
+                    }
+                }
+            }
             match self.apply(session, pulls, watched, None) {
                 Ok(applied) => tick.merge(applied),
                 Err(error) => {
@@ -2698,6 +2714,9 @@ impl RowsLane {
                         .extend(results.into_iter().map(|(page_id, ..)| page_id));
                     return Err(error);
                 }
+            }
+            for read in first + 1..=self.reads {
+                pulls.feeds.decided(read);
             }
             self.took(session, results);
             return fault.map_or(Ok(None), Err);
@@ -4216,6 +4235,7 @@ impl RowsLane {
             result: None,
             read_at: None,
             seam: None,
+            opened: BTreeMap::new(),
         }
     }
 

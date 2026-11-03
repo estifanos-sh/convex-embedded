@@ -182,6 +182,8 @@ struct Install {
     disclosing: Disclosing,
     /// docs/spec/fields/pins.yaml, Opened
     pin: bool,
+    /// docs/spec/fields/feeds.yaml, Parked
+    parks: bool,
 }
 
 /// Where the disclosure an install opened under stands (docs/spec/fields/feeds.yaml, Snapshot).
@@ -271,6 +273,7 @@ impl Feeds {
         refused: BTreeMap<String, Capability>,
     ) -> RemoteResult<()> {
         for (reference, capability) in refused {
+            self.unpark_field(&reference);
             if !self.held.contains_key(reference.as_str()) {
                 continue;
             }
@@ -1599,6 +1602,7 @@ impl Feeds {
             pending,
             disclosing: Disclosing::Held,
             pin,
+            parks: false,
         };
         self.asked(install, Step::Opening);
         Ok(())
@@ -1712,6 +1716,7 @@ impl Feeds {
                 pending,
                 disclosing: Disclosing::Read(read),
                 pin: false,
+                parks: false,
             };
             match carried.remove(&install.reference) {
                 Some(opened) if install.pending.is_empty() => {
@@ -1725,6 +1730,75 @@ impl Feeds {
         }
         self.send(session)?;
         Ok(pins)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Carried
+    pub(crate) fn carried(
+        &mut self,
+        session: &Session,
+        merges: &[PullMerge],
+        mut carried: BTreeMap<String, Value>,
+        at: Option<Timestamp>,
+        read: u64,
+    ) -> RemoteResult<()> {
+        if carried.is_empty() || !self.restored() || session.epoch()?.is_none() {
+            return Ok(());
+        }
+        let empty = merges
+            .iter()
+            .filter_map(
+                |merge| match (&merge.disclosed, self.held.get(merge.reference.as_str())) {
+                    (Disclosed::Sealed(capability), Some(feed))
+                        if capability.seq > 0
+                            && feed.seq == 0
+                            && carried.contains_key(&merge.reference)
+                            && !self.installs.contains_key(&merge.reference) =>
+                    {
+                        Some((feed.place.clone(), capability.clone()))
+                    }
+                    _ => None,
+                },
+            )
+            .collect::<Vec<_>>();
+        if empty.is_empty() {
+            return Ok(());
+        }
+        let taken = session.store.read(move |store| {
+            let fields = store.fields();
+            if fields.awaiting()? {
+                return Ok(Vec::new());
+            }
+            let mut taken = Vec::new();
+            for (place, capability) in empty {
+                if fields.pending(&place.field())?.is_empty() {
+                    taken.push((place, capability));
+                }
+            }
+            Ok(taken)
+        })?;
+        for (place, capability) in taken {
+            let reference = place.reference.to_string();
+            let Some(opened) = carried.remove(&reference) else {
+                continue;
+            };
+            let install = Install {
+                reference: reference.clone(),
+                capability,
+                place,
+                pending: Vec::new(),
+                disclosing: Disclosing::Read(read),
+                pin: false,
+                parks: true,
+            };
+            self.installs
+                .insert(reference, (install, Step::Parked { opened, at }));
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/feeds.yaml, Parked
+    pub(crate) fn parked(&self, reference: &str) -> bool {
+        self.watched.contains(reference)
     }
 
     /// docs/spec/fields/pins.yaml, Held
@@ -2321,6 +2395,7 @@ impl Feeds {
             capability,
             place,
             disclosing,
+            parks,
             ..
         } = install;
         match result {
@@ -2363,6 +2438,9 @@ impl Feeds {
         }
         // The records the snapshot held left the device: the field's pin may rise.
         self.pinning.insert(reference.clone());
+        if parks && !self.ridden.contains(&reference) {
+            self.watched.insert(reference.clone());
+        }
         self.installed(session, &mut tick, &reference)?;
         Ok(tick)
     }

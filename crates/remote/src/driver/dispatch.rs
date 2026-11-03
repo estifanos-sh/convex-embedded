@@ -348,7 +348,7 @@ impl PushLane {
         feeds: &mut Feeds,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if !self.receive(session, &mut tick)? {
+        if !self.receive(session, feeds, &mut tick)? {
             return Ok(tick);
         }
         let Some(call) = self.call.as_mut() else {
@@ -493,7 +493,12 @@ impl PushLane {
     }
 
     /// Takes up the call's result once it arrives: whether the call holds answers to settle.
-    fn receive(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<bool> {
+    fn receive(
+        &mut self,
+        session: &mut Session,
+        feeds: &Feeds,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<bool> {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
         };
@@ -541,6 +546,7 @@ impl PushLane {
         }
         let current = self.replica.as_ref() == Some(&call.replica);
         let mut taken = Vec::with_capacity(pinned.len());
+        let mut parked = Vec::new();
         let mut carried = std::mem::take(&mut call.pins).into_iter();
         for (pin, answer) in carried.by_ref().zip(pinned) {
             if !current {
@@ -552,6 +558,10 @@ impl PushLane {
                         Some(seq) => self.pins.insert(pin.field.clone(), seq),
                         None => self.pins.remove(&pin.field),
                     };
+                    // docs/spec/fields/feeds.yaml, Parked
+                    if feeds.parked(&pin.field) {
+                        parked.push((pin.field.clone(), true));
+                    }
                     taken.push((pin.field, pin.seq));
                 }
                 Pinned::Refused(refusal) => {
@@ -583,6 +593,7 @@ impl PushLane {
             session.store.write(move |store| {
                 if ReplicaId::decode(store.replica().id()?).as_ref() == Some(&replica) {
                     store.fields().pinned(&taken)?;
+                    store.fields().park(&parked)?;
                 }
                 Ok(())
             })?;

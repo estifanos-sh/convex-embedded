@@ -29,8 +29,8 @@ import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Block } from "../lib/block";
 import { Writer as Codec } from "../lib/writer";
-import { Writer } from "../sequence/id";
-import type { Opened } from "./heads";
+import { WRITER, Writer } from "../sequence/id";
+import { Heads, type Opened } from "./heads";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
@@ -237,13 +237,21 @@ export const spannedValidator = v.union(
   eraValidator,
 );
 
+/** {@link Carried} */
+const carriedValidator = { opened: v.optional(v.bytes()) };
+
 /**
  * A `rows` answer, read at its own snapshot: every row's fingerprint, the rows the device does
  * not hold, whole, and the part when its digest moved.
  */
 export const rowsAnsweredValidator = v.union(
-  v.object({ ...printed, ...pageRowsValidator.fields, ...resultPartValidator.fields }),
-  v.object({ ...printed, ...pageRowsValidator.fields }),
+  v.object({
+    ...printed,
+    ...pageRowsValidator.fields,
+    ...resultPartValidator.fields,
+    ...carriedValidator,
+  }),
+  v.object({ ...printed, ...pageRowsValidator.fields, ...carriedValidator }),
   splitValidator,
   spanRefusedValidator,
   eraValidator,
@@ -375,7 +383,7 @@ type Part = ReturnType<typeof resultPart>;
  * documents of the files they name, by id, as the run read them.
  */
 interface Named {
-  rows: Omit<SentRow, "row">[];
+  rows: (Omit<SentRow, "row"> & { digests: [string, string | null][] })[];
   stored: ReadonlyMap<string, StoredFile | null>;
   /** {@link Fingerprint}: each row's, in order, 8 bytes each. */
   prints: Uint8Array;
@@ -631,7 +639,7 @@ export class Page {
     if (request.kind === "open") {
       const { groups, pages } = await this.opens(ctx, request.runtime, request.opens, carry);
       const answer = await this.answered(ctx, scope, groups, pages);
-      const opened = Page.whole(answer, Page.carry(groups));
+      const opened = Page.opened(answer, Page.carry(groups));
       return { ...answer, ...(opened === undefined ? {} : { opened }) };
     }
     const {
@@ -650,7 +658,7 @@ export class Page {
     const answered = await this.answers(ctx, request.runtime, pieces, Page.known(request.known));
     const groups = [{ replaces: page._id, pages: Page.registered(pieces), pieces }];
     const answer = await this.answered(ctx, scope, groups, answered);
-    const opened = Page.whole(answer, Page.carry(groups));
+    const opened = Page.opened(answer, Page.carry(groups));
     return { ...answer, ...(opened === undefined ? {} : { opened }) };
   }
 
@@ -738,26 +746,34 @@ export class Page {
     return `${memberKey(table, rowId)}\u0000${field}`;
   }
 
+  /** {@link Carried}: an open's or re-run's carried snapshots. */
+  private static opened(
+    answer: Omit<Infer<typeof readValidator>, "opened">,
+    carried: ReadonlyMap<string, { seq: number; opened: Opened }>,
+  ): ArrayBuffer | undefined {
+    return Page.whole(
+      answer.pages.flatMap((page) => ("changes" in page ? page.changes : [])),
+      DocumentSize.value({ ...answer, opened: new ArrayBuffer(0) }),
+      carried,
+    );
+  }
+
   /** {@link Carried}: `count(n) count(place)* u64(size) block`. */
   private static whole(
-    answer: Omit<Infer<typeof readValidator>, "opened">,
+    changes: readonly Infer<typeof pageRowsValidator>["changes"][number][],
+    bytes: number,
     carried: ReadonlyMap<string, { seq: number; opened: Opened }>,
   ): ArrayBuffer | undefined {
     if (carried.size === 0) return undefined;
     const places: number[] = [];
     const raw = new Codec(1024);
-    const left =
-      LIMITS.functionResultBytes - DocumentSize.value({ ...answer, opened: new ArrayBuffer(0) });
+    const left = LIMITS.functionResultBytes - bytes;
     const seen = new Set<string>();
-    const manifests = answer.pages.flatMap((page) =>
-      "changes" in page
-        ? page.changes.flatMap(({ table, rowId, merge }) =>
-            (merge ?? []).map(({ field, seq, cap }) => ({
-              key: Page.#field(table, rowId, field),
-              seq: cap === undefined ? undefined : seq,
-            })),
-          )
-        : [],
+    const manifests = changes.flatMap(({ table, rowId, merge }) =>
+      (merge ?? []).map(({ field, seq, cap }) => ({
+        key: Page.#field(table, rowId, field),
+        seq: cap === undefined ? undefined : seq,
+      })),
     );
     let named = 0;
     let size = 0;
@@ -1105,13 +1121,66 @@ export class Page {
     const spanned = await this.spanned(ctx, request, false);
     if (!("piece" in spanned)) return spanned;
     const { piece, prints } = spanned;
-    const answer = await this.answer(ctx, request.runtime, piece, Page.known(request.known));
-    return {
+    const known = Page.known(request.known);
+    const answer = {
       fingerprints: prints,
-      ...answer,
+      ...(await this.answer(ctx, request.runtime, piece, known)),
       ...(piece.part.resultHash === request.result ? {} : Page.part(piece)),
     };
+    const opened = Page.whole(
+      answer.changes,
+      DocumentSize.value({ ...answer, opened: new ArrayBuffer(0) }),
+      await this.started(ctx, piece, known),
+    );
+    return { ...answer, ...(opened === undefined ? {} : { opened }) };
   }
+
+  /** {@link Carried} */
+  private async started(
+    ctx: Reader,
+    { run, named }: { run: Run; named: Named },
+    known: ReadonlySet<string>,
+  ): Promise<Map<string, { seq: number; opened: Opened }>> {
+    const heads = new Heads(ctx, this.installation, Page.#nobody.bytes.slice().buffer);
+    const reads = run.rows.flatMap((row, index) => {
+      const held = named.rows[index];
+      if (held === undefined || known.has(held.print)) return [];
+      const wired = wireManifests(row, held.merge);
+      const fields = held.merge.flatMap(({ field, seq, cap }, at) =>
+        seq !== undefined &&
+        seq > 0 &&
+        cap !== undefined &&
+        known.has(
+          Hex.encode(
+            fingerprint(
+              row.table,
+              row.rowId,
+              held.plainHash,
+              wired.map((manifest, other) => (other === at ? { ...manifest, seq: 0 } : manifest)),
+              held.digests,
+            ),
+          ),
+        )
+          ? [field]
+          : [],
+      );
+      return fields.length === 0
+        ? []
+        : [
+            heads
+              .read(row.table, [row.rowId], fields, true)
+              .then((read) => ({ row, fields, read })),
+          ];
+    });
+    const carried = new Map<string, { seq: number; opened: Opened }>();
+    for (const { row, fields, read } of await Promise.all(reads))
+      for (const { field, seq, opened } of read.get(row.rowId)?.fields ?? [])
+        if (seq !== undefined && opened !== undefined && fields.includes(field))
+          carried.set(Page.#field(row.table, row.rowId, field), { seq, opened });
+    return carried;
+  }
+
+  static readonly #nobody = new Writer(new Uint8Array(WRITER));
 
   /** The span's one piece and its fingerprints, or why it answers none. */
   private async spanned(
@@ -1358,18 +1427,19 @@ export class Page {
         }
         files.push(id);
       }
+      const digests = files.map((id): [string, string | null] => {
+        const file = stored.get(id) ?? null;
+        return [id, file === null ? null : Page.sha256(file)];
+      });
       const print = fingerprint(
         row.table,
         row.rowId,
         plainHash,
         wireManifests(row, merge),
-        files.map((id): [string, string | null] => {
-          const file = stored.get(id) ?? null;
-          return [id, file === null ? null : Page.sha256(file)];
-        }),
+        digests,
       );
       prints.set(print, at * 8);
-      named.push({ plainHash, print: Hex.encode(print), merge, files });
+      named.push({ plainHash, print: Hex.encode(print), merge, files, digests });
     }
     return { rows: named, stored, prints };
   }

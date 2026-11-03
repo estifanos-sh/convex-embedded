@@ -290,7 +290,16 @@ Cost:
     run and one `rows` run per identity and held state (fingerprints and part digest) of the
     devices holding it, and K changes send K bodies, never K², since the answer is absolute: the
     device diffs fingerprints, the deployment holds nothing of it. So a one-row change to a held page costs the deployment its
-    mutation, the span's run, the rows run, and the open of the snapshot of the field the answer
-    discloses afresh, which takes its first pin (fields/pins.yaml, Opened; fields/feeds.yaml,
-    Snapshot): one run each, and nothing that grows with the rows the page holds.
-  from: [principles.Cost, principles.Events, fields/pins.Opened, fields/feeds.Snapshot]
+    mutation, the span's run, the rows run, which carries the snapshot of a field the change
+    starts (fields/feeds.yaml, Carried), and, for each device holding the page, that field's first
+    pin (fields/pins.yaml, Carried, Opened): one run each, and nothing that grows with the rows the
+    page holds.
+  from:
+    [
+      principles.Cost,
+      principles.Events,
+      fields/pins.Carried,
+      fields/pins.Opened,
+      fields/feeds.Carried,
+      fields/feeds.Snapshot,
+    ]
