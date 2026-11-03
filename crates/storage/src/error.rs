@@ -176,6 +176,34 @@ impl StorageError {
         }
     }
 
+    /// Whether the store refused what it was handed, rather than failing itself: its engine,
+    /// instance, files, lease or clock, or a commit whose outcome it cannot tell.
+    #[must_use]
+    pub const fn refuses(&self) -> bool {
+        match self {
+            Self::InvalidIdent(_)
+            | Self::ReservedColumn(_)
+            | Self::Unsatisfiable(_)
+            | Self::Rejected(_)
+            | Self::FieldPending(_)
+            | Self::InvalidArgument(_)
+            | Self::Convex(_)
+            | Self::Inadmissible(..)
+            | Self::Exceeded(_)
+            | Self::Desync { .. }
+            | Self::Decode { .. } => true,
+            Self::Engine(_)
+            | Self::CommitIndeterminate(_)
+            | Self::Ended
+            | Self::Closed
+            | Self::Invariant(_)
+            | Self::IncompatibleStore(_)
+            | Self::Layout(_)
+            | Self::Clock
+            | Self::Owner(_) => false,
+        }
+    }
+
     /// This error after the rollback it forced, which either succeeded or compounds it.
     #[cold]
     #[inline(never)]

@@ -7,8 +7,12 @@ import { Writer } from "../../src/lib/writer";
 /**
  * What the tamper breaks in each page answer the device receives:
  * - `rows`: its first changed row carried twice, as a deployment carrying a row twice sends it,
- *   which the store refuses as a protocol-integrity failure ("remote pull membership contains a
- *   duplicate row", `validate_remote_pull` in `crates/storage/src/store/remote.rs`).
+ *   which the store refuses as a protocol-integrity failure (a duplicate row or authoritative
+ *   projection, `validate_remote_pull` in `crates/storage/src/store/remote.rs`).
+ * - `prints`: each `rows` answer's first fingerprint inverted, as a deployment fingerprinting a
+ *   row other than the device does, which the device cannot read ("a rows answer names a row it
+ *   does not carry", `PullPage::listed` in `crates/remote/src/pull.rs`); opens and re-runs carry
+ *   no fingerprints.
  * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
  *   with does: the device's session sends it again on its next connection (the `epochs` check).
  * - `unnamed`: nothing is broken; each `embedded:push` that writes and names no epoch is counted
@@ -32,6 +36,7 @@ import { Writer } from "../../src/lib/writer";
  */
 export type Breaks =
   | "rows"
+  | "prints"
   | "pushes"
   | "unnamed"
   | "answer"
@@ -429,7 +434,15 @@ export class Tamper {
     if (fields === undefined) return false;
     const listed = fields.changes;
     if (Array.isArray(fields.files) && Array.isArray(listed) && listed.length > 0) {
-      listed.push(listed[0]);
+      if (this.breaks === "rows") {
+        listed.push(listed[0]);
+        return true;
+      }
+      const prints = record(fields.fingerprints)?.$bytes;
+      if (typeof prints !== "string" || prints.length === 0) return false;
+      const bytes = Buffer.from(prints, "base64");
+      for (let at = 0; at < 8; at++) bytes[at] = (bytes[at] ?? 0) ^ 0xff;
+      fields.fingerprints = { $bytes: bytes.toString("base64") };
       return true;
     }
     let found = false;

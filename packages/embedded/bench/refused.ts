@@ -35,6 +35,9 @@ type Row = { n: number; body: string };
  *    whole re-read, refused again and reported no second time.
  * 4. `fixed`: disarmed, the deployment rewrites the first row's body again: one whole re-read, and
  *    the page answers, with the change made while it was refused ({@link States}).
+ * 5. `unread`: the tamper inverts a fingerprint of each `rows` answer, which the device cannot
+ *    read, and the deployment rewrites a third row's body: one whole re-read, which carries no
+ *    fingerprints, and the page answers the change with no refusal reported.
  */
 export class RefusedCheck {
   constructor(private readonly setting: Setting) {}
@@ -151,6 +154,22 @@ export class RefusedCheck {
     await device.idle();
     const readsAfterFix = reads;
     const changedLanded = fixed.some((row) => row.n === 1 && row.body === "changed");
+
+    reads = 0;
+    phase = "unread";
+    const errorsBeforeUnread = errors.length;
+    const tamperedBeforeUnread = await device.tamper("prints");
+    await hosted.mutation(set, { run, n: 2, body: "unread" });
+    await device.until<Row[]>(
+      rows,
+      args,
+      (answer) =>
+        answer.length === scale && answer.some((row) => row.n === 2 && row.body === "unread"),
+    );
+    await device.idle();
+    const readsAfterUnread = reads;
+    const errorsAfterUnread = errors.length - errorsBeforeUnread;
+    const unreadTampered = (await device.tamper(null)) - tamperedBeforeUnread;
     stop();
     await device.close();
     clearTimeout(guard);
@@ -174,6 +193,13 @@ export class RefusedCheck {
         : [`a refused page was read ${readsAfterChange} times after a change, not once`]),
       ...(readsAfterFix === 1 ? [] : [`the fixed page was read ${readsAfterFix} times, not once`]),
       ...(changedLanded ? [] : ["the fixed page lacks the change made while it was refused"]),
+      ...(unreadTampered > 0 ? [] : ["no rows answer carried a fingerprint to invert"]),
+      ...(readsAfterUnread === 1
+        ? []
+        : [`an unreadable rows answer was read whole ${readsAfterUnread} times, not once`]),
+      ...(errorsAfterUnread === 0
+        ? []
+        : [`an unreadable rows answer surfaced ${errorsAfterUnread} refusals`]),
     ];
     const report = {
       browser: "node",
@@ -190,6 +216,9 @@ export class RefusedCheck {
       errorsAfterChange,
       standIns,
       readsAfterFix,
+      unreadTampered,
+      readsAfterUnread,
+      errorsAfterUnread,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

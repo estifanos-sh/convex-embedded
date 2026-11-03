@@ -1678,30 +1678,19 @@ impl RemoteDriver {
         ) {
             self.attempts_checked = false;
         }
-        let page = RowsLane::page_id(&subscription).map(str::to_owned);
-        let refused = matches!(
-            (&page, &applied.result),
-            (Some(_), Err(error))
-                if !matches!(error, storage::StorageError::CommitIndeterminate(_))
-                    && !error.is_transient()
-        );
-        if refused {
-            // The store refused a page's rows: the page is dropped and its entry reads it whole
-            // once more, then holds as refused until its event (`RowsLane::refuse`).
-            let (Some(page_id), Err(error)) = (&page, applied.result) else {
-                return Ok(RemoteTick::default());
-            };
-            let error = RemoteError::from(error);
-            let mut tick = RemoteTick::default();
-            tick.diagnostic(error.cause());
-            self.rows.refuse(
-                &mut self.session,
-                &mut self.pulls,
-                page_id,
-                generation,
-                error,
-            )?;
-            return Ok(tick);
+        if let Some(page_id) = RowsLane::page_id(&subscription) {
+            if let Err(error) = applied.result {
+                // docs/spec/queries/watches.yaml, StoreRefused
+                if applied.kept || !error.refuses() {
+                    return Err(error.into());
+                }
+                let error = RemoteError::from(error);
+                let mut tick = RemoteTick::default();
+                tick.diagnostic(error.cause());
+                self.rows
+                    .refuse(&mut self.session, &mut self.pulls, page_id, &error)?;
+                return Ok(tick);
+            }
         }
         let (mut tick, disclosed) = PullLane::complete_write(applied)?;
         if let Some(disclosed) = disclosed {

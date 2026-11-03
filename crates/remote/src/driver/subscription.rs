@@ -73,6 +73,8 @@ pub(crate) struct Applied {
     pub subscription: String,
     /// The generation it was staged as.
     pub generation: u64,
+    /// The write keeps what its page holds (`storage::RemotePageWrite::kept`).
+    pub kept: bool,
     /// What the write changes of the fields the page discloses, unless it leaves them.
     pub fields: Option<Disclosure>,
 }
@@ -323,6 +325,7 @@ impl PullLane {
         }
         let (generation, mut pending) = self.writes.next()?;
         let subscription = pending.subscription.clone();
+        let kept = matches!(&pending.write, RemoteWrite::Held(held) if held.page.kept);
         let feeds = &self.feeds;
         let absent = pending.fields.as_mut().map_or(Ok(()), |disclosure| {
             session.store.apply(|store| feeds.absent(store, disclosure))
@@ -347,10 +350,7 @@ impl PullLane {
                     .write(page, &receipt, &record, &carried);
                 // A write the store refused rolled back whole, so its attempt is known not
                 // applied: left unresolved, it would refuse every later write of the page.
-                if written.as_ref().is_err_and(|error| {
-                    !error.is_transient()
-                        && !matches!(error, storage::StorageError::CommitIndeterminate(_))
-                }) {
+                if written.as_ref().is_err_and(storage::StorageError::refuses) {
                     store.remote().page().attempt().resolve(&key)?;
                 }
                 written
@@ -371,6 +371,7 @@ impl PullLane {
             read_at: pending.read_at,
             subscription: pending.subscription,
             generation,
+            kept,
             fields: pending.fields,
         })
     }
@@ -385,10 +386,7 @@ impl PullLane {
             Ok(apply) => apply,
             // The store refused this write and rolled it back: a diagnostic on this tick, so the
             // other pages, the settlements, and the push lane keep their turn.
-            Err(error)
-                if !error.is_transient()
-                    && !matches!(error, storage::StorageError::CommitIndeterminate(_)) =>
-            {
+            Err(error) if error.refuses() => {
                 let mut tick = RemoteTick::default();
                 tick.diagnostic(RemoteError::from(error).cause());
                 return Ok((tick, None));

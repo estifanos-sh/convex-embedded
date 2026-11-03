@@ -333,6 +333,7 @@ impl HeldPage {
                 .collect()
         };
         prints.sort_unstable_by_key(|print| print.print);
+        prints.dedup_by_key(|print| print.print);
         let stored = (
             std::mem::replace(&mut self.prints, prints.into()),
             self.part.clone(),
@@ -745,6 +746,8 @@ pub(crate) struct RowsLane {
     /// Each held page whose answer the store refused even after a whole re-read, with the
     /// fingerprints and part digest it refused (docs/spec/queries/watches.yaml, `StoreRefused`).
     refusing: BTreeMap<Arc<str>, (Vec<u8>, Option<String>)>,
+    /// docs/spec/queries/watches.yaml, `StoreRefused`: `rows` answers the device could not read.
+    malformed: Vec<(Arc<str>, RemoteError)>,
     /// The deployment time each held page's landed answer was read at, by page, and the same
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
     answered: BTreeMap<Arc<str>, Timestamp>,
@@ -1495,33 +1498,19 @@ impl RowsLane {
         }
     }
 
-    /// The store refused a page's rows. Its answers name rows the store may not hold, so the page
-    /// is dropped and its entry reads its pages whole again, every row
-    /// carried. A page the store refuses again after that read answers what this store cannot
-    /// hold: it stays held, its part cleared as a refused answer's is, its refusal reported once,
-    /// and it is read whole again only once its span answers something else, or the session
-    /// reconnects. The write of a refused page that carries no row is the store's own failure.
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
     pub(crate) fn refuse(
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
         page_id: &str,
-        generation: u64,
-        error: RemoteError,
+        error: &RemoteError,
     ) -> RemoteResult<()> {
         let page_id = &self.page_key(page_id);
         let Some(held) = self.pages.get(page_id) else {
             return Ok(());
         };
         let scope = Arc::clone(&held.scope);
-        if self.refusing.contains_key(page_id)
-            && held
-                .fresh
-                .as_ref()
-                .is_some_and(|fresh| fresh.generation == Some(generation))
-        {
-            return Err(error);
-        }
         if !self.refusing.contains_key(page_id) && self.rereading.insert(Arc::clone(&scope)) {
             self.discard(pulls, page_id);
             return Ok(());
@@ -1529,6 +1518,7 @@ impl RowsLane {
         self.refusing
             .entry(page_id.to_owned())
             .or_insert_with(|| (held.printed(), held.part.clone()));
+        self.unask(session, page_id);
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals.insert(scope, Some(error.cause().into()));
         }
@@ -2277,6 +2267,10 @@ impl RowsLane {
         }
         self.sweep(session, pulls)?;
         let ((mut watched, results), fault) = self.watch_answers(session);
+        for (page_id, error) in std::mem::take(&mut self.malformed) {
+            tick.diagnostic(error.cause());
+            self.refuse(session, pulls, &page_id, &error)?;
+        }
         if !watched.is_empty() {
             let first = self.reads;
             let mut carried = Ok(());
@@ -2873,6 +2867,16 @@ impl RowsLane {
         }
     }
 
+    fn unask(&mut self, session: &mut Session, page_id: &str) {
+        if let Some(fetch) = self
+            .watches
+            .get_mut(page_id)
+            .and_then(|watch| watch.fetch.take())
+        {
+            self.unfetch(session, page_id, &fetch);
+        }
+    }
+
     fn unfetch(&mut self, session: &mut Session, page_id: &str, fetch: &Fetch) {
         session.base.unsubscribe(fetch.subscriber_id);
         Self::leave(&mut self.fetching, fetch.subscriber_id.query(), page_id);
@@ -3050,9 +3054,11 @@ impl RowsLane {
                 if let Some((refused, part)) = self.refusing.get(page_id) {
                     if *refused == prints && part.as_ref().is_none_or(|part| *part == result) {
                         self.stands(page_id, session.results_ts);
-                        return Ok(());
+                    } else {
+                        self.refusing.remove(page_id);
+                        self.backlog.push_back(Arc::clone(page_id));
                     }
-                    self.refusing.remove(page_id);
+                    return Ok(());
                 }
                 if let Some(watch) = self.watches.get_mut(page_id) {
                     watch.spanned = Some((prints, result));
@@ -3129,7 +3135,15 @@ impl RowsLane {
         if !known {
             return self.fetch(session, page_id);
         }
-        let answer = match Span::fetched(value, page_id, &held.prints)? {
+        let spanned = match Span::fetched(value, page_id, &held.prints) {
+            Ok(spanned) => spanned,
+            Err(error) => {
+                self.unask(session, page_id);
+                self.malformed.push((Arc::clone(page_id), error));
+                return Ok(());
+            }
+        };
+        let answer = match spanned {
             Spanned::Rows(answer) if held.holds(&answer) => None,
             Spanned::Rows(answer) | Spanned::Refused(answer) => Some(answer),
             Spanned::Split => {
@@ -3157,13 +3171,7 @@ impl RowsLane {
             answers.1.push((Arc::clone(page_id), subscriber_id, latest));
             return Ok(());
         }
-        if let Some(fetch) = self
-            .watches
-            .get_mut(&**page_id)
-            .and_then(|watch| watch.fetch.take())
-        {
-            self.unfetch(session, page_id, &fetch);
-        }
+        self.unask(session, page_id);
         self.compare(session, page_id)
     }
 
