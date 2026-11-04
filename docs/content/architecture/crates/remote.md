@@ -62,15 +62,15 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Coarser).
 
 ## The endpoints
 
-| Endpoint        | Kind            | What the driver asks                                                                                              |
-| --------------- | --------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation and binding; a snapshot's open and close                  |
-| `embedded:pull` | public query    | `identity` (the contract check), `open` and `rerun` of a page, its `span` and `rows`, a `feed`, a `snapshot` read |
-| `embedded:page` | public mutation | `remove` of a replica the store left                                                                              |
+| Endpoint        | Kind            | What the driver asks                                                                                                 |
+| --------------- | --------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation and binding; a snapshot's open and close                     |
+| `embedded:pull` | public query    | `identity` (the contract check), `open` and `rerun` of a page, its standing `rows` read, a `feed`, a `snapshot` read |
+| `embedded:page` | public mutation | `remove` of a replica the store left                                                                                 |
 
 They are built in `packages/embedded/src/server` (`push.ts`, `pull.ts`, `page.ts`) and exported by
 the application. A page open is one `pull` query, whose answer lands the page under an id the
-device mints; the device watches it by its span and runs it again by that span, so the deployment
+device mints; the device watches it by a standing `rows` read of its span and runs it again by that span, so the deployment
 keeps no page.
 
 ## A turn

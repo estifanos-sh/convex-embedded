@@ -106,7 +106,7 @@ struct Played {
     feeds: BTreeMap<String, (u64, usize)>,
     /// The subscriptions the driver removed.
     removed: Vec<u64>,
-    /// The page served, and the spans and `rows` reads that name it.
+    /// The page served, and the `rows` reads that name it.
     served: Served,
     /// Each receipt the driver subscribed.
     placing: Vec<u64>,
@@ -366,11 +366,12 @@ impl Played {
                     let query = modification["queryId"].as_u64().unwrap_or(0);
                     if modification["type"] == "Remove" {
                         self.removed.push(query);
+                        self.served.remove(query);
                         continue;
                     }
                     let request = &modification["args"][0]["request"];
                     match request["kind"].as_str() {
-                        Some("span" | "rows") => {
+                        Some("rows") => {
                             if let Some(answer) = self.served.answer(query, request) {
                                 updates.push(format!(
                                     r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
@@ -525,7 +526,7 @@ impl Played {
         Ok(count(receipts.iter().filter(|(.., held)| !held).count()))
     }
 
-    /// The held page's span answers its row at a later seq, which has its field join its feed
+    /// The held page's watch answers its row at a later seq, which has its field join its feed
     /// (docs/spec/fields/feeds.yaml, Parked).
     fn moved(&mut self) -> Result<(), String> {
         let (query, _) = self
@@ -533,7 +534,7 @@ impl Played {
             .spans
             .last()
             .cloned()
-            .ok_or("the driver spans no page")?;
+            .ok_or("the driver watches no page")?;
         let span = self.served.change(
             query,
             &format!(

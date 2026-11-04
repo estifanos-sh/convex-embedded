@@ -183,8 +183,8 @@ StoreRefused:
     (sync/replication.yaml, Terminal). A page the store
     refuses after that whole re-read stays held with its part cleared, so its query loads, keeping
     its rows, files and fields, and its watch reports the refusal once, since no change of the store
-    can make it holdable; it asks no `rows` read. It is read whole again, by a re-run, only when its
-    span answers other than what the store refused (an answer whose fingerprints and part are those
+    can make it holdable; its watch names no row. It is read whole again, by a re-run, only when its
+    watch answers other than what the store refused (an answer whose fingerprints and part are those
     the store refused, changing nothing, is taken up as nothing, the page answering at its time for
     an applied write's release (sync/pages.yaml, Applied), since its cleared part holds no result
     the write answers over), the session reconnects, which runs every query again as Convex's client

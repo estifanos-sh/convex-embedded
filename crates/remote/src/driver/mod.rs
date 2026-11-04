@@ -1098,11 +1098,8 @@ impl RemoteDriver {
                 Asked::Query(query) => self.rows.watched_page(query),
                 Asked::Request(_) => None,
             };
-            if let (Asked::Query(query), Some((page_id, _))) = (heard.asked, &watched) {
-                if !self
-                    .rows
-                    .prints(query, page_id, &self.session.base, heard.lines())
-                {
+            if let Some((page_id, _)) = &watched {
+                if !self.rows.prints(page_id, &self.session.base, heard.lines()) {
                     continue;
                 }
             }

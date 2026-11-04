@@ -30,7 +30,7 @@
 //! `untaken`: a `rows` answer the store takes nothing of, then the next; the page lands whole,
 //! held once, in the session and reopened (docs/spec/sync/pages.yaml, Untaken).
 //!
-//! `left`: `n` watched queries left, then held again: no page closes or opens, each span stops
+//! `left`: `n` watched queries left, then held again: no page closes or opens, each watch stops
 //! and runs once again, and the fields their pages disclose stop being followed until they are
 //! held again, then follow on from the seq the store holds (docs/spec/sync/pages.yaml, Closing);
 //! a leave costs what it leaves, whatever later pages wait orphaned.
@@ -103,7 +103,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
     deployment.drain()?;
     if deployment.fetches != changed {
         return Err(format!(
-            "{} of {changed} changed spans were read",
+            "{} of {changed} changed pages were read",
             deployment.fetches
         ));
     }
@@ -770,6 +770,7 @@ fn untaken(dir: &Path) -> Result<Untaken, String> {
         change(&[one, three], &[], &["r0", one, three], "a"),
         change(&[], &[one], &["r0", three], "b"),
     ] {
+        let query = deployment.watch("pg0").ok_or("the page is not watched")?;
         deployment.transition(query_set, &[(query, answer)]);
         deployment.drain()?;
     }
@@ -971,8 +972,8 @@ fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
             small.closing == 0 && large.closing == 0,
         ),
         (
-            "left: spans stopped",
-            "span watches the leave stopped",
+            "left: watches stopped",
+            "rows watches the leave stopped",
             small.stopped,
             large.stopped,
             "= n",
@@ -995,8 +996,8 @@ fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
             small.opens == 0 && large.opens == 0,
         ),
         (
-            "left: spans on hold again",
-            "span watches run when held again",
+            "left: watches on hold again",
+            "rows watches run when held again",
             small.spans,
             large.spans,
             "= n",

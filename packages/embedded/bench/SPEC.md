@@ -310,8 +310,9 @@ docs/spec/fields/disclosure.yaml, Lazy, docs/spec/storage/component/rendered.md,
 `bench/lazy.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
 row's plain field 8 times, each once the other shows the last: each edit takes one push, which
 makes one component call, counted off the function log through a bench-only log of the bench
-application's calls into its component (`bench/linear/convex/calls.ts`), and the other device receives two
-page answers a change, its span's and its `rows` fetch's, its first change as any, and its
+application's calls into its component (`bench/linear/convex/calls.ts`), and the other device takes
+one page answer before it shows a change and receives two a change, its watch's and the first of
+the watch it holds again, its first change as any, and its
 identity read answers at most once, in the first change, as the first write stamps the epoch
 (docs/spec/sync/pages.yaml, Watch and Cost); then 96 such edits made offline
 and sent at once make one component call a record, no read-ahead and no fold among them, docs/spec/mutations/replay.yaml,
@@ -319,14 +320,14 @@ Admitted and docs/spec/sync/pages.yaml, Watch, `bench/edited.ts`), `touched` (a 
 1,000 pages of 64 plain rows, once as a paginated list loaded a page at a time from the cursor the
 page before answered and once as as many queries of a page each asked at once, and the deployment
 rewrites a row of the middle page; plain Convex's client holds the same pages beside it: the bytes
-the device receives and the page subscriptions it adds for the change, counted until its `rows`
-fetch landed, and the runs of `embedded:pull` and documents they read over the change,
+the device receives and the page subscriptions it adds for the change, counted until the watch
+it holds again answered, and the runs of `embedded:pull` and documents they read over the change,
 counted from the backend's log beside plain Convex's runs of the same queries, at 1,000 pages stay
 those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `gap` (a device beside plain Convex's
 own client, each on the same local backend and each holding a list of 64 notes' plain text; 20
 interleaved rounds, medians, one table of measure, ours, plain Convex and ratio, with no wall-clock
 assertion: it fails when a one-row change to the held list of 64 or of 640 costs the deployment more
-than 4 runs (its mutation, the span's run, its `rows` fetch and the open of a
+than 4 runs (its mutation, the watch's run, the run of the watch held again and the open of a
 field the answer disclosed afresh, which takes its first pin, docs/spec/fields/pins.yaml, Opened) or the holder of 64 receives
 no fewer bytes for it than plain Convex's client does, or when a store reopened over either list,
 a row of it changed while it was closed, costs more than those runs but the mutation (3) or receives

@@ -1069,11 +1069,11 @@ impl Played {
                             groups.join(",")
                         ));
                     }
-                    if add["type"] == "Add" && request["kind"] == "span" {
+                    if add["type"] == "Add" && request["kind"] == "rows" {
                         let page = serde_json::from_str(&self.page()).map_err(|e| e.to_string())?;
                         updates.push(format!(
                             r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
-                            super::driver::spanned(&page)?
+                            super::driver::fetched(&page, request)?
                         ));
                     }
                 }

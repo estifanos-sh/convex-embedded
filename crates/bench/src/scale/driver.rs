@@ -21,18 +21,18 @@
 //!   are pending, and one record of a field the device created, held at seq 0: it sends no pin
 //!   call, whatever else the replica holds unresolved.
 //! - `answers`: a retained query's result of `n` fingerprints arriving and its reader taking it
-//!   up, as the rows lane takes a span's answer: the allocations of the transition that holds it,
+//!   up, as the rows lane takes a watch's answer: the allocations of the transition that holds it,
 //!   and of the take-up that reads the prints out of it, stay those of one row whatever `n` is.
 //! - `scope`: a scope of `n` entries opening: the operations outstanding once its first page is
 //!   asked for are one round trip, whatever the scope holds.
-//! - `span burst`: `n` held pages whose spans all answer twice in two transitions before any
-//!   `rows` read is answered: the allocations to read every page's changed row and land it grow
-//!   with the pages (at most 20x for 10x).
-//! - `rows`, `span` and `answer`: one spanned page of `n` rows with one row changed: the `rows`
-//!   read and the span's answer each grow by the 8 bytes of one row's fingerprint a row (in
-//!   base64); the turns that take the span's answer and the read up and write the page allocate
+//! - `rows burst`: `n` held pages whose watches all answer twice in two transitions before any
+//!   is taken up: the allocations to read every page's changed row and land it grow with the
+//!   pages (at most 20x for 10x).
+//! - `rows` and `answer`: one watched page of `n` rows with one row changed: the arguments of the
+//!   watch it holds again and the watch's answer each grow by the 8 bytes of one row's
+//!   fingerprint a row (in base64); the turns that take the answer up and write the page allocate
 //!   within 1.2x as often as they did at `n`, and their bytes allocated, and the decoding of the
-//!   span's answer within them, grow with the page's fingerprints, never faster
+//!   answer within them, grow with the page's fingerprints, never faster
 //!   (docs/spec/sync/pages.yaml, Watch); the bytes the store writes for them stay within 2x, the
 //!   changed row's alone (docs/spec/sync/pages.yaml, Unchanged).
 //! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
@@ -1122,13 +1122,26 @@ fn printed(page: &serde_json::Value) -> Result<Vec<[u8; 8]>, String> {
         .map_err(|error| error.to_string())
 }
 
-/// A span's answer over `page`, every row whole: its rows' fingerprints and its part's digest.
-pub(super) fn spanned(page: &serde_json::Value) -> Result<String, String> {
-    Ok(format!(
-        r#"{{"fingerprints":{{"$bytes":"{}"}},"resultHash":{}}}"#,
-        base64(&printed(page)?.concat()),
-        page["resultHash"]
-    ))
+/// The rows `page` holds, sorted by fingerprint, as a device holding it names them.
+fn holding(page: &serde_json::Value) -> Result<Arc<[storage::RemotePrint]>, String> {
+    let mut held = page["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(printed(page)?)
+        .map(|(row, print)| storage::RemotePrint {
+            print,
+            table: Arc::from(row["table"].as_str().unwrap_or("")),
+            id: Arc::from(row["rowId"].as_str().unwrap_or("")),
+        })
+        .collect::<Vec<_>>();
+    held.sort_unstable_by_key(|row| row.print);
+    Ok(held.into())
+}
+
+/// Whether a `rows` answer carries a row.
+fn carries(answer: &str) -> bool {
+    !answer.contains(r#""changes":[]"#)
 }
 
 /// A `rows` read of `page`: every fingerprint, the rows the read's `known` does not name, and
@@ -1211,14 +1224,15 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
     }
 }
 
-/// The pages a deployment served, under the span its read's group named each by, which a span and
-/// its `rows` reads name again (docs/spec/sync/pages.yaml, Watch).
+/// The pages a deployment served, under the span its read's group named each by, which a page's
+/// `rows` read names again (docs/spec/sync/pages.yaml, Watch).
 #[derive(Default, Clone)]
 pub(super) struct Served {
     pages: BTreeMap<String, serde_json::Value>,
-    /// Each span subscription and the span it names.
+    /// Each `rows` subscription and the span it names.
     pub(super) spans: Vec<(u64, String)>,
-    /// The `rows` reads asked for.
+    reads: BTreeMap<u64, serde_json::Value>,
+    /// The `rows` answers that carried a row.
     pub(super) fetches: usize,
 }
 
@@ -1253,28 +1267,39 @@ impl Served {
         }
     }
 
-    /// The answer to the span or `rows` read `request` subscribed as `query`, if it is one.
+    /// The answer to the `rows` read `request` subscribed as `query`, if it is one.
     pub(super) fn answer(
         &mut self,
         query: u64,
         request: &serde_json::Value,
     ) -> Option<Result<String, String>> {
-        let key = Self::key(request);
-        match request["kind"].as_str() {
-            Some("span") => {
-                let answer = self.pages.get(&key).map(spanned);
-                self.spans.push((query, key));
-                answer
-            }
-            Some("rows") => {
-                self.fetches += 1;
-                self.pages.get(&key).map(|page| fetched(page, request))
-            }
-            _ => None,
+        if request["kind"] != "rows" {
+            return None;
         }
+        let key = Self::key(request);
+        let answer = self.pages.get(&key).map(|page| fetched(page, request));
+        self.spans.push((query, key));
+        self.reads.insert(query, request.clone());
+        if let Some(Ok(answer)) = &answer {
+            self.fetches += usize::from(carries(answer));
+        }
+        answer
     }
 
-    /// Each span whose page carries the row `id` of `table`, with the ids of that table's rows
+    /// A session ended: its subscriptions with it.
+    #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+    pub(super) fn clear(&mut self) {
+        self.spans.clear();
+        self.reads.clear();
+    }
+
+    /// The `rows` subscription `query` the device let go of.
+    pub(super) fn remove(&mut self, query: u64) {
+        self.spans.retain(|(span, _)| *span != query);
+        self.reads.remove(&query);
+    }
+
+    /// Each watch whose page carries the row `id` of `table`, with the ids of that table's rows
     /// its page carries, in order.
     #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
     pub(super) fn carrying(&self, table: &str, id: &str) -> Vec<(u64, Vec<String>)> {
@@ -1292,7 +1317,7 @@ impl Served {
             .collect()
     }
 
-    /// The span `query`'s answer once `changed`, what changed in its page, is taken in.
+    /// The `rows` read `query`'s answer once `changed`, what changed in its page, is taken in.
     pub(super) fn change(&mut self, query: u64, changed: &str) -> Result<String, String> {
         let changed = serde_json::from_str(changed).map_err(|error| error.to_string())?;
         let page = self
@@ -1300,9 +1325,12 @@ impl Served {
             .iter()
             .find(|(span, _)| *span == query)
             .and_then(|(_, key)| self.pages.get_mut(key))
-            .ok_or("no page is spanned under the query")?;
+            .ok_or("no page is watched under the query")?;
         merged(page, &changed);
-        spanned(page)
+        let read = self.reads.get(&query).ok_or("the query reads no rows")?;
+        let answer = fetched(page, read)?;
+        self.fetches += usize::from(carries(&answer));
+        Ok(answer)
     }
 }
 
@@ -1310,7 +1338,7 @@ impl Served {
 pub(super) type Pages = BTreeMap<String, serde_json::Value>;
 
 /// A deployment for the rows lane: it answers the driver's frames as the sync endpoint does, one
-/// page of one row per scope entry, and later changes every page whose span it answers in one
+/// page of one row per scope entry, and later changes every page whose watch it answers in one
 /// transition.
 pub(super) struct Deployment {
     driver: RemoteDriver,
@@ -1318,13 +1346,16 @@ pub(super) struct Deployment {
     pub(super) store: Arc<EmbeddedStore>,
     socket: u32,
     pub(super) version: (u32, u64),
-    /// Each span subscription and the page it spans.
+    /// Each `rows` subscription and the page it watches.
     pub(super) watching: Vec<(u64, String)>,
+    reads: BTreeMap<u64, serde_json::Value>,
     pages: Pages,
     /// The session's `embedded:pull identity` read, once it asks.
     identity: Option<u64>,
-    /// The `rows` reads the driver asked for.
+    /// The `rows` answers that carried a row.
     pub(super) fetches: usize,
+    /// The `rows` reads the driver subscribed, each a page it watches anew.
+    asked: usize,
     /// The first pins each snapshot `open` asked for (docs/spec/fields/pins.yaml, Opened).
     opened_pins: Vec<usize>,
     /// The re-runs the driver asked for, and those naming no row the device holds.
@@ -1375,9 +1406,11 @@ impl Deployment {
             socket,
             version: (0, 0),
             watching: Vec::new(),
+            reads: BTreeMap::new(),
             pages: BTreeMap::new(),
             identity: None,
             fetches: 0,
+            asked: 0,
             opened_pins: Vec::new(),
             reruns: 0,
             whole: 0,
@@ -1401,6 +1434,14 @@ impl Deployment {
             blocks: 0,
             allocated: 0,
         }
+    }
+
+    /// The `rows` subscription that watches the page `id` now.
+    pub(super) fn watch(&self, id: &str) -> Option<u64> {
+        self.watching
+            .iter()
+            .find(|(_, page)| page == id)
+            .map(|(query, _)| *query)
     }
 
     /// The store and the pages as they read now, the driver closed, for a store opened again.
@@ -1436,10 +1477,13 @@ impl Deployment {
         self.allocated += usage.allocated;
     }
 
-    /// What the span `query` answers once `answer`, what changed in its page, is taken in: the
-    /// span over the page as it reads now; any other answer as it is.
+    /// What the `rows` read `query` answers once `answer`, what changed in its page, is taken
+    /// in: the read over the page as it reads now; any other answer as it is.
     fn spanning(&mut self, query: u64, answer: &str) -> String {
-        let Some((_, id)) = self.watching.iter().find(|(span, _)| *span == query) else {
+        let (Some((_, id)), Some(read)) = (
+            self.watching.iter().find(|(span, _)| *span == query),
+            self.reads.get(&query),
+        ) else {
             return answer.to_owned();
         };
         let Ok(changed) = serde_json::from_str::<serde_json::Value>(answer) else {
@@ -1453,7 +1497,10 @@ impl Deployment {
             return answer.to_owned();
         };
         merged(page, &changed);
-        spanned(page).unwrap_or_else(|error| format!(r#"{{"refused":"{error}"}}"#))
+        let answer =
+            fetched(page, read).unwrap_or_else(|error| format!(r#"{{"refused":"{error}"}}"#));
+        self.fetches += usize::from(carries(&answer));
+        answer
     }
 
     /// Holds `page`, an open's or a re-run's page answer, as the page `at` reads now.
@@ -1521,6 +1568,7 @@ impl Deployment {
             connected(&self.driver.effects()).ok_or("the driver did not connect again")?;
         self.version = (0, 0);
         self.watching.clear();
+        self.reads.clear();
         self.input(Input::Connected {
             socket: self.socket,
             result: Ok(()),
@@ -1700,26 +1748,28 @@ impl Deployment {
                 let new = u32::try_from(frame["newVersion"].as_u64().unwrap_or(0)).unwrap_or(0);
                 let mut updates = Vec::new();
                 for add in frame["modifications"].as_array().into_iter().flatten() {
+                    let query = add["queryId"].as_u64().unwrap_or(0);
+                    if add["type"] == "Remove" {
+                        self.watching.retain(|(watched, _)| *watched != query);
+                        self.reads.remove(&query);
+                    }
                     if add["type"] != "Add" {
                         continue;
                     }
-                    let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &add["args"][0]["request"];
                     match request["kind"].as_str() {
                         Some("open") => updates.push((query, self.opened(request, "h"))),
-                        Some("span") => {
+                        Some("rows") => {
                             let id = format!("pg{}", request["at"]);
+                            self.fetched = request.to_string().len();
                             if let Some(page) = self.pages.get(&id) {
-                                updates.push((query, spanned(page)?));
+                                let answer = fetched(page, request)?;
+                                self.fetches += usize::from(carries(&answer));
+                                updates.push((query, answer));
                             }
                             self.watching.push((query, id));
-                        }
-                        Some("rows") => {
-                            self.fetches += 1;
-                            self.fetched = request.to_string().len();
-                            if let Some(page) = self.pages.get(&format!("pg{}", request["at"])) {
-                                updates.push((query, fetched(page, request)?));
-                            }
+                            self.reads.insert(query, request.clone());
+                            self.asked += 1;
                         }
                         Some("identity") => self.identity = Some(query),
                         Some("rerun") => {
@@ -1791,23 +1841,23 @@ fn burst(dir: &Path, n: usize) -> Result<u64, String> {
     deployment.drain()?;
     if deployment.fetches < n {
         return Err(format!(
-            "{} of {n} changed spans were read",
+            "{} of {n} changed pages were read",
             deployment.fetches
         ));
     }
     Ok(deployment.blocks)
 }
 
-/// What one spanned page of `n` rows costs when one of its rows changes.
+/// What one watched page of `n` rows costs when one of its rows changes.
 struct Changed {
-    /// The bytes of the arguments of the `rows` read the change sends.
+    /// The bytes of the arguments of the watch the change holds again.
     frame: usize,
-    /// The bytes of the span's answer as the subscription carries it.
+    /// The bytes of the watch's answer as the subscription carries it.
     wire: usize,
-    /// The driver's allocations and bytes allocated over the turns that take the span's answer
-    /// and its `rows` read up.
+    /// The driver's allocations and bytes allocated over the turns that take the watch's answer
+    /// up.
     turn: (u64, u64),
-    /// Of those, decoding the transition that carries the span's answer and the answer itself.
+    /// Of those, decoding the transition that carries the watch's answer and the answer itself.
     decode: (u64, u64),
     /// The bytes the store's files grew by over those turns.
     written: u64,
@@ -1859,7 +1909,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
         .watching
         .first()
         .cloned()
-        .ok_or("no page is spanned")?;
+        .ok_or("no page is watched")?;
     let query_set = deployment.version.0;
     deployment.transition(
         query_set,
@@ -1870,16 +1920,25 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
     deployment.blocks = 0;
     deployment.allocated = 0;
     let template = watch_answer(&id, n, (1, 1), "k", false);
+    let query = deployment
+        .watch(&id)
+        .ok_or("the changed page is not watched again")?;
+    let read = deployment
+        .reads
+        .get(&query)
+        .cloned()
+        .ok_or("the page's watch reads no rows")?;
     let mut page = deployment
         .pages
         .get(&id)
         .cloned()
         .ok_or("the deployment holds no page")?;
+    let held = holding(&page)?;
     merged(
         &mut page,
         &serde_json::from_str(&template).map_err(|error| error.to_string())?,
     );
-    let span = spanned(&page)?;
+    let span = fetched(&page, &read)?;
     let probe = format!(
         r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"endVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{span},"logLines":[]}}]}}"#,
         at = timestamp(0)
@@ -1892,12 +1951,14 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
         modifications
             .into_iter()
             .all(|modification| match modification {
-                StateModification::QueryUpdated { value, .. } => Span::decode(value, &id).is_ok(),
+                StateModification::QueryUpdated { value, .. } => {
+                    Span::fetched(value, &id, &held).is_ok()
+                }
                 _ => false,
             })
     });
     if !read {
-        return Err("the changed span does not decode".to_owned());
+        return Err("the changed page's answer does not decode".to_owned());
     }
     let before = super::store::files(&path);
     deployment.transition(query_set, &[(query, template)]);
@@ -1905,7 +1966,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
     let written = super::store::files(&path).saturating_sub(before);
     if whole != 1 || deployment.fetches != 2 {
         return Err(format!(
-            "{} of 2 changed spans were read",
+            "{} of 2 changed pages were read",
             deployment.fetches
         ));
     }
@@ -1964,7 +2025,7 @@ fn capped(dir: &Path, n: usize) -> Result<(usize, usize), String> {
     deployment.drain()?;
     if deployment.fetches != 1 {
         return Err(format!(
-            "{} of 1 changed spans were read",
+            "{} of 1 changed pages were read",
             deployment.fetches
         ));
     }
@@ -2002,7 +2063,8 @@ fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
         let query_set = deployment.version.0;
         deployment.transition(query_set, &updates);
         deployment.drain()?;
-        taken[0] += deployment.fetches;
+        let before = deployment.asked;
+        taken[0] += before;
         let named = if moves {
             r#"{"tokenIdentifier":"moved"}"#
         } else {
@@ -2027,7 +2089,7 @@ fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
                 .count();
         } else {
             deployment.drain()?;
-            taken[1] += deployment.fetches;
+            taken[1] += deployment.asked - before;
         }
     }
     Ok((taken[0], taken[1], taken[2]))
@@ -2255,6 +2317,7 @@ pub(super) fn split(
         ));
     }
     deployment.fetches = 0;
+    deployment.asked = 0;
     deployment.blocks = 0;
     deployment.allocated = 0;
     Ok(deployment)
@@ -2558,9 +2621,20 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     let mut client = SyncClient::new();
     let path: UdfPath = "embedded:pull".parse().map_err(|_| "a function path")?;
     let subscriber = client.subscribe(path, Object::new());
+    let held = (0..n)
+        .map(|at| storage::RemotePrint {
+            print: u64::try_from(at).unwrap_or(u64::MAX).to_be_bytes(),
+            table: Arc::from("notes"),
+            id: Arc::from(format!("r{at}")),
+        })
+        .collect::<Arc<[_]>>();
     let mut page = Object::new();
-    page.insert("fingerprints", Value::Bytes(vec![7; 8 * n]));
-    page.insert("resultHash", Value::String("h".to_owned()));
+    page.insert(
+        "fingerprints",
+        Value::Bytes(held.iter().flat_map(|row| row.print).collect()),
+    );
+    page.insert("changes", Value::Array(Vec::new()));
+    page.insert("files", Value::Array(Vec::new()));
     let end = StateVersion {
         query_set: 1,
         identity: 0,
@@ -2585,7 +2659,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     let (received, applied) = HEAP.measure(|| client.receive_message(transition));
     applied?;
     let (taken, watched) = HEAP.measure(|| match client.lift(subscriber) {
-        Some(FunctionResult::Value(value)) => Span::decode(value, "page").map(drop),
+        Some(FunctionResult::Value(value)) => Span::fetched(value, "page", &held).map(drop),
         _ => Ok(()),
     });
     watched.map_err(|error| error.to_string())?;
@@ -2597,7 +2671,7 @@ fn watched(dir: &Path) -> Result<bool, String> {
     let (small, large) = (burst(dir, 200)?, burst(dir, 2_000)?);
     let mut held = super::linear(
         "L2",
-        "span burst: a changed page",
+        "rows burst: a changed page",
         "allocations",
         200,
         small,
@@ -2605,8 +2679,8 @@ fn watched(dir: &Path) -> Result<bool, String> {
     );
     let (small, large) = (changed(dir, 100)?, changed(dir, 1_000)?);
     for (gate, at, at_m) in [
-        ("rows: one changed row's read", small.frame, large.frame),
-        ("span: one changed row's answer", small.wire, large.wire),
+        ("rows: one changed row's watch", small.frame, large.frame),
+        ("rows: one changed row's answer", small.wire, large.wire),
     ] {
         held &= report(
             gate,

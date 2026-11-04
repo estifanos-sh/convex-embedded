@@ -181,7 +181,7 @@ impl Deployment {
         )
     }
 
-    /// The page the span or `rows` read `request` names, as it reads now: the note a query reads
+    /// The page the `rows` read or re-run `request` names, as it reads now: the note a query reads
     /// by id, else the rows up to the note its page ends at.
     fn spanned(&self, request: &serde_json::Value) -> Result<serde_json::Value, String> {
         let at = |name: &str| {
@@ -230,7 +230,6 @@ impl Deployment {
                                 self.spanned(request)?
                             )
                         }
-                        Some("span") => super::driver::spanned(&self.spanned(request)?)?,
                         Some("rows") => super::driver::fetched(&self.spanned(request)?, request)?,
                         _ => continue,
                     };

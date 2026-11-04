@@ -1,5 +1,5 @@
 //! The row-sync wire: the `embedded:pull` reads that open and re-run the pages a replica holds,
-//! the spans that watch them and the rows a span's change fetches, and the `embedded:page`
+//! the standing `rows` reads that watch them, and the `embedded:page`
 //! request that removes a replica a cleared store left (docs/spec/sync/pages.yaml, Stateless).
 
 use std::collections::BTreeMap;
@@ -209,7 +209,7 @@ impl PageRead {
 }
 
 /// docs/spec/sync/pages.yaml, Watch: what a read's group names of a page's span, which the device
-/// keeps with the page and its span, `rows` and re-run send.
+/// keeps with the page and its `rows` read and re-run send.
 fn seam(answer: &mut ::value::Object, registered: &Value) {
     let Value::Object(page) = registered else {
         return;
@@ -222,75 +222,46 @@ fn seam(answer: &mut ::value::Object, registered: &Value) {
     answer.insert("seam".to_owned(), Value::Object(seam));
 }
 
-/// A held page's span: the shared `embedded:pull` subscription that answers its rows'
-/// fingerprints as they read now, and the `rows` read of what of it the device does not hold
-/// (docs/spec/sync/pages.yaml, Watch).
+/// A held page's span: its standing `rows` read, which answers its rows' fingerprints as they
+/// read now and the rows of it the device does not hold (docs/spec/sync/pages.yaml, Watch).
 pub struct Span;
 
-/// What a span or a `rows` read answered: the span's fingerprints and its part's digest, the
-/// rows the device does not hold, that the span no longer fits one page and is to be re-run, or
-/// its refusal.
+/// What a `rows` read answered: the rows the device does not hold, that the span no longer fits
+/// one page and is to be re-run, or its refusal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spanned {
-    Prints { prints: Vec<u8>, result: String },
     Rows(Box<PageAnswer>),
     Split,
     Refused(Box<PageAnswer>),
 }
 
 impl Span {
-    /// docs/spec/sync/pages.yaml, Watch: the span's arguments, what `seam` names of it and the
-    /// runtime.
-    #[must_use]
-    pub fn args(runtime: &RuntimeWireIdentity, seam: &::value::Object, owed: bool) -> ConvexArgs {
-        let span = Object::of(seam.clone())
-            .text("kind", "span")
-            .value("runtime", runtime.value());
-        if owed {
-            span.value("owed", Value::Boolean(true))
-        } else {
-            span
-        }
-        .request()
-    }
-
-    /// The `rows` read of the span: the rows `known` does not name and its part unless it is
-    /// `result`.
+    /// docs/spec/sync/pages.yaml, Watch: the `rows` read of the span `seam` names, the rows
+    /// `known` does not name and its part unless it is `result`.
     #[must_use]
     pub fn rows(
         runtime: &RuntimeWireIdentity,
         seam: &::value::Object,
         known: Vec<u8>,
         result: Option<&str>,
+        owed: bool,
     ) -> ConvexArgs {
-        let rows = Object::of(seam.clone())
+        let mut rows = Object::of(seam.clone())
             .text("kind", "rows")
             .value("runtime", runtime.value())
             .value("known", Value::Bytes(known));
-        match result {
-            Some(result) => rows.text("result", result),
-            None => rows,
+        if let Some(result) = result {
+            rows = rows.text("result", result);
         }
-        .request()
-    }
-
-    /// A span's answer for `page_id`, its fingerprints sorted
-    /// (docs/spec/sync/pages.yaml, Unchanged).
-    pub fn decode(value: Value, page_id: &str) -> RemoteResult<Spanned> {
-        let mut fields = match Self::other(value, page_id, "embedded:pull span")? {
-            Ok(spanned) => return Ok(spanned),
-            Err(fields) => fields,
-        };
-        let mut prints = Self::prints(&mut fields)?;
-        prints.as_chunks_mut::<8>().0.sort_unstable();
-        let result = fields.string("resultHash")?;
-        fields.only(&[])?;
-        Ok(Spanned::Prints { prints, result })
+        if owed {
+            rows = rows.value("owed", Value::Boolean(true));
+        }
+        rows.request()
     }
 
     /// A `rows` answer for `page_id`, its rows named by fingerprint: each one it carries or one
     /// of `held`, which is sorted by fingerprint.
-    pub(crate) fn fetched(
+    pub fn fetched(
         value: Value,
         page_id: &str,
         held: &std::sync::Arc<[storage::RemotePrint]>,

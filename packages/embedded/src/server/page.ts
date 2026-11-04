@@ -53,7 +53,6 @@ import type { Outlined, Returned } from "../../../../docs/spec/fields/disclosure
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unread } from "../schema/disclosure";
 import type {
-  Caller,
   Cut,
   Fingerprint,
   Lean,
@@ -156,18 +155,15 @@ export const pageResultValidator = v.union(
   refusedValidator,
 );
 
-/** A held page's span ({@link Watch}, {@link Owed}). */
-export const spanRequestValidator = v.object({
-  kind: v.literal("span"),
+/**
+ * A held page's standing read over its span ({@link Watch}, {@link Owed}): the rows the device
+ * does not hold, and its part unless it is `result`.
+ */
+export const rowsRequestValidator = v.object({
+  kind: v.literal("rows"),
   runtime: runtimeRequestValidator,
   ...spanFields,
   owed: v.optional(v.literal(true)),
-});
-
-/** {@link Watch}: the span's rows the device does not hold, and its part unless it is `result`. */
-export const rowsRequestValidator = v.object({
-  ...spanRequestValidator.fields,
-  kind: v.literal("rows"),
   /** {@link Fingerprint}: the rows the device holds, 8 bytes each. */
   known: v.bytes(),
   result: v.optional(v.string()),
@@ -184,13 +180,6 @@ const splitValidator = v.object({ split: v.literal(true) });
 
 /** {@link Fingerprint}: each row's, in the page's order. */
 const printed = { fingerprints: v.bytes() };
-
-/** A span's answer: its rows' fingerprints and its part's digest, `split`, or its refusal. */
-export const spannedValidator = v.union(
-  v.object({ ...printed, resultHash: v.string() }),
-  splitValidator,
-  spanRefusedValidator,
-);
 
 /** {@link Carried} */
 const carriedValidator = { opened: v.optional(v.bytes()) };
@@ -211,9 +200,7 @@ export const rowsAnsweredValidator = v.union(
   spanRefusedValidator,
 );
 
-type SpanRequest = Infer<typeof spanRequestValidator>;
 type RowsRequest = Infer<typeof rowsRequestValidator>;
-type Spanned = Infer<typeof spannedValidator>;
 type RowsAnswered = Infer<typeof rowsAnsweredValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
@@ -277,8 +264,6 @@ interface Span {
   predicted?: true;
   /** {@link Logs} */
   tag?: string;
-  /** {@link Caller} */
-  unsealed?: true;
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -351,10 +336,10 @@ interface Tiled {
  * The pages a replica holds, which the deployment keeps none of ({@link Stateless}): `read`
  * (through `embedded:pull`) runs an open or a re-run of one page at the query's snapshot, tiling
  * it into pieces of at most twice `PAGE_ROWS` rows, one run of its handler each, and leaving what
- * the call cannot take as one pending page its device re-runs; `span` answers a held page's rows'
- * fingerprints as they read now, which Convex runs again whenever what it read changes, and
- * `rows` the rows of it a device does not hold ({@link Watch}); the `embedded:page` mutation
- * removes a replica a cleared store left.
+ * the call cannot take as one pending page its device re-runs; `rows` answers a held page's rows'
+ * fingerprints as they read now and the rows of it a device does not hold, which Convex runs again
+ * whenever what it read changes ({@link Watch}); the `embedded:page` mutation removes a replica a
+ * cleared store left.
  */
 export class Page {
   /** {@link Line}: what a read holds back before a later open or piece. */
@@ -927,23 +912,11 @@ export class Page {
   }
 
   /**
-   * A held page's span as it reads now ({@link Watch}): its rows' fingerprints and its part's
-   * digest, or `split`, or its refusal, rendered unsealed ({@link Caller}). It reads no record a
-   * device writes.
-   */
-  async span(ctx: Reader, request: SpanRequest): Promise<Spanned> {
-    const spanned = await this.spanned(ctx, request, true);
-    return "piece" in spanned
-      ? { fingerprints: spanned.prints, resultHash: spanned.piece.part.resultHash }
-      : spanned;
-  }
-
-  /**
-   * A held page's span run again sealed ({@link Watch}): every row's fingerprint, each row whose
+   * A held page's span run again ({@link Watch}): every row's fingerprint, each row whose
    * fingerprint `known` does not hold, whole, and the part unless its digest is `result`.
    */
   async rows(ctx: Reader, request: RowsRequest): Promise<RowsAnswered> {
-    const spanned = await this.spanned(ctx, request, false);
+    const spanned = await this.spanned(ctx, request);
     if (!("piece" in spanned)) return spanned;
     const { piece, prints } = spanned;
     const known = Page.known(request.known);
@@ -1011,15 +984,13 @@ export class Page {
   /** The span's one piece and its fingerprints, or why it answers none. */
   private async spanned(
     ctx: Reader,
-    request: SpanRequest | RowsRequest,
-    unsealed: boolean,
+    request: RowsRequest,
   ): Promise<
     | { piece: { run: Run; named: Named; part: Part }; prints: ArrayBuffer }
-    | Exclude<Spanned, { fingerprints: ArrayBuffer }>
+    | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>
   > {
     currentRuntime(request.runtime);
-    const span = { ...Page.covered(request), ...(unsealed ? { unsealed: true as const } : {}) };
-    const pieces = await this.tile(ctx, span, request.rows, request.pin);
+    const pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { split: true };
     const { run, named, part } = only;
@@ -1110,7 +1081,6 @@ export class Page {
         span.returned,
         span.outlined,
         span.tag,
-        span.unsealed,
       );
     const answered = record(ran.result);
     const continueCursor =

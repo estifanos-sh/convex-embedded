@@ -25,8 +25,6 @@ import {
   rerunValidator,
   rowsAnsweredValidator,
   rowsRequestValidator,
-  spanRequestValidator,
-  spannedValidator,
 } from "./page";
 import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
@@ -35,7 +33,7 @@ import type { Epoch, Identity as ResetIdentity } from "../../../../docs/spec/syn
 
 /**
  * What `embedded:pull` reads: the identity, a set of fields' feed ({@link Feed}) or snapshot
- * ({@link Snapshot}), or a page's span, rows, open or re-run ({@link Watch}, {@link Split}).
+ * ({@link Snapshot}), or a page's rows, open or re-run ({@link Watch}, {@link Split}).
  */
 const pullRequestValidator = v.union(
   v.object({
@@ -77,7 +75,6 @@ const pullRequestValidator = v.union(
       }),
     ),
   }),
-  spanRequestValidator,
   rowsRequestValidator,
   openValidator,
   rerunValidator,
@@ -137,14 +134,13 @@ const pullReturnsValidator = v.union(
       ),
     ),
   }),
-  spannedValidator,
   rowsAnsweredValidator,
   readValidator,
 );
 
 /**
  * The hosted endpoint a client replicates through: identity, the reads that open and re-run the
- * pages a replica holds, the span that watches each and the rows it fetches of one, its
+ * pages a replica holds, the standing read that watches each over its span, its
  * collaborative fields' feeds, and the pages of a snapshot it opened.
  */
 export class Pull {
@@ -197,7 +193,6 @@ export class Pull {
         deployment: { name, region, class: deploymentClass },
       };
     }
-    if (args.kind === "span") return await this.#page.span(ctx, args);
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);

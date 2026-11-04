@@ -187,7 +187,7 @@ A replicated query watched by `useQuery(api.notes.list)`:
 4. **Publication.** The core's outbox releases a `Publish` effect carrying the answer and the
    edits from the previous one; the host hands it to every subscriber.
 5. **Changes.** A local commit re-runs the watches its reads reach. A remote write reaches the
-   device as a changed answer of a page's span, whose changed rows it fetches; the driver applies it and the reached watches
+   device as an answer of the page's standing `rows` read, carrying the rows that changed; the driver applies it and the reached watches
    run again.
 
 ## Where the rules live

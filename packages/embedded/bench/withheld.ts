@@ -22,7 +22,7 @@ const rows = makeFunctionReference<"query">("refused:rows");
 type Json = Record<string, unknown>;
 type Row = { n: number; body: string };
 type Counts = { connects: number; reads: number };
-type Asked = { open?: Json; span?: Json };
+type Asked = { open?: Json; watch?: Json };
 
 /**
  * The `withheld` product check: {@link Withheld} (an open its read refuses typed), Principles 3,
@@ -43,10 +43,10 @@ type Asked = { open?: Json; span?: Json };
  * 4. `fixed`: the deployment shrinks the refused query's rows, and the network drops and returns:
  *    the reconnect, the refused query's event, reads it once, and it answers every row.
  * 5. `forged`: a second device signed in as one caller holds `signin:read`, whose page is that
- *    caller's row; its open and its span, taken off its wire, are sent again under another caller
- *    and signed out, as an open, a re-run naming the device's replica, a span and a `rows` read:
- *    none answers the row's id or the span's fingerprints, while the same requests under the
- *    first caller do ({@link Stateless}).
+ *    caller's row; its open and its watch, taken off its wire, are sent again under another caller
+ *    and signed out, as an open, a re-run naming the device's replica, the watch and a `rows` read
+ *    naming no row: none answers the row's id or the watch's fingerprints, while the same
+ *    requests under the first caller do ({@link Stateless}).
  */
 export class WithheldCheck {
   constructor(private readonly setting: Setting) {}
@@ -279,7 +279,7 @@ export class WithheldCheck {
               opens.some((open) => open.functionName === "signin:read")
             )
               asked.open ??= first;
-            if (request?.kind === "span" && request.query === "signin:read") asked.span ??= first;
+            if (request?.kind === "rows" && request.query === "signin:read") asked.watch ??= first;
           }
         },
       },
@@ -294,26 +294,26 @@ export class WithheldCheck {
     await signed.until(caller, {}, (answer) => JSON.stringify(answer).includes(owner));
     await signed.idle();
     await signed.destroy();
-    const { open, span } = asked;
-    if (!admitted || open === undefined || span === undefined)
+    const { open, watch } = asked;
+    if (!admitted || open === undefined || watch === undefined)
       return {
-        failures: [`forged: the signed-in device sent no open and span of its caller's page`],
+        failures: [`forged: the signed-in device sent no open and watch of its caller's page`],
         answered: {},
       };
     const rebuilt = (args: Json, request: Json): Value =>
       jsonToConvex(JSON.parse(JSON.stringify({ ...args, request })));
-    const spanned = span.request as Json;
-    const { owed: _owed, ...rerun } = spanned;
+    const watched = watch.request as Json;
+    const { owed: _owed, known: _known, result: _result, ...span } = watched;
     const requests = {
       open: rebuilt(open, open.request as Json),
-      rerun: rebuilt(span, {
-        ...rerun,
+      rerun: rebuilt(watch, {
+        ...span,
         kind: "rerun",
         replicaId: (open.request as Json).replicaId,
         known: { $bytes: "" },
       }),
-      span: rebuilt(span, spanned),
-      rows: rebuilt(span, { ...spanned, kind: "rows", known: { $bytes: "" } }),
+      watch: rebuilt(watch, watched),
+      rows: rebuilt(watch, { ...span, kind: "rows", known: { $bytes: "" } }),
     };
     const shown = (answer: unknown): string =>
       JSON.stringify(answer, (_, value: unknown) =>
@@ -336,7 +336,7 @@ export class WithheldCheck {
     const kinds = Object.keys(requests);
     for (const [at, kind] of kinds.entries()) {
       const own = prints.owner?.[at] ?? "";
-      if (kind === "span") {
+      if (kind === "watch") {
         for (const name of ["other", "signedOut"])
           if (prints[name]?.[at] === own)
             failures.push(`forged: the ${kind} answered ${name} the owner's fingerprints`);

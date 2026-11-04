@@ -27,10 +27,14 @@ const BATCH = 96;
 
 type Page = { page: { n: number; body: string }[] };
 
-/** One edit: its pushes, each push's component calls, the observer's page and identity answers. */
+/**
+ * One edit: its pushes, each push's component calls, the observer's page answers before it shows
+ * the change and in all, and its identity answers.
+ */
 interface Edit {
   readonly pushes: number;
   readonly calls: readonly number[];
+  readonly shown: number;
   readonly answers: number;
   readonly identities: number;
 }
@@ -84,8 +88,9 @@ class Answers {
  * The `edited` check ({@link Admitted}, {@link Watch}, {@link Cost}): two devices hold the first page of 64
  * plain rows; one rewrites a row's plain field `EDITS` times, each once the other shows the last.
  * Counted off the function log and the observer's socket: the component calls each push of a
- * record makes (`linear/convex/calls.ts`), within one, the page answers the observer receives a
- * change, two, its first as any, and its identity read's answers, one at most, in the first
+ * record makes (`linear/convex/calls.ts`), within one, the page answers the observer takes before
+ * it shows a change, one, the page answers it receives a change, two (the change and the watch it
+ * holds again), its first as any, and its identity read's answers, one at most, in the first
  * change; then `BATCH` such edits made
  * offline and sent at once make one component call a record, its settle.
  */
@@ -142,13 +147,15 @@ export class EditedCheck {
       const since = await marks.fence(hosted);
       await writer.mutation(bump, { run, n, body });
       await observer.until<Page>(paged, args, (page) => page.page.some((row) => row.body === body));
+      const shown = answers.count;
       for (const device of [writer, observer]) await device.idle();
+      await frames.quiet();
       await marks.fence(hosted);
       const pushes = marks
         .lines(since)
         .filter((event) => event.componentPath == null && event.identifier === "embedded:push");
       const calls = pushes.map((push) => EditedCheck.calls(push));
-      edits.push({ pushes: pushes.length, calls, ...answers.take() });
+      edits.push({ pushes: pushes.length, calls, shown, ...answers.take() });
     }
     stage = "batch";
     await writer.online(false);
@@ -193,6 +200,17 @@ export class EditedCheck {
       pass: false,
     };
     pulls.pass = pulls.at <= 2 && pulls.atM <= 2;
+    const before = {
+      gate: "edited: page answers the observer takes before a plain change shows",
+      unit: "answers before the change shows",
+      n: EDITS,
+      m: EDITS,
+      at: first?.shown ?? Infinity,
+      atM: later.reduce((top, edit) => Math.max(top, edit.shown), 0),
+      bound: "each <= 1",
+      pass: false,
+    };
+    before.pass = before.at <= 1 && before.atM <= 1;
     const batch = {
       gate: "edited: component calls a batch of plain records makes, per record",
       unit: "component calls per record",
@@ -210,6 +228,10 @@ export class EditedCheck {
       failures.push(
         `the observer received ${pulls.at} page answers for its first change and up to ${pulls.atM} for a later one, not at most 2`,
       );
+    if (!before.pass)
+      failures.push(
+        `the observer took ${before.at} page answers before its first change showed and up to ${before.atM} before a later one, not 1`,
+      );
     if (!batch.pass)
       failures.push(
         `${BATCH} plain records made ${batched} component calls in ${sent.length} pushes, not one each`,
@@ -224,6 +246,7 @@ export class EditedCheck {
     for (const failure of failures) console.error(`edited: ${failure}`);
     console.log(`gate ${JSON.stringify(calls)}`);
     console.log(`gate ${JSON.stringify(pulls)}`);
+    console.log(`gate ${JSON.stringify(before)}`);
     console.log(`gate ${JSON.stringify(batch)}`);
     const row: Row = {
       browser: "node",
@@ -243,6 +266,7 @@ export class EditedCheck {
       edits,
       calls,
       pulls,
+      before,
       batch: { ...batch, pushes: sent.length, calls: batched },
       check: { pass: failures.length === 0, failures },
     };

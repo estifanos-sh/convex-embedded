@@ -27,8 +27,8 @@ use crate::{
 
 const PAGE_ENDPOINT: &str = "embedded:page";
 
-/// The page answers held pages' spans and `rows` reads gave, and the subscription and stamp of
-/// the result each came from, by page.
+/// The page answers held pages' `rows` subscriptions gave, and the subscription and stamp of the
+/// result each came from, by page.
 type Answers = (
     Vec<(PageAnswer, HeldPage)>,
     Vec<(Arc<str>, SubscriberId, u64)>,
@@ -43,7 +43,7 @@ const ORPHAN_KEY: &str = "orphan:";
 /// One segment of a page's position among its entry's pages.
 const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
-/// Span and `rows` answers one take-up holds; the rest wait, untaken, for the turns after it.
+/// `rows` answers one take-up holds; the rest wait, untaken, for the turns after it.
 const TAKE_UP: usize = 6;
 
 /// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
@@ -90,29 +90,36 @@ impl From<RemoteMutationCause> for Refused {
     }
 }
 
-/// A held page's span subscription (docs/spec/sync/pages.yaml, Watch), the span it was made
-/// for, the answer the lane last took up from it, and the `rows` read that answer asked.
+/// A held page's standing `rows` subscription (docs/spec/sync/pages.yaml, Watch), the span and
+/// held state it names, and the answer the lane last took up from it.
 struct PageWatch {
     subscriber_id: SubscriberId,
     seam: Option<Value>,
     owed: bool,
-    /// The stamp of the answer taken up, and its fingerprints and part digest when it named
-    /// them.
+    prints: Arc<[storage::RemotePrint]>,
+    stale: Vec<[u8; 8]>,
+    part: Option<String>,
     taken: Option<u64>,
-    spanned: Option<(Vec<u8>, String)>,
-    /// The console output the span's answers last printed.
+    /// The console output its answers last printed.
     printed: Option<Vec<String>>,
     /// docs/spec/sync/hosted.yaml, Printed
     opened: bool,
-    fetch: Option<Fetch>,
 }
 
-/// A `rows` read on the wire, and the rows it names as held: the page's prints and refused
-/// rows as the read was asked.
-struct Fetch {
-    subscriber_id: SubscriberId,
-    prints: Arc<[storage::RemotePrint]>,
-    stale: Vec<[u8; 8]>,
+impl PageWatch {
+    /// Whether it names what `held` holds, so its answers name their rows against it.
+    fn names(&self, held: &HeldPage) -> bool {
+        self.seam == held.seam
+            && self.owed == held.owed
+            && self.part == held.part
+            && self.stale == held.stale
+            && (Arc::ptr_eq(&self.prints, &held.prints)
+                || self
+                    .prints
+                    .iter()
+                    .map(|print| print.print)
+                    .eq(held.prints.iter().map(|print| print.print)))
+    }
 }
 
 const PAGINATION: &str = "paginationOpts";
@@ -363,17 +370,6 @@ impl HeldPage {
     /// The page's fingerprints, sorted.
     fn printed(&self) -> Vec<u8> {
         self.prints.iter().flat_map(|print| print.print).collect()
-    }
-
-    /// Whether `prints`, a span's sorted, are the page's.
-    fn prints(&self, prints: &[u8]) -> bool {
-        prints.len() == self.prints.len() * 8
-            && prints
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .zip(self.prints.iter())
-                .all(|(print, held)| *print == held.print)
     }
 
     /// Whether `answer` carries nothing and names the rows the page holds, its part standing.
@@ -754,13 +750,13 @@ pub(crate) struct RowsLane {
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
     answered: BTreeMap<Arc<str>, Timestamp>,
     answered_order: BTreeSet<(Timestamp, Arc<str>)>,
-    /// Held pages whose span's latest answer the store holds, which `answered_order` leaves out:
+    /// Held pages whose watch's latest answer the store holds, which `answered_order` leaves out:
     /// each stands at every transition since, however long ago it last changed, since Convex
     /// sends a query's result only when it changes.
     current: BTreeSet<Arc<str>>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
-    /// The commit of the newest push the deployment answered. A span's answer from before it
+    /// The commit of the newest push the deployment answered. A watch's answer from before it
     /// does not hold the writes that push settled on the device, so it is taken up only once the
     /// results reach it, as Convex's client holds a mutation's result until a transition does.
     pushed: Option<Timestamp>,
@@ -768,11 +764,10 @@ pub(crate) struct RowsLane {
     backlog: Backlog,
     /// docs/spec/queries/watches.yaml, Behind
     behind: bool,
-    /// Each held page's span while the replica watches its pages, by page, and the pages each
-    /// span's query, and each `rows` read's, answers for: pages holding one span share it.
+    /// Each held page's `rows` subscription while the replica watches its pages, by page, and the
+    /// pages each one's query answers for: pages naming one span and held state share it.
     watches: BTreeMap<Arc<str>, PageWatch>,
     watching: BTreeMap<QueryId, BTreeSet<Arc<str>>>,
-    fetching: BTreeMap<QueryId, BTreeSet<Arc<str>>>,
     /// The function and retained result of each open a subscribed read names, by its query.
     opened: BTreeMap<QueryId, Vec<(String, String)>>,
     /// docs/spec/sync/hosted.yaml, Printed
@@ -815,40 +810,26 @@ pub(crate) struct RowsLane {
 }
 
 impl RowsLane {
-    /// The page the sync query `query` answers for, a span's or a `rows` read's, its application
-    /// function and retained result.
+    /// The page the sync query `query` watches, its application function and retained result.
     pub(crate) fn watched_page(&self, query: QueryId) -> Option<(Arc<str>, (String, String))> {
-        let page_id = self
-            .watching
-            .get(&query)
-            .or_else(|| self.fetching.get(&query))?
-            .first()?;
+        let page_id = self.watching.get(&query)?.first()?;
         Some((Arc::clone(page_id), self.page_of(page_id)?))
     }
 
-    /// Whether the latest answer of `query` prints `lines` for `page_id`
+    /// Whether the latest answer of `page_id`'s watch prints `lines`
     /// (docs/spec/sync/hosted.yaml, Printed).
-    pub(crate) fn prints(
-        &mut self,
-        query: QueryId,
-        page_id: &str,
-        base: &SyncClient,
-        lines: &[String],
-    ) -> bool {
-        if self.fetching.contains_key(&query) {
-            return false;
-        }
-        let held = self.pages.get(page_id).map(HeldPage::printed);
+    pub(crate) fn prints(&mut self, page_id: &str, base: &SyncClient, lines: &[String]) -> bool {
+        let held = self.pages.get(page_id);
         let Some(watch) = self.watches.get_mut(page_id) else {
             return true;
         };
         if let Some(lines) = self.reprinted.remove(page_id) {
             watch.printed = Some(lines);
         }
-        let stands = match base.latest_results().get(&watch.subscriber_id) {
-            Some(FunctionResult::Value(value)) => matches!(
-                Span::decode(value.clone(), page_id),
-                Ok(Spanned::Prints { prints, .. }) if Some(&prints) == held.as_ref()
+        let stands = match (base.latest_results().get(&watch.subscriber_id), held) {
+            (Some(FunctionResult::Value(value)), Some(held)) if watch.names(held) => matches!(
+                Span::fetched(value.clone(), page_id, &held.prints),
+                Ok(Spanned::Rows(answer)) if held.holds(&answer)
             ),
             _ => false,
         };
@@ -963,11 +944,10 @@ impl RowsLane {
         } else {
             self.unheld.remove(&page_id);
         }
-        // A pending page is re-run, never spanned (docs/spec/sync/pages.yaml, Watch).
+        // A pending page is re-run, never watched (docs/spec/sync/pages.yaml, Watch).
         if !dormant {
             let watch = self.watches.get(&page_id);
-            let moved =
-                watch.is_some_and(|watch| watch.seam != page.seam || watch.owed != page.owed);
+            let moved = watch.is_some_and(|watch| !watch.names(&page));
             if moved || (watch.is_some() && !page.answered) {
                 self.unheld.insert(Arc::clone(&page_id));
             }
@@ -1556,7 +1536,6 @@ impl RowsLane {
             result: None,
             page: None,
         };
-        self.unask(session, page_id);
         self.hold(Arc::clone(page_id), held);
         let generation = self.stage(
             session,
@@ -1599,7 +1578,6 @@ impl RowsLane {
         self.refusing
             .entry(page_id.to_owned())
             .or_insert_with(|| (held.printed(), held.part.clone()));
-        self.unask(session, page_id);
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals.insert(scope, Some(error.cause().into()));
         }
@@ -1684,10 +1662,6 @@ impl RowsLane {
                 && held.stale.is_empty()
                 && self.landed.contains(page_id)
                 && !self.refusing.contains_key(page_id)
-                && self
-                    .watches
-                    .get(page_id)
-                    .is_none_or(|watch| watch.fetch.is_none())
                 && held
                     .prints
                     .binary_search_by(|print| print.print.cmp(&from))
@@ -1698,9 +1672,11 @@ impl RowsLane {
     /// docs/spec/sync/pages.yaml, Moved
     pub(crate) fn reprinted(&mut self, reprinted: &[storage::Reprint]) {
         for moved in reprinted {
-            let Some(held) =
-                Self::page_id(&moved.subscription).and_then(|id| self.pages.get_mut(id))
+            let Some(page_id) = Self::page_id(&moved.subscription).map(|id| self.page_key(id))
             else {
+                continue;
+            };
+            let Some(held) = self.pages.get_mut(&page_id) else {
                 continue;
             };
             let mut prints = held.prints.to_vec();
@@ -1708,6 +1684,9 @@ impl RowsLane {
                 prints[at].print = moved.to;
                 prints.sort_unstable_by_key(|print| print.print);
                 held.prints = prints.into();
+                if self.watches.contains_key(&page_id) {
+                    self.untaken.insert(page_id);
+                }
             }
         }
     }
@@ -1732,7 +1711,7 @@ impl RowsLane {
         self.stood(page_id, read_at);
     }
 
-    /// `page_id` holds what its span answered at `read_at`: the page has landed, and has
+    /// `page_id` holds what its watch answered at `read_at`: the page has landed, and has
     /// answered at that deployment time.
     fn stood(&mut self, page_id: &str, read_at: Option<Timestamp>) {
         let Some(page) = self.pages.get(page_id) else {
@@ -1798,7 +1777,7 @@ impl RowsLane {
     }
 
     /// The lane's work the deployment has yet to see through: a page request on the wire, each
-    /// `rows` read, each page to re-run, queued or held by the pass, and, until the results reach
+    /// page to re-run, queued or held by the pass, and, until the results reach
     /// the newest push's commit, the transition after it, as Convex's client counts a mutation in
     /// flight until a transition reaches its commit. A
     /// scope entry with no page, or with a page the deployment has not answered, counts in
@@ -1807,7 +1786,6 @@ impl RowsLane {
     pub(crate) fn owing(&self, session: &Session) -> usize {
         usize::from(self.asking.is_some())
             + self.ahead.len()
-            + self.fetching.len()
             + self.backlog.len()
             + self.pass.owed()
             + usize::from(self.pushed > Some(session.base.version().ts))
@@ -1820,13 +1798,12 @@ impl RowsLane {
         self.retiring.as_deref().is_some_and(|held| held != replica)
     }
 
-    /// Whether a span holds a result, a `rows` read is on the wire, or a page waits on a re-run,
-    /// that this lane has not taken up.
+    /// Whether a watch holds a result, or a page waits on a re-run, that this lane has not taken
+    /// up.
     #[must_use]
     pub(crate) fn unobserved(&self, session: &Session) -> bool {
         let results = session.base.latest_results();
         !self.backlog.is_empty()
-            || !self.fetching.is_empty()
             || results
                 .since(self.seen)
                 .any(|query| self.watching.contains_key(&query))
@@ -1843,9 +1820,6 @@ impl RowsLane {
     pub(crate) fn clear(&mut self, session: &mut Session) {
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
-            if let Some(fetch) = watch.fetch {
-                session.base.unsubscribe(fetch.subscriber_id);
-            }
         }
         for page_id in std::mem::take(&mut self.current) {
             if let Some(at) = self.answered.get(&page_id) {
@@ -1853,7 +1827,6 @@ impl RowsLane {
             }
         }
         self.watching.clear();
-        self.fetching.clear();
         self.opened.clear();
         self.rereads.clear();
         self.reprinted.clear();
@@ -2389,7 +2362,7 @@ impl RowsLane {
         (held, open, pin)
     }
 
-    /// What the spans answered since the lane last looked: their answers are taken up at once,
+    /// What the watches answered since the lane last looked: their answers are taken up at once,
     /// and the next page to re-run comes back as the work it needs.
     fn take(
         &mut self,
@@ -2437,7 +2410,7 @@ impl RowsLane {
                     return Err(error);
                 }
             }
-            self.took(session, results);
+            self.took(results);
             return fault.map_or(Ok(None), Err);
         }
         if let Some(fault) = fault {
@@ -2941,75 +2914,85 @@ impl RowsLane {
     /// changed. It costs the pages that came and went, never every page held.
     fn watched(&mut self, session: &mut Session) -> RemoteResult<bool> {
         let mut changed = false;
+        let mut replaced = BTreeMap::new();
         for page_id in std::mem::take(&mut self.unheld) {
-            self.reprinted.remove(&page_id);
-            if let Some(watch) = self.watches.remove(&page_id) {
-                self.unwatch(session, &page_id, watch);
-                self.untaken.remove(&page_id);
-                if self.current.remove(&page_id) {
-                    if let Some(at) = self.answered.get(&page_id) {
-                        self.answered_order.insert((*at, Arc::clone(&page_id)));
-                    }
+            if let Some(watch) = self.unwatch(session, &page_id) {
+                if self.unwatched.contains(&page_id) {
+                    replaced.insert(Arc::clone(&page_id), watch.printed);
                 }
                 changed = true;
+            }
+            if !replaced.contains_key(&page_id) {
+                self.reprinted.remove(&page_id);
             }
         }
         if self.unwatched.is_empty() {
             return Ok(changed);
         }
         while let Some(page_id) = self.unwatched.pop_first() {
-            let Some(page) = self.pages.get(&page_id) else {
-                continue;
-            };
-            let Some(Value::Object(seam)) = &page.seam else {
-                continue;
-            };
-            let args = Span::args(&session.config.runtime, seam, page.owed);
-            let watch = PageWatch {
-                subscriber_id: session
-                    .base
-                    .subscribe(protocol::pull_function()?.into_udf_path(), args),
-                seam: page.seam.clone(),
-                owed: page.owed,
-                taken: None,
-                spanned: None,
-                printed: None,
-                opened: self.printed.remove(&page_id),
-                fetch: None,
-            };
-            self.watching
-                .entry(watch.subscriber_id.query())
-                .or_default()
-                .insert(Arc::clone(&page_id));
-            self.untaken.insert(Arc::clone(&page_id));
-            self.watches.insert(page_id, watch);
+            let printed = replaced.remove(&page_id);
+            self.watch(session, page_id, printed.is_some(), printed.flatten())?;
         }
         session.need()?;
         Ok(true)
     }
 
-    /// Lets go of `page_id`'s span and of the `rows` read it asked.
-    fn unwatch(&mut self, session: &mut Session, page_id: &str, watch: PageWatch) {
+    /// Lets go of `page_id`'s watch, the page no longer current until another answers it.
+    fn unwatch(&mut self, session: &mut Session, page_id: &Arc<str>) -> Option<PageWatch> {
+        let watch = self.watches.remove(page_id)?;
         session.base.unsubscribe(watch.subscriber_id);
         Self::leave(&mut self.watching, watch.subscriber_id.query(), page_id);
-        if let Some(fetch) = watch.fetch {
-            self.unfetch(session, page_id, &fetch);
+        self.untaken.remove(page_id);
+        if self.current.remove(page_id) {
+            if let Some(at) = self.answered.get(page_id) {
+                self.answered_order.insert((*at, Arc::clone(page_id)));
+            }
         }
+        Some(watch)
     }
 
-    fn unask(&mut self, session: &mut Session, page_id: &str) {
-        if let Some(fetch) = self
-            .watches
-            .get_mut(page_id)
-            .and_then(|watch| watch.fetch.take())
-        {
-            self.unfetch(session, page_id, &fetch);
-        }
-    }
-
-    fn unfetch(&mut self, session: &mut Session, page_id: &str, fetch: &Fetch) {
-        session.base.unsubscribe(fetch.subscriber_id);
-        Self::leave(&mut self.fetching, fetch.subscriber_id.query(), page_id);
+    /// Subscribes `page_id`'s `rows` read, naming the rows and part it holds, in place of a watch
+    /// that last printed `printed` when it `replaced` one (docs/spec/sync/hosted.yaml, Printed).
+    fn watch(
+        &mut self,
+        session: &mut Session,
+        page_id: Arc<str>,
+        replaced: bool,
+        printed: Option<Vec<String>>,
+    ) -> RemoteResult<()> {
+        let Some(page) = self.pages.get(&page_id) else {
+            return Ok(());
+        };
+        let Some(Value::Object(seam)) = &page.seam else {
+            return Ok(());
+        };
+        let args = Span::rows(
+            &session.config.runtime,
+            seam,
+            page.known(),
+            page.part.as_deref(),
+            page.owed,
+        );
+        let watch = PageWatch {
+            subscriber_id: session
+                .base
+                .subscribe(protocol::pull_function()?.into_udf_path(), args),
+            seam: page.seam.clone(),
+            owed: page.owed,
+            prints: Arc::clone(&page.prints),
+            stale: page.stale.clone(),
+            part: page.part.clone(),
+            taken: None,
+            opened: self.printed.remove(&page_id) || replaced,
+            printed,
+        };
+        self.watching
+            .entry(watch.subscriber_id.query())
+            .or_default()
+            .insert(Arc::clone(&page_id));
+        self.untaken.insert(Arc::clone(&page_id));
+        self.watches.insert(page_id, watch);
+        Ok(())
     }
 
     fn leave(queries: &mut BTreeMap<QueryId, BTreeSet<Arc<str>>>, query: QueryId, page_id: &str) {
@@ -3021,57 +3004,15 @@ impl RowsLane {
         }
     }
 
-    /// Asks the `rows` read of `page_id`'s span: every row but those the store holds, and its
-    /// part unless it is the one the store holds (docs/spec/sync/pages.yaml, Watch).
-    fn fetch(&mut self, session: &mut Session, page_id: &Arc<str>) -> RemoteResult<()> {
-        let Some(page) = self.pages.get(&**page_id) else {
-            return Ok(());
-        };
-        let Some(Value::Object(seam)) = &page.seam else {
-            return Ok(());
-        };
-        let args = Span::rows(
-            &session.config.runtime,
-            seam,
-            page.known(),
-            page.part.as_deref(),
-        );
-        let subscriber_id = session
-            .base
-            .subscribe(protocol::pull_function()?.into_udf_path(), args);
-        self.fetching
-            .entry(subscriber_id.query())
-            .or_default()
-            .insert(Arc::clone(page_id));
-        let fetch = Fetch {
-            subscriber_id,
-            prints: Arc::clone(&page.prints),
-            stale: page.stale.clone(),
-        };
-        let before = match self.watches.get_mut(&**page_id) {
-            Some(watch) => watch.fetch.replace(fetch),
-            None => Some(fetch),
-        };
-        if let Some(before) = before {
-            self.unfetch(session, page_id, &before);
-        }
-        self.untaken.insert(Arc::clone(page_id));
-        session.need()
-    }
-
-    /// The answers held pages' spans and `rows` reads gave since this lane last took them up: a
-    /// page to re-run when its span split. A
-    /// page's answer is returned with the subscription and stamp of the result it came from,
-    /// whose value is moved into it and which counts as taken up once `took` records it. It looks
-    /// through the results newer than the last it looked through, and the answers not yet taken
-    /// up, never every span.
+    /// The answers held pages' watches gave since this lane last took them up: a page to re-run
+    /// when its span split. A page's answer is returned with the subscription and stamp of the
+    /// result it came from, whose value is moved into it and which counts as taken up once `took`
+    /// records it. It looks through the results newer than the last it looked through, and the
+    /// answers not yet taken up, never every watch.
     fn watch_answers(&mut self, session: &mut Session) -> (Answers, Option<RemoteError>) {
         let results = session.base.latest_results();
         for query in results.since(self.seen) {
-            for pages in [self.watching.get(&query), self.fetching.get(&query)]
-                .into_iter()
-                .flatten()
-            {
+            if let Some(pages) = self.watching.get(&query) {
                 self.untaken.extend(pages.iter().cloned());
             }
         }
@@ -3108,14 +3049,15 @@ impl RowsLane {
 
     /// Whether the results reach the newest push the deployment answered. A page read from before
     /// it does not hold the writes that push settled on the device: it is taken up only once a
-    /// transition reaches the push's commit, as a span's answer is.
+    /// transition reaches the push's commit, as a watch's answer is.
     pub(crate) fn reaches(&self, session: &Session) -> bool {
         self.pushed.is_none_or(|at| session.base.version().ts >= at)
     }
 
-    /// Takes up the latest answer of `page_id`'s span, or of the `rows` read it asked, into
-    /// `answers` (docs/spec/sync/pages.yaml, Watch). An answer from before the newest
-    /// push waits for the results to reach it; a span taken here joins `settled`.
+    /// Takes up the latest answer of `page_id`'s watch into `answers`
+    /// (docs/spec/sync/pages.yaml, Watch). A watch naming other rows than the page holds is
+    /// replaced first; an answer from before the newest push waits for the results to reach it;
+    /// one changing nothing the page holds is taken here, and joins `settled`.
     fn watch_answer(
         &mut self,
         session: &mut Session,
@@ -3123,23 +3065,25 @@ impl RowsLane {
         answers: &mut Answers,
         settled: &mut Vec<SubscriberId>,
     ) -> RemoteResult<()> {
-        let Some(watch) = self.watches.get(page_id) else {
+        let (Some(watch), Some(held)) = (self.watches.get(page_id), self.pages.get(&**page_id))
+        else {
             return Ok(());
         };
-        let (subscriber_id, taken, fetched) = match &watch.fetch {
-            Some(fetch) => (fetch.subscriber_id, None, true),
-            None => (watch.subscriber_id, watch.taken, false),
-        };
+        if !watch.names(held) {
+            if !self.unheld.contains(page_id) && !self.unwatched.contains(page_id) {
+                let printed = self.unwatch(session, page_id).map(|watch| watch.printed);
+                self.watch(session, Arc::clone(page_id), printed.is_some(), printed.flatten())?;
+                session.need()?;
+            }
+            return Ok(());
+        }
+        let subscriber_id = watch.subscriber_id;
         let results = session.base.latest_results();
         let Some(latest) = results
             .stamp(&subscriber_id)
-            .filter(|latest| Some(*latest) != taken)
+            .filter(|latest| Some(*latest) != watch.taken)
         else {
-            return if fetched {
-                Ok(())
-            } else {
-                self.compare(session, page_id)
-            };
+            return Ok(());
         };
         if let Some(at) = self.pushed.filter(|at| session.base.version().ts < *at) {
             self.fenced.insert((at, Arc::clone(page_id)));
@@ -3153,132 +3097,76 @@ impl RowsLane {
         let Some(FunctionResult::Value(value)) = session.base.lift(subscriber_id) else {
             return Ok(());
         };
-        if fetched {
-            return self.fetched(session, page_id, (subscriber_id, latest), value, answers);
-        }
-        settled.push(subscriber_id);
-        let spanned = Span::decode(value, page_id)?;
-        if let Some(watch) = self.watches.get_mut(page_id) {
-            watch.taken = Some(latest);
-            watch.spanned = None;
-        }
-        match spanned {
-            Spanned::Prints { prints, result } => {
-                // docs/spec/queries/watches.yaml, StoreRefused
-                if let Some((refused, part)) = self.refusing.get(page_id) {
-                    if *refused == prints && part.as_ref().is_none_or(|part| *part == result) {
-                        self.stands(page_id, session.results_ts);
-                    } else {
-                        self.refusing.remove(page_id);
-                        self.backlog.push_back(Arc::clone(page_id));
-                    }
-                    return Ok(());
-                }
-                if let Some(watch) = self.watches.get_mut(page_id) {
-                    watch.spanned = Some((prints, result));
-                }
-                self.compare(session, page_id)
-            }
-            Spanned::Refused(answer) => {
-                self.refusing.remove(page_id);
-                if let Some(held) = self.pages.get(&**page_id) {
-                    answers
-                        .0
-                        .push((answer.at(session.results_ts), held.asked()));
-                    answers.1.push((Arc::clone(page_id), subscriber_id, latest));
-                }
-                Ok(())
-            }
-            Spanned::Split => {
-                self.backlog.push_back(Arc::clone(page_id));
-                Ok(())
-            }
-            Spanned::Rows(_) => Err(RemoteError::protocol("a span answered rows")),
-        }
-    }
-
-    /// Whether the span `page_id` last answered names the rows and the part the store holds: the
-    /// page then stands (docs/spec/sync/pages.yaml, Unchanged), and otherwise its `rows` read is
-    /// asked.
-    fn compare(&mut self, session: &mut Session, page_id: &Arc<str>) -> RemoteResult<()> {
-        let (Some(watch), Some(held)) = (self.watches.get(&**page_id), self.pages.get(&**page_id))
-        else {
-            return Ok(());
-        };
-        let Some((prints, result)) = watch.spanned.as_ref().filter(|_| watch.fetch.is_none())
-        else {
-            return Ok(());
-        };
-        if !(held.stale.is_empty() && held.part.as_ref() == Some(result) && held.prints(prints)) {
-            return self.fetch(session, page_id);
-        }
-        if held.fresh.is_none() {
-            self.stands(page_id, session.results_ts);
-        } else {
-            self.applied(page_id);
-        }
-        Ok(())
-    }
-
-    /// Takes up the latest answer of `page_id`'s `rows` read, made against what the store held
-    /// when it was asked: asked again when the page holds other rows since, and let go of when
-    /// it changes nothing the page holds.
-    fn fetched(
-        &mut self,
-        session: &mut Session,
-        page_id: &Arc<str>,
-        (subscriber_id, latest): (SubscriberId, u64),
-        value: Value,
-        answers: &mut Answers,
-    ) -> RemoteResult<()> {
         let Some(held) = self.pages.get(&**page_id) else {
             return Ok(());
         };
-        let known = self
-            .watches
-            .get(&**page_id)
-            .and_then(|watch| watch.fetch.as_ref())
-            .is_some_and(|fetch| {
-                Arc::ptr_eq(&fetch.prints, &held.prints) && fetch.stale == held.stale
-            });
-        if !known {
-            return self.fetch(session, page_id);
-        }
-        let spanned = match Span::fetched(value, page_id, &held.prints) {
-            Ok(spanned) => spanned,
+        let answer = match Span::fetched(value, page_id, &held.prints) {
+            Ok(Spanned::Rows(answer) | Spanned::Refused(answer)) => answer,
+            Ok(Spanned::Split) => {
+                self.took_alone(page_id, latest);
+                self.backlog.push_back(Arc::clone(page_id));
+                return Ok(());
+            }
             Err(error @ RemoteError::Storage(storage::StorageError::Desync { .. })) => {
-                self.unask(session, page_id);
+                self.took_alone(page_id, latest);
                 self.desynced.push((Arc::clone(page_id), error));
                 return Ok(());
             }
             Err(error) => return Err(error),
         };
-        let answer = match spanned {
-            Spanned::Rows(answer) if held.holds(&answer) => None,
-            Spanned::Rows(answer) | Spanned::Refused(answer) => Some(answer),
-            Spanned::Split => {
-                self.backlog.push_back(Arc::clone(page_id));
-                None
-            }
-            Spanned::Prints { .. } => {
-                return Err(RemoteError::protocol("a rows read answered a span"))
-            }
-        };
-        if let Some(answer) = answer {
-            if matches!(*answer, PageAnswer::Refused { .. }) {
-                self.refusing.remove(page_id);
-            }
-            let asked = if answer.stands() {
-                held.standing()
+        // docs/spec/queries/watches.yaml, StoreRefused
+        if self.refusing.contains_key(&**page_id) && matches!(*answer, PageAnswer::Rows { .. }) {
+            if self.refused(page_id, &answer) {
+                self.took_alone(page_id, latest);
+                self.stands(page_id, session.results_ts);
             } else {
-                held.asked()
-            };
-            answers.0.push((answer.at(session.results_ts), asked));
-            answers.1.push((Arc::clone(page_id), subscriber_id, latest));
+                self.refusing.remove(&**page_id);
+                self.backlog.push_back(Arc::clone(page_id));
+            }
+            settled.push(subscriber_id);
             return Ok(());
         }
-        self.unask(session, page_id);
-        self.compare(session, page_id)
+        if held.holds(&answer) {
+            let fresh = held.fresh.is_some();
+            self.took_alone(page_id, latest);
+            if fresh {
+                self.applied(page_id);
+            } else {
+                self.stands(page_id, session.results_ts);
+            }
+            settled.push(subscriber_id);
+            return Ok(());
+        }
+        let asked = if answer.stands() {
+            held.standing()
+        } else {
+            held.asked()
+        };
+        if matches!(*answer, PageAnswer::Refused { .. }) {
+            self.refusing.remove(&**page_id);
+        }
+        answers.0.push((answer.at(session.results_ts), asked));
+        answers.1.push((Arc::clone(page_id), subscriber_id, latest));
+        Ok(())
+    }
+
+    /// Whether a `rows` answer names the rows and part the store refused for `page_id`.
+    fn refused(&self, page_id: &str, answer: &PageAnswer) -> bool {
+        let (Some((refused, part)), PageAnswer::Rows { page, .. }) =
+            (self.refusing.get(page_id), answer)
+        else {
+            return false;
+        };
+        let Some(prints) = &page.prints else {
+            return false;
+        };
+        let mut prints = prints.clone();
+        prints.as_chunks_mut::<8>().0.sort_unstable();
+        let hash = match &page.result {
+            Some(pull::PullPart::Whole(result)) => result.hash.as_ref(),
+            Some(pull::PullPart::Stands) | None => None,
+        };
+        *refused == prints && part.as_ref().is_none_or(|part| hash == Some(part))
     }
 
     /// A field `reference` the page `key` discloses was refused under the capability the store
@@ -3336,13 +3224,13 @@ impl RowsLane {
         Ok(())
     }
 
-    /// `page_id`'s span answered what the store holds (docs/spec/sync/pages.yaml, Applied).
+    /// `page_id`'s watch answered what the store holds (docs/spec/sync/pages.yaml, Applied).
     fn stands(&mut self, page_id: &Arc<str>, read_at: Option<Timestamp>) {
         self.applied(page_id);
         self.stood(page_id, read_at);
     }
 
-    /// `page_id`'s span answered what the writes staged for it hold.
+    /// `page_id`'s watch answered what the writes staged for it hold.
     fn applied(&mut self, page_id: &Arc<str>) {
         if self.current.insert(Arc::clone(page_id)) {
             if let Some(at) = self.answered.get(page_id) {
@@ -3351,23 +3239,23 @@ impl RowsLane {
         }
     }
 
-    /// Records each answer taken up, by its page and subscription: a span's refusal stands as
-    /// taken, and a `rows` read is let go of once its answer is, the page's span looked at again
-    /// against what the page now holds.
-    fn took(&mut self, session: &mut Session, results: Vec<(Arc<str>, SubscriberId, u64)>) {
-        for (page_id, subscriber_id, _) in results {
+    fn took_alone(&mut self, page_id: &str, latest: u64) {
+        if let Some(watch) = self.watches.get_mut(page_id) {
+            watch.taken = Some(latest);
+        }
+    }
+
+    /// Records each answer taken up, by its page and subscription.
+    fn took(&mut self, results: Vec<(Arc<str>, SubscriberId, u64)>) {
+        for (page_id, subscriber_id, latest) in results {
             self.untaken.remove(&page_id);
             let Some(watch) = self.watches.get_mut(&page_id) else {
                 continue;
             };
             if watch.subscriber_id == subscriber_id {
+                watch.taken = Some(latest);
                 self.applied(&page_id);
-                continue;
             }
-            if let Some(fetch) = watch.fetch.take() {
-                self.unfetch(session, &page_id, &fetch);
-            }
-            self.untaken.insert(page_id);
         }
     }
 
@@ -3470,7 +3358,7 @@ impl RowsLane {
                     }
                     // The page stays held, its part holding no page, so its query loads while the
                     // rows, files and fields it held stay in the store. Nothing asks for it again:
-                    // its span answers anew when Convex runs it again, once what the run read
+                    // its watch answers anew when Convex runs it again, once what the run read
                     // changes or the deployment's functions do, as Convex reruns a query.
                     held.prints = Arc::from([]);
                     held.answer(Some(Self::nothing()));
@@ -3612,7 +3500,7 @@ impl RowsLane {
             } in carried
             {
                 if let Some(other) = self.pages.get(id.as_str()).filter(|_| id != page_id) {
-                    records.push(self.record(&id, other));
+                    records.push(Self::record(&id, other));
                 }
                 // A pending page's part holds no page, so its query's result does not join until
                 // the deployment answers it.
@@ -3623,7 +3511,7 @@ impl RowsLane {
         if held.fresh.is_none() {
             return Err(RemoteError::protocol("a staged page holds no answer"));
         }
-        let mut record = self.record(page_id, held);
+        let mut record = Self::record(page_id, held);
         // A part another page's write lands, staged after this one, holds the part's digest
         // until it lands: a store closed between the two holds none for this page.
         if !own && held.fresh.as_ref().is_some_and(|fresh| !fresh.stands) {
@@ -3666,7 +3554,7 @@ impl RowsLane {
     }
 
     /// The store's record of the held page `page_id`, as the writes staged for it leave it.
-    fn record(&self, page_id: &str, held: &HeldPage) -> storage::RemoteHeldPage {
+    fn record(page_id: &str, held: &HeldPage) -> storage::RemoteHeldPage {
         storage::RemoteHeldPage {
             subscription: Self::key(page_id),
             scope: held.scope.to_string(),

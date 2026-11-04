@@ -85,13 +85,13 @@ Logs:
 Printed:
   rule: >-
     A held page prints the lines of each change once, as Convex prints a query's run once a change,
-    its span running the change and printing it; a `rows` answer prints nothing, since its span
-    printed that change; a span's first answer that changes nothing of a page an open of the
-    session read, or that the span it replaced last answered, prints nothing, since that open or
-    span printed that run and Convex runs a query once until a change (a split's remainder no run
-    read, and a page re-run, stand on the lines their re-run printed); and an answer that changes
-    nothing of its page and repeats the lines its span, or a re-run of its page since, last printed
-    prints nothing, as Convex sends no transition for a result and lines that hash alike.
+    its watch running the change and printing it; a watch's first answer that changes nothing of a
+    page an open of the session read, or that the watch it replaced last answered, prints nothing,
+    since that open or watch printed that run and Convex runs a query once until a change (a
+    split's remainder no run read, and a page re-run, stand on the lines their re-run printed); and
+    an answer that changes nothing of its page and repeats the lines its watch, or a re-run of its
+    page since, last printed prints nothing, as Convex sends no transition for a result and lines
+    that hash alike.
   from: [Logs, sync/pages.Watch, principles.Convex]
   source:
     - name: Convex sync worker

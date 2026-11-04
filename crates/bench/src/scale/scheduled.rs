@@ -143,9 +143,9 @@ impl Played {
                         groups.join(","),
                     ));
                 }
-                if add["type"] == "Add" && request["kind"] == "span" {
+                if add["type"] == "Add" && request["kind"] == "rows" {
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"fingerprints":{{"$bytes":""}},"resultHash":"r"}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"fingerprints":{{"$bytes":""}},"changes":[],"files":[]}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
                     ));
                 }

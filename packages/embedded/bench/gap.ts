@@ -307,19 +307,19 @@ export class GapCheck {
   /** {@link Cost}: the mutation. */
   private static readonly MUTATION = 1;
 
-  /** {@link Cost}: the span run of the one page a viewer holds. */
-  private static readonly SPAN = 1;
-
-  /** {@link Watch}: the rows fetch of the row the change wrote. */
+  /** {@link Cost}: the run again of the `rows` read the one page a viewer holds. */
   private static readonly ROWS = 1;
+
+  /** {@link Watch}: the `rows` read held again naming the row the change wrote. */
+  private static readonly AGAIN = 1;
 
   /** {@link Snapshot} */
   private static readonly OPEN = 1;
 
-  static readonly CHANGE_RUNS = GapCheck.MUTATION + GapCheck.SPAN + GapCheck.ROWS + GapCheck.OPEN;
+  static readonly CHANGE_RUNS = GapCheck.MUTATION + GapCheck.ROWS + GapCheck.AGAIN + GapCheck.OPEN;
 
   /** {@link CatchUp}: what a change made while the store was closed costs, its mutation aside. */
-  static readonly REOPEN_RUNS = GapCheck.SPAN + GapCheck.ROWS + GapCheck.OPEN;
+  static readonly REOPEN_RUNS = GapCheck.ROWS + GapCheck.AGAIN + GapCheck.OPEN;
 
   constructor(private readonly setting: Setting) {}
 

@@ -210,8 +210,8 @@ export class DemandCheck {
 
 /**
  * Each frame the device sent and received, by stage and kind: a mutation or query by its
- * `request.kind`, an answer by the kind of what it answers and what it carries, so a span, a rows
- * fetch or a read is told apart by frame type rather than inferred from execution order.
+ * `request.kind`, an answer by the kind of what it answers and what it carries, so a watch's
+ * answer or a read is told apart by frame type rather than inferred from execution order.
  */
 class Traffic {
   private readonly queries = new Map<number, string>();
@@ -278,14 +278,10 @@ class Traffic {
     return `${String(path)}${kind === "" ? "" : ` ${kind}`}`;
   }
 
-  /** What an answer carries: a span's prints, a fetch's bodies, removals and part, a hold's pages. */
+  /** What an answer carries: a watch's bodies, removals and part, a hold's pages. */
   private static shape(value: unknown): string {
     if (!record(value)) return "";
     if (value.split === true) return "split";
-    if (record(value.fingerprints) && !Array.isArray(value.changes)) {
-      const text = value.fingerprints.$bytes;
-      return `span ${typeof text === "string" ? Buffer.from(text, "base64").length / 8 : 0}`;
-    }
     if (value.closed === true) return "closed";
     if (Array.isArray(value.changes)) {
       const puts = value.changes.filter((change) => record(change) && change.op === "put").length;

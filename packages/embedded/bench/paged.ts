@@ -94,14 +94,14 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
  * - `persisted`: the device holds `scale` queries (`watch:gated`, each a row of its own and the
  *   control row every one reads) and three pages of a paginated list, closes, the deployment
  *   rewrites the control row, and the device opens online again, signing in as it does: its
- *   restored pages' spans all answer, each changed one fetching its rows. A mutation, a held query,
+ *   restored pages' watches all answer, each changed one carrying its rows. A mutation, a held query,
  *   a query it holds no page of and a new pagination session of the list each answer within the
  *   settle bound (Principle 4: a query never waits behind the pages' catch-up but for its own
- *   data), and the report counts the spans and rows fetches.
+ *   data), and the report counts the watches and the rows they carried.
  * - `resumed`: the device holds `paged`'s two lists and a 2,000-row list of texts, closes, and
  *   opens again as an application starts, loading each list page by page from the cursors it
  *   answers, twice, then once more after the deployment restarts, its query cache empty:
- *   unchanged, no row body crosses the wire ({@link CatchUp}), each held span is watched once and
+ *   unchanged, no row body crosses the wire ({@link CatchUp}), each held page is watched once and
  *   no feed or open is asked ({@link Parked}, {@link Joined}), and so does a second device
  *   holding `paged`'s 2,000-block note, reopened once and then cold; with 1% of each list's rows
  *   rewritten meanwhile, only those. Each reopen's span is in the report's `windows`, so the
@@ -378,9 +378,9 @@ export class PagedCheck {
           failures.push(
             `a ${phase} reopen asked ${asked("add embedded:pull feed")} feeds and ${asked("opens")} opens`,
           );
-        if (asked("distinct spans") !== asked("add embedded:pull span"))
+        if (asked("distinct watches") !== asked("add embedded:pull rows"))
           failures.push(
-            `a ${phase} reopen watched ${asked("distinct spans")} spans in ${asked("add embedded:pull span")} watches`,
+            `a ${phase} reopen watched ${asked("distinct watches")} pages in ${asked("add embedded:pull rows")} watches`,
           );
         return report;
       };
@@ -1024,9 +1024,9 @@ class Wire {
         if (!this.held.has(asked)) this.note("feed fields asked anew", fields);
       }
       this.note(`add ${String(change.udfPath)} ${kind}`.trim(), 1);
-      if (kind === "span") {
+      if (kind === "rows") {
         const asked = JSON.stringify(Wire.request(change.args));
-        if (!this.watched.has(asked)) this.note("distinct spans", 1);
+        if (!this.watched.has(asked)) this.note("distinct watches", 1);
         this.watched.add(asked);
       }
       if (change.udfPath === "embedded:pull" && kind === "rerun") this.ask(`read ${kind}`);

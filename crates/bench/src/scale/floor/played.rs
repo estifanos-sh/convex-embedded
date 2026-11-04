@@ -166,7 +166,7 @@ impl Played {
         self.version = 0;
         self.query_set = 0;
         self.records = 0;
-        self.served.spans.clear();
+        self.served.clear();
     }
 
     /// What the deployment answers the sockets and frames `wire` carries.
@@ -261,7 +261,7 @@ impl Played {
                 for change in frame["modifications"].as_array().into_iter().flatten() {
                     let query = change["queryId"].as_u64().unwrap_or(0);
                     if change["type"] != "Add" {
-                        self.served.spans.retain(|(span, _)| *span != query);
+                        self.served.remove(query);
                         continue;
                     }
                     let request = &change["args"][0]["request"];
@@ -270,7 +270,7 @@ impl Played {
                             r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"played","class":"s16","region":null}}}}"#,
                             request["contractIds"][0].as_str().unwrap_or("")
                         ),
-                        Some("span" | "rows") => match self.served.answer(query, request) {
+                        Some("rows") => match self.served.answer(query, request) {
                             Some(answer) => answer?,
                             None => continue,
                         },
